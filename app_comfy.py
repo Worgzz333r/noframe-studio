@@ -26,9 +26,10 @@ COMFY_STARTING_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "
 COMFY_OUT = r"D:\AI\ComfyUI\output"
 COMFY_INPUT = r"D:\AI\ComfyUI\input"
 QWEN_UNET = "qwen_image_2.1_int8_convrot.safetensors"
-QWEN_UNET_UC = "qwen-image-2.1-UC-Q6_K.gguf"
 QWEN_UNET_UC_Q4 = "qwen-image-2.1-UC-Q4_K_M.gguf"
-UC_UNETS = {"uc": QWEN_UNET_UC, "uc_q4": QWEN_UNET_UC_Q4}
+# «uc» (видалений Q6_K) лишається в мапі як фолбек на старі збережені
+# вибори в персисті браузерів — мапиться на Q4, бо файлу Q6 більше нема.
+UC_UNETS = {"uc_q4": QWEN_UNET_UC_Q4, "uc": QWEN_UNET_UC_Q4}
 QWEN_CLIP = "qwen3vl_8b_w4a8.safetensors"
 QWEN_VAE = "qwen_image_2.1_vae_bf16.safetensors"
 LLM_DIR = r"D:\AI\llm"
