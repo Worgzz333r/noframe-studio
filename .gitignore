@@ -8,3 +8,5 @@ history/
 comfy_log.txt
 ui_log.txt
 comfy_starting.flag
+*.bak
+*.backup
