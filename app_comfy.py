@@ -24,6 +24,7 @@ from qwen_tab import build_qwen_tab
 COMFY = "http://127.0.0.1:8188"
 COMFY_STARTING_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "comfy_starting.flag")
 COMFY_OUT = r"D:\AI\ComfyUI\output"
+COMFY_INPUT = r"D:\AI\ComfyUI\input"
 QWEN_UNET = "qwen_image_2.1_int8_convrot.safetensors"
 QWEN_CLIP = "qwen3vl_8b_w4a8.safetensors"
 QWEN_VAE = "qwen_image_2.1_vae_bf16.safetensors"
@@ -831,6 +832,75 @@ HISTORY_FILE = os.path.join(HISTORY_DIR, "history.jsonl")
 PROMPTS_FILE = os.path.join(HISTORY_DIR, "prompts.json")
 _history_lock = threading.Lock()
 
+# Ротейція: скільки днів тримати результати/референси/записи історії
+# і темпові edit_* у ComfyUI/input (upload_image створює новий на кожен аплоад).
+FS_HISTORY_DAYS = 30
+FS_TMP_DAYS = 7
+
+
+def cleanup_old_files():
+    """При старті прибирає: edit_* у ComfyUI/input старші за FS_TMP_DAYS;
+    результати в ComfyUI/output, референси в history/refs і записи
+    history.jsonl старші за FS_HISTORY_DAYS."""
+    now = time.time()
+
+    def _old(path, days):
+        try:
+            return now - os.path.getmtime(path) > days * 86400
+        except OSError:
+            return False
+
+    removed = 0
+    if os.path.isdir(COMFY_INPUT):
+        for fn in os.listdir(COMFY_INPUT):
+            if fn.startswith("edit_"):
+                p = os.path.join(COMFY_INPUT, fn)
+                if os.path.isfile(p) and _old(p, FS_TMP_DAYS):
+                    try:
+                        os.remove(p)
+                        removed += 1
+                    except OSError:
+                        pass
+
+    cutoff = now - FS_HISTORY_DAYS * 86400
+    for folder in (COMFY_OUT, os.path.join(HISTORY_DIR, "refs")):
+        if os.path.isdir(folder):
+            for fn in os.listdir(folder):
+                p = os.path.join(folder, fn)
+                if os.path.isfile(p) and _old(p, FS_HISTORY_DAYS):
+                    try:
+                        os.remove(p)
+                        removed += 1
+                    except OSError:
+                        pass
+
+    # запис історії: лишаємо свіжі; файли видалених записів і так не існують
+    # (_visible_records їх ховає), тут лише щоб jsonl не ріс нескінченно
+    if os.path.isfile(HISTORY_FILE):
+        kept = []
+        with open(HISTORY_FILE, encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    rec = json.loads(line)
+                except Exception:
+                    continue
+                try:
+                    ts = time.mktime(time.strptime(rec.get("ts", ""), "%Y-%m-%d %H:%M:%S"))
+                except ValueError:
+                    ts = now  # незрозумілий запис — лишаємо
+                if ts >= cutoff:
+                    kept.append(line)
+        tmp = HISTORY_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write("\n".join(kept) + ("\n" if kept else ""))
+        os.replace(tmp, HISTORY_FILE)
+
+    if removed:
+        print(f"cleanup: видалено старих файлів: {removed}")
+
 
 def log_generation(tab, prompt, params, ref_path=None, out_path=None, prompt_raw=None):
     """Дописує запис про генерацію в history.jsonl; референс копіюється
@@ -1250,6 +1320,7 @@ def build_ui():
 
 
 if __name__ == "__main__":
+    cleanup_old_files()
     build_ui().launch(server_name="127.0.0.1", server_port=7860, inbrowser=os.environ.get("FS_STARTUP_BROWSER") != "1",
                       css=CSS, head=HEAD,
                       allowed_paths=[COMFY_OUT, HISTORY_DIR],
