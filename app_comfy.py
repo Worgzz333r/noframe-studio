@@ -169,6 +169,7 @@ def build_qwen_workflow(image_names, prompt, seed, steps=25, cfg=1.0,
         out_img = ["40", 0]
     else:
         out_img = ["22", 0]
+    raw_img = out_img  # рендер до апскейлу (для «до/після» в Історії)
     if upscale:
         ref_w, ref_h = int(upscale[0]), int(upscale[1])
         # За замовчуванням — чисте масштабування Lanczos. AI-модель лишається
@@ -187,10 +188,13 @@ def build_qwen_workflow(image_names, prompt, seed, steps=25, cfg=1.0,
         out_img = ["43", 0]
     wf["23"] = {"class_type": "SaveImage", "inputs": {
         "filename_prefix": "qwen", "images": out_img}}
+    if upscale:
+        wf["24"] = {"class_type": "SaveImage", "inputs": {
+            "filename_prefix": "qwen_raw", "images": raw_img}}
     return wf
 
 
-def _wait_output(prompt_id, err_label):
+def _wait_output(prompt_id, err_label, node_id=None):
     import time
     while True:
         time.sleep(1.5)
@@ -200,6 +204,10 @@ def _wait_output(prompt_id, err_label):
             status = hist[prompt_id].get("status", {})
             if status.get("status_str") == "error":
                 raise RuntimeError(f"ComfyUI повідомив помилку {err_label}")
+            if node_id is not None:
+                if node_id not in outputs:
+                    continue  # нода ще не віддала результат
+                outputs = {node_id: outputs[node_id]}
             if outputs:
                 for node in outputs.values():
                     for img in node.get("images", []):
@@ -489,7 +497,13 @@ def qwen_generate(image_paths, prompt, steps=25, seed=-1, enhance=True,
                              mask_feather_pct=mask_feather_pct,
                              upscale_method=upscale_method)
     res = api(f"{COMFY}/prompt", {"prompt": wf}, timeout=60)
-    path = _wait_output(res["prompt_id"], "qwen-генерації")
+    path = _wait_output(res["prompt_id"], "qwen-генерації", node_id="23")
+    raw_download = None
+    if up_size:
+        try:
+            raw_download = _wait_output(res["prompt_id"], "qwen-raw", node_id="24")
+        except Exception as e:
+            print("raw render save error:", e)
     if crop_ctx:
         from PIL import Image as _PILImage
         x0, y0, x1, y1 = crop_box
@@ -502,7 +516,7 @@ def qwen_generate(image_paths, prompt, steps=25, seed=-1, enhance=True,
         stitched_path = os.path.join(tempfile.gettempdir(), f"qwen_mask_result_{uuid.uuid4().hex}.png")
         work_image.save(stitched_path, "PNG")
         path = stitched_path
-    return _log_and_return("qwen", prompt, {"steps": steps, "seed": seed, "denoise": denoise, "lora": lora, "lora_strength": lora_strength, "enhance": enhance, "keep_style": keep_style, "mask": bool(mask_name), "mask_crop": bool(crop_ctx), "max_side": max_side, "upscale": bool(up_size), "upscale_method": upscale_method if up_size else "off", "refs": max(0, len(image_paths) - 1)}, original_ref_path, path, str(seed), prompt_raw)
+    return _log_and_return("qwen", prompt, {"steps": steps, "seed": seed, "denoise": denoise, "lora": lora, "lora_strength": lora_strength, "enhance": enhance, "keep_style": keep_style, "mask": bool(mask_name), "mask_crop": bool(crop_ctx), "max_side": max_side, "upscale": bool(up_size), "upscale_method": upscale_method if up_size else "off", "refs": max(0, len(image_paths) - 1)}, original_ref_path, path, str(seed), prompt_raw, raw_download)
 
 
 def qwen_generate_data(photo_data, mask_data, prompt, steps=25, seed=-1,
@@ -876,7 +890,8 @@ def cleanup_old_files():
                         pass
 
     cutoff = now - FS_HISTORY_DAYS * 86400
-    for folder in (COMFY_OUT, os.path.join(HISTORY_DIR, "refs")):
+    for folder in (COMFY_OUT, os.path.join(HISTORY_DIR, "refs"),
+                   os.path.join(HISTORY_DIR, "raw")):
         if os.path.isdir(folder):
             for fn in os.listdir(folder):
                 p = os.path.join(folder, fn)
@@ -915,9 +930,11 @@ def cleanup_old_files():
         print(f"cleanup: видалено старих файлів: {removed}")
 
 
-def log_generation(tab, prompt, params, ref_path=None, out_path=None, prompt_raw=None):
+def log_generation(tab, prompt, params, ref_path=None, out_path=None, prompt_raw=None,
+                   raw_path=None):
     """Дописує запис про генерацію в history.jsonl; референс копіюється
-    в history/refs/, щоб історія не залежала від темпових файлів."""
+    в history/refs/, а рендер до апскейлу — в history/raw/, щоб історія
+    не залежала від темпових файлів."""
     try:
         os.makedirs(os.path.join(HISTORY_DIR, "refs"), exist_ok=True)
         ref_saved = None
@@ -925,9 +942,16 @@ def log_generation(tab, prompt, params, ref_path=None, out_path=None, prompt_raw
             name = time.strftime("%Y%m%d_%H%M%S") + f"_{tab}.png"
             ref_saved = os.path.join(HISTORY_DIR, "refs", name)
             shutil.copyfile(ref_path, ref_saved)
+        raw_saved = None
+        if raw_path and os.path.isfile(raw_path):
+            os.makedirs(os.path.join(HISTORY_DIR, "raw"), exist_ok=True)
+            name = time.strftime("%Y%m%d_%H%M%S") + f"_raw_{tab}.png"
+            raw_saved = os.path.join(HISTORY_DIR, "raw", name)
+            shutil.copyfile(raw_path, raw_saved)
         rec = {"ts": time.strftime("%Y-%m-%d %H:%M:%S"), "tab": tab,
                "prompt": prompt, "prompt_raw": prompt_raw or prompt,
-               "params": params, "ref": ref_saved, "out": out_path}
+               "params": params, "ref": ref_saved, "out": out_path,
+               "raw": raw_saved}
         with _history_lock:
             with open(HISTORY_FILE, "a", encoding="utf-8") as f:
                 f.write(json.dumps(rec, ensure_ascii=False) + "\n")
@@ -935,9 +959,10 @@ def log_generation(tab, prompt, params, ref_path=None, out_path=None, prompt_raw
         print("history log error:", e)
 
 
-def _log_and_return(tab, prompt, params, ref_path, path, seed_str, prompt_raw=None):
+def _log_and_return(tab, prompt, params, ref_path, path, seed_str, prompt_raw=None,
+                    raw_path=None):
     try:
-        log_generation(tab, prompt, params, ref_path, path, prompt_raw)
+        log_generation(tab, prompt, params, ref_path, path, prompt_raw, raw_path)
     except Exception as e:
         print("history log error:", e)
     return path, seed_str
@@ -988,9 +1013,12 @@ def _details_html(rec):
     import html as _h
     out_thumb = _thumb_b64(rec.get("out")) if rec.get("out") else ""
     ref_thumb = _thumb_b64(rec.get("ref")) if rec.get("ref") else ""
+    raw_thumb = _thumb_b64(rec.get("raw")) if rec.get("raw") else ""
     imgs = ""
     if ref_thumb:
         imgs += f'<figure><figcaption>Референс</figcaption><img src="{ref_thumb}"></figure>'
+    if raw_thumb:
+        imgs += f'<figure><figcaption>До апскейлу</figcaption><img src="{raw_thumb}"></figure>'
     if out_thumb:
         imgs += f'<figure><figcaption>Результат</figcaption><img src="{out_thumb}"></figure>'
     params = rec.get("params", {})
