@@ -19,7 +19,7 @@ import gradio as gr
 # кастомні компоненти редизайну (канвас маски + вкладка Qwen)
 from fs_common import make_confirm, progress_pct, reset_progress
 from mask_canvas import decode_canvas
-from qwen_tab import build_qwen_tab
+from qwen_tab import AUTO_MAX_SIDE, build_qwen_tab
 
 COMFY = "http://127.0.0.1:8188"
 COMFY_STARTING_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "comfy_starting.flag")
@@ -566,10 +566,23 @@ def qwen_run_canvas(editor_value, prompt, final_prompt, auto_enhance,
         steps_i = int(float(steps))
     except (TypeError, ValueError):
         steps_i = 25
-    try:
-        max_side_i = int(float(str(max_side)))
-    except (TypeError, ValueError):
-        max_side_i = 768
+    if str(max_side).strip().lower() == "авто":
+        # розмір оригіналу (фото з канваса або перший референс), але довша
+        # сторона не більше AUTO_MAX_SIDE — інакше 8ГБ VRAM переповняються
+        src = None
+        if img is not None:
+            src = img.size
+        elif refs:
+            from PIL import Image as _RefImage
+            with _RefImage.open(refs[0]) as _ref:
+                src = _ref.size
+        longer = max(src) if src else AUTO_MAX_SIDE
+        max_side_i = min(longer, AUTO_MAX_SIDE)
+    else:
+        try:
+            max_side_i = int(float(str(max_side)))
+        except (TypeError, ValueError):
+            max_side_i = 768
     max_side_i = max(256, int(round(max_side_i / 16) * 16))
     return qwen_generate(([photo] if photo else []) + refs, prompt,
                          steps=steps_i, seed=seed_i,
@@ -1301,9 +1314,9 @@ def build_ui():
             except ValueError:
                 data = {}
             # Старі налаштування могли містити режим «Фото» або розмір 1280;
-            # у новому наборі пресетів повертаємо безпечне значення 768.
-            if data.get("q_res") not in ("640", "768", "896", "1024"):
-                data["q_res"] = "768"
+            # у новому наборі пресетів повертаємо безпечний дефолт «авто».
+            if data.get("q_res") not in ("авто", "640", "768", "896", "1024"):
+                data["q_res"] = "авто"
             lora_ok = set(list_loras())
             upd = []
             for key, _comp, _ev in TRACK:

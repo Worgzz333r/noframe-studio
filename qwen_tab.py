@@ -24,7 +24,10 @@ from fs_common import (add_status, attach_status_timer, progress_pct,
                        status_start, wire_run_events)
 from mask_canvas import mask_canvas, decode_canvas
 
-RESOLUTION_PRESETS = ("640", "768", "896", "1024")
+RESOLUTION_PRESETS = ("авто", "640", "768", "896", "1024")
+# безпечний ліміт довшої сторони для «авто»: понад нього VRAM 8ГБ
+# переповнюється (система тягне памʼять з ОЗП → генерація в рази повільніше)
+AUTO_MAX_SIDE = 1024
 
 LEAD = ("Локальний аналог nano banana: генерація + редагування однією моделлю. Кинь фото і опиши "
         "англійською, що змінити — стиль, персонажа, локацію, або просто опиши сцену для генерації з нуля. "
@@ -83,9 +86,9 @@ def build_qwen_tab(lora_choices=("chatrlabs-omni-lora-v0.1-bf16.safetensors",), 
                                          label="М’якість краю маски (%)",
                                          info="Збільшуй, якщо видно шов; зменшуй для дрібних деталей. Відсоток від розміру рендера.")
                 seed = gr.Textbox(label="Seed (-1 = випадковий)", value="-1")
-                res = gr.Radio(RESOLUTION_PRESETS, value="768",
+                res = gr.Radio(RESOLUTION_PRESETS, value="авто",
                                label="Роздільна здатність генерації",
-                               info="Це фіксована довша сторона рендера; пропорції фото збережуться. Для 8 ГБ VRAM безпечніше почати з 768 px.")
+                               info="«авто» = розмір оригіналу, а якщо він більший за ліміт 1024 px по довшій стороні — рендер у 1024, щоб 8 ГБ VRAM не переповнялись (переповнення = генерація в рази повільніша). Пресет = фіксована довша сторона. Пропорції фото зберігаються завжди.")
                 scale = gr.State(100)
                 resolution_preview = gr.Markdown(
                     "Завантаж фото або референс — тут з’явиться розмір, з яким Qwen запуститься.",
@@ -146,15 +149,20 @@ def build_qwen_tab(lora_choices=("chatrlabs-omni-lora-v0.1-bf16.safetensors",), 
         if size is None:
             return "Завантаж фото або референс — тут з’явиться розрахований розмір генерації."
         w, h = size
-        try:
-            target_side = int(float(str(mode)))
-        except (TypeError, ValueError):
-            target_side = 768
-        scale = 100.0
+        raw = str(mode).strip().lower()
+        if raw == "авто":
+            target_side = AUTO_MAX_SIDE
+            capped = max(w, h) > AUTO_MAX_SIDE
+            note = ("оригінал більший за ліміт — рендер уписано в 1024, "
+                    "щоб VRAM не переповнявся і генерація не сповільнювалась"
+                    if capped else "рендер у натуральному розмірі оригіналу")
+        else:
+            target_side = int(float(raw))
+            note = f"довша сторона {target_side} px"
         factor = min(1.0, target_side / max(w, h))
         out_w = max(256, round(w * factor / 16) * 16)
         out_h = max(256, round(h * factor / 16) * 16)
-        return f"**Фото:** {w} × {h} px → **Qwen рендер:** {out_w} × {out_h} px · довша сторона {target_side} px"
+        return f"**Фото:** {w} × {h} px → **Qwen рендер:** {out_w} × {out_h} px · {note}"
 
     preview_inputs = [editor, res, ref2, ref3]
     editor.change(_resolution_preview_text, inputs=preview_inputs, outputs=[resolution_preview])
