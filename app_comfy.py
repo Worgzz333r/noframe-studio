@@ -26,10 +26,12 @@ COMFY_STARTING_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "
 COMFY_OUT = r"D:\AI\ComfyUI\output"
 COMFY_INPUT = r"D:\AI\ComfyUI\input"
 QWEN_UNET = "qwen_image_2.1_int8_convrot.safetensors"
+QWEN_UNET_UC_INT8 = "qwen-image-2.1-UC-Q4_K_M-int8.safetensors"
 QWEN_UNET_UC_Q4 = "qwen-image-2.1-UC-Q4_K_M.gguf"
-# «uc» (видалений Q6_K) лишається в мапі як фолбек на старі збережені
-# вибори в персисті браузерів — мапиться на Q4, бо файлу Q6 більше нема.
-UC_UNETS = {"uc_q4": QWEN_UNET_UC_Q4, "uc": QWEN_UNET_UC_Q4}
+# модель → (лоадер, файл): uc_int8 — конвертована convert_uc_convrot.py,
+# нативні kitchen-ядра; uc_q4 — GGUF через ComfyUI-GGUF (повільніший).
+# Старе значення «uc» (видалений Q6_K GGUF) фолбачиться на uc_int8.
+UC_UNETS = {"uc_q4": QWEN_UNET_UC_Q4}
 QWEN_CLIP = "qwen3vl_8b_w4a8.safetensors"
 QWEN_VAE = "qwen_image_2.1_vae_bf16.safetensors"
 LLM_DIR = r"D:\AI\llm"
@@ -98,17 +100,25 @@ def build_qwen_workflow(image_names, prompt, seed, steps=25, cfg=1.0,
     """Qwen Image 2.1 — генерація/редагування в одній моделі (локальний
     аналог nano banana). image_names: список імен у ComfyUI (0..3 шт).
     prompt вже фінальний (за потреби розгорнутий sidecar-LLM).
-    model: "int8" — штатна int8_convrot, "uc" — перевитренована
-    uncensored GGUF-дифузка (анатомія стабільніша, LoRA не потрібна)."""
+    model: "int8" — штатна, "uc_int8" — UC, конвертована в int8_convrot,
+    "uc_q4" — UC GGUF через ComfyUI-GGUF. Значення «uc» (видалений
+    Q6_K GGUF) з персистів браузерів мапиться на uc_int8."""
+    if model == "uc":
+        model = "uc_int8"
     model_src = ["3", 0]
+    if model in UC_UNETS:
+        wf3 = {"class_type": "UnetLoaderGGUF", "inputs": {"unet_name": UC_UNETS[model]}}
+    elif model == "uc_int8":
+        wf3 = {"class_type": "UNETLoader", "inputs": {
+            "unet_name": QWEN_UNET_UC_INT8, "weight_dtype": "default"}}
+    else:
+        wf3 = {"class_type": "UNETLoader", "inputs": {
+            "unet_name": QWEN_UNET, "weight_dtype": "default"}}
     wf = {
         "1": {"class_type": "CLIPLoader", "inputs": {
             "clip_name": QWEN_CLIP, "type": "qwen_image"}},
         "2": {"class_type": "VAELoader", "inputs": {"vae_name": QWEN_VAE}},
-        "3": ({"class_type": "UnetLoaderGGUF", "inputs": {"unet_name": UC_UNETS[model]}}
-              if model in UC_UNETS else
-              {"class_type": "UNETLoader", "inputs": {
-                  "unet_name": QWEN_UNET, "weight_dtype": "default"}}),
+        "3": wf3,
     }
     if lora:
         wf["3b"] = {"class_type": "LoraLoaderModelOnly", "inputs": {
