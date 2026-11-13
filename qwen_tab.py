@@ -79,7 +79,7 @@ def build_qwen_tab(lora_choices=("chatrlabs-omni-lora-v0.1-bf16.safetensors",), 
             with gr.Accordion("Розширені налаштування", open=False):
                 lora = gr.Dropdown(list(lora_choices), value=lora_choices[0],
                                    label="LoRA (uncensor / персонажі / стилі)")
-                lora_s = gr.Slider(0, 1.5, value=1.0, step=0.05, label="Сила LoRA")
+                lora_s = gr.Slider(0, 1.5, value=0.7, step=0.05, label="Сила LoRA")
                 denoise = gr.Slider(0.4, 1.0, value=1.0, step=0.05, label="Сила зміни (denoise — нижче = зберігає зерно/стиль фото)")
                 steps = gr.Slider(4, 40, value=25, step=1, label="Кроки (25 = якість, 8 = швидко)")
                 mask_feather = gr.Slider(1, 6, value=4, step=0.5,
