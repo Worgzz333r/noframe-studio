@@ -78,13 +78,20 @@ def build_qwen_tab(lora_choices=("chatrlabs-omni-lora-v0.1-bf16.safetensors",), 
 
             with gr.Accordion("Розширені налаштування", open=False):
                 q_model = gr.Dropdown(
-                    [("Штатна int8 (варто ставити LoRA uncensor)", "int8"),
-                     ("UC Q6_K — перевитренована uncensored (LoRA не потрібна)", "uc")],
-                    value="int8", label="Модель дифузки",
+                    [("UC Q4_K_M — uncensored, швидка (рекомендовано)", "uc_q4"),
+                     ("Штатна int8 — швидка, потребує LoRA uncensor", "int8"),
+                     ("UC Q6_K — uncensored, точніша, але дуже повільна на 8 ГБ", "uc")],
+                    value="uc_q4", label="Модель дифузки",
                     info="UC — повна перевитреновка без цензури: анатомія голого тіла стабільніша, uncensor-LoRA їй не потрібна (можна лишити «без LoRA»).")
                 lora = gr.Dropdown(list(lora_choices), value=lora_choices[0],
                                    label="LoRA (uncensor / персонажі / стилі)")
                 lora_s = gr.Slider(0, 1.5, value=0.7, step=0.05, label="Сила LoRA")
+
+                def _lora_s_visible(choice):
+                    # слайдер сили потрібен лише коли LoRA реально вибрана
+                    return gr.update(visible=bool(choice) and not str(choice).startswith("("))
+
+                lora.change(_lora_s_visible, lora, lora_s)
                 denoise = gr.Slider(0.4, 1.0, value=1.0, step=0.05, label="Сила зміни (denoise — нижче = зберігає зерно/стиль фото)")
                 steps = gr.Slider(4, 40, value=25, step=1, label="Кроки (25 = якість, 8 = швидко)")
                 mask_feather = gr.Slider(1, 6, value=4, step=0.5,

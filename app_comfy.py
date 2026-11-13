@@ -27,6 +27,8 @@ COMFY_OUT = r"D:\AI\ComfyUI\output"
 COMFY_INPUT = r"D:\AI\ComfyUI\input"
 QWEN_UNET = "qwen_image_2.1_int8_convrot.safetensors"
 QWEN_UNET_UC = "qwen-image-2.1-UC-Q6_K.gguf"
+QWEN_UNET_UC_Q4 = "qwen-image-2.1-UC-Q4_K_M.gguf"
+UC_UNETS = {"uc": QWEN_UNET_UC, "uc_q4": QWEN_UNET_UC_Q4}
 QWEN_CLIP = "qwen3vl_8b_w4a8.safetensors"
 QWEN_VAE = "qwen_image_2.1_vae_bf16.safetensors"
 LLM_DIR = r"D:\AI\llm"
@@ -102,8 +104,8 @@ def build_qwen_workflow(image_names, prompt, seed, steps=25, cfg=1.0,
         "1": {"class_type": "CLIPLoader", "inputs": {
             "clip_name": QWEN_CLIP, "type": "qwen_image"}},
         "2": {"class_type": "VAELoader", "inputs": {"vae_name": QWEN_VAE}},
-        "3": ({"class_type": "UnetLoaderGGUF", "inputs": {"unet_name": QWEN_UNET_UC}}
-              if model == "uc" else
+        "3": ({"class_type": "UnetLoaderGGUF", "inputs": {"unet_name": UC_UNETS[model]}}
+              if model in UC_UNETS else
               {"class_type": "UNETLoader", "inputs": {
                   "unet_name": QWEN_UNET, "weight_dtype": "default"}}),
     }
