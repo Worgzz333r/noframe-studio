@@ -26,6 +26,7 @@ COMFY_STARTING_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "
 COMFY_OUT = r"D:\AI\ComfyUI\output"
 COMFY_INPUT = r"D:\AI\ComfyUI\input"
 QWEN_UNET = "qwen_image_2.1_int8_convrot.safetensors"
+QWEN_UNET_UC = "qwen-image-2.1-UC-Q6_K.gguf"
 QWEN_CLIP = "qwen3vl_8b_w4a8.safetensors"
 QWEN_VAE = "qwen_image_2.1_vae_bf16.safetensors"
 LLM_DIR = r"D:\AI\llm"
@@ -89,17 +90,22 @@ def fit_size(image_path, max_side=1024, multiple=16, min_side=256):
 def build_qwen_workflow(image_names, prompt, seed, steps=25, cfg=1.0,
                         width=1024, height=1024, lora=None, lora_strength=1.0,
                         denoise=1.0, mask_name=None, upscale=None,
-                        mask_feather_pct=4.0, upscale_method="lanczos"):
+                        mask_feather_pct=4.0, upscale_method="lanczos",
+                        model="int8"):
     """Qwen Image 2.1 — генерація/редагування в одній моделі (локальний
     аналог nano banana). image_names: список імен у ComfyUI (0..3 шт).
-    prompt вже фінальний (за потреби розгорнутий sidecar-LLM)."""
+    prompt вже фінальний (за потреби розгорнутий sidecar-LLM).
+    model: "int8" — штатна int8_convrot, "uc" — перевитренована
+    uncensored GGUF-дифузка (анатомія стабільніша, LoRA не потрібна)."""
     model_src = ["3", 0]
     wf = {
         "1": {"class_type": "CLIPLoader", "inputs": {
             "clip_name": QWEN_CLIP, "type": "qwen_image"}},
         "2": {"class_type": "VAELoader", "inputs": {"vae_name": QWEN_VAE}},
-        "3": {"class_type": "UNETLoader", "inputs": {
-            "unet_name": QWEN_UNET, "weight_dtype": "default"}},
+        "3": ({"class_type": "UnetLoaderGGUF", "inputs": {"unet_name": QWEN_UNET_UC}}
+              if model == "uc" else
+              {"class_type": "UNETLoader", "inputs": {
+                  "unet_name": QWEN_UNET, "weight_dtype": "default"}}),
     }
     if lora:
         wf["3b"] = {"class_type": "LoraLoaderModelOnly", "inputs": {
@@ -427,7 +433,7 @@ def qwen_generate(image_paths, prompt, steps=25, seed=-1, enhance=True,
                   lora="(без LoRA)", lora_strength=1.0, denoise=1.0,
                   keep_style=False, final_prompt="", mask_path=None,
                   max_side=1024, upscale=False, mask_feather_pct=4.0,
-                  upscale_method="lanczos"):
+                  upscale_method="lanczos", model="int8"):
     # Gradio ImageMask приходить словником {background, layers, composite};
     # звичайне фото — рядок; без фото — None. Значення можуть бути і шляхами,
     # і numpy-масивами — нормалізуємо все в шляхи до файлів.
@@ -495,7 +501,7 @@ def qwen_generate(image_paths, prompt, steps=25, seed=-1, enhance=True,
                              denoise=denoise, mask_name=mask_name,
                              upscale=up_size,
                              mask_feather_pct=mask_feather_pct,
-                             upscale_method=upscale_method)
+                             upscale_method=upscale_method, model=model)
     res = api(f"{COMFY}/prompt", {"prompt": wf}, timeout=60)
     path = _wait_output(res["prompt_id"], "qwen-генерації", node_id="23")
     raw_download = None
@@ -516,7 +522,7 @@ def qwen_generate(image_paths, prompt, steps=25, seed=-1, enhance=True,
         stitched_path = os.path.join(tempfile.gettempdir(), f"qwen_mask_result_{uuid.uuid4().hex}.png")
         work_image.save(stitched_path, "PNG")
         path = stitched_path
-    return _log_and_return("qwen", prompt, {"steps": steps, "seed": seed, "denoise": denoise, "lora": lora, "lora_strength": lora_strength, "enhance": enhance, "keep_style": keep_style, "mask": bool(mask_name), "mask_crop": bool(crop_ctx), "max_side": max_side, "upscale": bool(up_size), "upscale_method": upscale_method if up_size else "off", "refs": max(0, len(image_paths) - 1)}, original_ref_path, path, str(seed), prompt_raw, raw_download)
+    return _log_and_return("qwen", prompt, {"steps": steps, "seed": seed, "denoise": denoise, "lora": lora, "lora_strength": lora_strength, "enhance": enhance, "keep_style": keep_style, "mask": bool(mask_name), "mask_crop": bool(crop_ctx), "max_side": max_side, "upscale": bool(up_size), "upscale_method": upscale_method if up_size else "off", "model": model, "refs": max(0, len(image_paths) - 1)}, original_ref_path, path, str(seed), prompt_raw, raw_download)
 
 
 def qwen_generate_data(photo_data, mask_data, prompt, steps=25, seed=-1,
@@ -560,7 +566,7 @@ def qwen_run_canvas(editor_value, prompt, final_prompt, auto_enhance,
                     keep_style, lora, lora_strength, denoise, steps, seed,
                     max_side="1024", upscale=False, ref2=None, ref3=None,
                     resolution_scale=100, mask_feather_pct=4.0,
-                    upscale_method="lanczos"):
+                    upscale_method="lanczos", model="int8"):
     """Обробник кнопки «Запустити Qwen» для канваса mask_canvas:
     editor_value — JSON-рядок {image, mask, w, h} з компонента.
     ref2/ref3 — шляхи до референсів (одяг / персонаж / стиль) або None:
@@ -607,7 +613,7 @@ def qwen_run_canvas(editor_value, prompt, final_prompt, auto_enhance,
                          final_prompt=final_prompt or "", mask_path=maskp,
                          max_side=max_side_i, upscale=bool(upscale),
                          mask_feather_pct=float(mask_feather_pct or 4.0),
-                         upscale_method=upscale_method)
+                         upscale_method=upscale_method, model=model)
 
 
 def qwen_enhance_canvas(editor_value, prompt, keep_style=False, ref2=None, ref3=None):
@@ -1313,6 +1319,7 @@ def build_ui():
         settings_bs = gr.BrowserState("{}", storage_key="fs_settings")
         TRACK = [
             ("q_lora", q["lora"], "change"), ("q_lora_s", q["lora_s"], "release"),
+            ("q_model", q["model"], "change"),
             ("q_denoise", q["denoise"], "release"), ("q_steps", q["steps"], "release"),
             ("q_res", q["res"], "change"),
             ("q_mask_feather", q["mask_feather"], "release"),

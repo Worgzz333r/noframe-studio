@@ -77,6 +77,11 @@ def build_qwen_tab(lora_choices=("chatrlabs-omni-lora-v0.1-bf16.safetensors",), 
                         elem_classes="fs-hint-wrap")
 
             with gr.Accordion("Розширені налаштування", open=False):
+                q_model = gr.Dropdown(
+                    [("Штатна int8 (варто ставити LoRA uncensor)", "int8"),
+                     ("UC Q6_K — перевитренована uncensored (LoRA не потрібна)", "uc")],
+                    value="int8", label="Модель дифузки",
+                    info="UC — повна перевитреновка без цензури: анатомія голого тіла стабільніша, uncensor-LoRA їй не потрібна (можна лишити «без LoRA»).")
                 lora = gr.Dropdown(list(lora_choices), value=lora_choices[0],
                                    label="LoRA (uncensor / персонажі / стилі)")
                 lora_s = gr.Slider(0, 1.5, value=0.7, step=0.05, label="Сила LoRA")
@@ -122,7 +127,7 @@ def build_qwen_tab(lora_choices=("chatrlabs-omni-lora-v0.1-bf16.safetensors",), 
 
     # статус генерації (П.2)
     btn_run.click(status_start, inputs=None, outputs=[st_t0, st_flag])
-    ev = btn_run.click(run_fn, [editor, prompt, final, auto, keep, lora, lora_s, denoise, steps, seed, res, ups, ref2, ref3, scale, mask_feather, upscale_method], [out, used])
+    ev = btn_run.click(run_fn, [editor, prompt, final, auto, keep, lora, lora_s, denoise, steps, seed, res, ups, ref2, ref3, scale, mask_feather, upscale_method, q_model], [out, used])
     wire_run_events(ev, st, st_flag, st_t0)
     attach_status_timer(st_flag, st_t0, st, progress_fn=progress_pct)
 
@@ -227,6 +232,7 @@ def build_qwen_tab(lora_choices=("chatrlabs-omni-lora-v0.1-bf16.safetensors",), 
     btn_enh.click(enhance_fn, [editor, prompt, keep, ref2, ref3], final)
     return dict(editor=editor, prompt=prompt, final=final, out=out, used=used, run=btn_run, enhance=btn_enh,
                 ref2=ref2, ref3=ref3, seed=seed,
+                model=q_model,
                 lora=lora, lora_s=lora_s, denoise=denoise, steps=steps,
                 res=res, scale=scale, mask_feather=mask_feather,
                 ups=ups, auto=auto, keep=keep,
