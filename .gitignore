@@ -1,0 +1,10 @@
+# середовище й кеші
+.venv/
+__pycache__/
+*.pyc
+
+# дані користувача та логи
+history/
+comfy_log.txt
+ui_log.txt
+comfy_starting.flag

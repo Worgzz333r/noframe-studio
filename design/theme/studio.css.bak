@@ -1,0 +1,463 @@
+/* ===== Filthy Studios — оливковий редизайн (Gradio 6.x) =====
+   Підключення: demo.launch(css=open("studio.css").read(), head=HEAD)  */
+
+:root{
+  --fs-bg:#09090a; --fs-card:#17171a; --fs-card-2:#101012;
+  --fs-line:#2e2e34; --fs-line-2:#3e3e46; --fs-line-3:#4a4a53;
+  --fs-field:#222227; --fs-hover:#27272c;
+  --fs-text:#ececee; --fs-text-hi:#f4f4f6; --fs-mid:#b4b4bb; --fs-mut:#92929a; --fs-ph:#9a9aa3;
+  --fs-acc:#a3b350; --fs-acc-ink:#12130a;
+}
+
+/* ---------- Змінні теми Gradio (прибирає «білі» вставки світлої теми) ---------- */
+.gradio-container, .dark .gradio-container{
+  --body-background-fill:var(--fs-bg); --body-text-color:var(--fs-text); --body-text-color-subdued:var(--fs-mut);
+  --background-fill-primary:var(--fs-card); --background-fill-secondary:var(--fs-field);
+  --block-background-fill:transparent; --block-border-color:transparent; --block-border-width:0px; --block-shadow:none;
+  --block-label-background-fill:transparent; --block-label-text-color:var(--fs-acc); --block-label-border-width:0px;
+  --block-title-text-color:var(--fs-text-hi); --block-title-background-fill:transparent; --block-info-text-color:var(--fs-mut);
+  --border-color-primary:var(--fs-line); --border-color-accent:var(--fs-acc);
+  --input-background-fill:var(--fs-field); --input-background-fill-focus:var(--fs-field); --input-background-fill-hover:var(--fs-field);
+  --input-border-color:var(--fs-line-2); --input-border-color-focus:var(--fs-acc); --input-border-width:1px; --input-shadow:none; --input-shadow-focus:none;
+  --input-placeholder-color:var(--fs-ph); --input-radius:10px;
+  --button-primary-background-fill:var(--fs-acc); --button-primary-background-fill-hover:var(--fs-acc); --button-primary-text-color:var(--fs-acc-ink);
+  --button-secondary-background-fill:transparent; --button-secondary-background-fill-hover:var(--fs-hover); --button-secondary-text-color:var(--fs-text);
+  --button-secondary-border-color:var(--fs-line-3); --button-large-radius:12px;
+  --checkbox-background-color:var(--fs-field); --checkbox-border-color:var(--fs-line-2); --checkbox-background-color-selected:var(--fs-acc);
+  --checkbox-border-color-selected:var(--fs-acc); --checkbox-label-background-fill:transparent; --checkbox-label-border-width:0px;
+  --checkbox-label-text-color:var(--fs-text); --checkbox-label-background-fill-selected:var(--fs-hover);
+  --checkbox-label-text-color-selected:var(--fs-acc);
+  --slider-color:var(--fs-acc); --neutral-200:var(--fs-line-2); --color-accent:var(--fs-acc);
+  --table-even-background-fill:var(--fs-card); --table-odd-background-fill:var(--fs-field);
+  --panel-background-fill:var(--fs-card); --layout-gap:14px; --block-radius:12px;
+  color-scheme:dark;
+}
+
+/* ---------- База ---------- */
+gradio-app, .gradio-container, .dark .gradio-container{
+  background:var(--fs-bg) !important; color:var(--fs-text) !important;
+  font-family:Inter,system-ui,sans-serif !important;
+}
+.gradio-container{ width:100% !important; max-width:1450px !important; margin:0 auto !important; padding:0 clamp(12px,2.5vw,48px) 56px !important; }
+.gradio-container .fillable{ max-width:none !important; width:100% !important; }
+footer, .gradio-container footer{ display:none !important; }
+
+/* Прибираємо «картку на кожен блок» — картками стають лише .fs-card та великі блоки */
+.gradio-container .block, .gradio-container .form{
+  background:transparent !important; border:0 !important; box-shadow:none !important; border-radius:0 !important;
+}
+.gradio-container .gap, .gradio-container .form{ gap:14px !important; }
+
+/* ---------- Картка ---------- */
+.fs-card, .gradio-container .fs-card.block, .gradio-container .fs-card.form{
+  background:var(--fs-card) !important; border:1px solid var(--fs-line) !important; border-radius:16px !important;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.05),0 10px 30px rgba(0,0,0,.45) !important;
+  padding:20px !important; overflow:visible !important;
+}
+.fs-card > .form, .fs-card .form{ gap:14px !important; }
+
+/* gr.Group у Gradio 6 вкладений двічі + .styler — картка лише на зовнішньому, всередині чисто */
+.fs-card .fs-card, .fs-card .styler, .fs-card .gr-group{
+  background:none !important; border:0 !important; box-shadow:none !important; padding:0 !important; border-radius:0 !important;
+}
+.fs-card .styler{ display:flex; flex-direction:column; gap:14px; }
+.gradio-container .fs-card .block{ padding:0 !important; }
+
+/* Заголовок секції (використовуй gr.HTML('<p class="fs-sec">Запит</p>')) */
+.fs-sec{ font:600 11px Inter,sans-serif !important; letter-spacing:.08em; text-transform:uppercase; color:var(--fs-acc) !important; margin:0 0 4px !important; }
+
+/* ---------- Шапка ---------- */
+.app-header{ padding:28px 0 20px !important; }
+.app-head{ display:flex; align-items:center; gap:16px; flex-wrap:wrap; }
+.app-logo{ width:60px !important; height:60px !important; object-fit:contain; flex:none; }
+.app-title{ font:700 22px "Space Grotesk",sans-serif !important; letter-spacing:-.01em; margin:0 !important; color:var(--fs-text-hi) !important; }
+.app-title .accent{ color:var(--fs-acc) !important; }
+.app-sub{ margin:2px 0 0 !important; font-size:13px !important; color:var(--fs-mut) !important; }
+.app-chips{ margin-left:auto; margin-right:210px; display:flex; gap:8px; flex-wrap:wrap; }
+.chip, .chip.cyan{
+  display:inline-flex !important; align-items:center; margin:0 !important; padding:5px 11px !important; border-radius:999px;
+  font:500 12px Inter,sans-serif !important; color:var(--fs-mid) !important; border:1px solid var(--fs-line) !important; background:var(--fs-card) !important;
+}
+
+/* ---------- Вкладки ---------- */
+.tabs > .tab-wrapper, .tab-wrapper{ border:0 !important; padding:0 !important; margin:0 0 16px !important; height:auto !important; background:none !important; }
+.tab-wrapper::after{ display:none !important; }
+.tab-container[role=tablist]{
+  display:inline-flex !important; gap:4px; padding:4px; background:var(--fs-card-2) !important;
+  border:1px solid var(--fs-line) !important; border-radius:13px; height:auto !important;
+}
+.tab-container[role=tablist]::after{ display:none !important; }
+button[role=tab]{
+  display:inline-flex !important; align-items:center; gap:8px; height:auto !important; padding:9px 16px !important;
+  border:0 !important; border-radius:10px !important; background:transparent !important;
+  font:500 14px Inter,sans-serif !important; color:var(--fs-mut) !important; cursor:pointer;
+}
+button[role=tab]:hover{ color:var(--fs-text) !important; }
+button[role=tab].selected, button[role=tab][aria-selected=true]{
+  background:var(--fs-hover) !important; color:var(--fs-text) !important; box-shadow:inset 0 0 0 1px var(--fs-line-2) !important;
+}
+button[role=tab]::after, button[role=tab].selected::after{ display:none !important; }
+/* Іконки у вкладках (порядок: Генерація, Редагування, Поза, Qwen) */
+button[role=tab]::before{
+  content:""; width:16px; height:16px; flex:none; background:currentColor;
+  -webkit-mask:var(--ico) center/contain no-repeat; mask:var(--ico) center/contain no-repeat;
+}
+button[role=tab].selected::before, button[role=tab][aria-selected=true]::before{ background:var(--fs-acc); }
+.tab-container[role=tablist] button:nth-child(1){ --ico:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z'/%3E%3C/svg%3E"); }
+.tab-container[role=tablist] button:nth-child(2){ --ico:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 20h9'/%3E%3Cpath d='M16.376 3.622a1 1 0 0 1 3.002 3.002L7.368 18.635a2 2 0 0 1-.855.506l-2.872.838a.5.5 0 0 1-.62-.62l.838-2.872a2 2 0 0 1 .506-.854z'/%3E%3C/svg%3E"); }
+.tab-container[role=tablist] button:nth-child(3){ --ico:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='5' r='1'/%3E%3Cpath d='m9 20 3-6 3 6'/%3E%3Cpath d='m6 8 6 2 6-2'/%3E%3Cpath d='M12 10v4'/%3E%3C/svg%3E"); }
+.tab-container[role=tablist] button:nth-child(4){ --ico:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m21.64 3.64-1.28-1.28a1.21 1.21 0 0 0-1.72 0L2.36 18.64a1.21 1.21 0 0 0 0 1.72l1.28 1.28a1.2 1.2 0 0 0 1.72 0L21.64 5.36a1.2 1.2 0 0 0 0-1.72'/%3E%3Cpath d='m14 7 3 3'/%3E%3Cpath d='M5 6v4'/%3E%3Cpath d='M19 14v4'/%3E%3Cpath d='M10 2v2'/%3E%3Cpath d='M7 8H3'/%3E%3Cpath d='M21 16h-4'/%3E%3Cpath d='M11 3H9'/%3E%3C/svg%3E"); }
+.tabitem{ padding:0 !important; border:0 !important; background:none !important; }
+
+/* ---------- Розкладка ---------- */
+.row{ gap:20px !important; align-items:flex-start !important; flex-wrap:wrap !important; }
+.row > .column, .row > div{ min-width:min(320px,100%) !important; }
+
+/* ---------- Підписи й поля ---------- */
+.gradio-container label > span[data-testid=block-info], span[data-testid=block-info]{
+  font:600 13px Inter,sans-serif !important; color:var(--fs-text-hi) !important; margin:0 0 8px !important; background:none !important;
+}
+.gradio-container .info, .gradio-container span.info{ color:var(--fs-mut) !important; font-weight:400 !important; }
+.gradio-container input:not([type=radio]):not([type=checkbox]):not([type=range]),
+.gradio-container textarea, .gradio-container select{
+  background:var(--fs-field) !important; color:var(--fs-text) !important; border:1px solid var(--fs-line-2) !important;
+  border-radius:10px !important; padding:12px 14px !important; font:400 14px/1.5 Inter,sans-serif !important; box-shadow:none !important;
+}
+.gradio-container input:focus, .gradio-container textarea:focus{ border-color:var(--fs-acc) !important; outline:none !important; box-shadow:none !important; }
+.gradio-container ::placeholder{ color:var(--fs-ph) !important; opacity:1; }
+.gradio-container textarea:disabled{ opacity:1 !important; -webkit-text-fill-color:var(--fs-text); }
+
+/* Dropdown (прибирає білий інпут зі скріна) */
+.gradio-container .wrap-inner, .gradio-container .secondary-wrap{ background:transparent !important; border:0 !important; box-shadow:none !important; }
+.gradio-container .wrap-inner{ padding:0 !important; }
+.gradio-container .secondary-wrap input{ background:var(--fs-field) !important; border:1px solid var(--fs-line-2) !important; border-radius:10px !important; }
+ul.options{ background:var(--fs-card) !important; border:1px solid var(--fs-line-2) !important; border-radius:12px !important; box-shadow:0 12px 32px rgba(0,0,0,.55) !important; }
+ul.options li{ color:var(--fs-text) !important; }
+ul.options li:hover, ul.options li.active{ background:var(--fs-hover) !important; }
+ul.options li.selected{ color:var(--fs-acc) !important; }
+.gradio-container .icon-wrap svg{ color:var(--fs-mut) !important; }
+
+/* Слайдер: тонка оливкова доріжка, світлий повзунок */
+.gradio-container input[type=range]{
+  -webkit-appearance:none; appearance:none; height:4px !important; border-radius:2px; padding:0 !important; border:0 !important;
+  background:linear-gradient(to right,var(--fs-acc) var(--range_progress,50%),var(--fs-line-2) var(--range_progress,50%)) !important;
+}
+.gradio-container input[type=range]::-webkit-slider-thumb{
+  -webkit-appearance:none; width:14px; height:14px; border-radius:50%; background:var(--fs-text); border:0; box-shadow:0 0 0 3px var(--fs-card);
+}
+.gradio-container input[type=range]::-moz-range-thumb{ width:14px; height:14px; border-radius:50%; background:var(--fs-text); border:0; box-shadow:0 0 0 3px var(--fs-card); }
+.gradio-container input[type=range]::-moz-range-track{ background:transparent; }
+.gradio-container .min_value, .gradio-container .max_value{ color:var(--fs-mut) !important; font-size:12px !important; }
+.gradio-container input[data-testid=number-input]{ min-width:72px !important; width:84px !important; text-align:center; padding:4px 8px !important; border-radius:8px !important; font:500 13px Inter,sans-serif !important; }
+.gradio-container .reset-button{ background:transparent !important; border:0 !important; color:var(--fs-mut) !important; }
+
+/* Чекбокси / радіо */
+.gradio-container input[type=checkbox], .gradio-container input[type=radio]{ accent-color:var(--fs-acc); width:18px; height:18px; }
+.gradio-container label.selected{ background:var(--fs-hover) !important; border-color:var(--fs-line-2) !important; color:var(--fs-acc) !important; box-shadow:none !important; }
+.gradio-container [data-testid=checkbox-group] label, .gradio-container .wrap label{ border-radius:9px; }
+
+/* ---------- Кнопки ---------- */
+.gradio-container button.lg, .gradio-container button.primary, .gradio-container button.secondary{
+  height:48px; border-radius:12px !important; font:600 15px Inter,sans-serif !important; box-shadow:none !important; transition:filter .15s,transform .15s;
+}
+.gradio-container button.primary{ background:var(--fs-acc) !important; color:var(--fs-acc-ink) !important; border:0 !important; }
+.gradio-container button.primary:hover{ filter:brightness(1.08); }
+.gradio-container button.primary:active{ transform:translateY(1px); }
+.gradio-container button.secondary{ background:transparent !important; color:var(--fs-text) !important; border:1px solid var(--fs-line-3) !important; }
+.gradio-container button.secondary:hover{ background:var(--fs-hover) !important; }
+
+/* Липка панель дій (клас fs-actions на gr.Row з двома кнопками) */
+.fs-actions{
+  position:sticky; bottom:16px; z-index:5; gap:12px !important; padding:12px !important; flex-wrap:nowrap !important;
+  background:rgba(23,23,26,.92) !important; backdrop-filter:blur(10px); border:1px solid var(--fs-line-2) !important;
+  border-radius:16px !important; box-shadow:0 12px 32px rgba(0,0,0,.55) !important;
+}
+.fs-actions > *{ min-width:0 !important; }
+
+/* ---------- Акордеон ---------- */
+.gr-accordion, .gradio-container .gr-accordion.block{
+  background:var(--fs-card) !important; border:1px solid var(--fs-line) !important; border-radius:16px !important;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.05),0 10px 30px rgba(0,0,0,.45) !important; padding:20px !important;
+}
+.gr-accordion > button.label-wrap{
+  display:flex; align-items:center; gap:10px; width:100%; padding:0 !important; background:none !important; border:0 !important;
+  font:600 14px Inter,sans-serif !important; color:var(--fs-text) !important;
+}
+.gr-accordion > button.label-wrap.open{ margin-bottom:18px; }
+.gr-accordion > button.label-wrap .icon{ margin-left:auto; color:var(--fs-mut) !important; font-size:0 !important; width:16px; height:16px; }
+.gr-accordion > button.label-wrap .icon::before{
+  content:""; display:block; width:16px; height:16px; background:currentColor; transition:transform .15s;
+  -webkit-mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E") center/contain no-repeat;
+          mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E") center/contain no-repeat;
+}
+.gr-accordion > button.label-wrap.open .icon::before{ transform:rotate(180deg); }
+.gr-accordion .icon{ transform:none !important; }
+
+/* ---------- Зображення / результат ---------- */
+.gradio-container .block[data-testid=block-label], label[data-testid=block-label]{
+  background:none !important; border:0 !important; box-shadow:none !important; color:var(--fs-acc) !important;
+  font:600 11px Inter,sans-serif !important; letter-spacing:.08em; text-transform:uppercase; padding:0 !important; top:20px !important; left:20px !important;
+}
+.fs-result, #gen-out-img, .fs-drop{
+  background:var(--fs-card) !important; border:1px solid var(--fs-line) !important; border-radius:16px !important;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.05),0 10px 30px rgba(0,0,0,.45) !important; padding:20px !important; padding-top:44px !important; overflow:hidden;
+}
+.fs-result .image-container, #gen-out-img .image-container, .fs-result .empty, #gen-out-img .empty, .fs-drop .image-container, .fs-ref .image-container{
+  background:var(--fs-bg) !important; border:1px solid #27272c !important; border-radius:12px !important;
+}
+/* Одна рамка на upload-зону: пунктир тільки на кнопці-дропзоні,
+   проміжні обгортки (div.upload-container) і ряд іконок — без рамок,
+   інакше 3 пунктирні контури накладаються один на одного */
+.fs-drop div.upload-container, .fs-ref div.upload-container{
+  background:transparent !important; border:0 !important;
+}
+.fs-drop button.upload-container, .fs-ref button.upload-container{
+  background:transparent !important; border:1.5px dashed var(--fs-line-3) !important; border-radius:12px !important;
+}
+.fs-drop [data-testid=image], .fs-ref [data-testid=image]{
+  background:var(--fs-bg) !important; border:0 !important; border-radius:12px !important;
+}
+.fs-drop .source-selection, .fs-ref .source-selection{
+  background:transparent !important; border:0 !important;
+}
+/* Компактні слоти референсів (Qwen Edit): мініатюри з пунктиром, дрібний лейбл */
+.fs-refrow{ margin-top:12px; display:grid !important; grid-template-columns:1fr 1fr; gap:12px; }
+.fs-refrow > .form, .fs-refrow > .wrap{ min-width:0 !important; max-width:100% !important; }
+.fs-ref{ background:var(--fs-card) !important; border:1px solid var(--fs-line) !important; border-radius:12px !important; padding:24px 8px 8px !important; overflow:hidden; min-width:0 !important; height:auto !important; }
+.fs-ref [data-testid=block-label]{ top:9px !important; left:12px !important; font-size:10px !important; }
+/* Квадратні плейсхолдери референсів: дроп-зона = 1:1, ряд іконок — всередині квадрата знизу.
+   УВАГА: ніяких height:100% на дітях квадрата — сума Children вилазила за 1:1 контейнер */
+.fs-ref .image-container{ aspect-ratio:1/1 !important; height:auto !important; }
+.fs-ref div.upload-container{ display:flex !important; flex-direction:column !important; flex:1 1 auto !important; height:auto !important; min-height:0 !important; }
+.fs-ref button.upload-container{ flex:1 1 auto !important; height:auto !important; min-height:0 !important; overflow:hidden !important; }
+.fs-ref button.upload-container .wrap{ flex:1 1 auto !important; height:auto !important; min-height:0 !important; max-height:100% !important; padding:0 !important; }
+.fs-ref .source-selection{ flex:none !important; }
+.fs-ref [data-testid=image]{ flex:1 1 auto !important; height:auto !important; min-height:0 !important; }
+.fs-ref [data-testid=image] img{ object-fit:cover !important; }
+.empty, .empty .icon{ color:#4a4a53 !important; }
+.gradio-container .icon-button-wrapper button, .gradio-container .icon-button{ background:rgba(23,23,26,.92) !important; border:1px solid var(--fs-line-2) !important; border-radius:9px !important; color:var(--fs-mid) !important; }
+
+/* ---------- Підказки під блоками ---------- */
+.hint, .fs-hint{ margin:0 4px; font-size:12px; color:var(--fs-mut); line-height:1.6; }
+.fs-lead{ margin:0 0 20px; max-width:900px; font-size:14px; color:var(--fs-mut); line-height:1.6; }
+.fs-hint-wrap .block, .fs-hint-wrap{ background:none !important; border:0 !important; box-shadow:none !important; padding:0 !important; }
+.gradio-container .prose, .gradio-container .prose *{ color:inherit; }
+
+/* ---------- Липка колонка результату ---------- */
+@media (min-width:1000px){ .fs-sticky{ position:sticky; top:24px; align-self:flex-start; } }
+
+/* ---------- Скролбар ---------- */
+*{ scrollbar-width:thin; scrollbar-color:var(--fs-line-2) transparent; }
+
+/* ===== Qwen Edit ===== */
+/* Панель LoRA */
+.fs-lorabar{
+  display:inline-flex !important; width:auto !important; flex-wrap:nowrap !important; align-items:center !important; gap:12px !important;
+  padding:6px 14px !important; margin:0 0 16px auto !important; float:right;
+  background:var(--fs-card) !important; border:1px solid var(--fs-line) !important; border-radius:13px !important;
+}
+.fs-lorabar > *{ min-width:0 !important; }
+.fs-lora-dd{ width:300px !important; flex:none !important; }
+.fs-lora-sl{ width:200px !important; flex:none !important; }
+.fs-lorabar .fs-lora-dd input{ padding:8px 12px !important; font-size:13px !important; }
+.fs-lorabar .head{ margin:0 !important; gap:8px; }
+.fs-lorabar label span[data-testid=block-info]{ margin:0 !important; }
+.fs-lead{ clear:both; }
+
+/* Редактор фото = «полотно» з макета */
+.fs-editor-card{ padding:12px !important; }
+.fs-editor, .fs-editor .block{ background:var(--fs-bg) !important; border:1.5px dashed var(--fs-line-3) !important; border-radius:12px !important; overflow:hidden; }
+.fs-editor-card .fs-hint{ margin:12px 4px 4px; }
+.fs-editor .toolbar, .fs-editor [class*=toolbar], .fs-editor .controls-wrap{
+  background:rgba(23,23,26,.92) !important; border:1px solid var(--fs-line-2) !important; border-radius:11px !important;
+}
+.fs-editor button{ color:var(--fs-mid) !important; border-radius:9px !important; background:transparent !important; border:1px solid transparent !important; }
+.fs-editor button:hover{ background:var(--fs-hover) !important; color:var(--fs-text-hi) !important; }
+.fs-editor button.active, .fs-editor button[aria-pressed=true], .fs-editor .active{ background:var(--fs-hover) !important; border-color:var(--fs-line-2) !important; color:var(--fs-acc) !important; }
+.fs-editor .upload-container, .fs-editor .empty{ background:var(--fs-bg) !important; color:var(--fs-mut) !important; }
+
+/* Рядки-чекбокси з роздільниками */
+.fs-checks{ border-top:1px solid var(--fs-line) !important; margin-top:4px; }
+.fs-checks .styler{ gap:0 !important; }
+.fs-checks label{ display:flex !important; align-items:center; gap:12px; padding:12px 0 !important; font:400 14px Inter,sans-serif !important; color:var(--fs-text) !important; background:none !important; border:0 !important; }
+.fs-checks .block + .block, .fs-checks .block:not(:first-child){ border-top:1px solid var(--fs-line) !important; }
+
+/* Дві кнопки в липкій панелі: 1fr / 1.2fr */
+.fs-actions{ display:grid !important; grid-template-columns:1fr 1.2fr; }
+.fs-btn-enh, .fs-btn-run{ width:100% !important; }
+
+.fs-lorabar{ float:none !important; margin:0 0 16px auto !important; max-width:100%; width:fit-content !important; overflow:hidden; }
+.fs-lorabar-h, .fs-lorabar-h .html-container, .fs-lorabar-h .prose{ padding:0 !important; min-width:0 !important; width:auto !important; flex:none !important; }
+.fs-lorabar-lbl{ font:600 13px Inter,sans-serif; color:var(--fs-text-hi); }
+.fs-lorabar-mut{ font:500 12px Inter,sans-serif; color:var(--fs-mut); }
+.fs-lora-dd{ width:280px !important; }
+.fs-lora-sl{ width:190px !important; }
+.fs-lora-sl .head{ display:none !important; }
+.fs-lora-sl .slider_input_container{ gap:8px; }
+.fs-lora-sl .min_value, .fs-lora-sl .max_value{ display:none !important; }
+.fs-lora-sl input[data-testid=number-input]{ display:inline-block !important; }
+.fs-card .html-container, .fs-card .prose{ padding:0 !important; }
+.row.fs-lorabar{ width:fit-content !important; }
+.row.fs-lorabar > *{ flex:0 0 auto !important; min-width:0 !important; width:auto !important; }
+.row.fs-lorabar > .fs-lora-dd{ width:240px !important; min-width:240px !important; }
+.row.fs-lorabar > .fs-lora-sl{ width:200px !important; min-width:200px !important; }
+.row.fs-lorabar > .fs-lora-sl .wrap{ display:flex; align-items:center; gap:10px; }
+
+/* Компактний слайдер у панелі LoRA: [доріжка] [число] */
+.row.fs-lorabar > .fs-lora-sl{ padding:0 !important; }
+.fs-lora-sl .wrap{ display:flex !important; flex-direction:row !important; align-items:center; gap:12px; width:100%; }
+.fs-lora-sl .head{ display:contents !important; }
+.fs-lora-sl .head label{ display:none !important; }
+.fs-lora-sl .slider_input_container{ order:1; flex:1 1 auto; display:flex; align-items:center; min-width:0; }
+.fs-lora-sl .slider_input_container input[type=range]{ width:100% !important; }
+.fs-lora-sl .tab-like-container{ order:2; display:flex; flex:none; }
+.fs-lora-sl .reset-button{ display:none !important; }
+.fs-lora-sl input[data-testid=number-input]{
+  width:52px !important; min-width:52px !important; height:auto !important; padding:4px 6px !important;
+  text-align:center; border-radius:8px !important; font:500 13px Inter,sans-serif !important; -moz-appearance:textfield;
+}
+.fs-lora-sl input[data-testid=number-input]::-webkit-outer-spin-button,
+.fs-lora-sl input[data-testid=number-input]::-webkit-inner-spin-button{ -webkit-appearance:none; margin:0; }
+.row.fs-lorabar > .fs-lora-sl{ width:200px !important; min-width:200px !important; }
+
+/* LoRA-панель Qwen — праворуч, у тому самому ряду, що й вкладки (як у макеті):
+   прибирає порожній ряд над описом */
+#tab-qwen{ position:relative; }
+#tab-qwen .fs-lorabar{ position:absolute !important; top:-64px; right:0; margin:0 !important; float:none !important; z-index:6; }
+@media (max-width:1100px){
+  #tab-qwen .fs-lorabar{ position:static !important; margin:0 0 16px auto !important; }
+}
+
+/* Канвас маски (mask_canvas.py) */
+.fs-canvas, .fs-canvas .prose, .fs-canvas .html-container{ padding:0 !important; background:none !important; border:0 !important; box-shadow:none !important; }
+.fs-editor-card .fs-canvas{ margin:0; }
+.gradio-container .mc input.mc-size{
+  width:4px !important; height:84px !important; padding:0 !important; margin:6px 0 !important;
+  background:linear-gradient(to top,var(--fs-acc) var(--p,40%),var(--fs-line-2) var(--p,40%)) !important;
+}
+
+/* --- мобільний: нижчі блоки зображень (зі старої теми) --- */
+@media (max-width:640px){
+  #gen-out-img, #edit-out-img, #pose-out-img, #qwen-out-img{ height:340px !important; }
+  #edit-in-img{ height:260px !important; }
+}
+@media (max-width:400px){
+  #gen-out-img, #edit-out-img, #pose-out-img, #qwen-out-img{ height:280px !important; }
+  #edit-in-img{ height:220px !important; }
+}
+
+
+
+/* --- «Зупинити генерацію» + бейдж черги --- */
+.fs-stoprow{
+  width:100% !important; gap:10px !important; margin:0 !important; align-items:stretch !important;
+  flex-wrap:wrap !important;
+}
+.fs-stoprow > *{ min-width:0 !important; }
+.fs-stoprow button.fs-btn-stop, .fs-stoprow .fs-btn-stop{
+  height:48px !important; min-height:48px !important; flex:none !important;
+  max-width:none !important; width:100% !important;
+  padding:0 16px !important; border-radius:12px !important;
+  font:600 14px Inter,sans-serif !important;
+  background:transparent !important; border:1px solid var(--fs-line-3) !important; color:var(--fs-text) !important;
+  transition:background .15s, color .15s, border-color .15s;
+}
+.fs-stoprow button.fs-btn-stop:hover{ background:var(--fs-hover) !important; border-color:var(--fs-line-2) !important; }
+.fs-queue-wrap{ flex:0 0 auto !important; width:fit-content !important; display:flex; align-items:center; margin:0 !important; }
+.fs-queue-badge{ margin:2px 0 0 !important; padding:0 !important; }
+.fs-queue{ font:500 12.5px Inter,sans-serif; white-space:nowrap; padding:6px 12px; border-radius:999px; border:1px solid var(--fs-line); }
+.fs-queue.idle{ color:var(--fs-mut); }
+.fs-queue.busy{ color:var(--fs-acc); border-color:rgba(163,179,80,.45); }
+.fs-queue.off{ color:var(--fs-mut); border-style:dashed; }
+
+/* --- компактний «Стоп» у LoRA-панелі Qwen --- */
+.fs-lorabar button.fs-btn-stop-sm, .fs-lorabar .fs-btn-stop-sm{
+  height:32px !important; min-height:32px !important; flex:none !important;
+  width:auto !important; max-width:none !important;
+  padding:0 14px !important; border-radius:999px !important;
+  font:500 12.5px Inter,sans-serif !important; white-space:nowrap;
+  background:transparent !important; border:1px solid var(--fs-line-2) !important; color:var(--fs-mid) !important;
+  transition:background .15s, color .15s;
+}
+.fs-lorabar button.fs-btn-stop-sm:hover{ background:var(--fs-hover) !important; color:var(--fs-text-hi) !important; }
+
+/* --- «Завершити програму» у шапці, поруч із чіпами --- */
+.fs-headexit{
+  position:absolute !important; top:36px; right:0; z-index:8;
+  width:auto !important; flex:none !important; margin:0 !important;
+}
+.fs-headexit > *{ min-width:0 !important; flex:none !important; width:auto !important; }
+.fs-exitrow button.fs-exit-btn, .fs-exitrow .fs-exit-btn{
+  height:32px !important; min-height:32px !important; width:auto !important; max-width:none !important;
+  padding:0 14px !important; border-radius:999px !important;
+  font:500 12.5px Inter,sans-serif !important; white-space:nowrap;
+  background:transparent !important; border:1px solid var(--fs-line-2) !important; color:var(--fs-mid) !important;
+  transition:background .15s, color .15s, border-color .15s;
+}
+.fs-exitrow button.fs-exit-btn:hover{
+  background:var(--fs-hover) !important; color:var(--fs-text-hi) !important; border-color:var(--fs-line-3) !important;
+}
+
+/* --- список черги генерацій (під кнопкою запуску) --- */
+.fs-qlist{
+  width:100%; box-sizing:border-box; margin:2px 0 0;
+  background:var(--fs-card-2); border:1px solid var(--fs-line); border-radius:12px;
+  padding:10px 12px; font-family:Inter,sans-serif;
+}
+.fs-qlist-t{ font:600 11px Inter,sans-serif; letter-spacing:.08em; text-transform:uppercase;
+  color:var(--fs-acc); margin:0 0 8px; }
+.fs-qrow{ display:flex; align-items:center; gap:8px; padding:6px 0; }
+.fs-qrow + .fs-qrow{ border-top:1px solid var(--fs-line); }
+.fs-qdot{ width:8px; height:8px; border-radius:50%; flex:none; }
+.fs-qrow.run .fs-qdot{ background:var(--fs-acc); box-shadow:0 0 6px rgba(163,179,80,.7); }
+.fs-qrow.wait .fs-qdot{ background:var(--fs-mut); }
+.fs-qstat{ font:600 12px Inter,sans-serif; color:var(--fs-text-hi); flex:none; }
+.fs-qrow.wait .fs-qstat{ color:var(--fs-mid); }
+.fs-qprompt{ font:400 12px/1.4 Inter,sans-serif; color:var(--fs-mut);
+  overflow:hidden; text-overflow:ellipsis; white-space:nowrap; min-width:0; }
+
+/* --- іконка вкладки «Історія» (5-та) --- */
+.tab-container[role=tablist] button:nth-child(5){ --ico:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8'/%3E%3Cpath d='M3 3v5h5'/%3E%3Cpath d='M12 7v5l4 2'/%3E%3C/svg%3E"); }
+
+/* --- деталі генерації в «Історії» --- */
+.fs-det-t{ font:600 11px Inter,sans-serif; letter-spacing:.08em; text-transform:uppercase;
+  color:var(--fs-acc); margin:0 0 8px; }
+.fs-det-imgs{ display:flex; gap:12px; flex-wrap:wrap; margin:0 0 10px; }
+.fs-det-imgs figure{ margin:0; }
+.fs-det-imgs figcaption{ font:500 11px Inter,sans-serif; color:var(--fs-mut); margin:0 0 4px; }
+.fs-det-imgs img{ display:block; border-radius:12px; border:1px solid var(--fs-line); max-width:100%; }
+.fs-det-params{ font:400 12px/1.7 Inter,sans-serif; color:var(--fs-mut); }
+.fs-det-params b{ color:var(--fs-mid); font-weight:600; }
+
+@media (max-width:900px){
+  .fs-headexit{ position:static !important; margin:10px 0 0 !important; }
+  .app-chips{ margin-right:0 !important; }
+}
+
+/* --- «Завершити програму»: звичайний стиль кнопки + червонувата рамка --- */
+.fs-headexit .fs-exit-btn{
+  border-color:rgba(224,82,82,.55) !important;
+}
+.fs-headexit .fs-exit-btn:hover{
+  border-color:rgba(224,82,82,.85) !important;
+}
+
+/* --- «Історія»: щільна сітка дрібних мініатюр (контактний лист) ---
+   Перебиває інлайнові --grid-cols/--grid-rows галереї Gradio: комірка ~88px,
+   кроп object-fit:cover — багато мініатюр одночасно, без повних зображень. */
+.fs-gallery .grid-wrap{ padding:6px !important; }
+.fs-gallery .grid-container{
+  grid-template-columns:repeat(auto-fill, minmax(88px,1fr)) !important;
+  grid-auto-rows:88px !important;
+  gap:8px !important;
+}
+.fs-gallery .thumbnail-lg{
+  border-radius:7px !important; overflow:hidden;
+  transition:filter .12s, box-shadow .12s;
+}
+.fs-gallery .thumbnail-lg > img{ object-fit:cover !important; }
+.fs-gallery .thumbnail-lg:hover{ filter:brightness(1.12); }
+.fs-gallery .thumbnail-lg.selected{ outline:2px solid var(--fs-acc) !important; outline-offset:-2px; }
+.fs-gallery .caption-label{ display:none !important; }
+/* плаваючий підпис галереї перекриває першу мініатюру — прибираємо */
+.fs-gallery label[data-testid=block-label]{ display:none !important; }
