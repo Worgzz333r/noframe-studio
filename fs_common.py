@@ -80,16 +80,6 @@ def status_done(t0):
     return False, f"Готово · {secs:.0f} с"
 
 
-def _status_tick(flag, t0):
-    if not flag:
-        return gr.update()          # нічего не чіпати, поки немає генерації
-    try:
-        secs = max(0, time.time() - float(t0))
-    except (TypeError, ValueError):
-        return gr.update()
-    return f"Генерується… {secs:.0f} с"
-
-
 def attach_status_timer(flag, t0, st, progress_fn=None):
     """Таймер 1с: оновлює статус, доки flag=True. progress_fn (опційно)
     додає до «Генерується… N с» відсоток прогону KSampler."""

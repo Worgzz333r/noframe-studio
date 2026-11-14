@@ -1,4 +1,4 @@
-"""Конфігурація шляхів стеку (для переносимості та майбутнього майстра
+﻿"""Конфігурація шляхів стеку (для переносимості та майбутнього майстра
 установки): env-override → app_config.json поруч із застосунком → дефолт.
 
 Пріоритет: FS_<KEY> (env) → app_config.json → default.
@@ -47,6 +47,3 @@ def comfy_output():
 def comfy_input():
     return os.path.join(comfy_dir(), "input")
 
-
-def comfy_loras():
-    return os.path.join(comfy_dir(), "models", "loras")

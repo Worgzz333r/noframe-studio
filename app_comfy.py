@@ -127,13 +127,6 @@ def _decode_data_url(data, name):
     return p
 
 
-def enhance_only(photo_data, prompt, keep_style=False):
-    """Кнопка «✨ Покращити»: показує результат enhancer'а ДО генерації,
-    юзер може відредагувати і тільки тоді запускати."""
-    photo = _decode_data_url(photo_data, "qwen_enh_photo.png")
-    return enhance_prompt(prompt, photo, keep_style=keep_style)
-
-
 def qwen_generate(image_paths, prompt, steps=25, seed=-1, enhance=True,
                   lora="(без LoRA)", lora_strength=1.0, denoise=1.0,
                   keep_style=False, final_prompt="", mask_path=None,
@@ -233,19 +226,6 @@ def qwen_generate(image_paths, prompt, steps=25, seed=-1, enhance=True,
         work_image.save(stitched_path, "PNG")
         path = stitched_path
     return _log_and_return("qwen", prompt, {"steps": steps, "seed": seed, "denoise": denoise, "lora": lora, "lora_strength": lora_strength, "enhance": enhance, "keep_style": keep_style, "mask": bool(mask_name), "mask_crop": bool(crop_ctx), "max_side": max_side, "upscale": bool(up_size), "upscale_method": upscale_method if up_size else "off", "model": model, "refs": max(0, len(image_paths) - 1)}, original_ref_path, path, str(seed), prompt_raw, raw_download, mask_path=orig_mask_path, ref_files=orig_ref_files)
-
-
-def qwen_generate_data(photo_data, mask_data, prompt, steps=25, seed=-1,
-                       enhance=True, lora="(без LoRA)", lora_strength=1.0,
-                       denoise=1.0, keep_style=False, final_prompt=""):
-    """Обгортка для кастомного canvas-редактора маски: фото і маска приходять
-    data-URL через приховані текстові поля (пишуться з JS)."""
-    img = _decode_data_url(photo_data, "qwen_custom_photo.png")
-    mask = _decode_data_url(mask_data, "qwen_custom_mask.png")
-    return qwen_generate([img] if img else [], prompt, steps=steps, seed=seed,
-                         enhance=enhance, lora=lora, lora_strength=lora_strength,
-                         denoise=denoise, keep_style=keep_style,
-                         final_prompt=final_prompt, mask_path=mask)
 
 
 def _pil_tmp(img, name):
@@ -675,26 +655,6 @@ def add_restart_btn():
     btn = gr.Button("Перезапустити UI", size="sm",
                     elem_classes="fs-btn-sm fs-restart-btn")
     btn.click(ui_restart_interface, inputs=None, outputs=None)
-
-def add_queue_timer(*statuses):
-    """ЗАСТАРІЛО: черга тепер у глобальному доці (fs-queue-dock) в build_ui.
-    Лишино для зворотної сумісності демо qwen_tab.__main__."""
-    tmr = gr.Timer(3)
-    def _html():
-        h = ui_queue_html()
-        return (h,) * len(statuses)
-    tmr.tick(_html, inputs=None, outputs=list(statuses))
-
-
-def ui_free_memory():
-    """🧹 Вивантажує моделі з VRAM/RAM ComfyUI — звільняє пам'ять,
-    сервер залишається працювати (наступна генерація просто довше грузиться)."""
-    try:
-        _comfy_post("/free", {"unload_models": True, "free_memory": True}, timeout=120)
-        gr.Info("Моделі вивантажено — памʼять звільнено")
-    except Exception as e:
-        gr.Warning(f"Не вдалося звільнити пам'ять: {e}")
-
 
 def build_ui():
     with gr.Blocks(title="Filthy Studios — Qwen Edit",
