@@ -17,7 +17,7 @@ def _load():
     if _CONFIG_CACHE is None:
         try:
             with open(os.path.join(APP_DIR, "app_config.json"),
-                      encoding="utf-8") as f:
+                      encoding="utf-8-sig") as f:  # sig: терпить BOM від PowerShell
                 _CONFIG_CACHE = json.load(f)
         except Exception:
             _CONFIG_CACHE = {}
