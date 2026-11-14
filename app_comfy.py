@@ -705,6 +705,18 @@ HEAD = ('<link rel="preconnect" href="https://fonts.googleapis.com">'
         "if(window.innerWidth<1360){document.querySelectorAll('.fs-queue-dock').forEach(function(d){d.classList.add('fs-collapsed');});}}"
         "window.addEventListener('DOMContentLoaded',fsCollapseDock);"
         "setTimeout(fsCollapseDock,3000);setTimeout(fsCollapseDock,8000);"
+        "window.fsShowFull=function(src){"
+        "var ov=document.createElement('div');"
+        "ov.style.cssText='position:fixed;inset:0;background:rgba(0,0,0,.86);z-index:99999;display:flex;align-items:center;justify-content:center;cursor:zoom-out';"
+        "var im=document.createElement('img');im.src=src;"
+        "im.style.cssText='max-width:96vw;max-height:96vh;object-fit:contain';"
+        "ov.appendChild(im);"
+        "var close=function(){document.removeEventListener('keydown',esc);ov.remove();};"
+        "var esc=function(e){if(e.key==='Escape')close();};"
+        "document.addEventListener('keydown',esc);"
+        "ov.addEventListener('click',close);"
+        "document.body.appendChild(ov);"
+        "};"
         '</script>')
 
 HEADER_HTML = '''
@@ -1121,18 +1133,30 @@ def _thumb_b64(path, height=300):
     return b64
 
 
+def _file_url(path):
+    """URL повного файлу через роздавання Gradio (allowed_paths у launch)."""
+    if not path or not os.path.isfile(path):
+        return None
+    return "/gradio_api/file=" + path.replace("\\", "/")
+
+
 def _details_html(rec):
     import html as _h
-    out_thumb = _thumb_b64(rec.get("out")) if rec.get("out") else ""
-    ref_thumb = _thumb_b64(rec.get("ref")) if rec.get("ref") else ""
-    raw_thumb = _thumb_b64(rec.get("raw")) if rec.get("raw") else ""
+    figures = [
+        ("Референс", rec.get("ref")),
+        ("До апскейлу", rec.get("raw")),
+        ("Результат", rec.get("out")),
+    ]
     imgs = ""
-    if ref_thumb:
-        imgs += f'<figure><figcaption>Референс</figcaption><img src="{ref_thumb}"></figure>'
-    if raw_thumb:
-        imgs += f'<figure><figcaption>До апскейлу</figcaption><img src="{raw_thumb}"></figure>'
-    if out_thumb:
-        imgs += f'<figure><figcaption>Результат</figcaption><img src="{out_thumb}"></figure>'
+    for cap, path in figures:
+        thumb = _thumb_b64(path) if path else ""
+        if not thumb:
+            continue
+        url = _file_url(path)
+        click = (f' onclick="fsShowFull(\'{_h.escape(url, quote=True)}\')" '
+                 f'style="cursor:zoom-in"' if url else "")
+        imgs += (f'<figure><figcaption>{_h.escape(cap)}</figcaption>'
+                 f'<img src="{thumb}"{click}></figure>')
     params = rec.get("params", {})
     prow = " &nbsp;·&nbsp; ".join(
         f"<b>{_h.escape(str(k))}</b>: {_h.escape(str(v))}" for k, v in params.items())
@@ -1328,10 +1352,6 @@ def build_ui():
                         with gr.Column(visible=False) as hist_sel:
                             hist_prompt = gr.Textbox(label="Промпт цієї генерації", lines=3,
                                                      interactive=True)
-                            hist_full = gr.Image(label="Повний розмір", interactive=False,
-                                                 height=560, show_label=False,
-                                                 buttons=["download", "fullscreen"],
-                                                 elem_classes="fs-hist-full")
                             with gr.Row(elem_classes="fs-exitrow"):
                                 hist_q = gr.Button("Відкрити в Qwen", size="sm",
                                                    elem_classes="fs-btn-sm")
@@ -1366,13 +1386,11 @@ def build_ui():
                     try:
                         rec = recs[evt.index]
                     except Exception:
-                        return (gr.update(), gr.update(), "", None, gr.update())
+                        return gr.update(), gr.update(), "", None
                     return (_details_html(rec), gr.update(visible=True),
-                            rec.get("prompt") or "", rec,
-                            gr.update(value=rec.get("out")))
+                            rec.get("prompt") or "", rec)
 
-                gal.select(_on_select, [hist_state],
-                           [details, hist_sel, hist_prompt, sel_rec, hist_full])
+                gal.select(_on_select, [hist_state], [details, hist_sel, hist_prompt, sel_rec])
 
                 # «Перегенерувати (новий seed)»: та сама фотка/промпт/налаштування,
                 # seed новий; промпт у записі вже фінальний — enhancer не чіпаємо.
