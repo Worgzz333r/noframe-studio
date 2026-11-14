@@ -170,7 +170,7 @@ function Add-FieldRow {
     $l.Text = $LabelText; $l.Location = New-Object System.Drawing.Point(20, $Y)
     $l.Size = New-Object System.Drawing.Size(180, 23)
     $t = New-Object System.Windows.Forms.TextBox
-    $t.Text = $Initial; $t.Location = New-Object System.Drawing.Point(205, $Y - 2)
+    $t.Text = $Initial; $t.Location = New-Object System.Drawing.Point(205, ($Y - 2))
     $t.Size = New-Object System.Drawing.Size(470, 23)
     $form.Controls.Add($l); $form.Controls.Add($t)
     return $t
