@@ -475,3 +475,12 @@ ul.options li.selected{ color:var(--fs-acc) !important; }
   color:var(--fs-mid); font:500 11.5px Inter,sans-serif; cursor:pointer;
   transition:background .15s, color .15s, border-color .15s; }
 .fs-cmp-btn:hover{ background:var(--fs-hover); color:var(--fs-text-hi); border-color:var(--fs-line-3); }
+
+/* Шапка деталей: час/таб + кнопка «Порівняти» праворуч (одна на запис) */
+.fs-det-t{ display:flex; align-items:center; gap:10px; }
+.fs-det-t span{ flex:1; }
+.fs-det-cmp{ height:26px; padding:0 12px; border-radius:999px;
+  border:1px solid var(--fs-line-2); background:transparent; color:var(--fs-mid);
+  font:500 11.5px Inter,sans-serif; cursor:pointer; white-space:nowrap;
+  transition:background .15s, color .15s, border-color .15s; }
+.fs-det-cmp:hover{ background:var(--fs-hover); color:var(--fs-text-hi); border-color:var(--fs-line-3); }
