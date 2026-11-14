@@ -1,4 +1,4 @@
-"""Спільні UI-хелпери для вкладок (без циклічного імпорту app_comfy).
+﻿"""Спільні UI-хелпери для вкладок (без циклічного імпорту app_comfy).
 
 add_status() / wire_status()  — статус генерації «Генерується… N с» / «Готово · N с»
                                 (таймер 1с + прапорець; працює на всіх вкладках однаково).
@@ -17,7 +17,9 @@ import gradio as gr
 # інкрементально — нова порція файлу за такт, останній «k/N» у ній і є
 # прогрес поточного прогону. Нуль залежностей замість websocket-клієнта.
 
-COMFY_LOG = os.path.join(os.path.dirname(os.path.abspath(__file__)), "comfy_log.txt")
+LOGS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "logs")
+os.makedirs(LOGS_DIR, exist_ok=True)
+COMFY_LOG = os.path.join(LOGS_DIR, "comfy_log.txt")
 _prog = {"pos": 0, "cur": 0, "max": 0}
 
 

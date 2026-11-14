@@ -13,3 +13,6 @@ comfy_starting.flag
 
 # машинний конфіг шляхів (створює майстер установки)
 app_config.json
+logs/
+comfy_log.txt
+ui_log.txt

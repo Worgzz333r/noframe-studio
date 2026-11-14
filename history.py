@@ -84,6 +84,22 @@ def cleanup_old_files():
             f.write("\n".join(kept) + ("\n" if kept else ""))
         os.replace(tmp, HISTORY_FILE)
 
+    # логи: триммо обидва старші за FS_TMP_DAYS або >10МБ (поки файл не
+    # зайнятий живим редіректом — інакше тихо пропускаємо)
+    logs_root = os.path.join(os.path.dirname(HISTORY_FILE), "logs")
+    for ln in ("comfy_log.txt", "ui_log.txt"):
+        lp = os.path.join(logs_root, ln)
+        try:
+            if not os.path.isfile(lp):
+                continue
+            if os.path.getsize(lp) > 10 * 1024 * 1024 or (
+                    now - os.path.getmtime(lp) > FS_TMP_DAYS * 86400):
+                with open(lp, "w", encoding="utf-8"):
+                    pass
+                removed += 1
+        except OSError:
+            pass
+
     if removed:
         print(f"cleanup: видалено старих файлів: {removed}")
 
