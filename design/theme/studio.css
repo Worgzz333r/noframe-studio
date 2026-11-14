@@ -123,7 +123,7 @@ button[role=tab]::before{
 }
 button[role=tab].selected::before, button[role=tab][aria-selected=true]::before{ background:var(--fs-acc); }
 .tab-container[role=tablist] button:nth-child(1){ --ico:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m21.64 3.64-1.28-1.28a1.21 1.21 0 0 0-1.72 0L2.36 18.64a1.21 1.21 0 0 0 0 1.72l1.28 1.28a1.2 1.2 0 0 0 1.72 0L21.64 5.36a1.2 1.2 0 0 0 0-1.72'/%3E%3Cpath d='m14 7 3 3'/%3E%3Cpath d='M5 6v4'/%3E%3Cpath d='M19 14v4'/%3E%3Cpath d='M10 2v2'/%3E%3Cpath d='M7 8H3'/%3E%3Cpath d='M21 16h-4'/%3E%3Cpath d='M11 3H9'/%3E%3C/svg%3E"); }
-.tab-container[role=tablist] button:nth-child(2){ --ico:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8'/%3E%3Cpath d='M3 3v5h5'/%3E%3Cpath d='M12 7v5l4 2'/%3E%3C/svg%3E"); }
+.tab-container[role=tablist] button:nth-child(2){ --ico:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d=%22M7 5.667a2.667 2.667 0 0 1 2.667 -2.667h8.666a2.667 2.667 0 0 1 2.667 2.667v8.666a2.667 2.667 0 0 1 -2.667 2.667h-8.666a2.667 2.667 0 0 1 -2.667 -2.667l0 -8.666%22 /%3E%3Cpath d=%22M4.012 7.26a2.005 2.005 0 0 0 -1.012 1.737v10c0 1.1 .9 2 2 2h10c.75 0 1.158 -.385 1.5 -1%22 /%3E%3Cpath d=%22M17 7h.01%22 /%3E%3Cpath d=%22M7 13l3.644 -3.644a1.21 1.21 0 0 1 1.712 0l3.644 3.644%22 /%3E%3Cpath d=%22M15 12l1.644 -1.644a1.21 1.21 0 0 1 1.712 0l2.644 2.644%22 /%3E%3C/svg%3E"); }
 .tabitem{ padding:0 !important; border:0 !important; background:none !important; }
 
 /* ---------- Розкладка ---------- */
@@ -330,7 +330,7 @@ ul.options li.selected{ color:var(--fs-acc) !important; }
 /* --- «Завершити програму» у шапці, поруч із чіпами (вигляд — .fs-exit-btn вище) --- */
 .fs-headexit{ flex:none !important; width:auto !important; margin:0 !important; }
 .fs-headexit > *{ min-width:0 !important; flex:none !important; width:auto !important; }
-.gradio-container .fs-headexit button.fs-exit-btn{ height:44px !important; min-height:44px !important; padding:0 24px !important; font-size:14px !important; font-weight:600 !important; }
+.gradio-container .fs-headexit button.fs-exit-btn, .gradio-container .fs-headexit button.fs-restart-btn{ height:44px !important; min-height:44px !important; padding:0 24px !important; font-size:14px !important; font-weight:600 !important; }
 @media (max-width:900px){ .app-header{ flex-direction:column !important; align-items:flex-start; } }
 
 /* --- список черги: одна колонка, рівні рядки, без бейджів-пігулок --- */
@@ -482,3 +482,17 @@ ul.options li.selected{ color:var(--fs-acc) !important; }
 
 /* Шапка деталей: час/таб + кнопка «Порівняти» праворуч (одна на запис) */
 
+
+/* ===== Іконки на кнопках: SVG через CSS-mask (currentColor), без емодзі ===== */
+.gradio-container button.fs-ico{ display:inline-flex !important; align-items:center; gap:7px; }
+.gradio-container button.fs-ico::before{ content:""; width:14px; height:14px; flex:none;
+  background:currentColor; -webkit-mask:var(--i) center / contain no-repeat; mask:var(--i) center / contain no-repeat; }
+.gradio-container .fs-headexit button.fs-ico::before{ width:16px; height:16px; }
+.gradio-container button.fs-ico-reload{ --i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M21 12a9 9 0 1 1-9-9c2.52 0 4.85 1 6.6 2.6L21 8'/%3E%3Cpath d='M21 3v5h-5'/%3E%3C/svg%3E"); }
+.gradio-container button.fs-ico-trash{ --i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 6h18'/%3E%3Cpath d='M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6'/%3E%3Cpath d='M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2'/%3E%3Cpath d='M10 11v6'/%3E%3Cpath d='M14 11v6'/%3E%3C/svg%3E"); }
+.gradio-container button.fs-ico-cmp{ --i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9 7l-5 5 5 5'/%3E%3Cpath d='M15 7l5 5-5 5'/%3E%3C/svg%3E"); }
+.gradio-container button.fs-ico-canvas{ --i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='3' y='3' width='18' height='18' rx='2'/%3E%3Ccircle cx='9' cy='9' r='2'/%3E%3Cpath d='M21 15l-3.086-3.086a2 2 0 0 0-2.828 0L6 21'/%3E%3C/svg%3E"); }
+.gradio-container button.fs-ico-power{ --i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 2v10'/%3E%3Cpath d='M18.4 6.6a9 9 0 1 1-12.77.04'/%3E%3C/svg%3E"); }
+.gradio-container button.fs-ico-play{ --i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='black' stroke='none'%3E%3Cpath d='M6 3l14 9-14 9z'/%3E%3C/svg%3E"); }
+.gradio-container button.fs-ico-spark{ --i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d=%22M3 21h4l13 -13a1.5 1.5 0 0 0 -4 -4l-13 13v4%22 /%3E%3Cpath d=%22M14.5 5.5l4 4%22 /%3E%3Cpath d=%22M12 8l-5 -5l-4 4l5 5%22 /%3E%3Cpath d=%22M7 8l-1.5 1.5%22 /%3E%3Cpath d=%22M16 12l5 5l-4 4l-5 -5%22 /%3E%3Cpath d=%22M16 17l-1.5 1.5%22 /%3E%3C/svg%3E"); }
+.gradio-container button.fs-ico-stop{ --i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='black' stroke='none'%3E%3Crect x='7' y='7' width='10' height='10' rx='1.5'/%3E%3C/svg%3E"); }

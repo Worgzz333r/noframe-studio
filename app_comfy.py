@@ -717,14 +717,14 @@ def ui_restart_interface():
 def add_exit_btn():
     """Компактна кнопка «Завершити програму» з підтвердженням + авто-скиданням."""
     btn = gr.Button("Завершити програму", variant="secondary", size="sm",
-                    elem_classes="fs-exit-btn")
+                    elem_classes="fs-exit-btn fs-ico fs-ico-power")
     make_confirm(btn, "Завершити програму", "Точно завершити?", ui_shutdown)
 
 
 
 def add_restart_btn():
     btn = gr.Button("Перезапустити UI", size="sm",
-                    elem_classes="fs-btn-sm fs-restart-btn")
+                    elem_classes="fs-btn-sm fs-restart-btn fs-ico fs-ico-reload")
     btn.click(ui_restart_interface, inputs=None, outputs=None)
 
 def build_ui():
@@ -743,10 +743,10 @@ def build_ui():
                                 show_label=False, container=False)
             with gr.Row(elem_classes="fs-qctl"):
                 q_stop = gr.Button("Зупинити поточну", size="sm",
-                                   elem_classes="fs-btn-sm fs-q-stop",
+                                   elem_classes="fs-btn-sm fs-q-stop fs-ico fs-ico-stop",
                                    interactive=has_running)
                 q_clear = gr.Button("Прибрати очікуючі", size="sm",
-                                    elem_classes="fs-btn-sm",
+                                    elem_classes="fs-btn-sm fs-ico fs-ico-trash",
                                     interactive=has_pending)
             make_confirm(q_stop, "Зупинити поточну", "Точно зупинити?", ui_interrupt)
             make_confirm(q_clear, "Прибрати очікуючі", "Точно прибрати всі очікуючі?",
@@ -769,7 +769,7 @@ def build_ui():
                                    run_fn=qwen_run_canvas,
                                    enhance_fn=qwen_enhance_canvas)
 
-            with gr.Tab("Історія", id="tab-history", elem_id="tab-history"):
+            with gr.Tab("Бібліотека", id="tab-history", elem_id="tab-history"):
                 hist_state = gr.State(_visible_records())
                 sel_rec = gr.State(None)
                 with gr.Row():
@@ -781,9 +781,9 @@ def build_ui():
                                          elem_classes="fs-gallery")
                         with gr.Row(elem_classes="fs-exitrow"):
                             refresh_btn = gr.Button("Оновити", size="sm",
-                                                    elem_classes="fs-btn-sm")
+                                                    elem_classes="fs-btn-sm fs-ico fs-ico-reload")
                             clear_btn = gr.Button("Очистити все", size="sm",
-                                                  elem_classes="fs-btn-sm")
+                                                  elem_classes="fs-btn-sm fs-ico fs-ico-trash")
                         clear_arm = gr.State(False)
                     with gr.Column(scale=6):
                         details = gr.HTML('<div class="fs-hint">Обери генерацію зліва — '
@@ -794,13 +794,13 @@ def build_ui():
                                                      interactive=True)
                             with gr.Row(elem_classes="fs-hist-actions"):
                                 hist_q = gr.Button("Результат → канвас", size="sm",
-                                                   elem_classes="fs-btn-sm")
+                                                   elem_classes="fs-btn-sm fs-ico fs-ico-canvas")
                                 hist_reroll = gr.Button("Перегенерувати (новий seed)", size="sm",
-                                                        elem_classes="fs-btn-sm fs-reroll-btn")
+                                                        elem_classes="fs-btn-sm fs-reroll-btn fs-ico fs-ico-reload")
                                 hist_cmp = gr.Button("Порівняти", size="sm",
-                                                     elem_classes="fs-btn-sm")
+                                                     elem_classes="fs-btn-sm fs-ico fs-ico-cmp")
                                 hist_del = gr.Button("Видалити запис", size="sm",
-                                                     elem_classes="fs-btn-sm fs-btn-del")
+                                                     elem_classes="fs-btn-sm fs-btn-del fs-ico fs-ico-trash")
                             # прихований тригер: HEAD-скрипт ловить появу
                             # .fs-cmp-go і відкриває фулскрін-оверлей До/Після
                             cmp_trigger = gr.HTML("",
@@ -812,6 +812,25 @@ def build_ui():
                     return _gallery_value(recs), recs
 
                 refresh_btn.click(_refresh, inputs=None, outputs=[gal, hist_state])
+
+                # Автооновлення галереї: тік раз на 5с порівнює mtime
+                # history.jsonl — галерея і стан оновлюються тільки коли
+                # записи змінились (після кожної генерації, без кнопки)
+                _auto_state = {"m": os.path.getmtime(HISTORY_FILE)
+                               if os.path.isfile(HISTORY_FILE) else 0}
+
+                def _auto_refresh():
+                    try:
+                        m = os.path.getmtime(HISTORY_FILE)
+                    except OSError:
+                        return gr.update(), gr.update()
+                    if m == _auto_state["m"]:
+                        return gr.update(), gr.update()
+                    _auto_state["m"] = m
+                    recs = _visible_records()
+                    return _gallery_value(recs), recs
+
+                gr.Timer(5).tick(_auto_refresh, None, [gal, hist_state])
 
                 def _on_select(evt: gr.SelectData, recs):
                     try:

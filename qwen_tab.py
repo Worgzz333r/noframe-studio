@@ -123,13 +123,13 @@ def build_qwen_tab(lora_choices=("chatrlabs-omni-lora-v0.1-bf16.safetensors",), 
         with gr.Column(scale=6, elem_classes="fs-sticky fs-result-column"):
             out = gr.Image(label="Результат", type="filepath", interactive=False, height=660, elem_id="qwen-out-img", elem_classes="fs-result", buttons=["download", "fullscreen"])
             with gr.Row(elem_classes="fs-actions"):
-                btn_enh = gr.Button("Покращити промпт", variant="secondary", size="lg", elem_classes="fs-btn-enh")
-                btn_run = gr.Button("Запустити Qwen", variant="primary", size="lg", elem_classes="fs-btn-run")
+                btn_enh = gr.Button("Покращити промпт", variant="secondary", size="lg", elem_classes="fs-btn-enh fs-ico fs-ico-spark")
+                btn_run = gr.Button("Запустити Qwen", variant="primary", size="lg", elem_classes="fs-btn-run fs-ico fs-ico-play")
             st, st_flag, st_t0 = add_status()
             with gr.Row(elem_classes="fs-exitrow"):
                 btn_tocanvas = gr.Button("Результат → на канвас", size="sm",
-                                         elem_classes="fs-btn-sm")
-                btn_cmp = gr.Button("Порівняти", size="sm", elem_classes="fs-btn-sm")
+                                         elem_classes="fs-btn-sm fs-ico fs-ico-canvas")
+                btn_cmp = gr.Button("Порівняти", size="sm", elem_classes="fs-btn-sm fs-ico fs-ico-cmp")
             # прихований тригер: HEAD-скрипт ловить появу .fs-cmp-go
             # і відкриває фулскрін-оверлей До/Після
             cmp_trigger = gr.HTML("", visible=True, elem_classes="fs-cmp-trigger")
