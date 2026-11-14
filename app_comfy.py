@@ -26,7 +26,7 @@ COMFY_STARTING_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "
 COMFY_OUT = r"D:\AI\ComfyUI\output"
 COMFY_INPUT = r"D:\AI\ComfyUI\input"
 QWEN_UNET = "qwen_image_2.1_int8_convrot.safetensors"
-QWEN_UNET_UC_INT8 = "qwen-image-2.1-UC-Q4_K_M-int8.safetensors"
+QWEN_UNET_UC_INT8 = "qwen-image-2.1-UC-Q6_K-int8.safetensors"
 QWEN_UNET_UC_Q4 = "qwen-image-2.1-UC-Q4_K_M.gguf"
 # модель → (лоадер, файл): uc_int8 — конвертована convert_uc_convrot.py,
 # нативні kitchen-ядра; uc_q4 — GGUF через ComfyUI-GGUF (повільніший).

@@ -78,8 +78,8 @@ def build_qwen_tab(lora_choices=("chatrlabs-omni-lora-v0.1-bf16.safetensors",), 
 
             with gr.Accordion("Розширені налаштування", open=False):
                 q_model = gr.Dropdown(
-                    [("UC int8 — uncensored, швидка і точна (рекомендовано)", "uc_int8"),
-                     ("UC Q4 GGUF — uncensored, запасний варіант", "uc_q4"),
+                    [("UC int8 (Q6) — uncensored, найточніша (рекомендовано)", "uc_int8"),
+                     ("UC Q4 GGUF — uncensored, запасна (повільніша загрузка)", "uc_q4"),
                      ("Штатна int8 — цензурна, потребує LoRA uncensor", "int8")],
                     value="uc_int8", label="Модель дифузки",
                     info="UC — перевитреновка без цензури: анатомія голого тіла стабільніша, uncensor-LoRA їй не потрібна (можна лишити «без LoRA»).")
@@ -92,7 +92,9 @@ def build_qwen_tab(lora_choices=("chatrlabs-omni-lora-v0.1-bf16.safetensors",), 
                     return gr.update(visible=bool(choice) and not str(choice).startswith("("))
 
                 lora.change(_lora_s_visible, lora, lora_s)
-                denoise = gr.Slider(0.4, 1.0, value=1.0, step=0.05, label="Сила зміни (denoise — нижче = зберігає зерно/стиль фото)")
+                denoise = gr.Slider(0.4, 1.0, value=1.0, step=0.05,
+                                    label="Сила зміни (denoise)",
+                                    info="На UC-моделі 0.9 теж застосовує роздягання і краще тримає позу/зерно фото; 1.0 = максимальна сила зміни. Нижче 0.85 редагування перестає застосовуватись.")
                 steps = gr.Slider(4, 40, value=25, step=1, label="Кроки (25 = якість, 8 = швидко)")
                 mask_feather = gr.Slider(1, 6, value=4, step=0.5,
                                          label="М’якість краю маски (%)",
