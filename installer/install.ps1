@@ -24,7 +24,7 @@ $AppFiles = @("app_comfy.py","comfy_api.py","history.py","enhancer.py",
               "mask_canvas.py","convert_uc_convrot.py","requirements.txt",
               "qwen_enhancer_prompt.txt","app_config.example.json",
               "start_studio.bat","start.bat","restart_interface.bat",
-              "filthy_studios.vbs","filthy.ico","startup.html")
+              "filthy_studios.vbs","launch_comfy_hidden.vbs","filthy.ico","startup.html")
 $AppDirs  = @("design","static","tests")
 
 # ---------- перевірки стека ----------

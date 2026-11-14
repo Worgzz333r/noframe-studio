@@ -34,7 +34,8 @@ if not defined NEED_COMFY goto done
 rem UI вже доступний — тепер запускаємо ComfyUI.
 curl -s -o nul http://127.0.0.1:8188/queue
 if not errorlevel 1 goto comfy_ready
-start "ComfyUI" /min cmd /c "cd /d D:\AI\ComfyUI && D:\AI\imagegen\.venv\Scripts\python.exe main.py --port 8188 > D:\AI\imagegen\logs\comfy_log.txt 2>&1"
+rem Прихований запуск без вікна консолі (раніше start /min залишав консоль у таскбарі).
+wscript.exe //nologo "%~dp0launch_comfy_hidden.vbs"
 
 :wait_comfy
 curl -s -o nul http://127.0.0.1:8188/queue
