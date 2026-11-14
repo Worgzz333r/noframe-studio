@@ -18,8 +18,9 @@ import app_comfy as A  # noqa: E402
 
 
 def owner(name):
-    """Модуль-власник функцій історії (A до спліту, A.history після)."""
-    return getattr(A, name, A)
+    """Модуль-власник функцій історії (A до спліту, history після)."""
+    m = sys.modules.get(name)
+    return m if m is not None else A
 
 
 class HistorySandbox(unittest.TestCase):
@@ -30,19 +31,25 @@ class HistorySandbox(unittest.TestCase):
         self.h.HISTORY_FILE = os.path.join(self.tmp, "history.jsonl")
         self.h._HIST_CACHE["mtime"] = None
         # comfy-константи для cleanup (після спліту живуть у comfy_api)
-        c = getattr(A, "comfy_api", A)
+        c = owner("comfy_api")
         self.c = c
         self._saved_comfy = (c.COMFY_OUT, c.COMFY_INPUT)
         c.COMFY_OUT = os.path.join(self.tmp, "output")
         c.COMFY_INPUT = os.path.join(self.tmp, "input")
         os.makedirs(c.COMFY_OUT, exist_ok=True)
         os.makedirs(c.COMFY_INPUT, exist_ok=True)
-        # замінити cleanup на власника (після спліту cleanup у history)
-        self._cleanup_owner = getattr(A, "history", A)
+        # cleanup живе у history (до спліту — A) і тримає ВЛАСНІ біндінги
+        # COMFY_OUT/INPUT з import — патчити обидва модулі
+        self._cleanup_owner = owner("history")
+        self._saved_hist_comfy = (self._cleanup_owner.COMFY_OUT,
+                                  self._cleanup_owner.COMFY_INPUT)
+        self._cleanup_owner.COMFY_OUT = c.COMFY_OUT
+        self._cleanup_owner.COMFY_INPUT = c.COMFY_INPUT
 
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
         self.c.COMFY_OUT, self.c.COMFY_INPUT = self._saved_comfy
+        self._cleanup_owner.COMFY_OUT, self._cleanup_owner.COMFY_INPUT = self._saved_hist_comfy
 
     def mkpng(self, name):
         from PIL import Image
