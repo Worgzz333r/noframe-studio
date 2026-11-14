@@ -1363,11 +1363,9 @@ def build_ui():
 
         with gr.Tabs() as tabs:
             with gr.Tab("Qwen Edit", id="tab-qwen", elem_id="tab-qwen"):
-                # дефолт — uncensor-LoRA першою: юзер генерив без неї і
-                # дивувався «зачищеним» результатам; вимикати свідомо
-                _def_lora = "chatrlabs-omni-lora-v0.1-bf16.safetensors"
-                _lora_choices = [_def_lora] + [l for l in list_loras() if l != _def_lora]
-                q = build_qwen_tab(lora_choices=_lora_choices,
+                # дефолт «(без LoRA)»: UC-моделі uncensor-LoRA не потребують,
+                # а старий дефолт chatrlabs підставлявся після кожного reload
+                q = build_qwen_tab(lora_choices=list_loras(),
                                    run_fn=qwen_run_canvas,
                                    enhance_fn=qwen_enhance_canvas)
 
@@ -1562,6 +1560,10 @@ def build_ui():
             # (стабільніша анатомія), тому старе значення скидаємо на дефолт.
             if data.get("q_lora_s") == 1.0:
                 data.pop("q_lora_s")
+            # chatrlabs у збереженні — старий дефолт ери LoRA-стеку; UC-моделі
+            # LoRA не потрібна, тому старе значення скидається на «(без LoRA)».
+            if data.get("q_lora") == "chatrlabs-omni-lora-v0.1-bf16.safetensors":
+                data.pop("q_lora")
             lora_ok = set(list_loras())
             upd = []
             for key, _comp, _ev in TRACK:
