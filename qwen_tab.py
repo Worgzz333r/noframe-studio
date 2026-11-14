@@ -60,6 +60,10 @@ def build_qwen_tab(lora_choices=("chatrlabs-omni-lora-v0.1-bf16.safetensors",), 
                 with gr.Group(elem_classes="fs-checks"):
                     auto = gr.Checkbox(label="Автопокращення промпта (швидка 4B-модель, ~30 сек)", value=True)
                     keep = gr.Checkbox(label="Зберігати стиль фото (світло/кольори/плівковий вигляд)", value=False)
+                    ups = gr.Checkbox(value=False,
+                                      label="Збільшити готовий результат до розміру фото",
+                                      info="Збільшує готову картинку після генерації. Спосіб збільшення — в розширених налаштуваннях.",
+                                      elem_classes="fs-upscale-checkbox")
                 final = gr.Textbox(label="Фінальний промпт (опційно — генерація піде рівно з цього тексту)", lines=3, max_lines=8,
                                    placeholder="Натисни «Покращити» — результат з'явиться тут, відредагуй за потреби. "
                                                "Порожньо = генерація бере поле «Що зробити» вище.")
@@ -110,10 +114,6 @@ def build_qwen_tab(lora_choices=("chatrlabs-omni-lora-v0.1-bf16.safetensors",), 
                 resolution_preview = gr.Markdown(
                     "Завантаж фото або референс — тут з’явиться розмір, з яким Qwen запуститься.",
                     elem_classes="fs-hint-wrap fs-resolution-preview")
-                ups = gr.Checkbox(value=False,
-                                  label="Збільшити готовий результат до розміру фото",
-                                  info="Збільшує готову картинку після генерації.",
-                                  elem_classes="fs-upscale-checkbox")
                 upscale_method = gr.Radio(
                     [("Lanczos — без домальованих деталей", "lanczos"),
                      ("4x-UltraSharp — AI, можливі артефакти", "ultrasharp")],
@@ -130,9 +130,9 @@ def build_qwen_tab(lora_choices=("chatrlabs-omni-lora-v0.1-bf16.safetensors",), 
                 btn_tocanvas = gr.Button("Результат → на канвас", size="sm",
                                          elem_classes="fs-btn-sm")
                 btn_cmp = gr.Button("Порівняти", size="sm", elem_classes="fs-btn-sm")
-            with gr.Column(visible=False, elem_classes="fs-compare") as cmp_box:
-                cmp_slider = gr.ImageSlider(label="До / після", show_label=False,
-                                            height=520, interactive=False)
+            # прихований тригер: HEAD-скрипт ловить появу .fs-cmp-go
+            # і відкриває фулскрін-оверлей До/Після
+            cmp_trigger = gr.HTML("", visible=True, elem_classes="fs-cmp-trigger")
             with gr.Group(elem_classes="fs-card"):
                 used = gr.Textbox(label="Використаний seed", interactive=False, placeholder="—")
             gr.HTML('<div class="fs-hint">Модель важка для 8 ГБ VRAM; невеликий розмір рендера працює стабільніше.</div>')
@@ -227,19 +227,27 @@ def build_qwen_tab(lora_choices=("chatrlabs-omni-lora-v0.1-bf16.safetensors",), 
 
     btn_tocanvas.click(_to_canvas, [out], [editor])
 
-    # (П.6) Порівняти: до = фото з канваса, після = результат
+    # (П.6) Порівняти: до = фото з канваса (data-URI), після = результат
+    # (шлях у ComfyUI/output — дозволений allowed_paths); пара кладеться в
+    # тригер-HTML, його ловить MutationObserver у HEAD app_comfy.
     def _show_cmp(editor_value, result_image):
+        import html as _h
+        import base64 as _b64
+        import io as _io
         img, _mask = decode_canvas(editor_value)
         result_path = _result_image_path(result_image, "qwen_cmp_after.png")
         if img is None or not result_path:
             gr.Warning("Потрібне фото на канвасі і готовий результат")
-            return gr.update(), gr.update()
-        import os
-        p = os.path.join(tempfile.gettempdir(), "qwen_cmp_before.jpg")
-        img.convert("RGB").save(p, "JPEG", quality=92)
-        return gr.update(visible=True), gr.update(value=(p, result_path))
+            return gr.update()
+        buf = _io.BytesIO()
+        img.convert("RGB").save(buf, "JPEG", quality=92)
+        before = "data:image/jpeg;base64," + _b64.b64encode(buf.getvalue()).decode()
+        after = "/gradio_api/file=" + result_path.replace("\\", "/")
+        return gr.update(value=(f'<div class="fs-cmp-go" '
+                                f'data-before="{_h.escape(before, quote=True)}" '
+                                f'data-after="{_h.escape(after, quote=True)}"></div>'))
 
-    btn_cmp.click(_show_cmp, [editor, out], [cmp_box, cmp_slider])
+    btn_cmp.click(_show_cmp, [editor, out], [cmp_trigger])
 
     btn_enh.click(enhance_fn, [editor, prompt, keep, ref2, ref3], final)
     return dict(editor=editor, prompt=prompt, final=final, out=out, used=used, run=btn_run, enhance=btn_enh,

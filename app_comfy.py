@@ -127,11 +127,16 @@ def _decode_data_url(data, name):
     return p
 
 
-def qwen_generate(image_paths, prompt, steps=25, seed=-1, enhance=True,
+def qwen_generate(image_paths=None, prompt="", steps=25, seed=-1, enhance=True,
                   lora="(без LoRA)", lora_strength=1.0, denoise=1.0,
                   keep_style=False, final_prompt="", mask_path=None,
                   max_side=1024, upscale=False, mask_feather_pct=4.0,
-                  upscale_method="lanczos", model="int8"):
+                  upscale_method="lanczos", model="int8",
+                  submit_only=False, resume=None):
+    # resume: продовження після submit_only — чекаємо результат свого prompt_id
+    # (image_paths/prompt у цьому режимі не потрібні — все в ctx)
+    if resume is not None:
+        return _qwen_collect(resume)
     # Gradio ImageMask приходить словником {background, layers, composite};
     # звичайне фото — рядок; без фото — None. Значення можуть бути і шляхами,
     # і numpy-масивами — нормалізуємо все в шляхи до файлів.
@@ -206,15 +211,38 @@ def qwen_generate(image_paths, prompt, steps=25, seed=-1, enhance=True,
                              mask_feather_pct=mask_feather_pct,
                              upscale_method=upscale_method, model=model)
     res = api(f"{COMFY}/prompt", {"prompt": wf}, timeout=60)
-    path = _wait_output(res["prompt_id"], "qwen-генерації", node_id="23")
+    ctx = {"prompt_id": res["prompt_id"], "prompt": prompt, "prompt_raw": prompt_raw,
+           "seed": seed, "crop_ctx": crop_ctx, "up_size": up_size,
+           "original_ref_path": original_ref_path,
+           "orig_mask_path": orig_mask_path, "orig_ref_files": orig_ref_files,
+           "log": {"steps": steps, "seed": seed, "denoise": denoise, "lora": lora,
+                   "lora_strength": lora_strength, "enhance": enhance,
+                   "keep_style": keep_style, "mask": bool(mask_name),
+                   "mask_crop": bool(crop_ctx), "max_side": max_side,
+                   "upscale": bool(up_size),
+                   "upscale_method": upscale_method if up_size else "off",
+                   "model": model,
+                   "refs": max(0, len(image_paths) - 1)}}
+    if submit_only:
+        # режим «додати в чергу»: прогон уже в ComfyUI, очікування окремо
+        return res, ctx
+    return _qwen_collect(ctx)
+
+
+def _qwen_collect(ctx):
+    """Чекає результат свого prompt_id і логує в історію (resume-режим)."""
+    prompt_id = ctx["prompt_id"]
+    path = _wait_output(prompt_id, "qwen-генерації", node_id="23")
     raw_download = None
-    if up_size:
+    if ctx["up_size"]:
         try:
-            raw_download = _wait_output(res["prompt_id"], "qwen-raw", node_id="24")
+            raw_download = _wait_output(prompt_id, "qwen-raw", node_id="24")
         except Exception as e:
             print("raw render save error:", e)
+    crop_ctx = ctx["crop_ctx"]
     if crop_ctx:
         from PIL import Image as _PILImage
+        _, _, crop_box, work_image = crop_ctx
         x0, y0, x1, y1 = crop_box
         with _PILImage.open(path) as rendered:
             rendered = rendered.convert("RGB")
@@ -225,7 +253,7 @@ def qwen_generate(image_paths, prompt, steps=25, seed=-1, enhance=True,
         stitched_path = os.path.join(tempfile.gettempdir(), f"qwen_mask_result_{uuid.uuid4().hex}.png")
         work_image.save(stitched_path, "PNG")
         path = stitched_path
-    return _log_and_return("qwen", prompt, {"steps": steps, "seed": seed, "denoise": denoise, "lora": lora, "lora_strength": lora_strength, "enhance": enhance, "keep_style": keep_style, "mask": bool(mask_name), "mask_crop": bool(crop_ctx), "max_side": max_side, "upscale": bool(up_size), "upscale_method": upscale_method if up_size else "off", "model": model, "refs": max(0, len(image_paths) - 1)}, original_ref_path, path, str(seed), prompt_raw, raw_download, mask_path=orig_mask_path, ref_files=orig_ref_files)
+    return _log_and_return("qwen", ctx["prompt"], ctx["log"], ctx["original_ref_path"], path, str(ctx["seed"]), ctx["prompt_raw"], raw_download, mask_path=ctx["orig_mask_path"], ref_files=ctx["orig_ref_files"])
 
 
 def _pil_tmp(img, name):
@@ -397,28 +425,30 @@ HEAD = ('<link rel="preconnect" href="https://fonts.googleapis.com">'
         "ov.addEventListener('click',close);"
         "document.body.appendChild(ov);"
         "};"
+        # «Порівняти»: тригер .fs-cmp-go (data-before/after) з'являється в DOM
+        # після кліку по кнопці — спостерігач відкриває оверлей До/Після.
         "new MutationObserver(function(){"
         "var t=document.querySelector('.fs-cmp-go:not(.fs-done)');"
         "if(t){t.classList.add('fs-done');fsShowCompare(t.getAttribute('data-before'),t.getAttribute('data-after'));}"
-        "}).observe(document.body,{childList:true,subtree:true});"
+        "var rb=document.querySelector('.fs-reroll-btn');"
+        "if(rb){var busy=rb.textContent.indexOf('Генерація йде')!==-1;"
+        "if(busy!==rb.classList.contains('fs-reroll-busy'))rb.classList.toggle('fs-reroll-busy',busy);}"
+        "}).observe(document.body,{childList:true,subtree:true,characterData:true});"
         "window.fsShowCompare=function(before,after){"
         "var ov=document.createElement('div');"
-        "ov.style.cssText='position:fixed;inset:0;background:rgba(0,0,0,.9);z-index:100000;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;user-select:none;-webkit-user-select:none';"
+        "ov.style.cssText='position:fixed;inset:0;background:rgba(0,0,0,.9);z-index:100000;display:flex;align-items:center;justify-content:center;cursor:ew-resize';"
         "var wrap=document.createElement('div');"
-        "wrap.style.cssText='position:relative;max-width:92vw;max-height:82vh;cursor:ew-resize';"
+        "wrap.style.cssText='position:relative;max-width:96vw;max-height:96vh;touch-action:none';"
         "var afterImg=new Image();afterImg.src=after;"
-        "afterImg.style.cssText='max-width:92vw;max-height:82vh;object-fit:contain;display:block;pointer-events:none';"
+        "afterImg.style.cssText='max-width:96vw;max-height:96vh;object-fit:contain;display:block;pointer-events:none';"
         "var beforeImg=new Image();beforeImg.src=before;"
         "beforeImg.style.cssText='position:absolute;top:0;left:0;width:100%;height:100%;object-fit:contain;pointer-events:none';"
         "var bar=document.createElement('div');"
         "bar.style.cssText='position:absolute;top:0;bottom:0;width:3px;background:#fff;box-shadow:0 0 6px rgba(0,0,0,.6);pointer-events:none';"
         "wrap.appendChild(afterImg);wrap.appendChild(beforeImg);wrap.appendChild(bar);"
         "var mkLbl=function(t,side){var l=document.createElement('div');"
-        "l.textContent=t;l.style.cssText='position:absolute;top:8px;'+side+':10px;font:600 12px Inter,sans-serif;color:#fff;background:rgba(0,0,0,.55);padding:3px 10px;border-radius:999px';return l;};"
+        "l.textContent=t;l.style.cssText='position:absolute;top:8px;'+side+':10px;font:600 12px Inter,sans-serif;color:#fff;background:rgba(0,0,0,.55);padding:3px 10px;border-radius:999px;pointer-events:none';return l;};"
         "wrap.appendChild(mkLbl('До','left'));wrap.appendChild(mkLbl('Після','right'));"
-        "var hint=document.createElement('div');"
-        "hint.textContent='Тягни роздільник · Esc або клік поза — закрити';"
-        "hint.style.cssText='font:400 12px Inter,sans-serif;color:#bbb';"
         "var pos=50;"
         "var setPos=function(p){pos=Math.max(0,Math.min(100,p));"
         "beforeImg.style.clipPath='inset(0 '+(100-pos)+'% 0 0)';bar.style.left=pos+'%';};"
@@ -431,7 +461,7 @@ HEAD = ('<link rel="preconnect" href="https://fonts.googleapis.com">'
         "var esc=function(e){if(e.key==='Escape')close();};"
         "document.addEventListener('keydown',esc);"
         "ov.addEventListener('click',function(e){if(e.target===ov)close();});"
-        "ov.appendChild(wrap);ov.appendChild(hint);"
+        "ov.appendChild(wrap);"
         "document.body.appendChild(ov);"
         "setPos(50);"
         "};"
@@ -766,14 +796,15 @@ def build_ui():
                                 hist_q = gr.Button("Результат → канвас", size="sm",
                                                    elem_classes="fs-btn-sm")
                                 hist_reroll = gr.Button("Перегенерувати (новий seed)", size="sm",
-                                                        elem_classes="fs-btn-sm")
+                                                        elem_classes="fs-btn-sm fs-reroll-btn")
                                 hist_cmp = gr.Button("Порівняти", size="sm",
                                                      elem_classes="fs-btn-sm")
                                 hist_del = gr.Button("Видалити запис", size="sm",
                                                      elem_classes="fs-btn-sm fs-btn-del")
-                            # прихований тригер: головний JS ловить поява
-                            # .fs-cmp-go у DOM і відкриває оверлей До/Після
-                            cmp_trigger = gr.HTML(visible=False,
+                            # прихований тригер: HEAD-скрипт ловить появу
+                            # .fs-cmp-go і відкриває фулскрін-оверлей До/Після
+                            cmp_trigger = gr.HTML("",
+                                                  visible=True,
                                                   elem_classes="fs-cmp-trigger")
 
                 def _refresh():
@@ -794,9 +825,14 @@ def build_ui():
 
                 # «Перегенерувати (новий seed)»: та сама фотка/промпт/налаштування,
                 # seed новий; промпт у записі вже фінальний — enhancer не чіпаємо.
-                # Фідбек на місці: кнопка блокується з «Генерація йде…», результат
-                # падає в історію і в панель Qwen (без перемикання вкладок).
+                # Кнопка НЕ блокується під час генерації: клік у цей час ставить
+                # ще одну перегенерацію в чергу (Gradio-черга виконає після
+                # поточної); hover-текст міняє CSS (fs-reroll-busy у studio.css,
+                # клас вішає MutationObserver у HEAD за текстом кнопки).
                 _REROLL_LABEL = "Перегенерувати (новий seed)"
+                _REROLL_BUSY_LABEL = "Генерація йде…"
+                _reroll_busy = {"n": 0}
+                _reroll_lock = threading.Lock()
 
                 def _reroll_base_img(rec):
                     rec = rec or {}
@@ -806,48 +842,82 @@ def build_ui():
                     out = rec.get("out")
                     return out if (out and os.path.isfile(out)) else None
 
-                def _reroll_start(rec):
-                    rec = rec or {}
-                    if not _reroll_base_img(rec):
-                        gr.Warning("Файл цієї генерації не знайдено — повторити не вийде")
-                    return gr.update(value="Генерація йде…", interactive=False)
+                _reroll_queue = []
 
-                def _reroll_run(rec):
+                def _reroll_start(rec):
+                    # швидкий хендлер: одразу будує workflow і кладе прогон у
+                    # чергу ComfyUI — він одразу видно в черзі-доці як pending;
+                    # ctx (prompt_id + весь контекст післяобробки) — у чергу
                     rec = rec or {}
-                    params = rec.get("params") or {}
                     img = _reroll_base_img(rec)
-                    restore = gr.update(value=_REROLL_LABEL, interactive=True)
                     if not img:
-                        return gr.update(), gr.update(), gr.update(), gr.update(), restore
-                    # повне відтворення прогону: маска + додаткові референси
-                    # (збережені копії в history/) + апскейл
+                        gr.Warning("Файл цієї генерації не знайдено — повторити не вийде")
+                        return gr.update()
+                    params = rec.get("params") or {}
                     maskf = rec.get("mask_file")
                     maskf = maskf if (maskf and os.path.isfile(maskf)) else None
                     refs = [p for p in (rec.get("refs_files") or [])
                             if p and os.path.isfile(p)]
                     try:
-                        path, seed_str = qwen_generate(([img] + refs) if refs else [img],
-                                                       rec.get("prompt") or "",
-                                                       steps=int(params.get("steps") or 25),
-                                                       seed=-1, enhance=False,
-                                                       lora=params.get("lora") or "(без LoRA)",
-                                                       lora_strength=float(params.get("lora_strength") or 1.0),
-                                                       denoise=float(params.get("denoise") or 1.0),
-                                                       max_side=int(params.get("max_side") or 1024),
-                                                       upscale=bool(params.get("upscale")),
-                                                       upscale_method=params.get("upscale_method") or "lanczos",
-                                                       mask_path=maskf,
-                                                       model=params.get("model") or "int8")
+                        _res, ctx = qwen_generate(
+                            ([img] + refs) if refs else [img],
+                            rec.get("prompt") or "",
+                            steps=int(params.get("steps") or 25),
+                            seed=-1, enhance=False,
+                            lora=params.get("lora") or "(без LoRA)",
+                            lora_strength=float(params.get("lora_strength") or 1.0),
+                            denoise=float(params.get("denoise") or 1.0),
+                            max_side=int(params.get("max_side") or 1024),
+                            upscale=bool(params.get("upscale")),
+                            upscale_method=params.get("upscale_method") or "lanczos",
+                            mask_path=maskf,
+                            model=params.get("model") or "int8",
+                            submit_only=True)
+                    except Exception as e:
+                        gr.Warning(f"Не вдалось додати в чергу: {e}")
+                        return gr.update()
+                    with _reroll_lock:
+                        _reroll_busy["n"] += 1
+                        _reroll_queue.append(ctx)
+                    return gr.update(value=_REROLL_BUSY_LABEL)
+
+                def _reroll_run():
+                    # .then: забирає найстаріший ctx і чекає саме свій prompt_id
+                    # (якщо .then серіалізуються, наступні прогони дорахуються в
+                    # ComfyUI паралельно — очікування тоді миттєве)
+                    ctx = None
+                    with _reroll_lock:
+                        if _reroll_queue:
+                            ctx = _reroll_queue.pop(0)
+                    if ctx is None:
+                        return gr.update(), gr.update(), gr.update(), gr.update(), gr.update()
+                    try:
+                        path, seed_str = qwen_generate(resume=ctx)
                     except Exception as e:
                         gr.Warning(f"Помилка генерації: {e}")
-                        return gr.update(), gr.update(), gr.update(), gr.update(), restore
+                        with _reroll_lock:
+                            _reroll_busy["n"] = max(0, _reroll_busy["n"] - 1)
+                            still_busy = _reroll_busy["n"] > 0
+                        return (gr.update(), gr.update(), gr.update(), gr.update(),
+                                gr.update(value=_REROLL_BUSY_LABEL if still_busy
+                                          else _REROLL_LABEL))
                     gr.Info("Готово — нова генерація в історії")
+                    with _reroll_lock:
+                        _reroll_busy["n"] = max(0, _reroll_busy["n"] - 1)
+                        still_busy = _reroll_busy["n"] > 0
+                    restore = gr.update(value=_REROLL_BUSY_LABEL if still_busy
+                                        else _REROLL_LABEL)
                     recs = _visible_records()
                     return _gallery_value(recs), recs, path, seed_str, restore
 
                 ev_reroll = hist_reroll.click(_reroll_start, [sel_rec], [hist_reroll])
-                ev_reroll.then(_reroll_run, [sel_rec],
-                               [gal, hist_state, q["out"], q["used"], hist_reroll])
+                # show_progress="hidden": без нього Gradio затемнює і блокує
+                # галерею (вихід події) на весь час генерації.
+                # concurrency_limit=None: очікування кількох прогонів ідуть
+                # паралельно, а не по одному (сабміт у чергу — у _reroll_start).
+                ev_reroll.then(_reroll_run, None,
+                               [gal, hist_state, q["out"], q["used"], hist_reroll],
+                               show_progress="hidden", concurrency_limit=None)
 
                 def _delete(rec):
                     if _delete_record(rec):
@@ -865,8 +935,8 @@ def build_ui():
                                [gal, hist_state, hist_sel, details])
 
                 # «Порівняти»: референс | результат (фолбек — до-апскейл) у
-                # оверлеї До/Після; тригер у прихований HTML, його ловить
-                # MutationObserver у HEAD і викликає fsShowCompare.
+                # фулскрін-оверлеї fsShowCompare (HEAD). Пара кладеться в
+                # тригер-HTML, його ловить MutationObserver у HEAD.
                 def _open_cmp(rec):
                     import html as _h
                     rec = rec or {}

@@ -207,6 +207,13 @@ ul.options li.selected{ color:var(--fs-acc) !important; }
 .gradio-container button.fs-exit-btn{ border-color:var(--fs-danger-line) !important; }
 .gradio-container button.fs-exit-btn:hover{ border-color:var(--fs-danger-line-hi) !important; }
 
+/* Перегенерація під час прогону: кнопка активна, текст «Генерація йде…»
+   при ховері міняється на «Додати в чергу» (клас fs-reroll-busy вішає
+   MutationObserver у HEAD за текстом кнопки) */
+.gradio-container button.fs-reroll-btn.fs-reroll-busy{ font-size:0 !important; }
+.gradio-container button.fs-reroll-btn.fs-reroll-busy::after{ content:"Генерація йде…"; font-size:12.5px; }
+.gradio-container button.fs-reroll-btn.fs-reroll-busy:hover::after{ content:"Додати в чергу"; }
+
 /* Панель дій у колонці результату (над «Зупинити»): 2 кнопки 1fr/1.2fr або одна на всю ширину */
 .gradio-container .fs-actions{ display:grid !important; grid-template-columns:1fr 1.2fr; gap:12px !important; flex-wrap:nowrap !important; padding:0 !important; margin:0 !important; }
 .gradio-container .fs-actions.fs-actions-one{ grid-template-columns:1fr; }
@@ -425,7 +432,9 @@ ul.options li.selected{ color:var(--fs-acc) !important; }
 .fs-help[open] summary{ border-color:var(--fs-acc-line); }
 .fs-help-body{ margin:10px 2px 0; font:400 13.5px/1.65 Inter,sans-serif; color:var(--fs-mut); max-width:880px; }
 
-/* ===== П.6: блок «Порівняти до/після» ===== */
+/* ===== П.6: порівняння До/Після — фулскрін-оверлей у HEAD (fsShowCompare),
+   тригер .fs-cmp-go ховається фізично, але має бути в DOM ===== */
+.gradio-container .fs-cmp-trigger{ display:none !important; margin:0 !important; padding:0 !important; }
 .gradio-container .fs-compare{ background:none !important; border:0 !important; box-shadow:none !important; padding:0 !important; margin:10px 0 0; }
 .gradio-container .fs-compare .image-container, .gradio-container .fs-compare [data-testid=image]{ background:var(--fs-bg) !important; border:1px solid var(--fs-line) !important; border-radius:12px !important; }
 

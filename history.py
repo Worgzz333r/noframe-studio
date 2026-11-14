@@ -49,7 +49,8 @@ def cleanup_old_files():
                    os.path.join(HISTORY_DIR, "raw"),
                    os.path.join(HISTORY_DIR, "out"),
                    os.path.join(HISTORY_DIR, "masks"),
-                   os.path.join(HISTORY_DIR, "refs_extra")):
+                   os.path.join(HISTORY_DIR, "refs_extra"),
+                   os.path.join(HISTORY_DIR, "thumbs")):
         if os.path.isdir(folder):
             for fn in os.listdir(folder):
                 p = os.path.join(folder, fn)
@@ -289,4 +290,14 @@ def _visible_records(limit=60):
 
 
 def _gallery_value(recs):
-    return [(r["out"], f'{r["ts"]} · {r["tab"]}') for r in recs]
+    # мініатюри-файли замість повнорозмірних PNG: перше відкриття вкладки
+    # Історія без цього декодує всі результати повністю (1.5-3МБ кожен) —
+    # лагає; 176px вистачає для клітинок 88px з object-fit:cover. Якщо
+    # мініатюру зробити не вдалось — фолбек на шлях (як було).
+    from ui_history import _thumb_file
+    val = []
+    for r in recs:
+        out = r.get("out") or ""
+        val.append((_thumb_file(out) or out,
+                    f'{r.get("ts", "")} · {r.get("tab", "")}'))
+    return val

@@ -7,6 +7,40 @@ import os
 _THUMB_CACHE = {}
 
 
+def _thumb_file(path, height=176):
+    """Мініатюра-ФАЙЛ для галереї: Gradio Gallery не приймає data-URI, а
+    повнорозмірні PNG декодує при першому відкритті вкладки (лаги). Диск
+    сам є кешем: імʼя = hash(шлях|mtime|height), перегенерація тільки коли
+    файл результату змінився."""
+    if not path:
+        return None
+    try:
+        m = os.path.getmtime(path)
+    except OSError:
+        return None
+    import hashlib
+    key = hashlib.md5(f"{path}|{m}|{height}".encode()).hexdigest()[:16]
+    try:
+        from history import HISTORY_DIR
+        tdir = os.path.join(HISTORY_DIR, "thumbs")
+        os.makedirs(tdir, exist_ok=True)
+        tp = os.path.join(tdir, f"t_{key}.jpg")
+        if os.path.isfile(tp):
+            return tp
+        import io
+        from PIL import Image
+        with Image.open(path) as im:
+            im = im.convert("RGB")
+            w, h = im.size
+            nh = min(height, h)
+            nw = max(1, int(w * nh / h))
+            im = im.resize((nw, nh))
+            im.save(tp, "JPEG", quality=82)
+        return tp
+    except Exception:
+        return None
+
+
 def _thumb_b64(path, height=300):
     # кеш по (шлях, mtime) — деталі кликаються часто, JPEG переганяти щоразу дорого
     try:
