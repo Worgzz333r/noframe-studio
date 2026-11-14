@@ -393,6 +393,8 @@ ul.options li.selected{ color:var(--fs-acc) !important; }
   width:316px; padding:10px 12px 12px;
   background:var(--fs-card); border:1px solid var(--fs-line); border-radius:var(--fs-r-box);
   box-shadow:0 12px 34px rgba(0,0,0,.5);
+  overflow:hidden;
+  transition:width .22s ease, padding .22s ease;
 }
 .gradio-container .fs-queue-dock > .block{ background:none !important; border:0 !important; box-shadow:none !important; padding:0 !important; }
 .fs-queue-dock .fs-qhead{ margin:0 0 8px; }
@@ -409,9 +411,37 @@ ul.options li.selected{ color:var(--fs-acc) !important; }
 .fs-qbody{ margin:0; }
 .fs-queue-dock .fs-qctl{ margin-top:8px !important; gap:8px !important; }
 .fs-queue-dock .fs-qctl > *{ min-width:0 !important; }
-/* згорнутий стан: лишається тільки язичок-кнопка */
-.fs-queue-dock.fs-collapsed{ width:auto; padding:8px; }
-.fs-queue-dock.fs-collapsed .fs-qbody, .fs-queue-dock.fs-collapsed .fs-qctl{ display:none; }
+/* згорнутий стан: вузька вертикальна смуга біля краю (прогрес + позначка)
+   ⚠ Gradio ставить інлайн min-width на колонку — перебивається тільки !important */
+.fs-queue-dock.fs-collapsed{ width:44px; min-width:44px !important; padding:10px 0 12px; cursor:pointer; }
+.fs-queue-dock.fs-collapsed .fs-qhead,
+.fs-queue-dock.fs-collapsed .fs-qbody,
+.fs-queue-dock.fs-collapsed .fs-qctl{ display:none; }
+.fs-queue-dock .fs-qmini{ display:none; }
+.fs-queue-dock.fs-collapsed .fs-qmini{
+  display:flex; flex-direction:column; align-items:center; gap:9px; width:100%;
+}
+.fs-qmini-dot{ width:8px; height:8px; border-radius:50%; flex:none; }
+.fs-qmini-dot.run{ background:var(--fs-acc); box-shadow:0 0 6px var(--fs-acc-glow); }
+.fs-qmini-dot.wait{ background:var(--fs-mut); }
+.fs-qmini-dot.idle{ background:var(--fs-line-3); }
+.fs-qmini-dot.off{ background:var(--fs-danger-line-hi); }
+.fs-qmini-badge{
+  font:600 11px Inter,sans-serif; color:var(--fs-mut); text-align:center;
+  background:var(--fs-line); border-radius:999px; padding:2px 6px; min-width:18px;
+}
+.fs-qminibar{
+  width:5px; height:90px; border-radius:4px; background:var(--fs-line);
+  position:relative; overflow:hidden;
+}
+.fs-qminibar i{
+  position:absolute; left:0; bottom:0; width:100%;
+  background:var(--fs-acc); border-radius:4px; transition:height .8s ease;
+}
+.fs-qmini-label{
+  writing-mode:vertical-rl; font:600 11.5px Inter,sans-serif;
+  letter-spacing:.08em; color:var(--fs-mut);
+}
 /* приховані (але відрендерені) компоненти для дій рядків черги */
 .fs-q-target{ display:none !important; }
 .fs-q-hidden{ position:fixed !important; left:-200px !important; top:-200px !important; width:1px !important; height:1px !important; opacity:0 !important; pointer-events:none !important; }

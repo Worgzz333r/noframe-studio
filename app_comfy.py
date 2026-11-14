@@ -488,6 +488,8 @@ HEAD = ('<link rel="preconnect" href="https://fonts.googleapis.com">'
         "ta.dispatchEvent(new Event('input',{bubbles:true}));"
         "setTimeout(function(){var b=document.getElementById('q-del-btn');if(b)b.click();},80);}"
         "return;}"
+        "var cd=e.target.closest('.fs-queue-dock.fs-collapsed');"
+        "if(cd){cd.classList.remove('fs-collapsed');return;}"
         "var t=e.target.closest('.fs-qtoggle');"
         "if(t){var root=t.closest('.fs-queue-dock');if(root)root.classList.toggle('fs-collapsed');}"
         "});"
@@ -548,15 +550,20 @@ HEAD = ('<link rel="preconnect" href="https://fonts.googleapis.com">'
         "document.body.appendChild(ov);"
         "setPos(50);"
         "};"
-        # детектор застарілої сторінки: порівнює мітку збірки з серверною
+        # детектор застарілої сторінки: порівнює мітку збірки з серверною;
+        # перевірка ПЕРІОДИЧНА — сторінка, що застаріла після відкриття
+        # (рестарт застосунку), теж отримає банер
         "var fsB='" + FS_BUILD + "';"
-        "fetch('/',{cache:'no-store'}).then(function(r){return r.text()})"
-        ".then(function(t){var m=t.match(/FS_BUILD='([0-9]+)'/);"
-        "if(m&&m[1]!==fsB){var d=document.createElement('div');"
+        "var fsBanner=function(){var d=document.createElement('div');"
         "d.style.cssText='position:fixed;top:0;left:0;right:0;z-index:200001;"
         "background:#a33;color:#fff;font:600 14px Inter,sans-serif;padding:10px;text-align:center';"
         "d.textContent='Сторінка застаріла після оновлення — натисни Ctrl+Shift+R';"
-        "document.body.appendChild(d);}}).catch(function(){});"
+        "document.body.appendChild(d);};"
+        "var fsCheck=function(){fetch('/',{cache:'no-store'})"
+        ".then(function(r){return r.text()})"
+        ".then(function(t){var m=t.match(/FS_BUILD='([0-9]+)'/);"
+        "if(m&&m[1]!==fsB)fsBanner();}).catch(function(){})};"
+        "fsCheck();setInterval(fsCheck,15000);"
         '</script>')
 
 HEADER_HTML = '''
@@ -616,6 +623,22 @@ def _esc(s):
     return (s or "").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
+def _q_mini(total, n_running, pct=None, off=False):
+    """Компактна вертикальна смуга для згорнутого стану дока черги (видима лише через CSS)."""
+    if off:
+        dot, badge = "off", "—"
+    else:
+        dot = "run" if n_running else ("wait" if total else "idle")
+        badge = str(total)
+    bar = f'<div class="fs-qminibar"><i style="height:{pct:.1f}%"></i></div>' if pct is not None else ""
+    return ('<div class="fs-qmini">'
+            f'<span class="fs-qmini-dot {dot}"></span>'
+            f'<span class="fs-qmini-badge">{badge}</span>'
+            f'{bar}'
+            '<span class="fs-qmini-label">Черга</span>'
+            '</div>')
+
+
 def _render_queue(entries, progress=None):
     """Рендерить чергу єдиним списком із вирівняними статусами та діями."""
     n_running = sum(1 for status, _, _ in entries if status == "Генерується")
@@ -629,7 +652,7 @@ def _render_queue(entries, progress=None):
     if not entries:
         body = ('<div class="fs-qbody"><div class="fs-qempty">'
                 '<span class="fs-qdot idle"></span><span>Черга вільна</span></div></div>')
-        return header + body
+        return header + body + _q_mini(0, 0)
 
     summary = (
         '<div class="fs-qsummary">'
@@ -656,7 +679,7 @@ def _render_queue(entries, progress=None):
             f'<div class="fs-qprompt">{_esc(text)}</div>{bar}</div>'
         )
     body = summary + '<div class="fs-qlist">' + "".join(rows) + '</div>'
-    return header + f'<div class="fs-qbody">{body}</div>'
+    return header + f'<div class="fs-qbody">{body}</div>' + _q_mini(len(entries), n_running, progress if n_running else None)
 
 
 def _queue_unavailable_html():
@@ -670,7 +693,8 @@ def _queue_unavailable_html():
             '<span class="fs-qtitle">Черга</span><span class="fs-qcount">—</span>'
             '<span class="fs-qchevron" aria-hidden="true">⌄</span></button></div>'
             f'<div class="fs-qbody"><div class="fs-qempty">'
-            f'<span class="fs-qdot off"></span><span>{_esc(message)}</span></div></div>')
+            f'<span class="fs-qdot off"></span><span>{_esc(message)}</span></div></div>'
+            + _q_mini(0, 0, off=True))
 
 
 def ui_queue_panel():
@@ -911,20 +935,27 @@ def build_ui():
 
                 # Автооновлення галереї: тік раз на 5с порівнює mtime
                 # history.jsonl — галерея і стан оновлюються тільки коли
-                # записи змінились (після кожної генерації, без кнопки)
+                # записи змінились (після кожної генерації, без кнопки).
+                # Доставка з 3 повторами: якщо відповідь тіка загубилась на
+                # фронтенді, наступні тіки перешлють те саме значення.
                 _auto_state = {"m": os.path.getmtime(HISTORY_FILE)
-                               if os.path.isfile(HISTORY_FILE) else 0}
+                               if os.path.isfile(HISTORY_FILE) else 0,
+                               "retries": 0, "val": None, "recs": None}
 
                 def _auto_refresh():
                     try:
                         m = os.path.getmtime(HISTORY_FILE)
                     except OSError:
-                        return gr.update(), gr.update()
-                    if m == _auto_state["m"]:
-                        return gr.update(), gr.update()
-                    _auto_state["m"] = m
-                    recs = _visible_records()
-                    return _gallery_value(recs), recs
+                        m = _auto_state["m"]
+                    if m != _auto_state["m"]:
+                        _auto_state["m"] = m
+                        _auto_state["recs"] = _visible_records()
+                        _auto_state["val"] = _gallery_value(_auto_state["recs"])
+                        _auto_state["retries"] = 3
+                    if _auto_state["retries"] > 0:
+                        _auto_state["retries"] -= 1
+                        return _auto_state["val"], _auto_state["recs"]
+                    return gr.update(), gr.update()
 
                 gr.Timer(5).tick(_auto_refresh, None, [gal, hist_state])
 
@@ -1099,21 +1130,28 @@ def build_ui():
                     done_list.append((p, r))
             if done_list:
                 p, (path, seed_str) = done_list[-1]
-                out_upd = gr.update(value=path)
-                used_upd = gr.update(value=seed_str)
+                _poll_tick.last["pid"] = p["ctx"]["prompt_id"]
+                _poll_tick.last["path"] = path
+                _poll_tick.last["seed"] = seed_str
                 gr.Info("Готово — нова генерація в історії")
                 print(f"[POLL] забрано прогонів: {len(done_list)}",
                       flush=True)
+            # ІДЕМПОТЕНТНА ДОСТАВКА: останній результат пересилається КОЖЕН
+            # тік — якщо чергову відповідь таймера фронтенд загубив, наступна
+            # поверне те саме значення (в іншому разі результат «споживається»
+            # одним тіком і при втраті відповіді зникає назавжди)
+            if _poll_tick.last["path"]:
+                out_upd = gr.update(value=_poll_tick.last["path"])
+                used_upd = gr.update(value=_poll_tick.last["seed"])
             run_upd = gr.update(value="Генерація йде…" if still_run
                                 else "Запустити Qwen")
             rr_upd = gr.update(value=_REROLL_BUSY_LABEL if still_rr
                                else _REROLL_LABEL)
-            # статус: прогони спорожніли — «Готово · N с» (один раз)
+            # статус: прогони спорожніли — «Готово · N с»
             if not still_run and not still_rr and _poll_tick.prev:
                 secs = max(0, time.time() - float(_poll_tick.prev_t0 or 0))
                 st_upd = f"Готово · {secs:.0f} с"
                 flag_upd = False
-                _poll_tick.prev = False
             if still_run:
                 _poll_tick.prev = True
                 _poll_tick.prev_t0 = min(
@@ -1123,6 +1161,7 @@ def build_ui():
 
         _poll_tick.prev = False
         _poll_tick.prev_t0 = 0.0
+        _poll_tick.last = {"pid": None, "path": None, "seed": None}
         gr.Timer(2).tick(_poll_tick, None,
                          [q["out"], q["used"], q["run"], hist_reroll,
                           q["st"], q["st_flag"]])
