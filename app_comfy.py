@@ -987,18 +987,95 @@ def _log_and_return(tab, prompt, params, ref_path, path, seed_str, prompt_raw=No
     return path, seed_str
 
 
+# Кеш історії: перечитуємо jsonl лише коли змінився mtime файлу
+# (запис, видалення, ротейція) — _history_records викликається часто.
+_HIST_CACHE = {"mtime": None, "recs": []}
+
+
+def _read_history_all():
+    """Усі записи у порядку файлу (старі → нові), з кешем по mtime."""
+    try:
+        m = os.path.getmtime(HISTORY_FILE)
+    except OSError:
+        m = None
+    if _HIST_CACHE["mtime"] != m:
+        recs = []
+        if os.path.isfile(HISTORY_FILE):
+            with open(HISTORY_FILE, encoding="utf-8") as f:
+                for line in f:
+                    line = line.strip()
+                    if line:
+                        try:
+                            recs.append(json.loads(line))
+                        except Exception:
+                            pass
+        _HIST_CACHE["mtime"], _HIST_CACHE["recs"] = m, recs
+    return _HIST_CACHE["recs"]
+
+
 def _history_records(limit=200):
-    recs = []
-    if os.path.isfile(HISTORY_FILE):
-        with open(HISTORY_FILE, encoding="utf-8") as f:
-            for line in f:
-                line = line.strip()
-                if line:
-                    try:
-                        recs.append(json.loads(line))
-                    except Exception:
-                        pass
-    return list(reversed(recs))[:limit]
+    return list(reversed(_read_history_all()))[:limit]
+
+
+def _rewrite_history(recs):
+    """Атомарно перезаписує jsonl оновленим списком (у порядку файлу)."""
+    with _history_lock:
+        tmp = HISTORY_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            for rec in recs:
+                f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        os.replace(tmp, HISTORY_FILE)
+    _HIST_CACHE["mtime"] = None  # кеш перечитає новий mtime при наступному виклику
+
+
+def _unique_files(recs, skip_idx, keys):
+    """Шляхи файлів у записах, крім skip_idx (щоб не видалити спільний файл)."""
+    out = set()
+    for j, r in enumerate(recs):
+        if j == skip_idx:
+            continue
+        for k in keys:
+            p = r.get(k)
+            if p:
+                out.add(p)
+    return out
+
+
+def _delete_record(rec):
+    """Видаляє запис історії; файли out/raw — тільки якщо на них не
+    посилаються інші записи (референс ніколи не видаляється)."""
+    rec = rec or {}
+    key = (rec.get("ts"), rec.get("out"))
+    recs = _read_history_all()
+    idx = next((i for i, r in enumerate(recs)
+                if (r.get("ts"), r.get("out")) == key), None)
+    if idx is None:
+        return False
+    keep = _unique_files(recs, idx, ("out", "raw"))
+    for k in ("out", "raw"):
+        p = recs[idx].get(k)
+        if p and p not in keep and os.path.isfile(p):
+            try:
+                os.remove(p)
+            except OSError:
+                pass
+    _rewrite_history(recs[:idx] + recs[idx + 1:])
+    return True
+
+
+def _clear_history():
+    """Окремі записи + їхні out/raw. Референси не чіпаються (їх чистить
+    30-денна ротейція) — вони можуть бути єдиною копією вхідного фото."""
+    recs = _read_history_all()
+    for r in recs:
+        for k in ("out", "raw"):
+            p = r.get(k)
+            if p and os.path.isfile(p):
+                try:
+                    os.remove(p)
+                except OSError:
+                    pass
+    _rewrite_history([])
 
 
 def _visible_records(limit=60):
@@ -1011,7 +1088,19 @@ def _gallery_value(recs):
     return [(r["out"], f'{r["ts"]} · {r["tab"]}') for r in recs]
 
 
+_THUMB_CACHE = {}
+
+
 def _thumb_b64(path, height=300):
+    # кеш по (шлях, mtime) — деталі кликаються часто, JPEG переганяти щоразу дорого
+    try:
+        m = os.path.getmtime(path)
+    except OSError:
+        return ""
+    key = (path, m, height)
+    hit = _THUMB_CACHE.get(key)
+    if hit is not None:
+        return hit
     try:
         import io, base64
         from PIL import Image
@@ -1023,9 +1112,13 @@ def _thumb_b64(path, height=300):
             im = im.resize((nw, nh))
             buf = io.BytesIO()
             im.save(buf, "JPEG", quality=82)
-            return "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode()
+            b64 = "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode()
     except Exception:
         return ""
+    if len(_THUMB_CACHE) > 400:
+        _THUMB_CACHE.clear()
+    _THUMB_CACHE[key] = b64
+    return b64
 
 
 def _details_html(rec):
@@ -1225,6 +1318,9 @@ def build_ui():
                         with gr.Row(elem_classes="fs-exitrow"):
                             refresh_btn = gr.Button("Оновити", size="sm",
                                                     elem_classes="fs-btn-sm")
+                            clear_btn = gr.Button("Очистити все", size="sm",
+                                                  elem_classes="fs-btn-sm")
+                        clear_arm = gr.State(False)
                     with gr.Column(scale=6):
                         details = gr.HTML('<div class="fs-hint">Обери генерацію зліва — '
                                           'тут зʼявляться деталі: референс, результат, промпт, '
@@ -1232,12 +1328,21 @@ def build_ui():
                         with gr.Column(visible=False) as hist_sel:
                             hist_prompt = gr.Textbox(label="Промпт цієї генерації", lines=3,
                                                      interactive=True)
+                            hist_full = gr.Image(label="Повний розмір", interactive=False,
+                                                 height=560, show_label=False,
+                                                 buttons=["download", "fullscreen"],
+                                                 elem_classes="fs-hist-full")
                             with gr.Row(elem_classes="fs-exitrow"):
                                 hist_q = gr.Button("Відкрити в Qwen", size="sm",
                                                    elem_classes="fs-btn-sm")
                                 hist_seed = gr.Button("Повторити з цим seed", size="sm",
                                                       elem_classes="fs-btn-sm")
+                                hist_reroll = gr.Button("Перегенерувати (новий seed)", size="sm",
+                                                        elem_classes="fs-btn-sm")
                                 save_lib = gr.Button("У бібліотеку промптів", size="sm",
+                                                     elem_classes="fs-btn-sm")
+                            with gr.Row(elem_classes="fs-exitrow"):
+                                hist_del = gr.Button("Видалити запис", size="sm",
                                                      elem_classes="fs-btn-sm")
 
                 with gr.Group(elem_classes="fs-card"):
@@ -1261,11 +1366,74 @@ def build_ui():
                     try:
                         rec = recs[evt.index]
                     except Exception:
-                        return gr.update(), gr.update(), "", None
+                        return (gr.update(), gr.update(), "", None, gr.update())
                     return (_details_html(rec), gr.update(visible=True),
-                            rec.get("prompt") or "", rec)
+                            rec.get("prompt") or "", rec,
+                            gr.update(value=rec.get("out")))
 
-                gal.select(_on_select, [hist_state], [details, hist_sel, hist_prompt, sel_rec])
+                gal.select(_on_select, [hist_state],
+                           [details, hist_sel, hist_prompt, sel_rec, hist_full])
+
+                # «Перегенерувати (новий seed)»: та сама фотка/промпт/налаштування,
+                # seed новий; промпт у записі вже фінальний — enhancer не чіпаємо.
+                def _reroll(rec):
+                    rec = rec or {}
+                    params = rec.get("params") or {}
+                    img = rec.get("ref") if (rec.get("ref") and os.path.isfile(rec["ref"])) else rec.get("out")
+                    if not img or not os.path.isfile(img):
+                        gr.Warning("Файл цієї генерації не знайдено — повторити не вийде")
+                        return gr.update(), gr.update()
+                    gr.Info("Генерація з новим seed запущена")
+                    try:
+                        qwen_generate([img], rec.get("prompt") or "",
+                                      steps=int(params.get("steps") or 25), seed=-1,
+                                      enhance=False,
+                                      lora=params.get("lora") or "(без LoRA)",
+                                      lora_strength=float(params.get("lora_strength") or 1.0),
+                                      denoise=float(params.get("denoise") or 1.0),
+                                      max_side=int(params.get("max_side") or 1024),
+                                      model=params.get("model") or "int8")
+                    except Exception as e:
+                        gr.Warning(f"Помилка генерації: {e}")
+                        return gr.update(), gr.update()
+                    gr.Info("Готово — нова генерація в історії")
+                    recs = _visible_records()
+                    return _gallery_value(recs), recs
+
+                hist_reroll.click(_reroll, [sel_rec], [gal, hist_state])
+
+                def _delete(rec):
+                    if _delete_record(rec):
+                        gr.Info("Запис видалено")
+                    else:
+                        gr.Warning("Запис не знайдено в історії")
+                    recs = _visible_records()
+                    return (_gallery_value(recs), recs,
+                            gr.update(visible=False),
+                            '<div class="fs-hint">Обери генерацію зліва — '
+                            'тут зʼявляться деталі: референс, результат, промпт, '
+                            'налаштування.</div>')
+
+                hist_del.click(_delete, [sel_rec],
+                               [gal, hist_state, hist_sel, details])
+
+                # «Очистити все» — двоклікоке озброєння (як у стоп-кнопки)
+                _CLEAR_HINT = ('<div class="fs-hint">Обери генерацію зліва — '
+                               'тут зʼявляться деталі: референс, результат, промпт, '
+                               'налаштування.</div>')
+
+                def _clear_click(armed):
+                    if not armed:
+                        return (gr.update(value="Точно? Видалиться ВСЯ історія — клікніть ще раз"),
+                                True, gr.update(), gr.update(), gr.update())
+                    _clear_history()
+                    gr.Info("Історію очищено")
+                    recs = _visible_records()
+                    return (gr.update(value="Очистити все"), False,
+                            _gallery_value(recs), recs, _CLEAR_HINT)
+
+                clear_btn.click(_clear_click, [clear_arm],
+                                [clear_btn, clear_arm, gal, hist_state, details])
 
                 # (П.7) «Відкрити в Qwen»: результат запису → канвас Qwen + промпт
                 def _open_in_qwen(rec):
