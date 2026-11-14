@@ -41,7 +41,8 @@ HELP_HTML = ('<details class="fs-help"><summary>Як це працює</summary>
 
 
 def build_qwen_tab(lora_choices=("chatrlabs-omni-lora-v0.1-bf16.safetensors",), run_fn=None,
-                   enhance_fn=None, stop_fn=None, queue_fn=None):
+                   enhance_fn=None, stop_fn=None, queue_fn=None,
+                   submit_fn=None, wait_fn=None):
     run_fn = run_fn or (lambda *a: (None, "—"))
     enhance_fn = enhance_fn or (lambda ed, p: p)
 
@@ -139,8 +140,19 @@ def build_qwen_tab(lora_choices=("chatrlabs-omni-lora-v0.1-bf16.safetensors",), 
 
     # статус генерації (П.2)
     btn_run.click(status_start, inputs=None, outputs=[st_t0, st_flag])
-    ev = btn_run.click(run_fn, [editor, prompt, final, auto, keep, lora, lora_s, denoise, steps, seed, res, ups, ref2, ref3, scale, mask_feather, upscale_method, q_model], [out, used])
-    wire_run_events(ev, st, st_flag, st_t0)
+    _RUN_INPUTS = [editor, prompt, final, auto, keep, lora, lora_s, denoise,
+                   steps, seed, res, ups, ref2, ref3, scale, mask_feather,
+                   upscale_method, q_model]
+    if submit_fn is not None:
+        # черга генерацій: submit лише кладе прогон у чергу ComfyUI і
+        # реєструє його серверно (_PENDING у app_comfy); результат забирає
+        # таймер-полінг у build_ui (надійніше за .then-ланцюжки Gradio 6.31).
+        # Кнопка під час прогону: «Генерація йде…», при ховері —
+        # «Додати в чергу» (CSS fs-reroll-busy, клас від MutationObserver)
+        ev = btn_run.click(submit_fn, _RUN_INPUTS, [btn_run])
+    else:
+        ev = btn_run.click(run_fn, _RUN_INPUTS, [out, used])
+        wire_run_events(ev, st, st_flag, st_t0)
     attach_status_timer(st_flag, st_t0, st, progress_fn=progress_pct)
 
     def _resolution_preview_text(editor_value, mode, ref2_path, ref3_path):
@@ -252,6 +264,7 @@ def build_qwen_tab(lora_choices=("chatrlabs-omni-lora-v0.1-bf16.safetensors",), 
     btn_enh.click(enhance_fn, [editor, prompt, keep, ref2, ref3], final)
     return dict(editor=editor, prompt=prompt, final=final, out=out, used=used, run=btn_run, enhance=btn_enh,
                 ref2=ref2, ref3=ref3, seed=seed,
+                st=st, st_flag=st_flag, st_t0=st_t0,
                 model=q_model,
                 lora=lora, lora_s=lora_s, denoise=denoise, steps=steps,
                 res=res, scale=scale, mask_feather=mask_feather,

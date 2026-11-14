@@ -207,12 +207,12 @@ ul.options li.selected{ color:var(--fs-acc) !important; }
 .gradio-container button.fs-exit-btn{ border-color:var(--fs-danger-line) !important; }
 .gradio-container button.fs-exit-btn:hover{ border-color:var(--fs-danger-line-hi) !important; }
 
-/* Перегенерація під час прогону: кнопка активна, текст «Генерація йде…»
+/* Перегенерація/запуск під час прогону: кнопка активна, текст «Генерація йде…»
    при ховері міняється на «Додати в чергу» (клас fs-reroll-busy вішає
    MutationObserver у HEAD за текстом кнопки) */
-.gradio-container button.fs-reroll-btn.fs-reroll-busy{ font-size:0 !important; }
-.gradio-container button.fs-reroll-btn.fs-reroll-busy::after{ content:"Генерація йде…"; font-size:12.5px; }
-.gradio-container button.fs-reroll-btn.fs-reroll-busy:hover::after{ content:"Додати в чергу"; }
+.gradio-container button.fs-reroll-btn.fs-reroll-busy, .gradio-container button.fs-btn-run.fs-reroll-busy{ font-size:0 !important; }
+.gradio-container button.fs-reroll-btn.fs-reroll-busy::after, .gradio-container button.fs-btn-run.fs-reroll-busy::after{ content:"Генерація йде…"; font-size:13.5px; }
+.gradio-container button.fs-reroll-btn.fs-reroll-busy:hover::after, .gradio-container button.fs-btn-run.fs-reroll-busy:hover::after{ content:"Додати в чергу"; }
 
 /* Панель дій у колонці результату (над «Зупинити»): 2 кнопки 1fr/1.2fr або одна на всю ширину */
 .gradio-container .fs-actions{ display:grid !important; grid-template-columns:1fr 1.2fr; gap:12px !important; flex-wrap:nowrap !important; padding:0 !important; margin:0 !important; }
@@ -474,7 +474,7 @@ ul.options li.selected{ color:var(--fs-acc) !important; }
 #tab-history .fs-hist-actions{ display:grid !important; grid-template-columns:1fr 1fr; gap:8px; }
 #tab-history .fs-hist-actions > *{ min-width:0; }
 #tab-history .fs-hist-actions button{ width:100% !important; }
-#tab-history .fs-hist-actions button.fs-btn-del{ border-color:var(--fs-danger-line) !important; }
+#tab-history .fs-hist-actions button.fs-btn-del{ grid-column:1/-1 !important; border-color:var(--fs-danger-line) !important; }
 #tab-history .fs-hist-actions button.fs-btn-del:hover{ border-color:var(--fs-danger-line-hi) !important; }
 
 /* Кнопка «Порівняти» під мініатюрою в деталях історії → оверлей До/Після */

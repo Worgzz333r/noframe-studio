@@ -24,7 +24,8 @@ from qwen_tab import AUTO_MAX_SIDE, build_qwen_tab
 from comfy_api import (COMFY, COMFY_STARTING_FILE, COMFY_OUT, COMFY_INPUT,
                        QWEN_UNET, QWEN_UNET_UC_INT8, QWEN_UNET_UC_Q4, UC_UNETS,
                        QWEN_CLIP, QWEN_VAE, api, list_loras, upload_image,
-                       fit_size, build_qwen_workflow, _wait_output)
+                       fit_size, build_qwen_workflow, _wait_output,
+                       _grab_image)
 
 from enhancer import (LLM_DIR, LLM_PORT, QWEN_SYS_PROMPT, ensure_sidecar,
                       enhance_prompt)
@@ -280,15 +281,10 @@ def _canvas_value(image_path):
     return json.dumps({"image": url, "mask": None, "w": int(w), "h": int(h)})
 
 
-def qwen_run_canvas(editor_value, prompt, final_prompt, auto_enhance,
-                    keep_style, lora, lora_strength, denoise, steps, seed,
-                    max_side="1024", upscale=False, ref2=None, ref3=None,
-                    resolution_scale=100, mask_feather_pct=4.0,
-                    upscale_method="lanczos", model="int8"):
-    """Обробник кнопки «Запустити Qwen» для канваса mask_canvas:
-    editor_value — JSON-рядок {image, mask, w, h} з компонента.
-    ref2/ref3 — шляхи до референсів (одяг / персонаж / стиль) або None:
-    перше фото = латент-база (композиція), решта — conditioning."""
+def _canvas_run_args(editor_value, seed, steps, max_side, ref2, ref3):
+    """Спільна підготовка «Запустити Qwen» (для submit і повного прогону):
+    канвас → шляхи файлів, парсинг seed/steps/max_side. Повертає
+    (image_paths, mask_path, kwargs для qwen_generate)."""
     img, mask = decode_canvas(editor_value)
     photo = _pil_tmp(img, "qwen_canvas_photo.png")
     maskp = _pil_tmp(mask, "qwen_canvas_mask.png")
@@ -322,16 +318,96 @@ def qwen_run_canvas(editor_value, prompt, final_prompt, auto_enhance,
         except (TypeError, ValueError):
             max_side_i = 768
     max_side_i = max(256, int(round(max_side_i / 16) * 16))
-    return qwen_generate(([photo] if photo else []) + refs, prompt,
-                         steps=steps_i, seed=seed_i,
-                         enhance=bool(auto_enhance), lora=lora,
+    return ((([photo] if photo else []) + refs), maskp,
+            dict(steps=steps_i, seed=seed_i, max_side=max_side_i))
+
+
+# Реєстрація запущених прогонів: submit лише кладе ctx сюди, а таймер-полінг
+# (_poll_tick у build_ui) забирає готові результати з history ComfyUI.
+_PENDING = []
+_PENDING_LOCK = threading.Lock()
+
+
+def _qwen_finish(ctx):
+    """Неблокуюча перевірка прогону: None = ще виконується; (path, seed) =
+    готово (логує в історію); RuntimeError = ComfyUI повідомив помилку."""
+    hist = api(f"{COMFY}/history/{ctx['prompt_id']}")
+    entry = hist.get(ctx["prompt_id"]) or {}
+    if not entry.get("outputs"):
+        return None
+    if entry.get("status", {}).get("status_str") == "error":
+        raise RuntimeError("ComfyUI повідомив помилку генерації")
+    path = _grab_image(entry, "23")
+    if not path:
+        return None
+    raw_download = None
+    if ctx["up_size"]:
+        try:
+            raw_download = _grab_image(entry, "24")
+        except Exception as e:
+            print("raw render save error:", e)
+    crop_ctx = ctx["crop_ctx"]
+    if crop_ctx:
+        from PIL import Image as _PILImage
+        _, _, crop_box, work_image = crop_ctx
+        x0, y0, x1, y1 = crop_box
+        with _PILImage.open(path) as rendered:
+            rendered = rendered.convert("RGB")
+            if rendered.size != (x1 - x0, y1 - y0):
+                rendered = rendered.resize((x1 - x0, y1 - y0), _PILImage.Resampling.LANCZOS)
+            work_image.paste(rendered, (x0, y0))
+        import uuid
+        stitched_path = os.path.join(tempfile.gettempdir(), f"qwen_mask_result_{uuid.uuid4().hex}.png")
+        work_image.save(stitched_path, "PNG")
+        path = stitched_path
+    return _log_and_return("qwen", ctx["prompt"], ctx["log"], ctx["original_ref_path"], path, str(ctx["seed"]), ctx["prompt_raw"], raw_download, mask_path=ctx["orig_mask_path"], ref_files=ctx["orig_ref_files"])
+
+
+def qwen_submit_canvas(editor_value, prompt, final_prompt, auto_enhance,
+                       keep_style, lora, lora_strength, denoise, steps, seed,
+                       max_side="1024", upscale=False, ref2=None, ref3=None,
+                       resolution_scale=100, mask_feather_pct=4.0,
+                       upscale_method="lanczos", model="int8"):
+    """Швидкий хендлер «Запустити Qwen»: підготовка канваса + POST у чергу
+    ComfyUI. Прогон реєструється в _PENDING — його результат забирає
+    таймер-полінг (_poll_tick у build_ui). Наступний клік зі зміненими
+    параметрами додає ще один прогон у чергу."""
+    paths, maskp, kw = _canvas_run_args(editor_value, seed, steps, max_side,
+                                        ref2, ref3)
+    _res, ctx = qwen_generate(paths, prompt, final_prompt=final_prompt or "",
+                              enhance=bool(auto_enhance),
+                              keep_style=bool(keep_style), lora=lora,
+                              lora_strength=float(lora_strength or 1.0),
+                              denoise=float(denoise or 1.0),
+                              mask_path=maskp, upscale=bool(upscale),
+                              mask_feather_pct=float(mask_feather_pct or 4.0),
+                              upscale_method=upscale_method, model=model,
+                              submit_only=True, **kw)
+    with _PENDING_LOCK:
+        _PENDING.append({"kind": "run", "t0": time.time(), "ctx": ctx})
+    print(f"[RUN] submit ok pid={ctx['prompt_id'][:8]}", flush=True)
+    return gr.update(value="Генерація йде…")
+
+
+def qwen_run_canvas(editor_value, prompt, final_prompt, auto_enhance,
+                    keep_style, lora, lora_strength, denoise, steps, seed,
+                    max_side="1024", upscale=False, ref2=None, ref3=None,
+                    resolution_scale=100, mask_feather_pct=4.0,
+                    upscale_method="lanczos", model="int8"):
+    """Обробник «Запустити Qwen» одним викликом (демо-режим / сумісність):
+    editor_value — JSON-рядок {image, mask, w, h} з компонента.
+    ref2/ref3 — шляхи до референсів (одяг / персонаж / стиль) або None:
+    перше фото = латент-база (композиція), решта — conditioning."""
+    paths, maskp, kw = _canvas_run_args(editor_value, seed, steps, max_side,
+                                        ref2, ref3)
+    return qwen_generate(paths, prompt, final_prompt=final_prompt or "",
+                         enhance=bool(auto_enhance),
+                         keep_style=bool(keep_style), lora=lora,
                          lora_strength=float(lora_strength or 1.0),
-                         denoise=float(denoise or 1.0),
-                         keep_style=bool(keep_style),
-                         final_prompt=final_prompt or "", mask_path=maskp,
-                         max_side=max_side_i, upscale=bool(upscale),
+                         denoise=float(denoise or 1.0), mask_path=maskp,
+                         upscale=bool(upscale),
                          mask_feather_pct=float(mask_feather_pct or 4.0),
-                         upscale_method=upscale_method, model=model)
+                         upscale_method=upscale_method, model=model, **kw)
 
 
 def qwen_enhance_canvas(editor_value, prompt, keep_style=False, ref2=None, ref3=None):
@@ -380,6 +456,12 @@ def _logo_data_uri():
     with open(p, "rb") as f:
         return "data:image/png;base64," + base64.b64encode(f.read()).decode()
 
+
+# Позначка збірки для детектора застарілої сторінки: Gradio роздає головну
+# сторінку БЕЗ кеш-заголовків, тож після рестарту браузер може тримати старий
+# фронтенд — його події бʼють у новий бекенд (прогони «зникають»). HEAD містить
+# FS_BUILD; той самий скрипт порівнює свою мітку з / (no-store) і показує банер.
+FS_BUILD = time.strftime("%Y%m%d%H%M%S")
 
 # Шрифти підключаються через head (Gradio 6: head/css живуть у launch())
 # + глобальний JS: Ctrl+Enter = запуск (П.4), дії рядків черги-дока (П.1),
@@ -430,8 +512,9 @@ HEAD = ('<link rel="preconnect" href="https://fonts.googleapis.com">'
         "new MutationObserver(function(){"
         "var t=document.querySelector('.fs-cmp-go:not(.fs-done)');"
         "if(t){t.classList.add('fs-done');fsShowCompare(t.getAttribute('data-before'),t.getAttribute('data-after'));}"
-        "var rb=document.querySelector('.fs-reroll-btn');"
-        "if(rb){var busy=rb.textContent.indexOf('Генерація йде')!==-1;"
+        "var rbs=document.querySelectorAll('.fs-reroll-btn,.fs-btn-run');"
+        "for(var k=0;k<rbs.length;k++){var rb=rbs[k];"
+        "var busy=rb.textContent.indexOf('Генерація йде')!==-1;"
         "if(busy!==rb.classList.contains('fs-reroll-busy'))rb.classList.toggle('fs-reroll-busy',busy);}"
         "}).observe(document.body,{childList:true,subtree:true,characterData:true});"
         "window.fsShowCompare=function(before,after){"
@@ -465,6 +548,15 @@ HEAD = ('<link rel="preconnect" href="https://fonts.googleapis.com">'
         "document.body.appendChild(ov);"
         "setPos(50);"
         "};"
+        # детектор застарілої сторінки: порівнює мітку збірки з серверною
+        "var fsB='" + FS_BUILD + "';"
+        "fetch('/',{cache:'no-store'}).then(function(r){return r.text()})"
+        ".then(function(t){var m=t.match(/FS_BUILD='([0-9]+)'/);"
+        "if(m&&m[1]!==fsB){var d=document.createElement('div');"
+        "d.style.cssText='position:fixed;top:0;left:0;right:0;z-index:200001;"
+        "background:#a33;color:#fff;font:600 14px Inter,sans-serif;padding:10px;text-align:center';"
+        "d.textContent='Сторінка застаріла після оновлення — натисни Ctrl+Shift+R';"
+        "document.body.appendChild(d);}}).catch(function(){});"
         '</script>')
 
 HEADER_HTML = '''
@@ -767,7 +859,9 @@ def build_ui():
                 # а старий дефолт chatrlabs підставлявся після кожного reload
                 q = build_qwen_tab(lora_choices=list_loras(),
                                    run_fn=qwen_run_canvas,
-                                   enhance_fn=qwen_enhance_canvas)
+                                   enhance_fn=qwen_enhance_canvas,
+                                   submit_fn=qwen_submit_canvas)
+
 
             with gr.Tab("Бібліотека", id="tab-history", elem_id="tab-history"):
                 hist_state = gr.State(_visible_records())
@@ -795,10 +889,12 @@ def build_ui():
                             with gr.Row(elem_classes="fs-hist-actions"):
                                 hist_q = gr.Button("Результат → канвас", size="sm",
                                                    elem_classes="fs-btn-sm fs-ico fs-ico-canvas")
-                                hist_reroll = gr.Button("Перегенерувати (новий seed)", size="sm",
-                                                        elem_classes="fs-btn-sm fs-reroll-btn fs-ico fs-ico-reload")
+                                hist_ref_q = gr.Button("Референс → канвас", size="sm",
+                                                       elem_classes="fs-btn-sm fs-ico fs-ico-canvas")
                                 hist_cmp = gr.Button("Порівняти", size="sm",
                                                      elem_classes="fs-btn-sm fs-ico fs-ico-cmp")
+                                hist_reroll = gr.Button("Перегенерувати (новий seed)", size="sm",
+                                                        elem_classes="fs-btn-sm fs-reroll-btn fs-ico fs-ico-reload")
                                 hist_del = gr.Button("Видалити запис", size="sm",
                                                      elem_classes="fs-btn-sm fs-btn-del fs-ico fs-ico-trash")
                             # прихований тригер: HEAD-скрипт ловить появу
@@ -845,13 +941,11 @@ def build_ui():
                 # «Перегенерувати (новий seed)»: та сама фотка/промпт/налаштування,
                 # seed новий; промпт у записі вже фінальний — enhancer не чіпаємо.
                 # Кнопка НЕ блокується під час генерації: клік у цей час ставить
-                # ще одну перегенерацію в чергу (Gradio-черга виконає після
-                # поточної); hover-текст міняє CSS (fs-reroll-busy у studio.css,
-                # клас вішає MutationObserver у HEAD за текстом кнопки).
+                # ще одну перегенерацію в чергу; hover-текст міняє CSS
+                # (fs-reroll-busy у studio.css, клас вішає MutationObserver у HEAD
+                # за текстом кнопки). Результат забирає таймер-полінг _poll_tick.
                 _REROLL_LABEL = "Перегенерувати (новий seed)"
                 _REROLL_BUSY_LABEL = "Генерація йде…"
-                _reroll_busy = {"n": 0}
-                _reroll_lock = threading.Lock()
 
                 def _reroll_base_img(rec):
                     rec = rec or {}
@@ -861,12 +955,9 @@ def build_ui():
                     out = rec.get("out")
                     return out if (out and os.path.isfile(out)) else None
 
-                _reroll_queue = []
-
                 def _reroll_start(rec):
                     # швидкий хендлер: одразу будує workflow і кладе прогон у
-                    # чергу ComfyUI — він одразу видно в черзі-доці як pending;
-                    # ctx (prompt_id + весь контекст післяобробки) — у чергу
+                    # чергу ComfyUI — він одразу видно в черзі-доці як pending
                     rec = rec or {}
                     img = _reroll_base_img(rec)
                     if not img:
@@ -895,48 +986,15 @@ def build_ui():
                     except Exception as e:
                         gr.Warning(f"Не вдалось додати в чергу: {e}")
                         return gr.update()
-                    with _reroll_lock:
-                        _reroll_busy["n"] += 1
-                        _reroll_queue.append(ctx)
+                    with _PENDING_LOCK:
+                        _PENDING.append({"kind": "reroll", "t0": time.time(),
+                                         "ctx": ctx})
+                    print(f"[REROLL] submit ok pid={ctx['prompt_id'][:8]}",
+                          flush=True)
                     return gr.update(value=_REROLL_BUSY_LABEL)
 
-                def _reroll_run():
-                    # .then: забирає найстаріший ctx і чекає саме свій prompt_id
-                    # (якщо .then серіалізуються, наступні прогони дорахуються в
-                    # ComfyUI паралельно — очікування тоді миттєве)
-                    ctx = None
-                    with _reroll_lock:
-                        if _reroll_queue:
-                            ctx = _reroll_queue.pop(0)
-                    if ctx is None:
-                        return gr.update(), gr.update(), gr.update(), gr.update(), gr.update()
-                    try:
-                        path, seed_str = qwen_generate(resume=ctx)
-                    except Exception as e:
-                        gr.Warning(f"Помилка генерації: {e}")
-                        with _reroll_lock:
-                            _reroll_busy["n"] = max(0, _reroll_busy["n"] - 1)
-                            still_busy = _reroll_busy["n"] > 0
-                        return (gr.update(), gr.update(), gr.update(), gr.update(),
-                                gr.update(value=_REROLL_BUSY_LABEL if still_busy
-                                          else _REROLL_LABEL))
-                    gr.Info("Готово — нова генерація в історії")
-                    with _reroll_lock:
-                        _reroll_busy["n"] = max(0, _reroll_busy["n"] - 1)
-                        still_busy = _reroll_busy["n"] > 0
-                    restore = gr.update(value=_REROLL_BUSY_LABEL if still_busy
-                                        else _REROLL_LABEL)
-                    recs = _visible_records()
-                    return _gallery_value(recs), recs, path, seed_str, restore
-
                 ev_reroll = hist_reroll.click(_reroll_start, [sel_rec], [hist_reroll])
-                # show_progress="hidden": без нього Gradio затемнює і блокує
-                # галерею (вихід події) на весь час генерації.
-                # concurrency_limit=None: очікування кількох прогонів ідуть
-                # паралельно, а не по одному (сабміт у чергу — у _reroll_start).
-                ev_reroll.then(_reroll_run, None,
-                               [gal, hist_state, q["out"], q["used"], hist_reroll],
-                               show_progress="hidden", concurrency_limit=None)
+
 
                 def _delete(rec):
                     if _delete_record(rec):
@@ -1000,6 +1058,74 @@ def build_ui():
                             gr.Tabs(selected="tab-qwen"))
 
                 hist_q.click(_open_in_qwen, [sel_rec], [q["editor"], q["prompt"], tabs])
+
+                # «Референс → канвас»: вихідне фото запису на канвас (напр., щоб
+                # перегенерувати з іншим промптом/параметрами від оригіналу)
+                def _open_ref_in_qwen(rec):
+                    img = (rec or {}).get("ref")
+                    if not img or not os.path.isfile(img):
+                        gr.Warning("У цього запису немає референса")
+                        return gr.update(), gr.update()
+                    return (gr.update(value=_canvas_value(img)),
+                            gr.Tabs(selected="tab-qwen"))
+
+                hist_ref_q.click(_open_ref_in_qwen, [sel_rec], [q["editor"], tabs])
+
+        # Полінг завершених прогонів (раз на 2с): submit лише кладе
+        # прогон у чергу ComfyUI і реєструє його в _PENDING, тут
+        # готові результати забираються з /history — надійніше за
+        # .then-ланцюжки Gradio 6.31, які мовчки губляться.
+        def _poll_tick():
+            out_upd = used_upd = rr_upd = st_upd = flag_upd = gr.update()
+            run_upd = gr.update()
+            still_run = still_rr = 0
+            done_list = []
+            with _PENDING_LOCK:
+                for p in list(_PENDING):
+                    try:
+                        r = _qwen_finish(p["ctx"])
+                    except Exception as e:
+                        print(f"[POLL] помилка прогону: {e}", flush=True)
+                        gr.Warning(f"Помилка генерації: {e}")
+                        _PENDING.remove(p)
+                        continue
+                    if r is None:
+                        if p["kind"] == "run":
+                            still_run += 1
+                        else:
+                            still_rr += 1
+                        continue
+                    _PENDING.remove(p)
+                    done_list.append((p, r))
+            if done_list:
+                p, (path, seed_str) = done_list[-1]
+                out_upd = gr.update(value=path)
+                used_upd = gr.update(value=seed_str)
+                gr.Info("Готово — нова генерація в історії")
+                print(f"[POLL] забрано прогонів: {len(done_list)}",
+                      flush=True)
+            run_upd = gr.update(value="Генерація йде…" if still_run
+                                else "Запустити Qwen")
+            rr_upd = gr.update(value=_REROLL_BUSY_LABEL if still_rr
+                               else _REROLL_LABEL)
+            # статус: прогони спорожніли — «Готово · N с» (один раз)
+            if not still_run and not still_rr and _poll_tick.prev:
+                secs = max(0, time.time() - float(_poll_tick.prev_t0 or 0))
+                st_upd = f"Готово · {secs:.0f} с"
+                flag_upd = False
+                _poll_tick.prev = False
+            if still_run:
+                _poll_tick.prev = True
+                _poll_tick.prev_t0 = min(
+                    (p["t0"] for p in _PENDING if p["kind"] == "run"),
+                    default=_poll_tick.prev_t0)
+            return (out_upd, used_upd, run_upd, rr_upd, st_upd, flag_upd)
+
+        _poll_tick.prev = False
+        _poll_tick.prev_t0 = 0.0
+        gr.Timer(2).tick(_poll_tick, None,
+                         [q["out"], q["used"], q["run"], hist_reroll,
+                          q["st"], q["st_flag"]])
 
         # (П.8) Персист налаштувань між запусками: localStorage браузера
         # (gr.BrowserState); промпти/зображення/seed свідомо не зберігаємо.

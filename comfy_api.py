@@ -200,28 +200,47 @@ def build_qwen_workflow(image_names, prompt, seed, steps=25, cfg=1.0,
     return wf
 
 
+def _grab_image(entry, node_id):
+    """Неблокуюче: шлях-темп зображення з outputs ВИКОНАНОГО промпта
+    (entry = /history/{id}); None, якщо нода ще не віддала результат."""
+    outputs = entry.get("outputs", {})
+    if node_id not in outputs:
+        return None
+    for img in outputs[node_id].get("images", []):
+        q = urllib.parse.urlencode({
+            "filename": img["filename"],
+            "subfolder": img["subfolder"],
+            "type": img["type"]})
+        url = f"{COMFY}/view?{q}"
+        path, _ = urllib.request.urlretrieve(url)
+        return path
+    return None
+
+
 def _wait_output(prompt_id, err_label, node_id=None):
     import time
     while True:
         time.sleep(1.5)
         hist = api(f"{COMFY}/history/{prompt_id}")
-        if prompt_id in hist:
-            outputs = hist[prompt_id].get("outputs", {})
-            status = hist[prompt_id].get("status", {})
-            if status.get("status_str") == "error":
-                raise RuntimeError(f"ComfyUI повідомив помилку {err_label}")
-            if node_id is not None:
-                if node_id not in outputs:
-                    continue  # нода ще не віддала результат
-                outputs = {node_id: outputs[node_id]}
-            if outputs:
-                for node in outputs.values():
-                    for img in node.get("images", []):
-                        q = urllib.parse.urlencode({
-                            "filename": img["filename"],
-                            "subfolder": img["subfolder"],
-                            "type": img["type"]})
-                        url = f"{COMFY}/view?{q}"
-                        path, _ = urllib.request.urlretrieve(url)
-                        return path
+        entry = hist.get(prompt_id)
+        if not entry:
+            continue
+        if entry.get("status", {}).get("status_str") == "error":
+            raise RuntimeError(f"ComfyUI повідомив помилку {err_label}")
+        if not entry.get("outputs"):
+            continue  # виконання ще йде (outputs порожні)
+        if node_id is not None:
+            path = _grab_image(entry, node_id)
+            if path:
+                return path
+            continue  # нода ще не віддала результат
+        for node in entry.get("outputs", {}).values():
+            for img in node.get("images", []):
+                q = urllib.parse.urlencode({
+                    "filename": img["filename"],
+                    "subfolder": img["subfolder"],
+                    "type": img["type"]})
+                url = f"{COMFY}/view?{q}"
+                path, _ = urllib.request.urlretrieve(url)
+                return path
     raise RuntimeError(f"таймаут {err_label}")
