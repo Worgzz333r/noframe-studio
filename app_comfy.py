@@ -480,6 +480,11 @@ def qwen_generate(image_paths, prompt, steps=25, seed=-1, enhance=True,
         tmp = os.path.join(tempfile.gettempdir(), "qwen_mask.png")
         mask_path = _mask_to_binary(mask_layer, tmp)
 
+    # оригінальна маска і референси (до мутацій кропу) — для повного
+    # збереження в історію, щоб перегенерація відтворювала прогон повністю
+    orig_mask_path = mask_path
+    orig_ref_files = list(image_paths[1:]) if len(image_paths) > 1 else []
+
     crop_ctx = None
     if mask_path and image_paths:
         crop_ctx = _prepare_masked_qwen_crop(image_paths[0], mask_path, max_side, upscale)
@@ -535,7 +540,7 @@ def qwen_generate(image_paths, prompt, steps=25, seed=-1, enhance=True,
         stitched_path = os.path.join(tempfile.gettempdir(), f"qwen_mask_result_{uuid.uuid4().hex}.png")
         work_image.save(stitched_path, "PNG")
         path = stitched_path
-    return _log_and_return("qwen", prompt, {"steps": steps, "seed": seed, "denoise": denoise, "lora": lora, "lora_strength": lora_strength, "enhance": enhance, "keep_style": keep_style, "mask": bool(mask_name), "mask_crop": bool(crop_ctx), "max_side": max_side, "upscale": bool(up_size), "upscale_method": upscale_method if up_size else "off", "model": model, "refs": max(0, len(image_paths) - 1)}, original_ref_path, path, str(seed), prompt_raw, raw_download)
+    return _log_and_return("qwen", prompt, {"steps": steps, "seed": seed, "denoise": denoise, "lora": lora, "lora_strength": lora_strength, "enhance": enhance, "keep_style": keep_style, "mask": bool(mask_name), "mask_crop": bool(crop_ctx), "max_side": max_side, "upscale": bool(up_size), "upscale_method": upscale_method if up_size else "off", "model": model, "refs": max(0, len(image_paths) - 1)}, original_ref_path, path, str(seed), prompt_raw, raw_download, mask_path=orig_mask_path, ref_files=orig_ref_files)
 
 
 def qwen_generate_data(photo_data, mask_data, prompt, steps=25, seed=-1,
@@ -921,7 +926,10 @@ def cleanup_old_files():
 
     cutoff = now - FS_HISTORY_DAYS * 86400
     for folder in (COMFY_OUT, os.path.join(HISTORY_DIR, "refs"),
-                   os.path.join(HISTORY_DIR, "raw")):
+                   os.path.join(HISTORY_DIR, "raw"),
+                   os.path.join(HISTORY_DIR, "out"),
+                   os.path.join(HISTORY_DIR, "masks"),
+                   os.path.join(HISTORY_DIR, "refs_extra")):
         if os.path.isdir(folder):
             for fn in os.listdir(folder):
                 p = os.path.join(folder, fn)
@@ -961,27 +969,43 @@ def cleanup_old_files():
 
 
 def log_generation(tab, prompt, params, ref_path=None, out_path=None, prompt_raw=None,
-                   raw_path=None):
+                   raw_path=None, mask_path=None, ref_files=None):
     """Дописує запис про генерацію в history.jsonl; референс копіюється
-    в history/refs/, а рендер до апскейлу — в history/raw/, щоб історія
-    не залежала від темпових файлів."""
+    в history/refs/, рендер до апскейлу — в history/raw/, РЕЗУЛЬТАТ — в
+    history/out/ (::_wait_output качає його в темп, який не живе довго),
+    маска — в history/masks/, додаткові референси — в history/refs_extra/,
+    щоб історія не залежала від темпових файлів і перегенерація була
+    повною (з маскою і референсами)."""
+    import uuid
     try:
-        os.makedirs(os.path.join(HISTORY_DIR, "refs"), exist_ok=True)
-        ref_saved = None
-        if ref_path and os.path.isfile(ref_path):
-            name = time.strftime("%Y%m%d_%H%M%S") + f"_{tab}.png"
-            ref_saved = os.path.join(HISTORY_DIR, "refs", name)
-            shutil.copyfile(ref_path, ref_saved)
-        raw_saved = None
-        if raw_path and os.path.isfile(raw_path):
-            os.makedirs(os.path.join(HISTORY_DIR, "raw"), exist_ok=True)
-            name = time.strftime("%Y%m%d_%H%M%S") + f"_raw_{tab}.png"
-            raw_saved = os.path.join(HISTORY_DIR, "raw", name)
-            shutil.copyfile(raw_path, raw_saved)
+        base = (time.strftime("%Y%m%d_%H%M%S") + "_" + tab + "_"
+                + uuid.uuid4().hex[:6])
+
+        def _copy(src, folder, suffix=""):
+            if src and os.path.isfile(src):
+                os.makedirs(folder, exist_ok=True)
+                dst = os.path.join(folder, base + suffix + ".png")
+                shutil.copyfile(src, dst)
+                return dst
+            return None
+
+        ref_saved = _copy(ref_path, os.path.join(HISTORY_DIR, "refs"))
+        out_saved = _copy(out_path, os.path.join(HISTORY_DIR, "out"))
+        raw_saved = _copy(raw_path, os.path.join(HISTORY_DIR, "raw"),
+                          suffix="_raw")
+        mask_saved = _copy(mask_path, os.path.join(HISTORY_DIR, "masks"),
+                           suffix="_mask")
+        refs_saved = []
+        for i, p in enumerate(ref_files or []):
+            saved = _copy(p, os.path.join(HISTORY_DIR, "refs_extra"),
+                          suffix=f"_ref{i + 2}")
+            if saved:
+                refs_saved.append(saved)
         rec = {"ts": time.strftime("%Y-%m-%d %H:%M:%S"), "tab": tab,
                "prompt": prompt, "prompt_raw": prompt_raw or prompt,
-               "params": params, "ref": ref_saved, "out": out_path,
-               "raw": raw_saved}
+               "params": params, "ref": ref_saved, "out": out_saved,
+               "raw": raw_saved, "mask_file": mask_saved,
+               "refs_files": refs_saved}
         with _history_lock:
             with open(HISTORY_FILE, "a", encoding="utf-8") as f:
                 f.write(json.dumps(rec, ensure_ascii=False) + "\n")
@@ -990,9 +1014,10 @@ def log_generation(tab, prompt, params, ref_path=None, out_path=None, prompt_raw
 
 
 def _log_and_return(tab, prompt, params, ref_path, path, seed_str, prompt_raw=None,
-                    raw_path=None):
+                    raw_path=None, mask_path=None, ref_files=None):
     try:
-        log_generation(tab, prompt, params, ref_path, path, prompt_raw, raw_path)
+        log_generation(tab, prompt, params, ref_path, path, prompt_raw, raw_path,
+                       mask_path=mask_path, ref_files=ref_files)
     except Exception as e:
         print("history log error:", e)
     return path, seed_str
@@ -1046,15 +1071,17 @@ def _unique_files(recs, skip_idx, keys):
         if j == skip_idx:
             continue
         for k in keys:
-            p = r.get(k)
-            if p:
-                out.add(p)
+            v = r.get(k)
+            if isinstance(v, list):
+                out.update(p for p in v if p)
+            elif v:
+                out.add(v)
     return out
 
 
 def _delete_record(rec):
-    """Видаляє запис історії; файли out/raw — тільки якщо на них не
-    посилаються інші записи (референс ніколи не видаляється)."""
+    """Видаляє запис історії; файли out/raw/mask/refs — тільки якщо на них
+    не посилаються інші записи (референс оригіналу ніколи не видаляється)."""
     rec = rec or {}
     key = (rec.get("ts"), rec.get("out"))
     recs = _read_history_all()
@@ -1062,9 +1089,10 @@ def _delete_record(rec):
                 if (r.get("ts"), r.get("out")) == key), None)
     if idx is None:
         return False
-    keep = _unique_files(recs, idx, ("out", "raw"))
-    for k in ("out", "raw"):
-        p = recs[idx].get(k)
+    keep = _unique_files(recs, idx, ("out", "raw", "mask_file", "refs_files"))
+    doomed = [recs[idx].get(k) for k in ("out", "raw", "mask_file")]
+    doomed += list(recs[idx].get("refs_files") or [])
+    for p in doomed:
         if p and p not in keep and os.path.isfile(p):
             try:
                 os.remove(p)
@@ -1075,18 +1103,47 @@ def _delete_record(rec):
 
 
 def _clear_history():
-    """Окремі записи + їхні out/raw. Референси не чіпаються (їх чистить
-    30-денна ротейція) — вони можуть бути єдиною копією вхідного фото."""
+    """Окремі записи + їхні out/raw/mask/refs копії. Референси оригіналів
+    не чіпаються (їх чистить 30-денна ротейція) — вони можуть бути
+    єдиною копією вхідного фото."""
     recs = _read_history_all()
     for r in recs:
-        for k in ("out", "raw"):
-            p = r.get(k)
+        doomed = [r.get(k) for k in ("out", "raw", "mask_file")]
+        doomed += list(r.get("refs_files") or [])
+        for p in doomed:
             if p and os.path.isfile(p):
                 try:
                     os.remove(p)
                 except OSError:
                     pass
     _rewrite_history([])
+
+
+def _migrate_history_files():
+    """Старі записи силалися на темпові файли _wait_output (::TEMP\\tmp*):
+    копіюємо результат у history/out і переписуємо шлях, щоб повний
+    перегляд і перегенерація не залежали від темп-файлів."""
+    import uuid
+    recs = _read_history_all()
+    changed = 0
+    out_dir = os.path.join(HISTORY_DIR, "out")
+    for r in recs:
+        p = r.get("out")
+        if not p or not os.path.isfile(p) or p.startswith(HISTORY_DIR):
+            continue
+        os.makedirs(out_dir, exist_ok=True)
+        dst = os.path.join(out_dir, time.strftime("%Y%m%d_%H%M%S")
+                           + "_" + str(r.get("tab", "qwen")) + "_"
+                           + uuid.uuid4().hex[:6] + ".png")
+        try:
+            shutil.copyfile(p, dst)
+        except OSError:
+            continue
+        r["out"] = dst
+        changed += 1
+    if changed:
+        _rewrite_history(recs)
+        print(f"history migrate: {changed} результатів переписано в history/out")
 
 
 def _visible_records(limit=60):
@@ -1388,14 +1445,24 @@ def build_ui():
                     restore = gr.update(value=_REROLL_LABEL, interactive=True)
                     if not img:
                         return gr.update(), gr.update(), gr.update(), gr.update(), restore
+                    # повне відтворення прогону: маска + додаткові референси
+                    # (збережені копії в history/) + апскейл
+                    maskf = rec.get("mask_file")
+                    maskf = maskf if (maskf and os.path.isfile(maskf)) else None
+                    refs = [p for p in (rec.get("refs_files") or [])
+                            if p and os.path.isfile(p)]
                     try:
-                        path, seed_str = qwen_generate([img], rec.get("prompt") or "",
+                        path, seed_str = qwen_generate(([img] + refs) if refs else [img],
+                                                       rec.get("prompt") or "",
                                                        steps=int(params.get("steps") or 25),
                                                        seed=-1, enhance=False,
                                                        lora=params.get("lora") or "(без LoRA)",
                                                        lora_strength=float(params.get("lora_strength") or 1.0),
                                                        denoise=float(params.get("denoise") or 1.0),
                                                        max_side=int(params.get("max_side") or 1024),
+                                                       upscale=bool(params.get("upscale")),
+                                                       upscale_method=params.get("upscale_method") or "lanczos",
+                                                       mask_path=maskf,
                                                        model=params.get("model") or "int8")
                     except Exception as e:
                         gr.Warning(f"Помилка генерації: {e}")
@@ -1512,6 +1579,7 @@ def build_ui():
 
 if __name__ == "__main__":
     cleanup_old_files()
+    _migrate_history_files()
     build_ui().launch(server_name="127.0.0.1", server_port=7860, inbrowser=os.environ.get("FS_STARTUP_BROWSER") != "1",
                       css=CSS, head=HEAD,
                       allowed_paths=[COMFY_OUT, HISTORY_DIR],
