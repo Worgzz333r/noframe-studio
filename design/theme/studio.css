@@ -1,4 +1,4 @@
-/* ===== Filthy Studios — оливковий редизайн (Gradio 6.x) =====
+﻿/* ===== Filthy Studios — оливковий редизайн (Gradio 6.x) =====
    Підключення: demo.launch(css=open("studio.css").read(), head=HEAD)
    Правила специфічності: усе, що має перебити «.gradio-container .block», пишемо з префіксом
    «.gradio-container» (інакше gr.Image/Textbox з нашим класом втрачають стиль). */
@@ -470,17 +470,6 @@ ul.options li.selected{ color:var(--fs-acc) !important; }
 
 /* Кнопка «Порівняти» під мініатюрою в деталях історії → оверлей До/Після */
 .fs-det-imgs figure{ display:flex; flex-direction:column; }
-.fs-cmp-btn{ margin-top:6px; align-self:flex-start; height:26px; padding:0 12px;
-  border-radius:999px; border:1px solid var(--fs-line-2); background:transparent;
-  color:var(--fs-mid); font:500 11.5px Inter,sans-serif; cursor:pointer;
-  transition:background .15s, color .15s, border-color .15s; }
-.fs-cmp-btn:hover{ background:var(--fs-hover); color:var(--fs-text-hi); border-color:var(--fs-line-3); }
 
 /* Шапка деталей: час/таб + кнопка «Порівняти» праворуч (одна на запис) */
-.fs-det-t{ display:flex; align-items:center; gap:10px; }
-.fs-det-t span{ flex:1; }
-.fs-det-cmp{ height:26px; padding:0 12px; border-radius:999px;
-  border:1px solid var(--fs-line-2); background:transparent; color:var(--fs-mid);
-  font:500 11.5px Inter,sans-serif; cursor:pointer; white-space:nowrap;
-  transition:background .15s, color .15s, border-color .15s; }
-.fs-det-cmp:hover{ background:var(--fs-hover); color:var(--fs-text-hi); border-color:var(--fs-line-3); }
+

@@ -394,6 +394,10 @@ HEAD = ('<link rel="preconnect" href="https://fonts.googleapis.com">'
         "ov.addEventListener('click',close);"
         "document.body.appendChild(ov);"
         "};"
+        "new MutationObserver(function(){"
+        "var t=document.querySelector('.fs-cmp-go:not(.fs-done)');"
+        "if(t){t.classList.add('fs-done');fsShowCompare(t.getAttribute('data-before'),t.getAttribute('data-after'));}"
+        "}).observe(document.body,{childList:true,subtree:true});"
         "window.fsShowCompare=function(before,after){"
         "var ov=document.createElement('div');"
         "ov.style.cssText='position:fixed;inset:0;background:rgba(0,0,0,.9);z-index:100000;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;user-select:none;-webkit-user-select:none';"
@@ -760,8 +764,14 @@ def build_ui():
                                                    elem_classes="fs-btn-sm")
                                 hist_reroll = gr.Button("Перегенерувати (новий seed)", size="sm",
                                                         elem_classes="fs-btn-sm")
+                                hist_cmp = gr.Button("Порівняти", size="sm",
+                                                     elem_classes="fs-btn-sm")
                                 hist_del = gr.Button("Видалити запис", size="sm",
                                                      elem_classes="fs-btn-sm fs-btn-del")
+                            # прихований тригер: головний JS ловить поява
+                            # .fs-cmp-go у DOM і відкриває оверлей До/Після
+                            cmp_trigger = gr.HTML(visible=False,
+                                                  elem_classes="fs-cmp-trigger")
 
                 def _refresh():
                     recs = _visible_records()
@@ -850,6 +860,24 @@ def build_ui():
 
                 hist_del.click(_delete, [sel_rec],
                                [gal, hist_state, hist_sel, details])
+
+                # «Порівняти»: референс | результат (фолбек — до-апскейл) у
+                # оверлеї До/Після; тригер у прихований HTML, його ловить
+                # MutationObserver у HEAD і викликає fsShowCompare.
+                def _open_cmp(rec):
+                    import html as _h
+                    rec = rec or {}
+                    a = _file_url(rec.get("ref") or rec.get("raw"))
+                    b = _file_url(rec.get("out"))
+                    if not a or not b or a == b:
+                        gr.Warning("Немає пари для порівняння — потрібні фото і результат")
+                        return gr.update()
+                    trigger = (f'<div class="fs-cmp-go" '
+                               f'data-before="{_h.escape(a, quote=True)}" '
+                               f'data-after="{_h.escape(b, quote=True)}"></div>')
+                    return gr.update(value=trigger)
+
+                hist_cmp.click(_open_cmp, [sel_rec], [cmp_trigger])
 
                 # «Очистити все» — двоклікоке озброєння (як у стоп-кнопки)
                 _CLEAR_HINT = ('<div class="fs-hint">Обери генерацію зліва — '
