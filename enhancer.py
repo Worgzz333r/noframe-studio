@@ -4,10 +4,11 @@
 import os
 import subprocess
 
+import fs_config as _cfg
 from comfy_api import api
 
 
-LLM_DIR = r"D:\AI\llm"
+LLM_DIR = _cfg.llm_dir()
 LLM_PORT = 8081
 QWEN_SYS_PROMPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "qwen_enhancer_prompt.txt")
 

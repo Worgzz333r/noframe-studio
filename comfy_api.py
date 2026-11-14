@@ -7,11 +7,14 @@ import time
 import urllib.parse
 import urllib.request
 
+import fs_config as _cfg
 
-COMFY = "http://127.0.0.1:8188"
+
+COMFY = _cfg.cfg("comfy_url", "http://127.0.0.1:8188")
 COMFY_STARTING_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "comfy_starting.flag")
-COMFY_OUT = r"D:\AI\ComfyUI\output"
-COMFY_INPUT = r"D:\AI\ComfyUI\input"
+COMFY_DIR = _cfg.comfy_dir()
+COMFY_OUT = _cfg.comfy_output()
+COMFY_INPUT = _cfg.comfy_input()
 QWEN_UNET = "qwen_image_2.1_int8_convrot.safetensors"
 QWEN_UNET_UC_INT8 = "qwen-image-2.1-UC-Q6_K-int8.safetensors"
 QWEN_UNET_UC_Q4 = "qwen-image-2.1-UC-Q4_K_M.gguf"
@@ -34,7 +37,7 @@ def api(url, data=None, timeout=30):
 
 
 def list_loras():
-    folder = r"D:\AI\ComfyUI\models\loras"
+    folder = os.path.join(COMFY_DIR, "models", "loras")
     if not os.path.isdir(folder):
         return ["(без LoRA)"]
     files = [f for f in os.listdir(folder) if f.endswith((".safetensors", ".cpt", ".pt"))]

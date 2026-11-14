@@ -582,6 +582,7 @@ def ui_clear_queue():
         gr.Warning(f"Не вдалося очистити чергу: {e}")
 
 
+from comfy_api import COMFY_DIR
 from history import (HISTORY_DIR, HISTORY_FILE, cleanup_old_files,
                      log_generation, _log_and_return, _history_records,
                      _rewrite_history, _delete_record, _clear_history,
@@ -596,7 +597,7 @@ def _owned_server_processes():
     import sys
 
     expected_python = os.path.normcase(os.path.abspath(sys.executable))
-    comfy_root = os.path.normcase(os.path.abspath(r"D:\AI\ComfyUI"))
+    comfy_root = os.path.normcase(os.path.abspath(COMFY_DIR))
     llm_exe = os.path.normcase(os.path.abspath(os.path.join(LLM_DIR, "llama-server.exe")))
     model = os.path.normcase(os.path.abspath(os.path.join(LLM_DIR, "models", "Qwen3-VL-4B-Q4_K_M.gguf")))
     targets = []

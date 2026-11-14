@@ -10,3 +10,6 @@ ui_log.txt
 comfy_starting.flag
 *.bak
 *.backup
+
+# машинний конфіг шляхів (створює майстер установки)
+app_config.json
