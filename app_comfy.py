@@ -22,8 +22,7 @@ from mask_canvas import decode_canvas
 from qwen_tab import AUTO_MAX_SIDE, build_qwen_tab
 
 from comfy_api import (COMFY, COMFY_STARTING_FILE, COMFY_OUT, COMFY_INPUT,
-                       QWEN_UNET, QWEN_UNET_UC_INT8, QWEN_UNET_UC_Q4, UC_UNETS,
-                       QWEN_CLIP, QWEN_VAE, api, list_loras, upload_image,
+                       api, list_loras, upload_image,
                        fit_size, build_qwen_workflow, _wait_output,
                        _grab_image)
 
@@ -132,7 +131,7 @@ def qwen_generate(image_paths=None, prompt="", steps=25, seed=-1, enhance=True,
                   lora="(без LoRA)", lora_strength=1.0, denoise=1.0,
                   keep_style=False, final_prompt="", mask_path=None,
                   max_side=1024, upscale=False, mask_feather_pct=4.0,
-                  upscale_method="lanczos", model="int8",
+                  upscale_method="lanczos", model="uc_int8",
                   submit_only=False, resume=None):
     # resume: продовження після submit_only — чекаємо результат свого prompt_id
     # (image_paths/prompt у цьому режимі не потрібні — все в ctx)
@@ -367,7 +366,7 @@ def qwen_submit_canvas(editor_value, prompt, final_prompt, auto_enhance,
                        keep_style, lora, lora_strength, denoise, steps, seed,
                        max_side="1024", upscale=False, ref2=None, ref3=None,
                        resolution_scale=100, mask_feather_pct=4.0,
-                       upscale_method="lanczos", model="int8"):
+                       upscale_method="lanczos", model="uc_int8"):
     """Швидкий хендлер «Запустити Qwen»: підготовка канваса + POST у чергу
     ComfyUI. Прогон реєструється в _PENDING — його результат забирає
     таймер-полінг (_poll_tick у build_ui). Наступний клік зі зміненими
@@ -393,7 +392,7 @@ def qwen_run_canvas(editor_value, prompt, final_prompt, auto_enhance,
                     keep_style, lora, lora_strength, denoise, steps, seed,
                     max_side="1024", upscale=False, ref2=None, ref3=None,
                     resolution_scale=100, mask_feather_pct=4.0,
-                    upscale_method="lanczos", model="int8"):
+                    upscale_method="lanczos", model="uc_int8"):
     """Обробник «Запустити Qwen» одним викликом (демо-режим / сумісність):
     editor_value — JSON-рядок {image, mask, w, h} з компонента.
     ref2/ref3 — шляхи до референсів (одяг / персонаж / стиль) або None:
@@ -1012,7 +1011,7 @@ def build_ui():
                             upscale=bool(params.get("upscale")),
                             upscale_method=params.get("upscale_method") or "lanczos",
                             mask_path=maskf,
-                            model=params.get("model") or "int8",
+                            model=params.get("model") or "uc_int8",
                             submit_only=True)
                     except Exception as e:
                         gr.Warning(f"Не вдалось додати в чергу: {e}")
@@ -1212,6 +1211,10 @@ def build_ui():
             # LoRA не потрібна, тому старе значення скидається на «(без LoRA)».
             if data.get("q_lora") == "chatrlabs-omni-lora-v0.1-bf16.safetensors":
                 data.pop("q_lora")
+            # видалені моделі (штатна int8, UC Q4 GGUF) у збереженні — скидання
+            # на єдину робочу uc_int8 (Dropdown не приймає значення поза choices).
+            if data.get("q_model") not in (None, "uc_int8"):
+                data.pop("q_model")
             lora_ok = set(list_loras())
             upd = []
             for key, _comp, _ev in TRACK:

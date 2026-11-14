@@ -15,13 +15,10 @@ COMFY_STARTING_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "
 COMFY_DIR = _cfg.comfy_dir()
 COMFY_OUT = _cfg.comfy_output()
 COMFY_INPUT = _cfg.comfy_input()
-QWEN_UNET = "qwen_image_2.1_int8_convrot.safetensors"
 QWEN_UNET_UC_INT8 = "qwen-image-2.1-UC-Q6_K-int8.safetensors"
-QWEN_UNET_UC_Q4 = "qwen-image-2.1-UC-Q4_K_M.gguf"
-# модель → (лоадер, файл): uc_int8 — конвертована convert_uc_convrot.py,
-# нативні kitchen-ядра; uc_q4 — GGUF через ComfyUI-GGUF (повільніший).
-# Старе значення «uc» (видалений Q6_K GGUF) фолбачиться на uc_int8.
-UC_UNETS = {"uc_q4": QWEN_UNET_UC_Q4}
+# Єдина модель — UC, конвертована convert_uc_convrot.py (нативні kitchen-ядра).
+# Штатна int8 і UC Q4 GGUF видалені 2026-11-14; старі значення («int8», «uc»,
+# «uc_q4») з персистів браузерів фолбачиться на uc_int8.
 QWEN_CLIP = "qwen3vl_8b_w4a8.safetensors"
 QWEN_VAE = "qwen_image_2.1_vae_bf16.safetensors"
 
@@ -83,24 +80,15 @@ def build_qwen_workflow(image_names, prompt, seed, steps=25, cfg=1.0,
                         width=1024, height=1024, lora=None, lora_strength=1.0,
                         denoise=1.0, mask_name=None, upscale=None,
                         mask_feather_pct=4.0, upscale_method="lanczos",
-                        model="int8"):
+                        model="uc_int8"):
     """Qwen Image 2.1 — генерація/редагування в одній моделі (локальний
     аналог nano banana). image_names: список імен у ComfyUI (0..3 шт).
     prompt вже фінальний (за потреби розгорнутий sidecar-LLM).
-    model: "int8" — штатна, "uc_int8" — UC, конвертована в int8_convrot,
-    "uc_q4" — UC GGUF через ComfyUI-GGUF. Значення «uc» (видалений
-    Q6_K GGUF) з персистів браузерів мапиться на uc_int8."""
-    if model == "uc":
-        model = "uc_int8"
+    model: лише "uc_int8"; будь-яке інше значення (штатні «int8»/«uc»/«uc_q4»
+    з персистів браузерів) фолбачиться на uc_int8."""
     model_src = ["3", 0]
-    if model in UC_UNETS:
-        wf3 = {"class_type": "UnetLoaderGGUF", "inputs": {"unet_name": UC_UNETS[model]}}
-    elif model == "uc_int8":
-        wf3 = {"class_type": "UNETLoader", "inputs": {
-            "unet_name": QWEN_UNET_UC_INT8, "weight_dtype": "default"}}
-    else:
-        wf3 = {"class_type": "UNETLoader", "inputs": {
-            "unet_name": QWEN_UNET, "weight_dtype": "default"}}
+    wf3 = {"class_type": "UNETLoader", "inputs": {
+        "unet_name": QWEN_UNET_UC_INT8, "weight_dtype": "default"}}
     wf = {
         "1": {"class_type": "CLIPLoader", "inputs": {
             "clip_name": QWEN_CLIP, "type": "qwen_image"}},

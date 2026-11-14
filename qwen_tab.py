@@ -83,9 +83,7 @@ def build_qwen_tab(lora_choices=("chatrlabs-omni-lora-v0.1-bf16.safetensors",), 
 
             with gr.Accordion("Розширені налаштування", open=False):
                 q_model = gr.Dropdown(
-                    [("UC int8 (Q6) — uncensored, найточніша (рекомендовано)", "uc_int8"),
-                     ("UC Q4 GGUF — uncensored, запасна (повільніша загрузка)", "uc_q4"),
-                     ("Штатна int8 — цензурна, потребує LoRA uncensor", "int8")],
+                    [("UC int8 (Q6) — uncensored", "uc_int8")],
                     value="uc_int8", label="Модель дифузки",
                     info="UC — перевитреновка без цензури: анатомія голого тіла стабільніша, uncensor-LoRA їй не потрібна (можна лишити «без LoRA»).")
                 lora = gr.Dropdown(list(lora_choices), value=lora_choices[0],
