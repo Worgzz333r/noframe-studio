@@ -460,3 +460,10 @@ ul.options li.selected{ color:var(--fs-acc) !important; }
 #tab-qwen .fs-resolution-preview .prose p{ margin:0 !important; padding:0 !important; }
 #tab-qwen .fs-upscale-checkbox .info{ display:block !important; margin-left:24px !important; }
 #tab-qwen .fs-upscale-checkbox .info-text{ margin-top:5px !important; }
+
+/* Кнопки дій у деталях історії: рівна сітка 2 колонки, «Видалити запис» на всю ширину */
+#tab-history .fs-hist-actions{ display:grid !important; grid-template-columns:1fr 1fr; gap:8px; }
+#tab-history .fs-hist-actions > *{ min-width:0; }
+#tab-history .fs-hist-actions button{ width:100% !important; }
+#tab-history .fs-hist-actions button.fs-btn-del{ grid-column:1/-1; border-color:var(--fs-danger-line) !important; }
+#tab-history .fs-hist-actions button.fs-btn-del:hover{ border-color:var(--fs-danger-line-hi) !important; }

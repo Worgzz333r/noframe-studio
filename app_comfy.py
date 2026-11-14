@@ -1352,7 +1352,7 @@ def build_ui():
                         with gr.Column(visible=False) as hist_sel:
                             hist_prompt = gr.Textbox(label="Промпт цієї генерації", lines=3,
                                                      interactive=True)
-                            with gr.Row(elem_classes="fs-exitrow"):
+                            with gr.Row(elem_classes="fs-hist-actions"):
                                 hist_q = gr.Button("Відкрити в Qwen", size="sm",
                                                    elem_classes="fs-btn-sm")
                                 hist_seed = gr.Button("Повторити з цим seed", size="sm",
@@ -1361,9 +1361,8 @@ def build_ui():
                                                         elem_classes="fs-btn-sm")
                                 save_lib = gr.Button("У бібліотеку промптів", size="sm",
                                                      elem_classes="fs-btn-sm")
-                            with gr.Row(elem_classes="fs-exitrow"):
                                 hist_del = gr.Button("Видалити запис", size="sm",
-                                                     elem_classes="fs-btn-sm")
+                                                     elem_classes="fs-btn-sm fs-btn-del")
 
                 with gr.Group(elem_classes="fs-card"):
                     SEC("Бібліотека промптів")
