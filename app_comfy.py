@@ -1338,10 +1338,8 @@ def build_ui():
                             hist_prompt = gr.Textbox(label="Промпт цієї генерації", lines=3,
                                                      interactive=True)
                             with gr.Row(elem_classes="fs-hist-actions"):
-                                hist_q = gr.Button("Відкрити в Qwen", size="sm",
+                                hist_q = gr.Button("Результат → канвас", size="sm",
                                                    elem_classes="fs-btn-sm")
-                                hist_seed = gr.Button("Повторити з цим seed", size="sm",
-                                                      elem_classes="fs-btn-sm")
                                 hist_reroll = gr.Button("Перегенерувати (новий seed)", size="sm",
                                                         elem_classes="fs-btn-sm")
                                 hist_del = gr.Button("Видалити запис", size="sm",
@@ -1365,9 +1363,10 @@ def build_ui():
 
                 # «Перегенерувати (новий seed)»: та сама фотка/промпт/налаштування,
                 # seed новий; промпт у записі вже фінальний — enhancer не чіпаємо.
-                # Синхронізація: вкладка Qwen перемикається ОДРАЗУ (бейдж черги
-                # покаже «йде генерація»), результат і новий seed прилітають
-                # у панель результату Qwen по завершенні.
+                # Фідбек на місці: кнопка блокується з «Генерація йде…», результат
+                # падає в історію і в панель Qwen (без перемикання вкладок).
+                _REROLL_LABEL = "Перегенерувати (новий seed)"
+
                 def _reroll_base_img(rec):
                     rec = rec or {}
                     ref = rec.get("ref")
@@ -1376,14 +1375,19 @@ def build_ui():
                     out = rec.get("out")
                     return out if (out and os.path.isfile(out)) else None
 
-                def _reroll(rec):
+                def _reroll_start(rec):
+                    rec = rec or {}
+                    if not _reroll_base_img(rec):
+                        gr.Warning("Файл цієї генерації не знайдено — повторити не вийде")
+                    return gr.update(value="Генерація йде…", interactive=False)
+
+                def _reroll_run(rec):
                     rec = rec or {}
                     params = rec.get("params") or {}
                     img = _reroll_base_img(rec)
+                    restore = gr.update(value=_REROLL_LABEL, interactive=True)
                     if not img:
-                        gr.Warning("Файл цієї генерації не знайдено — повторити не вийде")
-                        return gr.update(), gr.update(), gr.update(), gr.update()
-                    gr.Info("Генерація з новим seed запущена")
+                        return gr.update(), gr.update(), gr.update(), gr.update(), restore
                     try:
                         path, seed_str = qwen_generate([img], rec.get("prompt") or "",
                                                        steps=int(params.get("steps") or 25),
@@ -1395,16 +1399,14 @@ def build_ui():
                                                        model=params.get("model") or "int8")
                     except Exception as e:
                         gr.Warning(f"Помилка генерації: {e}")
-                        return gr.update(), gr.update(), gr.update(), gr.update()
-                    gr.Info("Готово — результат у вкладці Qwen і в історії")
+                        return gr.update(), gr.update(), gr.update(), gr.update(), restore
+                    gr.Info("Готово — нова генерація в історії")
                     recs = _visible_records()
-                    return _gallery_value(recs), recs, path, seed_str
+                    return _gallery_value(recs), recs, path, seed_str, restore
 
-                ev_reroll = hist_reroll.click(
-                    lambda rec: (gr.Tabs(selected="tab-qwen") if rec else gr.update()),
-                    [sel_rec], tabs, show_progress="hidden")
-                ev_reroll.then(_reroll, [sel_rec],
-                               [gal, hist_state, q["out"], q["used"]])
+                ev_reroll = hist_reroll.click(_reroll_start, [sel_rec], [hist_reroll])
+                ev_reroll.then(_reroll_run, [sel_rec],
+                               [gal, hist_state, q["out"], q["used"], hist_reroll])
 
                 def _delete(rec):
                     if _delete_record(rec):
@@ -1450,27 +1452,6 @@ def build_ui():
                             gr.Tabs(selected="tab-qwen"))
 
                 hist_q.click(_open_in_qwen, [sel_rec], [q["editor"], q["prompt"], tabs])
-
-                # (П.7) «Повторити з цим seed»: промпт + seed у вкладку запису
-                _TAB_BY_KEY = {"gen": "tab-qwen", "edit": "tab-qwen",
-                               "pose": "tab-qwen", "qwen": "tab-qwen"}
-
-                def _rerun(rec):
-                    rec = rec or {}
-                    params = rec.get("params") or {}
-                    seed = params.get("seed")
-                    if seed is None:
-                        gr.Warning("У цьому записі немає seed — повторити точно не вийде")
-                        return tuple(gr.update() for _ in range(4))
-                    p = rec.get("prompt") or ""
-                    img = _reroll_base_img(rec)
-                    u = lambda v: gr.update(value=v)
-                    return (u(_canvas_value(img)) if img else gr.update(),
-                            u(p), u(str(seed)),
-                            gr.Tabs(selected=_TAB_BY_KEY.get(rec.get("tab"), "tab-qwen")))
-
-                hist_seed.click(_rerun, [sel_rec],
-                                [q["editor"], q["prompt"], q["seed"], tabs])
 
         # (П.8) Персист налаштувань між запусками: localStorage браузера
         # (gr.BrowserState); промпти/зображення/seed свідомо не зберігаємо.
