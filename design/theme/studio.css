@@ -467,3 +467,11 @@ ul.options li.selected{ color:var(--fs-acc) !important; }
 #tab-history .fs-hist-actions button{ width:100% !important; }
 #tab-history .fs-hist-actions button.fs-btn-del{ border-color:var(--fs-danger-line) !important; }
 #tab-history .fs-hist-actions button.fs-btn-del:hover{ border-color:var(--fs-danger-line-hi) !important; }
+
+/* Кнопка «Порівняти» під мініатюрою в деталях історії → оверлей До/Після */
+.fs-det-imgs figure{ display:flex; flex-direction:column; }
+.fs-cmp-btn{ margin-top:6px; align-self:flex-start; height:26px; padding:0 12px;
+  border-radius:999px; border:1px solid var(--fs-line-2); background:transparent;
+  color:var(--fs-mid); font:500 11.5px Inter,sans-serif; cursor:pointer;
+  transition:background .15s, color .15s, border-color .15s; }
+.fs-cmp-btn:hover{ background:var(--fs-hover); color:var(--fs-text-hi); border-color:var(--fs-line-3); }

@@ -46,6 +46,14 @@ def _file_url(path):
 
 def _details_html(rec):
     import html as _h
+    out_url = _file_url(rec.get("out"))
+    ref_url = _file_url(rec.get("ref"))
+    raw_url = _file_url(rec.get("raw"))
+    # пара для порівняння кожної мініатюри: X проти результату
+    # (для самого результату — проти референса, якщо він є)
+    cmp_for = {"Референс": (ref_url, out_url),
+               "До апскейлу": (raw_url, out_url),
+               "Результат": ((ref_url or raw_url), out_url)}
     figures = [
         ("Референс", rec.get("ref")),
         ("До апскейлу", rec.get("raw")),
@@ -59,8 +67,15 @@ def _details_html(rec):
         url = _file_url(path)
         click = (f' onclick="fsShowFull(\'{_h.escape(url, quote=True)}\')" '
                  f'style="cursor:zoom-in"' if url else "")
+        btn = ""
+        pair = cmp_for.get(cap)
+        if pair and pair[0] and pair[1] and pair[0] != pair[1]:
+            a = _h.escape(pair[0], quote=True)
+            b = _h.escape(pair[1], quote=True)
+            btn = (f'<button class="fs-cmp-btn" '
+                   f'onclick="fsShowCompare(\'{a}\',\'{b}\')">Порівняти</button>')
         imgs += (f'<figure><figcaption>{_h.escape(cap)}</figcaption>'
-                 f'<img src="{thumb}"{click}></figure>')
+                 f'<img src="{thumb}"{click}>{btn}</figure>')
     params = rec.get("params", {})
     prow = " &nbsp;·&nbsp; ".join(
         f"<b>{_h.escape(str(k))}</b>: {_h.escape(str(v))}" for k, v in params.items())
