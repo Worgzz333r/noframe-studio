@@ -887,7 +887,6 @@ def ui_clear_queue():
 
 HISTORY_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "history")
 HISTORY_FILE = os.path.join(HISTORY_DIR, "history.jsonl")
-PROMPTS_FILE = os.path.join(HISTORY_DIR, "prompts.json")
 _history_lock = threading.Lock()
 
 # Ротейція: скільки днів тримати результати/референси/записи історії
@@ -1166,20 +1165,6 @@ def _details_html(rec):
             f'<div class="fs-det-params">{prow}</div>')
 
 
-def _load_prompts():
-    if os.path.isfile(PROMPTS_FILE):
-        try:
-            with open(PROMPTS_FILE, encoding="utf-8") as f:
-                return json.load(f)
-        except Exception:
-            return []
-    return []
-
-
-def _prompt_names():
-    return [p_["name"] for p_ in _load_prompts()]
-
-
 def _owned_server_processes():
     """Повертає лише налаштовані екземпляри ComfyUI та llama-server."""
     import psutil
@@ -1359,21 +1344,8 @@ def build_ui():
                                                       elem_classes="fs-btn-sm")
                                 hist_reroll = gr.Button("Перегенерувати (новий seed)", size="sm",
                                                         elem_classes="fs-btn-sm")
-                                save_lib = gr.Button("У бібліотеку промптів", size="sm",
-                                                     elem_classes="fs-btn-sm")
                                 hist_del = gr.Button("Видалити запис", size="sm",
                                                      elem_classes="fs-btn-sm fs-btn-del")
-
-                with gr.Group(elem_classes="fs-card"):
-                    SEC("Бібліотека промптів")
-                    with gr.Row():
-                        lib_dd = gr.Dropdown(label="Збережені промпти",
-                                             choices=_prompt_names(), interactive=True, scale=3)
-                        lib_refresh = gr.Button("Оновити список", size="sm", scale=0,
-                                                elem_classes="fs-btn-sm")
-                        ins_btn = gr.Button("Вставити в Qwen", size="sm", scale=1,
-                                            elem_classes="fs-btn-sm")
-                    lib_text = gr.Textbox(label="Текст промпта", lines=3, interactive=True)
 
                 def _refresh():
                     recs = _visible_records()
@@ -1482,35 +1454,6 @@ def build_ui():
 
                 hist_seed.click(_rerun, [sel_rec],
                                 [q["prompt"], q["seed"], tabs])
-
-                def _save_prompt(text):
-                    text = (text or "").strip()
-                    if not text:
-                        gr.Warning("Порожній промпт — нічого зберігати")
-                        return gr.update()
-                    lib = _load_prompts()
-                    name = time.strftime("%d.%m %H:%M") + " " + text[:36].replace("\n", " ")
-                    lib.insert(0, {"name": name, "prompt": text})
-                    with _history_lock:
-                        with open(PROMPTS_FILE, "w", encoding="utf-8") as f:
-                            json.dump(lib[:100], f, ensure_ascii=False, indent=1)
-                    gr.Info("Промпт збережено в бібліотеку")
-                    return gr.update(choices=[p_["name"] for p_ in lib])
-
-                save_lib.click(_save_prompt, [hist_prompt], [lib_dd])
-
-                def _pick_prompt(name):
-                    for p_ in _load_prompts():
-                        if p_["name"] == name:
-                            return p_["prompt"]
-                    return ""
-
-                lib_refresh.click(lambda: gr.update(choices=_prompt_names()),
-                                  inputs=None, outputs=[lib_dd])
-                lib_dd.change(_pick_prompt, [lib_dd], [lib_text])
-
-                ins_btn.click(lambda text: gr.update(value=text or ""),
-                              [lib_text], [q["prompt"]])
 
         # (П.8) Персист налаштувань між запусками: localStorage браузера
         # (gr.BrowserState); промпти/зображення/seed свідомо не зберігаємо.

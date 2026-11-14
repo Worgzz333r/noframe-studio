@@ -465,5 +465,5 @@ ul.options li.selected{ color:var(--fs-acc) !important; }
 #tab-history .fs-hist-actions{ display:grid !important; grid-template-columns:1fr 1fr; gap:8px; }
 #tab-history .fs-hist-actions > *{ min-width:0; }
 #tab-history .fs-hist-actions button{ width:100% !important; }
-#tab-history .fs-hist-actions button.fs-btn-del{ grid-column:1/-1; border-color:var(--fs-danger-line) !important; }
+#tab-history .fs-hist-actions button.fs-btn-del{ border-color:var(--fs-danger-line) !important; }
 #tab-history .fs-hist-actions button.fs-btn-del:hover{ border-color:var(--fs-danger-line-hi) !important; }
