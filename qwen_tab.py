@@ -86,7 +86,9 @@ def build_qwen_tab(lora_choices=("chatrlabs-omni-lora-v0.1-bf16.safetensors",), 
                 lora = gr.Dropdown(list(lora_choices), value=lora_choices[0],
                                    label="LoRA (uncensor / персонажі / стилі)",
                                    info="Для UC-моделей LoRA uncensor не потрібна — лишай «без LoRA», інакше адаптер лише додає артефактів.")
-                lora_s = gr.Slider(0, 1.5, value=0.7, step=0.05, label="Сила LoRA")
+                # видимість прив'язана до дефолту: «(без LoRA)» → слайдер ховається
+                lora_s = gr.Slider(0, 1.5, value=0.7, step=0.05, label="Сила LoRA",
+                                   visible=not str(lora_choices[0]).startswith("("))
 
                 def _lora_s_visible(choice):
                     # слайдер сили потрібен лише коли LoRA реально вибрана

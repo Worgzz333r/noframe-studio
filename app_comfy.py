@@ -1572,6 +1572,13 @@ def build_ui():
                     upd.append(gr.update())     # немає/некоректне — лишається дефолт
                 else:
                     upd.append(gr.update(value=v))
+            # синхронізуємо видимість слайдера сили з відновленою LoRA
+            # (.change при старті не стріляє — виставляємо видимість вручну)
+            restored_lora = data.get("q_lora")
+            if restored_lora in lora_ok:
+                for i, (key, _comp, _ev) in enumerate(TRACK):
+                    if key == "q_lora_s":
+                        upd[i] = gr.update(visible=not str(restored_lora).startswith("("))
             return upd
 
         demo.load(_load_settings, [settings_bs], _tracked_comps)
