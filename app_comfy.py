@@ -329,8 +329,11 @@ def load_css():
     for name in ["studio.css"]:
         fp = os.path.join(d, name)
         if os.path.isfile(fp):
-            with open(fp, encoding="utf-8") as f:
-                parts.append("/* ==== %s ==== */\n%s" % (name, f.read()))
+            with open(fp, encoding="utf-8-sig") as f:
+                # sig: BOM (наприклад, від PowerShell-редагувань) ламає
+                # передачу css у Gradio — стилі повністю відпадають
+                parts.append("/* ==== %s ==== */\n%s"
+                             % (name, f.read().lstrip("\ufeff")))
     return "\n".join(parts)
 
 CSS = load_css()

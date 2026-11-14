@@ -1,4 +1,4 @@
-﻿/* ===== Filthy Studios — оливковий редизайн (Gradio 6.x) =====
+/* ===== Filthy Studios — оливковий редизайн (Gradio 6.x) =====
    Підключення: demo.launch(css=open("studio.css").read(), head=HEAD)
    Правила специфічності: усе, що має перебити «.gradio-container .block», пишемо з префіксом
    «.gradio-container» (інакше gr.Image/Textbox з нашим класом втрачають стиль). */
