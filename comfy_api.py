@@ -80,7 +80,7 @@ def build_qwen_workflow(image_names, prompt, seed, steps=25, cfg=1.0,
                         width=1024, height=1024, lora=None, lora_strength=1.0,
                         denoise=1.0, mask_name=None, upscale=None,
                         mask_feather_pct=4.0, upscale_method="lanczos",
-                        model="uc_int8"):
+                        model="uc_int8", negative_prompt=""):
     """Qwen Image 2.1 — генерація/редагування в одній моделі (локальний
     аналог nano banana). image_names: список імен у ComfyUI (0..3 шт).
     prompt вже фінальний (за потреби розгорнутий sidecar-LLM).
@@ -121,12 +121,13 @@ def build_qwen_workflow(image_names, prompt, seed, steps=25, cfg=1.0,
         latent = ["25", 0]
         positive, negative = ["20", 0], ["26", 0]
         wf["26"] = {"class_type": "TextEncodeQwenImageEditPlus", "inputs": {
-            "clip": ["1", 0], "prompt": "", "vae": ["2", 0],
+            "clip": ["1", 0], "prompt": negative_prompt or "", "vae": ["2", 0],
             "image1": ["15", 0]}}
     else:
         # t2i-флоу: all-in-one нода дає positive/negative/latent
         wf["20"] = {"class_type": "TextEncodeQwenImage21", "inputs": {
-            "clip": ["1", 0], "prompt": prompt, "negative_prompt": "",
+            "clip": ["1", 0], "prompt": prompt,
+            "negative_prompt": negative_prompt or "",
             "resolution": int(max(width, height))}}
         latent, positive, negative = ["20", 2], ["20", 0], ["20", 1]
     wf["21"] = {"class_type": "KSampler", "inputs": {

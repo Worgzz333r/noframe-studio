@@ -27,7 +27,7 @@ from comfy_api import (COMFY, COMFY_STARTING_FILE, COMFY_OUT, COMFY_INPUT,
                        _grab_image)
 
 from enhancer import (LLM_DIR, LLM_PORT, QWEN_SYS_PROMPT, ensure_sidecar,
-                      enhance_prompt)
+                      enhance_prompt, apply_look_snippets, BSIZE_UC)
 
 def _to_image_file(obj, name):
     """Приймає шлях / numpy-масив / PIL-Image → шлях до PNG-файлу."""
@@ -129,17 +129,17 @@ def _decode_data_url(data, name):
 
 def qwen_generate(image_paths=None, prompt="", steps=25, seed=-1, enhance=True,
                   lora="(без LoRA)", lora_strength=1.0, denoise=1.0,
-                  keep_style=False, final_prompt="", mask_path=None,
-                  max_side=1024, upscale=False, mask_feather_pct=4.0,
-                  upscale_method="lanczos", model="uc_int8",
-                  submit_only=False, resume=None):
+                  keep_style=False, auth_look=False, natural_skin=False,
+                  film_look=False, preserve_face=False, body_continuity=False,
+                  size_tone=False, prominent_nipples=False, final_prompt="",
+                  mask_path=None, max_side=1024, upscale=False,
+                  mask_feather_pct=4.0, upscale_method="lanczos", model="uc_int8",
+                  breast_size=0, wet=False, soaked=False, oiled=False,
+                  apoc=False, veins=False, submit_only=False, resume=None):
     # resume: продовження після submit_only — чекаємо результат свого prompt_id
     # (image_paths/prompt у цьому режимі не потрібні — все в ctx)
     if resume is not None:
         return _qwen_collect(resume)
-    # Gradio ImageMask приходить словником {background, layers, composite};
-    # звичайне фото — рядок; без фото — None. Значення можуть бути і шляхами,
-    # і numpy-масивами — нормалізуємо все в шляхи до файлів.
     import numpy as np
     from PIL import ImageFile
     ImageFile.LOAD_TRUNCATED_IMAGES = True
@@ -170,8 +170,6 @@ def qwen_generate(image_paths=None, prompt="", steps=25, seed=-1, enhance=True,
         tmp = os.path.join(tempfile.gettempdir(), "qwen_mask.png")
         mask_path = _mask_to_binary(mask_layer, tmp)
 
-    # оригінальна маска і референси (до мутацій кропу) — для повного
-    # збереження в історію, щоб перегенерація відтворювала прогон повністю
     orig_mask_path = mask_path
     orig_ref_files = list(image_paths[1:]) if len(image_paths) > 1 else []
 
@@ -198,9 +196,16 @@ def qwen_generate(image_paths=None, prompt="", steps=25, seed=-1, enhance=True,
         prompt = (enhance_prompt(prompt, image_paths, keep_style=keep_style,
                                  mask_path=mask_path)
                   if image_paths else prompt)
+    bsize = max(-2, min(2, int(breast_size or 0)))
+    prompt = apply_look_snippets(prompt, auth=auth_look, skin=natural_skin,
+                                 film=film_look, face=preserve_face,
+                                 body=body_continuity, stone=size_tone,
+                                 nipple=prominent_nipples, bsize=bsize,
+                                 wet=wet, soaked=soaked, oiled=oiled,
+                                 apoc=apoc, veins=veins)
     names = [upload_image(p) for p in image_paths]
     mask_name = None
-    if mask_path:  # готова ч/б маска (біле = змінити) з кастомного редактора
+    if mask_path:
         mask_name = upload_image(mask_path)
     lora_name = None if not lora or lora.startswith("(") else lora
     wf = build_qwen_workflow(names, prompt, seed, steps,
@@ -209,7 +214,8 @@ def qwen_generate(image_paths=None, prompt="", steps=25, seed=-1, enhance=True,
                              denoise=denoise, mask_name=mask_name,
                              upscale=up_size,
                              mask_feather_pct=mask_feather_pct,
-                             upscale_method=upscale_method, model=model)
+                             upscale_method=upscale_method, model=model,
+                             negative_prompt=(BSIZE_UC if bsize else ""))
     res = api(f"{COMFY}/prompt", {"prompt": wf}, timeout=60)
     ctx = {"prompt_id": res["prompt_id"], "prompt": prompt, "prompt_raw": prompt_raw,
            "seed": seed, "crop_ctx": crop_ctx, "up_size": up_size,
@@ -217,14 +223,23 @@ def qwen_generate(image_paths=None, prompt="", steps=25, seed=-1, enhance=True,
            "orig_mask_path": orig_mask_path, "orig_ref_files": orig_ref_files,
            "log": {"steps": steps, "seed": seed, "denoise": denoise, "lora": lora,
                    "lora_strength": lora_strength, "enhance": enhance,
-                   "keep_style": keep_style, "mask": bool(mask_name),
+                   "keep_style": keep_style, "auth_look": auth_look,
+                   "natural_skin": natural_skin, "film_look": film_look,
+                   "preserve_face": preserve_face,
+                   "body_continuity": body_continuity,
+                   "size_tone": size_tone,
+                   "prominent_nipples": prominent_nipples,
+                   "breast_size": bsize,
+                   "wet": bool(wet), "soaked": bool(soaked),
+                   "oiled": bool(oiled), "apoc": bool(apoc),
+                   "veins": bool(veins),
+                   "mask": bool(mask_name),
                    "mask_crop": bool(crop_ctx), "max_side": max_side,
                    "upscale": bool(up_size),
                    "upscale_method": upscale_method if up_size else "off",
                    "model": model,
                    "refs": max(0, len(image_paths) - 1)}}
     if submit_only:
-        # режим «додати в чергу»: прогон уже в ComfyUI, очікування окремо
         return res, ctx
     return _qwen_collect(ctx)
 
@@ -363,10 +378,14 @@ def _qwen_finish(ctx):
 
 
 def qwen_submit_canvas(editor_value, prompt, final_prompt, auto_enhance,
-                       keep_style, lora, lora_strength, denoise, steps, seed,
+                       keep_style, auth_look, natural_skin, film_look,
+                       preserve_face, body_continuity, size_tone,
+                       prominent_nipples, lora, lora_strength, denoise, steps, seed,
                        max_side="1024", upscale=False, ref2=None, ref3=None,
                        resolution_scale=100, mask_feather_pct=4.0,
-                       upscale_method="lanczos", model="uc_int8"):
+                       upscale_method="lanczos", model="uc_int8",
+                       breast_size=0, wet=False, soaked=False, oiled=False,
+                       apoc=False, veins=False):
     """Швидкий хендлер «Запустити Qwen»: підготовка канваса + POST у чергу
     ComfyUI. Прогон реєструється в _PENDING — його результат забирає
     таймер-полінг (_poll_tick у build_ui). Наступний клік зі зміненими
@@ -375,7 +394,18 @@ def qwen_submit_canvas(editor_value, prompt, final_prompt, auto_enhance,
                                         ref2, ref3)
     _res, ctx = qwen_generate(paths, prompt, final_prompt=final_prompt or "",
                               enhance=bool(auto_enhance),
-                              keep_style=bool(keep_style), lora=lora,
+                              keep_style=bool(keep_style),
+                              auth_look=bool(auth_look),
+                              natural_skin=bool(natural_skin),
+                              film_look=bool(film_look),
+                              preserve_face=bool(preserve_face),
+                              body_continuity=bool(body_continuity),
+                              size_tone=bool(size_tone),
+                              prominent_nipples=bool(prominent_nipples),
+                              breast_size=int(breast_size or 0),
+                              wet=bool(wet), soaked=bool(soaked), oiled=bool(oiled),
+                              apoc=bool(apoc), veins=bool(veins),
+                              lora=lora,
                               lora_strength=float(lora_strength or 1.0),
                               denoise=float(denoise or 1.0),
                               mask_path=maskp, upscale=bool(upscale),
@@ -387,12 +417,108 @@ def qwen_submit_canvas(editor_value, prompt, final_prompt, auto_enhance,
     print(f"[RUN] submit ok pid={ctx['prompt_id'][:8]}", flush=True)
     return gr.update(value="Генерація йде…")
 
+# порядок виходів load_queue_item = порядок компонентів у build_ui
+_QUEUE_LOAD_KEYS = ("editor", "prompt", "final", "auto", "keep", "auth", "skin",
+                    "film", "face", "body", "stone", "nipple", "lora", "lora_s",
+                    "denoise", "steps", "seed", "res", "ups", "ref2", "ref3",
+                    "scale", "mask_feather", "upscale_method", "model", "bsize",
+                    "wet", "soaked", "oiled", "apoc", "veins")
+_RESOLUTION_PRESETS = ("авто", "640", "768", "896", "1024")
+
+
+def load_queue_item(pid):
+    """Клік по рядку черги → підтягнути фото/референси, промпт і налаштування
+    прогону на вкладку Qwen («активне» завдання). Прогон шукається в _PENDING;
+    завершений (уже прибраний з черги) не підтягується — вкладка не міняється.
+    Маска канваса НЕ відновлюється (маска не зберігається в ctx, лише в історії)."""
+    pid = (pid or "").strip()
+    ctx = None
+    with _PENDING_LOCK:
+        for p in _PENDING:
+            c = p.get("ctx") or {}
+            if c.get("prompt_id") == pid:
+                ctx = c
+                break
+    if ctx is None:
+        gr.Warning("Прогон уже завершився — налаштування беруться з «Бібліотеки»")
+        return [gr.update() for _ in _QUEUE_LOAD_KEYS]
+    log = ctx.get("log") or {}
+    refs = ctx.get("orig_ref_files") or []
+
+    def _ref(i):
+        if len(refs) > i and refs[i] and os.path.isfile(refs[i]):
+            return gr.update(value=refs[i])
+        return gr.update()
+
+    editor_v = gr.update()
+    base_img = ctx.get("original_ref_path")
+    if base_img and os.path.isfile(base_img):
+        try:
+            import base64 as _b64
+            import io as _io
+            from PIL import Image as _PILImage
+            buf = _io.BytesIO()
+            with _PILImage.open(base_img) as im:
+                im = im.convert("RGB")
+                w, h = im.size
+                im.save(buf, "JPEG", quality=90)
+            url = "data:image/jpeg;base64," + _b64.b64encode(buf.getvalue()).decode()
+            editor_v = gr.update(value=json.dumps({"image": url, "mask": None,
+                                                   "w": int(w), "h": int(h)}))
+        except Exception as e:
+            print("queue load editor error:", e)
+
+    res_val = str(log.get("max_side", "авто"))
+    if res_val not in _RESOLUTION_PRESETS:
+        res_val = "авто"
+    lora_val = log.get("lora")
+    lora_upd = gr.update(value=lora_val) if lora_val else gr.update()
+
+    return [
+        editor_v,
+        gr.update(value=ctx.get("prompt_raw") or ctx.get("prompt") or ""),
+        gr.update(value=ctx.get("prompt") or ""),
+        gr.update(value=bool(log.get("enhance", True))),
+        gr.update(value=bool(log.get("keep_style"))),
+        gr.update(value=bool(log.get("auth_look"))),
+        gr.update(value=bool(log.get("natural_skin"))),
+        gr.update(value=bool(log.get("film_look"))),
+        gr.update(value=bool(log.get("preserve_face"))),
+        gr.update(value=bool(log.get("body_continuity"))),
+        gr.update(value=bool(log.get("size_tone"))),
+        gr.update(value=bool(log.get("prominent_nipples"))),
+        lora_upd,
+        gr.update(value=float(log.get("lora_strength") or 1.0)),
+        gr.update(value=float(log.get("denoise") or 1.0)),
+        gr.update(value=int(log.get("steps") or 25)),
+        gr.update(value=str(ctx.get("seed") or "-1")),
+        gr.update(value=res_val),
+        gr.update(value=bool(log.get("upscale"))),
+        _ref(0),
+        _ref(1),
+        gr.update(),
+        gr.update(),
+        gr.update(value=log.get("upscale_method", "lanczos")),
+        gr.update(value=log.get("model", "uc_int8")),
+        gr.update(value=int(log.get("breast_size") or 0)),
+        gr.update(value=bool(log.get("wet"))),
+        gr.update(value=bool(log.get("soaked"))),
+        gr.update(value=bool(log.get("oiled"))),
+        gr.update(value=bool(log.get("apoc"))),
+        gr.update(value=bool(log.get("veins"))),
+    ]
+
+
 
 def qwen_run_canvas(editor_value, prompt, final_prompt, auto_enhance,
-                    keep_style, lora, lora_strength, denoise, steps, seed,
+                    keep_style, auth_look, natural_skin, film_look,
+                    preserve_face, body_continuity, size_tone,
+                    prominent_nipples, lora, lora_strength, denoise, steps, seed,
                     max_side="1024", upscale=False, ref2=None, ref3=None,
                     resolution_scale=100, mask_feather_pct=4.0,
-                    upscale_method="lanczos", model="uc_int8"):
+                    upscale_method="lanczos", model="uc_int8",
+                    breast_size=0, wet=False, soaked=False, oiled=False,
+                    apoc=False, veins=False):
     """Обробник «Запустити Qwen» одним викликом (демо-режим / сумісність):
     editor_value — JSON-рядок {image, mask, w, h} з компонента.
     ref2/ref3 — шляхи до референсів (одяг / персонаж / стиль) або None:
@@ -401,7 +527,18 @@ def qwen_run_canvas(editor_value, prompt, final_prompt, auto_enhance,
                                         ref2, ref3)
     return qwen_generate(paths, prompt, final_prompt=final_prompt or "",
                          enhance=bool(auto_enhance),
-                         keep_style=bool(keep_style), lora=lora,
+                         keep_style=bool(keep_style),
+                         auth_look=bool(auth_look),
+                         natural_skin=bool(natural_skin),
+                         film_look=bool(film_look),
+                         preserve_face=bool(preserve_face),
+                         body_continuity=bool(body_continuity),
+                         size_tone=bool(size_tone),
+                         prominent_nipples=bool(prominent_nipples),
+                         breast_size=int(breast_size or 0),
+                         wet=bool(wet), soaked=bool(soaked), oiled=bool(oiled),
+                         apoc=bool(apoc), veins=bool(veins),
+                         lora=lora,
                          lora_strength=float(lora_strength or 1.0),
                          denoise=float(denoise or 1.0), mask_path=maskp,
                          upscale=bool(upscale),
@@ -409,7 +546,12 @@ def qwen_run_canvas(editor_value, prompt, final_prompt, auto_enhance,
                          upscale_method=upscale_method, model=model, **kw)
 
 
-def qwen_enhance_canvas(editor_value, prompt, keep_style=False, ref2=None, ref3=None):
+def qwen_enhance_canvas(editor_value, prompt, keep_style=False, auth_look=False,
+                        natural_skin=False, film_look=False, preserve_face=False,
+                        body_continuity=False, size_tone=False,
+                        prominent_nipples=False, ref2=None, ref3=None,
+                        breast_size=0, wet=False, soaked=False, oiled=False,
+                        apoc=False, veins=False):
     """«Покращити промпт» для канваса mask_canvas: показує результат
     enhancer'а ДО генерації, юзер може відредагувати фінальний промпт.
     Референси передаються далі — enhancer бачить одяг/стиль і описує
@@ -420,8 +562,17 @@ def qwen_enhance_canvas(editor_value, prompt, keep_style=False, ref2=None, ref3=
     refs = [r for r in (ref2, ref3) if r]
     if not photo and refs:
         photo, refs = refs[0], refs[1:]
-    return enhance_prompt(prompt, ([photo] if photo else []) + refs,
+    text = enhance_prompt(prompt, ([photo] if photo else []) + refs,
                           keep_style=bool(keep_style), mask_path=maskp)
+    return apply_look_snippets(text, auth=bool(auth_look),
+                               skin=bool(natural_skin), film=bool(film_look),
+                               face=bool(preserve_face),
+                               body=bool(body_continuity),
+                               stone=bool(size_tone),
+                               nipple=bool(prominent_nipples),
+                               bsize=int(breast_size or 0), wet=bool(wet),
+                               soaked=bool(soaked), oiled=bool(oiled),
+                               apoc=bool(apoc), veins=bool(veins))
 
 
 def load_css():
@@ -443,6 +594,7 @@ CSS = load_css()
 
 
 STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
+SETTINGS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ui_settings.json")
 
 
 def _logo_data_uri():
@@ -465,106 +617,9 @@ FS_BUILD = time.strftime("%Y%m%d%H%M%S")
 # Шрифти підключаються через head (Gradio 6: head/css живуть у launch())
 # + глобальний JS: Ctrl+Enter = запуск (П.4), дії рядків черги-дока (П.1),
 # авто-згортання дока на вузьких екранах.
-HEAD = ('<link rel="preconnect" href="https://fonts.googleapis.com">'
-        '<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700'
-        '&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">'
-        '<script>'
-        "document.addEventListener('keydown',function(e){"
-        "if((e.ctrlKey||e.metaKey)&&e.key==='Enter'){"
-        "var ae=document.activeElement;"
-        "if(ae&&/TEXTAREA|INPUT/.test(ae.tagName)){"
-        "var panes=document.querySelectorAll('[role=tabpanel]');var panel=null;"
-        "for(var i=0;i<panes.length;i++){if(panes[i].offsetParent!==null){panel=panes[i];break;}}"
-        "var scope=panel||document;"
-        "var btns=scope.querySelectorAll('.fs-btn-run');"
-        "for(var j=0;j<btns.length;j++){if(btns[j].offsetParent!==null){e.preventDefault();btns[j].click();break;}}"
-        "}}});"
-        "document.addEventListener('click',function(e){"
-        "var d=e.target.closest('.fs-qdel');"
-        "if(d){e.preventDefault();"
-        "var ta=document.querySelector('.fs-q-target textarea');"
-        "if(ta){ta.value=d.getAttribute('data-pid')||'';"
-        "ta.dispatchEvent(new Event('input',{bubbles:true}));"
-        "setTimeout(function(){var b=document.getElementById('q-del-btn');if(b)b.click();},80);}"
-        "return;}"
-        "var cd=e.target.closest('.fs-queue-dock.fs-collapsed');"
-        "if(cd){cd.classList.remove('fs-collapsed');return;}"
-        "var t=e.target.closest('.fs-qtoggle');"
-        "if(t){var root=t.closest('.fs-queue-dock');if(root)root.classList.toggle('fs-collapsed');}"
-        "});"
-        "function fsCollapseDock(){"
-        "if(window.innerWidth<1360){document.querySelectorAll('.fs-queue-dock').forEach(function(d){d.classList.add('fs-collapsed');});}}"
-        "window.addEventListener('DOMContentLoaded',fsCollapseDock);"
-        "setTimeout(fsCollapseDock,3000);setTimeout(fsCollapseDock,8000);"
-        "window.fsShowFull=function(src){"
-        "var ov=document.createElement('div');"
-        "ov.style.cssText='position:fixed;inset:0;background:rgba(0,0,0,.86);z-index:99999;display:flex;align-items:center;justify-content:center;cursor:zoom-out';"
-        "var im=document.createElement('img');im.src=src;"
-        "im.style.cssText='max-width:96vw;max-height:96vh;object-fit:contain';"
-        "ov.appendChild(im);"
-        "var close=function(){document.removeEventListener('keydown',esc);ov.remove();};"
-        "var esc=function(e){if(e.key==='Escape')close();};"
-        "document.addEventListener('keydown',esc);"
-        "ov.addEventListener('click',close);"
-        "document.body.appendChild(ov);"
-        "};"
-        # «Порівняти»: тригер .fs-cmp-go (data-before/after) з'являється в DOM
-        # після кліку по кнопці — спостерігач відкриває оверлей До/Після.
-        "new MutationObserver(function(){"
-        "var t=document.querySelector('.fs-cmp-go:not(.fs-done)');"
-        "if(t){t.classList.add('fs-done');fsShowCompare(t.getAttribute('data-before'),t.getAttribute('data-after'));}"
-        "var rbs=document.querySelectorAll('.fs-reroll-btn,.fs-btn-run');"
-        "for(var k=0;k<rbs.length;k++){var rb=rbs[k];"
-        "var busy=rb.textContent.indexOf('Генерація йде')!==-1;"
-        "if(busy!==rb.classList.contains('fs-reroll-busy'))rb.classList.toggle('fs-reroll-busy',busy);}"
-        "}).observe(document.body,{childList:true,subtree:true,characterData:true});"
-        "window.fsShowCompare=function(before,after){"
-        "var ov=document.createElement('div');"
-        "ov.style.cssText='position:fixed;inset:0;background:rgba(0,0,0,.9);z-index:100000;display:flex;align-items:center;justify-content:center;cursor:ew-resize';"
-        "var wrap=document.createElement('div');"
-        "wrap.style.cssText='position:relative;max-width:96vw;max-height:96vh;touch-action:none';"
-        "var afterImg=new Image();afterImg.src=after;"
-        "afterImg.style.cssText='max-width:96vw;max-height:96vh;object-fit:contain;display:block;pointer-events:none';"
-        "var beforeImg=new Image();beforeImg.src=before;"
-        "beforeImg.style.cssText='position:absolute;top:0;left:0;width:100%;height:100%;object-fit:contain;pointer-events:none';"
-        "var bar=document.createElement('div');"
-        "bar.style.cssText='position:absolute;top:0;bottom:0;width:3px;background:#fff;box-shadow:0 0 6px rgba(0,0,0,.6);pointer-events:none';"
-        "wrap.appendChild(afterImg);wrap.appendChild(beforeImg);wrap.appendChild(bar);"
-        "var mkLbl=function(t,side){var l=document.createElement('div');"
-        "l.textContent=t;l.style.cssText='position:absolute;top:8px;'+side+':10px;font:600 12px Inter,sans-serif;color:#fff;background:rgba(0,0,0,.55);padding:3px 10px;border-radius:999px;pointer-events:none';return l;};"
-        "wrap.appendChild(mkLbl('До','left'));wrap.appendChild(mkLbl('Після','right'));"
-        "var pos=50;"
-        "var setPos=function(p){pos=Math.max(0,Math.min(100,p));"
-        "beforeImg.style.clipPath='inset(0 '+(100-pos)+'% 0 0)';bar.style.left=pos+'%';};"
-        "var drag=false;"
-        "wrap.addEventListener('pointerdown',function(e){e.preventDefault();drag=true;wrap.setPointerCapture(e.pointerId);mv(e);});"
-        "var mv=function(e){if(!drag)return;e.preventDefault();var r=wrap.getBoundingClientRect();setPos((e.clientX-r.left)/r.width*100);};"
-        "wrap.addEventListener('pointermove',mv);"
-        "wrap.addEventListener('pointerup',function(){drag=false;});"
-        "var close=function(){document.removeEventListener('keydown',esc);ov.remove();};"
-        "var esc=function(e){if(e.key==='Escape')close();};"
-        "document.addEventListener('keydown',esc);"
-        "ov.addEventListener('click',function(e){if(e.target===ov)close();});"
-        "ov.appendChild(wrap);"
-        "document.body.appendChild(ov);"
-        "setPos(50);"
-        "};"
-        # детектор застарілої сторінки: порівнює мітку збірки з серверною;
-        # перевірка ПЕРІОДИЧНА — сторінка, що застаріла після відкриття
-        # (рестарт застосунку), теж отримає банер
-        "var fsB='" + FS_BUILD + "';"
-        "var fsBanner=function(){var d=document.createElement('div');"
-        "d.style.cssText='position:fixed;top:0;left:0;right:0;z-index:200001;"
-        "background:#a33;color:#fff;font:600 14px Inter,sans-serif;padding:10px;text-align:center';"
-        "d.textContent='Сторінка застаріла після оновлення — натисни Ctrl+Shift+R';"
-        "document.body.appendChild(d);};"
-        "var fsCheck=function(){fetch('/',{cache:'no-store'})"
-        ".then(function(r){return r.text()})"
-        ".then(function(t){var m=t.match(/FS_BUILD='([0-9]+)'/);"
-        "if(m&&m[1]!==fsB)fsBanner();}).catch(function(){})};"
-        "fsCheck();setInterval(fsCheck,15000);"
-        '</script>')
-
+_HEAD_P1 = r'''<link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet"><script>document.addEventListener('keydown',function(e){if((e.ctrlKey||e.metaKey)&&e.key==='Enter'){var ae=document.activeElement;if(ae&&/TEXTAREA|INPUT/.test(ae.tagName)){var panes=document.querySelectorAll('[role=tabpanel]');var panel=null;for(var i=0;i<panes.length;i++){if(panes[i].offsetParent!==null){panel=panes[i];break;}}var scope=panel||document;var btns=scope.querySelectorAll('.fs-btn-run');for(var j=0;j<btns.length;j++){if(btns[j].offsetParent!==null){e.preventDefault();btns[j].click();break;}}}}});window.fsQueueAnim=function(d,collapse){if(d.dataset.fsQAnim)return;d.dataset.fsQAnim='1';var h0=d.offsetHeight;d.style.transition='width .22s ease,height .22s ease,padding .22s ease';d.style.height=h0+'px';if(collapse)d.classList.add('fs-collapsed');else d.classList.remove('fs-collapsed');d.style.height='';var target=d.offsetHeight;d.style.height=h0+'px';void d.offsetHeight;d.style.height=target+'px';var fade=collapse?[d.querySelector('.fs-qmini')]:[].slice.call(d.querySelectorAll('.fs-qhead,.fs-qbody,.fs-qctl'));for(var k=0;k<fade.length;k++){if(fade[k]&&fade[k].animate)fade[k].animate([{opacity:0},{opacity:1}],{duration:180,easing:'ease'});}setTimeout(function(){d.style.height='';d.style.transition='';delete d.dataset.fsQAnim;},260);};document.addEventListener('click',function(e){var d=e.target.closest('.fs-qdel');if(d){e.preventDefault();var ta=document.querySelector('.fs-q-target textarea');if(ta){ta.value=d.getAttribute('data-pid')||'';ta.dispatchEvent(new Event('input',{bubbles:true}));setTimeout(function(){var b=document.getElementById('q-del-btn');if(b)b.click();},80);}return;}var cd=e.target.closest('.fs-queue-dock.fs-collapsed');if(cd&&!e.target.closest('.fs-qctl')){window.fsQueueAnim(cd,false);return;}var lt=e.target.closest('.fs-look-toggle');if(lt){var g=lt.closest('.fs-checks');if(g){if(g.classList.contains('fs-look-open')){var ex=g.querySelectorAll('.fs-look-extra');var k=0;var h0=g.offsetHeight;g.style.setProperty('overflow','hidden','important');for(k=0;k<ex.length;k++)ex[k].style.setProperty('display','none','important');var hc=g.offsetHeight;for(k=0;k<ex.length;k++)ex[k].style.removeProperty('display');for(k=0;k<ex.length;k++)ex[k].style.setProperty('display','inline-flex','important');g.classList.remove('fs-look-open');window.fsAnimBusy=1;var anms=[];if(g.animate){anms.push(g.animate([{height:h0+'px'},{height:hc+'px'}],{duration:220,easing:'cubic-bezier(.4,0,.2,1)',fill:'forwards'}));for(k=0;k<ex.length;k++){if(ex[k].animate)anms.push(ex[k].animate([{opacity:1},{opacity:0}],{duration:180,easing:'ease',fill:'forwards'}));}}var fin=function(){window.fsAnimBusy=0;for(k=0;k<ex.length;k++)ex[k].style.removeProperty('display');g.style.overflow='';for(var i=0;i<anms.length;i++){try{anms[i].cancel();}catch(e){}}};if(anms.length)anms[0].onfinish=fin;setTimeout(fin,400);lt.textContent='Додатки до промпта ▾';;}else{var hcur=g.offsetHeight;g.style.setProperty('overflow','hidden','important');g.style.height=hcur+'px';g.classList.add('fs-look-open');var hf=g.scrollHeight;void g.offsetHeight;g.style.transition='height .22s cubic-bezier(.4,0,.2,1)';g.style.height=hf+'px';setTimeout(function(){g.style.transition='';g.style.height='';g.style.overflow='';},230);lt.textContent='Сховати додатки ▴';}}}var st=e.target.closest('.fs-slider-toggle');if(st){var sg=st.closest('.fs-slider-group');if(sg){var so=sg.querySelector('.fs-slider-options');if(so){if(sg.classList.contains('fs-sliders-open')){var h0=so.offsetHeight;window.fsAnimBusy=1;so.style.setProperty('overflow','hidden','important');var anms=[];if(so.animate){anms.push(so.animate([{height:h0+'px'},{height:'0px'}],{duration:220,easing:'cubic-bezier(.4,0,.2,1)',fill:'forwards'}));anms.push(so.animate([{opacity:1},{opacity:0}],{duration:180,easing:'ease',fill:'forwards'}));var sfin=function(){window.fsAnimBusy=0;sg.classList.remove('fs-sliders-open');st.textContent='Параметри повзунків ▾';so.style.overflow='';so.style.height='';so.style.opacity='';window.fsTicks();for(var i=0;i<anms.length;i++){try{anms[i].cancel();}catch(e){}}};anms[0].onfinish=sfin;setTimeout(sfin,400);}else{sg.classList.remove('fs-sliders-open');so.style.overflow='';}}else{sg.classList.add('fs-sliders-open');st.textContent='Сховати повзунки ▴';so.style.setProperty('overflow','hidden','important');so.style.height='0px';void so.offsetHeight;so.style.transition='height .22s cubic-bezier(.4,0,.2,1)';so.style.height=so.scrollHeight+'px';setTimeout(function(){so.style.transition='';so.style.height='';so.style.overflow='';window.fsTicks();},240);}}}}var t=e.target.closest('.fs-qtoggle');if(t){var root=t.closest('.fs-queue-dock');if(root)window.fsQueueAnim(root,!root.classList.contains('fs-collapsed'));}var qr=e.target.closest('.fs-qrow[data-pid]');if(qr){var ta=document.querySelector('.fs-q-load-target textarea');if(ta){ta.value=qr.getAttribute('data-pid');ta.dispatchEvent(new Event('input',{bubbles:true}));var lb=document.getElementById('q-load-btn');if(lb)setTimeout(function(){lb.click();},80);}return;}});function fsCollapseDock(){if(window.innerWidth<1360){document.querySelectorAll('.fs-queue-dock').forEach(function(d){d.classList.add('fs-collapsed');});}}window.addEventListener('DOMContentLoaded',fsCollapseDock);setTimeout(fsCollapseDock,3000);setTimeout(fsCollapseDock,8000);window.fsShowFull=function(src){var ov=document.createElement('div');ov.style.cssText='position:fixed;inset:0;background:rgba(0,0,0,.86);z-index:99999;display:flex;align-items:center;justify-content:center;cursor:zoom-out';var im=document.createElement('img');im.src=src;im.style.cssText='max-width:96vw;max-height:96vh;object-fit:contain';ov.appendChild(im);var close=function(){document.removeEventListener('keydown',esc);ov.remove();};var esc=function(e){if(e.key==='Escape')close();};document.addEventListener('keydown',esc);ov.addEventListener('click',close);document.body.appendChild(ov);};new MutationObserver(function(){if(window.fsAnimBusy)return;var t=document.querySelector('.fs-cmp-go:not(.fs-done)');if(t){t.classList.add('fs-done');fsShowCompare(t.getAttribute('data-before'),t.getAttribute('data-after'));}var rbs=document.querySelectorAll('.fs-reroll-btn,.fs-btn-run');for(var k=0;k<rbs.length;k++){var rb=rbs[k];var busy=rb.textContent.indexOf('Генерація йде')!==-1;if(busy!==rb.classList.contains('fs-reroll-busy'))rb.classList.toggle('fs-reroll-busy',busy);}fsChipTips();fsTicks();}).observe(document.body,{childList:true,subtree:true,characterData:true});window.fsChipSync=function(){var ls=document.querySelectorAll('.fs-checks label.checkbox-container');for(var k=0;k<ls.length;k++){var ci=ls[k].querySelector('input');if(ci)ls[k].classList.toggle('fs-chip-on',!!ci.checked);}};window.fsChipTips=function(){var tips={'Автопокращення промпта':'Швидка 4B-модель (~30 сек) розгортає короткий запит у детальний промпт','Стиль фото':'Зберігати світло, кольори і плівковий вигляд оригінального фото','Апскейл до розміру фото':'Збільшити готовий результат до розміру оригінального фото','Аутентичний вигляд':'Як знято на телефон: природне світло, автентичність, без ретуші','Натуральна шкіра':'Текстура шкіри з порами і дрібними недосконалостями, без пластику','Плівка 35мм':'Kodak Portra, легке зерно, аналогова естетика','Зберегти обличчя':'Жорстка фіксація ідентичності та рис обличчя','Консистентність тіла':'Бруд, піт і волога продовжуються на нововідкритій шкірі','Точний розмір грудей':'Без зменшення; тон нової шкіри збігається з оригіналом','Виразні соски':'Детальні, природного розміру, анатомічно правильне розташування','Волога шкіра':'Зволожена шкіра: м’який природний блиск, здоровий вигляд','Мокра шкіра':'Як після дощу чи купання: краплі води на шкірі, що стікають','Змазана маслом':'Глянцевий шар масла на тілі, блискучі відблиски','Пост-апокаліпсис':'Пил, бруд і подряпини на шкірі й одязі, вишерпаний вигляд','Жилки під шкірою':'Ледь помітні вени на передпліччях, кистях і декольте — проти воскової однорідності'};var ls=document.querySelectorAll('.fs-checks label.checkbox-container');for(var k=0;k<ls.length;k++){var t=ls[k].textContent.trim();var tip=tips[t];if(tip&&ls[k].getAttribute('data-tip')!==tip)ls[k].setAttribute('data-tip',tip);var card=ls[k].closest('.fs-card');if(card){var lr=ls[k].getBoundingClientRect(),cr=card.getBoundingClientRect();ls[k].classList.toggle('fs-tip-r',!!tip&&(lr.left-cr.left)+240>cr.width);}}};window.addEventListener('resize',function(){fsChipTips();fsTicks();});window.fsTicks=function(){var ins=document.querySelectorAll('input[type=range]');for(var k=0;k<ins.length;k++){var inp=ins[k];if(inp.closest('.mc'))continue;var mn=parseFloat(inp.min||inp.getAttribute('aria-valuemin')),mx=parseFloat(inp.max||inp.getAttribute('aria-valuemax')),st=parseFloat(inp.step)||1;if(!isFinite(mn)||!isFinite(mx))continue;var n=Math.round((mx-mn)/st);if(n<1)continue;var ts=st;var tot=n+1;if(tot>16){ts=st*Math.ceil(tot/12);tot=Math.round((mx-mn)/ts)+1;}var cont=inp.closest('.fs-bsize')||inp.closest('.slider_input_container')||inp.parentElement;if(!cont)continue;var rect=inp.getBoundingClientRect(),cr=cont.getBoundingClientRect();if(!rect.width)continue;var left=rect.left-cr.left,width=rect.width,top=rect.top-cr.top+rect.height/2+3;var box=cont.querySelector('.fs-ticks');if(box){box.style.left=left+'px';box.style.top=top+'px';box.style.width=width+'px';var span=Math.max(0,width-14);for(var j=0;j<box.children.length;j++){var p=box.children.length>1?j/(box.children.length-1):0;box.children[j].style.left=(span*p+6.5)+'px';}continue;}box=document.createElement('div');box.className='fs-ticks';box.style.left=left+'px';box.style.top=top+'px';box.style.width=width+'px';for(var i=0;i<tot;i++)(function(i){var d=document.createElement('div');d.className='fs-tick';var p=tot>1?i/(tot-1):0;d.style.left=(Math.max(0,width-14)*p+6.5)+'px';d.addEventListener('click',function(e){e.stopPropagation();inp.value=mn+i*ts;inp.dispatchEvent(new Event('input',{bubbles:true}));inp.dispatchEvent(new Event('change',{bubbles:true}));});box.appendChild(d);})(i);cont.appendChild(box);}};window.fsScrollBy=function(px){var y0=window.scrollY;try{window.scrollBy({top:px,behavior:'smooth'});}catch(e){}setTimeout(function(){if(Math.abs(window.scrollY-y0)<2)window.scrollTo(0,y0+px);},180);};document.addEventListener('click',function(e){var b=e.target.closest('#tab-qwen button.label-wrap');if(b){var acc=b.closest('.gr-accordion');if(!acc)return;var c=acc.querySelector('[data-testid=accordion-content]');if(!c)return;if(b.dataset.fsAnim){return;}if(c.style.display!=='none'){e.stopPropagation();e.preventDefault();b.dataset.fsAnim='1';c.style.overflow='hidden';c.style.height=c.scrollHeight+'px';b.style.marginBottom='0px';void c.offsetHeight;c.style.transition='height .22s cubic-bezier(.4,0,.2,1),opacity .2s ease,transform .22s ease';c.style.height='0px';c.style.opacity='0';c.style.transform='translateY(-6px)';setTimeout(function(){c.style.transition='';c.style.height='';c.style.overflow='';c.style.opacity='';c.style.transform='';if(c.style.display!=='none')b.click();setTimeout(function(){delete b.dataset.fsAnim;b.style.marginBottom='';},60);},230);return;}e.stopPropagation();e.preventDefault();b.dataset.fsAnim='1';b.click();c.style.overflow='hidden';c.style.height='0px';c.style.transition='height .22s cubic-bezier(.4,0,.2,1)';var n=0;requestAnimationFrame(function retry(){if(c.scrollHeight<2&&n++<60){requestAnimationFrame(retry);return;}c.style.height=c.scrollHeight+'px';setTimeout(function(){c.style.transition='';c.style.height='';c.style.overflow='';fsTicks();var r=c.getBoundingClientRect();var over=r.bottom-window.innerHeight;if(over>0){var hb=b.getBoundingClientRect();var byHeader=hb.top-16;if(byHeader<0)byHeader=0;fsScrollBy(Math.min(over+16,byHeader));}delete b.dataset.fsAnim;},230);});return;}var lt=e.target.closest('.fs-look-toggle');if(lt){setTimeout(function(){var g=lt.closest('.fs-checks');if(!g||!g.classList.contains('fs-look-open'))return;var ex=g.querySelectorAll('.fs-look-extra');var last=ex[ex.length-1];if(!last)return;var r=last.getBoundingClientRect();var over=r.bottom-window.innerHeight;if(over>0)fsScrollBy(over+12);},260);return;}var d=e.target.closest('details.fs-help');if(d){setTimeout(function(){if(!d.open)return;var b=d.querySelector('.fs-help-body');if(!b)return;var r=b.getBoundingClientRect();var over=r.bottom-window.innerHeight;if(over>0)fsScrollBy(over+12);},250);return;}},true);document.addEventListener('change',function(){fsChipSync();},true);document.addEventListener('DOMContentLoaded',function(){fsChipSync();fsChipTips();fsTicks();});window.setInterval(function(){fsChipSync();},1500);fsChipSync();fsChipTips();fsTicks();window.fsShowCompare=function(before,after){var ov=document.createElement('div');ov.style.cssText='position:fixed;inset:0;background:rgba(0,0,0,.9);z-index:100000;display:flex;align-items:center;justify-content:center;cursor:ew-resize';var wrap=document.createElement('div');wrap.style.cssText='position:relative;max-width:96vw;max-height:96vh;touch-action:none';var afterImg=new Image();afterImg.src=after;afterImg.style.cssText='max-width:96vw;max-height:96vh;object-fit:contain;display:block;pointer-events:none';var beforeImg=new Image();beforeImg.src=before;beforeImg.style.cssText='position:absolute;top:0;left:0;width:100%;height:100%;object-fit:contain;pointer-events:none';var bar=document.createElement('div');bar.style.cssText='position:absolute;top:0;bottom:0;width:3px;background:#fff;box-shadow:0 0 6px rgba(0,0,0,.6);pointer-events:none';wrap.appendChild(afterImg);wrap.appendChild(beforeImg);wrap.appendChild(bar);var mkLbl=function(t,side){var l=document.createElement('div');l.textContent=t;l.style.cssText='position:absolute;top:8px;'+side+':10px;font:600 12px Inter,sans-serif;color:#fff;background:rgba(0,0,0,.55);padding:3px 10px;border-radius:999px;pointer-events:none';return l;};wrap.appendChild(mkLbl('До','left'));wrap.appendChild(mkLbl('Після','right'));var pos=50;var setPos=function(p){pos=Math.max(0,Math.min(100,p));beforeImg.style.clipPath='inset(0 '+(100-pos)+'% 0 0)';bar.style.left=pos+'%';};var drag=false;wrap.addEventListener('pointerdown',function(e){e.preventDefault();drag=true;wrap.setPointerCapture(e.pointerId);mv(e);});var mv=function(e){if(!drag)return;e.preventDefault();var r=wrap.getBoundingClientRect();setPos((e.clientX-r.left)/r.width*100);};wrap.addEventListener('pointermove',mv);wrap.addEventListener('pointerup',function(){drag=false;});var close=function(){document.removeEventListener('keydown',esc);ov.remove();};var esc=function(e){if(e.key==='Escape')close();};document.addEventListener('keydown',esc);ov.addEventListener('click',function(e){if(e.target===ov)close();});ov.appendChild(wrap);document.body.appendChild(ov);setPos(50);};var fsB=''' + chr(39)
+_HEAD_P2 = r'''';var fsBanner=function(){var d=document.createElement('div');d.style.cssText='position:fixed;top:0;left:0;right:0;z-index:200001;background:#a33;color:#fff;font:600 14px Inter,sans-serif;padding:10px;text-align:center';d.textContent='Сторінка застаріла після оновлення — натисни Ctrl+Shift+R';document.body.appendChild(d);};var fsCheck=function(){fetch('/',{cache:'no-store'}).then(function(r){return r.text()}).then(function(t){var m=t.match(/FS_BUILD='([0-9]+)'/);if(m&&m[1]!==fsB)fsBanner();}).catch(function(){})};fsCheck();setInterval(fsCheck,15000);</script>'''
+HEAD = _HEAD_P1 + FS_BUILD + _HEAD_P2
 HEADER_HTML = '''
 <div class="app-head">
   <img class="app-logo" alt="Filthy Studios" src="%s">
@@ -672,7 +727,7 @@ def _render_queue(entries, progress=None):
         else:
             status_text, bar = status, ""
         rows.append(
-            f'<div class="fs-qrow {cls}">'
+            f'<div class="fs-qrow {cls}" data-pid="{_esc(pid)}">'
             f'<div class="fs-qrow-head"><span class="fs-qdot"></span>'
             f'<span class="fs-qstat">{status_text}</span>{action}</div>'
             f'<div class="fs-qprompt">{_esc(text)}</div>{bar}</div>'
@@ -873,6 +928,13 @@ def build_ui():
             q_del = gr.Button("✕", elem_id="q-del-btn", elem_classes="fs-q-hidden",
                               size="sm", variant="secondary")
             q_del.click(ui_delete_pending, [q_target], None)
+            # приховані для кліку по рядку черги: pid у текстбокс → кнопка
+            # (проводка нижче, після build_qwen_tab — потрібні її компоненти)
+            q_load_target = gr.Textbox(show_label=False, container=False,
+                                       elem_classes="fs-q-load-target fs-q-hidden")
+            q_load_btn = gr.Button("↺", elem_id="q-load-btn",
+                                   elem_classes="fs-q-hidden", size="sm",
+                                   variant="secondary")
             dock_tmr = gr.Timer(3)
             dock_tmr.tick(refresh_queue_panel, inputs=None, outputs=[dock_html, q_stop, q_clear])
 
@@ -884,6 +946,10 @@ def build_ui():
                                    run_fn=qwen_run_canvas,
                                    enhance_fn=qwen_enhance_canvas,
                                    submit_fn=qwen_submit_canvas)
+                # клік по рядку черги → прогон стає «активним» на вкладці:
+                # фото+референси+промпт+налаштування з ctx прогону
+                q_load_btn.click(load_queue_item, [q_load_target],
+                                 [q[k] for k in _QUEUE_LOAD_KEYS])
 
 
             with gr.Tab("Бібліотека", id="tab-history", elem_id="tab-history"):
@@ -998,6 +1064,7 @@ def build_ui():
                     maskf = maskf if (maskf and os.path.isfile(maskf)) else None
                     refs = [p for p in (rec.get("refs_files") or [])
                             if p and os.path.isfile(p)]
+                    r_bsize = max(-2, min(2, int(params.get("breast_size") or 0)))
                     try:
                         _res, ctx = qwen_generate(
                             ([img] + refs) if refs else [img],
@@ -1012,6 +1079,7 @@ def build_ui():
                             upscale_method=params.get("upscale_method") or "lanczos",
                             mask_path=maskf,
                             model=params.get("model") or "uc_int8",
+                            breast_size=r_bsize,
                             submit_only=True)
                     except Exception as e:
                         gr.Warning(f"Не вдалось додати в чергу: {e}")
@@ -1171,12 +1239,20 @@ def build_ui():
         TRACK = [
             ("q_lora", q["lora"], "change"), ("q_lora_s", q["lora_s"], "release"),
             ("q_model", q["model"], "change"),
+            ("q_auth", q["auth"], "change"), ("q_skin", q["skin"], "change"),
+            ("q_film", q["film"], "change"), ("q_face", q["face"], "change"),
+            ("q_body", q["body"], "change"), ("q_stone", q["stone"], "change"),
+            ("q_nipple", q["nipple"], "change"),
+            ("q_wet", q["wet"], "change"), ("q_soaked", q["soaked"], "change"),
+            ("q_oiled", q["oiled"], "change"), ("q_apoc", q["apoc"], "change"),
+            ("q_veins", q["veins"], "change"),
             ("q_denoise", q["denoise"], "release"), ("q_steps", q["steps"], "release"),
             ("q_res", q["res"], "change"),
             ("q_mask_feather", q["mask_feather"], "release"),
             ("q_upscale_method", q["upscale_method"], "change"),
             ("q_ups", q["ups"], "change"),
             ("q_auto", q["auto"], "change"), ("q_keep", q["keep"], "change"),
+            ("q_bsize", q["bsize"], "release"),
         ]
         _tracked_comps = [c for _, c, _ in TRACK]
 
@@ -1188,21 +1264,40 @@ def build_ui():
                 except (TypeError, ValueError):
                     continue
                 data[key] = v
-            return json.dumps(data)
+            payload = json.dumps(data)
+            # файлова копія: переживає очистку BrowserState і працює між
+            # перезапусками навіть якщо localStorage недоступний
+            try:
+                tmp = SETTINGS_FILE + ".tmp"
+                with open(tmp, "w", encoding="utf-8") as f:
+                    f.write(payload)
+                os.replace(tmp, SETTINGS_FILE)
+            except OSError as e:
+                print("settings save error:", e, flush=True)
+            return payload
 
         for _key, _comp, _ev in TRACK:
             getattr(_comp, _ev)(_save_settings, inputs=_tracked_comps,
                                 outputs=[settings_bs])
 
         def _load_settings(blob):
+            # файлова копія пріоритетна: BrowserState могло бути очищено,
+            # а файл переживає перезапуски; помилки читання → BrowserState
+            data = None
             try:
+                with open(SETTINGS_FILE, encoding="utf-8-sig") as f:
+                    data = json.load(f)
+            except (OSError, ValueError):
+                data = None
+            if not isinstance(data, dict):
                 data = json.loads(blob or "{}")
-            except ValueError:
-                data = {}
             # Старі налаштування могли містити режим «Фото» або розмір 1280;
             # у новому наборі пресетів повертаємо безпечний дефолт «авто».
             if data.get("q_res") not in ("авто", "640", "768", "896", "1024"):
                 data["q_res"] = "авто"
+            # bsize у збереженні могло бути некоректним (напр., старий формат)
+            if data.get("q_bsize") in (-2, -1, 0, 1, 2):
+                data.pop("q_bsize", None)
             # Сила LoRA 1.0 у збереженні — старий дефолт; новий дефолт 0.7
             # (стабільніша анатомія), тому старе значення скидаємо на дефолт.
             if data.get("q_lora_s") == 1.0:

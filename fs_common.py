@@ -8,7 +8,23 @@ make_confirm(...)             — двоклікове підтвердженн�
 import os
 import re
 import time
+import itertools
 import gradio as gr
+
+
+# ---------- Тригер «Порівняти» ----------
+# Gradio НЕ оновлює DOM компонента, якщо нове значення HTML дорівнює старому —
+# тому другий клік з тією ж парою до/після не породжує мутацію і HEAD-
+# спостерігач не відкриває оверлей. Ліки: унікальний data-seq на кожен клік.
+_cmp_seq = itertools.count(1)
+
+
+def cmp_trigger_html(before, after):
+    """HTML тригера .fs-cmp-go з унікальним номером кліка (data-seq)."""
+    import html as _h
+    return (f'<div class="fs-cmp-go" data-seq="{next(_cmp_seq)}" '
+            f'data-before="{_h.escape(before, quote=True)}" '
+            f'data-after="{_h.escape(after, quote=True)}"></div>')
 
 
 # ---------- Прогрес генерації ----------

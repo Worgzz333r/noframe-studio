@@ -151,10 +151,13 @@ button[role=tab].selected::before, button[role=tab][aria-selected=true]::before{
 /* зовнішня «.wrap» Dropdown несла власну рамку → подвійний контур навколо поля */
 .gradio-container .wrap:has(> .wrap-inner){ background:transparent !important; border:0 !important; box-shadow:none !important; }
 .gradio-container .secondary-wrap input{ background:var(--fs-field) !important; border:1px solid var(--fs-line-2) !important; border-radius:var(--fs-r-field) !important; }
-ul.options{ background:var(--fs-card) !important; border:1px solid var(--fs-line-2) !important; border-radius:var(--fs-r-box) !important; box-shadow:var(--fs-shadow-pop) !important; }
-ul.options li{ color:var(--fs-text) !important; }
-ul.options li:hover, ul.options li.active{ background:var(--fs-hover) !important; }
-ul.options li.selected{ color:var(--fs-acc) !important; }
+/* Попап дропдауна в Gradio 6.31 = div.options.svelte-1ou0lab (пункти .item,
+   класи selected/active), створюється заново при кожному відкритті — CSS-
+   анімація перезапускається сама. Старі ul.options li — мертві ще з Gradio 5. */
+div.options{ background:var(--fs-card) !important; border:1px solid var(--fs-line-2) !important; border-radius:var(--fs-r-box) !important; box-shadow:var(--fs-shadow-pop) !important; animation:fsAccOpen .18s cubic-bezier(.2,.7,.3,1); }
+div.options .item{ color:var(--fs-text) !important; }
+div.options .item:hover, div.options .item.active{ background:var(--fs-hover) !important; }
+div.options .item.selected{ color:var(--fs-acc) !important; }
 .gradio-container .icon-wrap svg{ color:var(--fs-mut) !important; }
 
 /* Слайдер: тонка оливкова доріжка, світлий повзунок */
@@ -169,7 +172,13 @@ ul.options li.selected{ color:var(--fs-acc) !important; }
 .gradio-container input[type=range]::-moz-range-track{ background:transparent; }
 .gradio-container .min_value, .gradio-container .max_value{ color:var(--fs-mut) !important; font-size:12px !important; }
 .gradio-container .tab-like-container{ background:transparent !important; border:0 !important; box-shadow:none !important; padding:0 !important; height:auto !important; overflow:visible !important; align-items:center; }
-.gradio-container input[data-testid=number-input]{ min-width:72px !important; width:84px !important; height:34px !important; box-sizing:border-box !important; line-height:1.2 !important; text-align:center; padding:0 8px !important; border-radius:8px !important; font:500 13px Inter,sans-serif !important; }
+.gradio-container input[data-testid=number-input]{ min-width:72px !important; width:84px !important; height:34px !important; box-sizing:border-box !important; line-height:1.2 !important; text-align:center; padding:0 8px !important; border-radius:8px !important; font:500 13px Inter,sans-serif !important; appearance:textfield !important; }
+/* спінер-стрілочки біля числа виглядають як смуга прокрутки — прибрати */
+.gradio-container input[data-testid=number-input]::-webkit-inner-spin-button,
+.gradio-container input[data-testid=number-input]::-webkit-outer-spin-button{ -webkit-appearance:none !important; margin:0 !important; }
+/* блок Number-компонента має overflow-y:auto від Gradio: контент на 2px
+   вищий за блок → віндовий скролбар зі стрілками праворуч від поля */
+.gradio-container .block:has(input[data-testid=number-input]){ overflow:visible !important; }
 .gradio-container .reset-button{ background:transparent !important; border:0 !important; color:var(--fs-mut) !important; }
 
 /* Чекбокси / радіо */
@@ -177,11 +186,117 @@ ul.options li.selected{ color:var(--fs-acc) !important; }
 .gradio-container label.selected{ background:var(--fs-hover) !important; border-color:var(--fs-line-2) !important; color:var(--fs-acc) !important; box-shadow:none !important; }
 .gradio-container [data-testid=checkbox-group] label, .gradio-container .wrap label{ border-radius:9px; }
 
-/* Рядки-чекбокси з роздільниками (бічна рамка зверху — з вищою специфічністю, ніж «.fs-card .fs-card») */
+/* Чіпи-пігулки замість стовпчика чекбоксів (нічого не зливається і не
+   ховається логічно — чисто візуальна компоновка) */
 .gradio-container .fs-card .fs-checks{ border-top:1px solid var(--fs-line) !important; margin-top:4px; }
-.fs-checks .styler{ gap:0 !important; }
-.fs-checks label{ display:flex !important; align-items:center; gap:12px; padding:12px 0 !important; font:400 14px Inter,sans-serif !important; color:var(--fs-text) !important; background:none !important; border:0 !important; }
-.fs-checks .block + .block{ border-top:1px solid var(--fs-line) !important; }
+/* компоненти групи лежать у .styler → div.form → .block — флекс-обгортка на
+   div.form (сам div має КЛАС form, тег form тут відсутній!) */
+.fs-checks .styler{ display:flex !important; flex-direction:row !important; flex-wrap:wrap; gap:8px; align-items:flex-start; }
+/* row обовʼязковий: у Gradio styler column — після display:contents на
+   формах чіпи стали прямими дітьми styler і ставали стовпчиком */
+.fs-checks .styler > *{ border:0 !important; width:auto !important; min-width:0; flex:0 1 auto; }
+.fs-checks .styler .form{ display:flex !important; flex-direction:row !important; flex-wrap:wrap; column-gap:8px !important; row-gap:8px !important; align-items:flex-start; justify-content:flex-start; }
+/* оболонки форм → display:contents: бокс зникає, чіпи всередині стають
+   прямими елементами styler. Без цього порожні shells додавали row-gap по
+   8px кожна (фантомні відступи), а їхнє приховування під час анімації
+   розгорталки = стрибок ±24px. fsShellSync для них більше не потрібен. */
+.fs-checks .styler > .form{ display:contents !important; }
+.fs-checks .styler .form > *{ border:0 !important; width:auto !important; min-width:0; flex:0 1 auto; margin:0 !important; overflow:visible !important; }
+/* Порожні form-оболонки додатків ховає JS (fsShellSync у HEAD): CSS-варіант
+   через .fs-checks:not(.fs-look-open) не працює — Gradio вкладає .fs-checks
+   двічі, клас open ставиться лише на внутрішню. Оболонки самі h=0, але
+   row-gap стайлера додає по 8px після кожної = фантомний відступ. */
+.fs-checks .fs-core-chip label{ white-space:nowrap; padding-left:12px !important; padding-right:12px !important; font-size:12.5px !important; }
+.fs-checks .styler .form > .fs-bsize{ flex:0 0 100% !important; width:100% !important; }
+.fs-checks .styler .form .fs-look-toggle-wrap{ flex:0 0 100% !important; width:100% !important; }
+.fs-checks .fs-look-toggle-wrap{ width:100% !important; }
+/* маржн тільки на ЗОВНІШНЬОМУ block (клас fs-look-toggle-wrap є і на
+   внутрішньому div.prose — інакше задвоюється); 8px row-gap + 14 = 22px,
+   як промпт→чіпи */
+.fs-checks .styler > .block.fs-look-toggle-wrap{ margin-top:14px !important; }
+/* тултіп чіпа: data-tip виставляє HEAD-скрипт (fsChipTips).
+   Обовʼязково overflow:visible на всіх обгортках групи — інакше тултіп
+   над верхнім рядом чіпів обрізається (form/styler/group мають hidden). */
+.fs-checks, .fs-checks .styler, .fs-checks .styler .form{ overflow:visible !important; }
+.fs-checks label{ position:relative; }
+/* якір по ЛІВОМУ краю чіпа (без центрування): на лівих пігулках центрований
+   тултіп виїжджав за край картки і обрізався; вправо местa вистачає завжди */
+.fs-checks label::after{
+  content:attr(data-tip);
+  position:absolute; left:0; bottom:calc(100% + 7px);
+  transform:translateY(3px);
+  padding:7px 11px; max-width:240px; width:max-content;
+  background:#222227; border:1px solid #3e3e46; border-radius:9px;
+  font:400 12px/1.45 Inter,sans-serif; color:#f4f4f6; text-align:left;
+  white-space:normal; opacity:0; pointer-events:none;
+  transition:opacity .12s ease,transform .12s ease;
+  box-shadow:0 6px 18px rgba(0,0,0,.45); z-index:200001;
+}
+.fs-checks label:hover::after{ opacity:1; transform:translateY(0); }
+/* праві чіпи: якір справа (клас ставить fsChipTips — щоб тултіп не виїжджав
+   за правий край картки) */
+.fs-checks label.fs-tip-r::after{ left:auto; right:0; }
+
+/* Клікабельні риски на слайдерах (fsTicks у HEAD): короткі маркери під
+   доріжкою, щоб вони не перекреслювали її; клік по рисці змінює значення.
+   Позиції рахуються під thumb 14px з теми. */
+.slider_input_container{ position:relative !important; overflow:visible !important; }
+.fs-bsize{ position:relative !important; }
+.fs-ticks{ position:absolute; height:8px; pointer-events:none; z-index:5; }
+.fs-tick{
+  position:absolute; top:0;
+  width:2px; height:6px; background:var(--fs-acc); opacity:.8; border-radius:1px;
+  pointer-events:auto; cursor:pointer; transition:background .12s,height .12s,opacity .12s;
+}
+.fs-tick:hover{ background:var(--fs-acc); height:8px; opacity:1; }
+.fs-checks label{ display:inline-flex !important; align-items:center; gap:8px; width:auto !important; padding:6px 12px !important; margin:0 !important; font:500 12.5px Inter,sans-serif !important; color:var(--fs-mid) !important; background:var(--fs-card) !important; border:1px solid var(--fs-line) !important; border-radius:999px !important; cursor:pointer; transition:background .15s,border-color .15s,color .15s; }
+.fs-checks label:hover{ color:var(--fs-text); border-color:var(--fs-acc-line); }
+.fs-checks label:has(input:checked),
+.fs-checks label.fs-chip-on{ background:var(--fs-hover) !important; border-color:var(--fs-line-2) !important; color:var(--fs-acc) !important; }
+.fs-checks input[type=checkbox]{ display:none !important; }
+/* розгорталка «Додатки до промпта»: опційні чекбокси й категорії сховані */
+.fs-checks .fs-look-extra{ display:none !important; }
+.fs-checks.fs-look-open .fs-look-extra{ display:inline-flex !important; }
+/* категорії чіпів: дрібний капс-заголовок, що розриває ряд (видимий
+   разом зі своєю категорією через той самий fs-look-extra) */
+.fs-checks .fs-chip-cat{ flex-basis:100% !important; width:100% !important; display:block !important; margin:0 !important; padding:0 !important; border:0 !important; font:600 11px Inter,sans-serif !important; color:var(--fs-mut); text-transform:uppercase; letter-spacing:.09em; }
+.fs-checks.fs-look-open .fs-chip-cat{ display:block !important; }
+.fs-checks .fs-chip-cat.fs-look-extra{ display:none !important; }
+.fs-checks.fs-look-open .fs-chip-cat.fs-look-extra{ display:block !important; }
+.fs-look-toggle, .fs-slider-toggle{
+  display:flex; align-items:center; gap:6px; width:100% !important; text-align:left; margin:0; padding:7px 14px;
+  cursor:pointer; font:600 12.5px Inter,sans-serif; color:var(--fs-mid);
+  background:var(--fs-card); border:1px solid var(--fs-line); border-radius:999px;
+}
+.fs-look-toggle:hover, .fs-slider-toggle:hover{ color:var(--fs-acc); border-color:var(--fs-acc-line); }
+.gradio-container .fs-slider-group, .gradio-container .fs-slider-options{
+  background:transparent !important; border:0 !important; box-shadow:none !important;
+  border-radius:0 !important; padding:0 !important;
+}
+.fs-slider-group{ margin-top:0 !important; }
+#tab-qwen .fs-checks + .fs-slider-group{ margin-top:-6px !important; }
+.fs-slider-group .fs-slider-toggle-wrap{ width:100% !important; margin:0 !important; }
+.fs-slider-group .fs-slider-options{ display:none !important; }
+.fs-slider-group.fs-sliders-open .fs-slider-options{ display:block !important; animation:fsAccOpen .25s cubic-bezier(.2,.7,.3,1); }
+.fs-slider-group .fs-bsize{ width:100% !important; min-width:0 !important; }
+
+/* ---------- Плавні аніми дропдаунів ----------
+   Gradio перемикає inline display:none/block на контенті акордеона — display
+   не трансіонується, але CSS-анімація перезапускається при кожній появі
+   елемента (none→block), тож відкриття дає fade+slide без JS. Закриття
+   лишається миттєвим (інакше треба воювати зі svelte). */
+#tab-qwen .gr-accordion [data-testid=accordion-content]{
+  animation: fsAccOpen .28s cubic-bezier(.2,.7,.3,1);
+}
+#tab-qwen .gr-accordion .label-wrap .icon{ transition: transform .25s ease !important; }
+/* чіпи «Додатки до промпта» — той самий fade при появі (display none→inline-flex) */
+.fs-checks .fs-look-extra{ animation: fsAccOpen .25s cubic-bezier(.2,.7,.3,1); }
+/* «Як це працює» — нативний details */
+details.fs-help[open] .fs-help-body{ animation: fsAccOpen .25s ease; }
+@keyframes fsAccOpen{
+  from{ opacity:0; transform:translateY(-8px); }
+  to{ opacity:1; transform:none; }
+}
 
 /* ---------- Кнопки ---------- */
 .gradio-container button.lg, .gradio-container button.primary, .gradio-container button.secondary{
@@ -224,6 +339,7 @@ ul.options li.selected{ color:var(--fs-acc) !important; }
 .gr-accordion > button.label-wrap{
   display:flex; align-items:center; gap:10px; width:100%; padding:0 !important; background:none !important; border:0 !important;
   font:600 14px Inter,sans-serif !important; color:var(--fs-text) !important;
+  transition:margin-bottom .22s cubic-bezier(.4,0,.2,1);
 }
 .gr-accordion > button.label-wrap.open{ margin-bottom:18px; }
 .gr-accordion > button.label-wrap .icon{ margin-left:auto; color:var(--fs-mut) !important; font-size:0 !important; width:16px; height:16px; transform:none !important; }
@@ -390,7 +506,7 @@ ul.options li.selected{ color:var(--fs-acc) !important; }
 /* ===== П.1: глобальний док черги (один на всі вкладки, fixed справа) ===== */
 .gradio-container .fs-queue-dock{
   position:fixed; right:16px; top:190px; z-index:700;
-  width:316px; padding:10px 12px 12px;
+  width:280px; min-width:280px !important; padding:10px 12px 12px;
   background:var(--fs-card); border:1px solid var(--fs-line); border-radius:var(--fs-r-box);
   box-shadow:0 12px 34px rgba(0,0,0,.5);
   overflow:hidden;
@@ -405,18 +521,38 @@ ul.options li.selected{ color:var(--fs-acc) !important; }
 }
 .fs-qtitle{ letter-spacing:.01em; }
 .fs-qcount{ margin-left:auto; font:500 11px Inter,sans-serif; color:var(--fs-mut); }
-.fs-qchevron{ color:var(--fs-mut); font-size:14px; line-height:1; transition:transform .15s; }
+.fs-qchevron{ display:none; }  /* стрілка черги не потрібна: у згорнутому стані хедер і так схований */
 .fs-qtoggle:hover .fs-qtitle{ color:var(--fs-acc); }
 .fs-queue-dock.fs-collapsed .fs-qchevron{ transform:rotate(-90deg); }
 .fs-qbody{ margin:0; }
-.fs-queue-dock .fs-qctl{ margin-top:8px !important; gap:8px !important; }
-.fs-queue-dock .fs-qctl > *{ min-width:0 !important; }
+.fs-queue-dock .fs-qctl{ margin-top:8px !important; gap:8px !important; display:grid !important; grid-template-columns:1fr; }
+.fs-queue-dock .fs-qctl > *{ min-width:0 !important; width:auto !important; }
+/* іконка суворо в ряд з текстом (вузька кнопка могла скласти її над текстом) */
+.fs-queue-dock .fs-qctl button{ flex-direction:row !important; flex-wrap:nowrap !important; }
+/* рядки черги клікабельні: підтягнути прогон на вкладку */
+.fs-qrow{ cursor:pointer; }
+.fs-qrow:hover .fs-qprompt{ color:var(--fs-acc); }
 /* згорнутий стан: вузька вертикальна смуга біля краю (прогрес + позначка)
    ⚠ Gradio ставить інлайн min-width на колонку — перебивається тільки !important */
 .fs-queue-dock.fs-collapsed{ width:44px; min-width:44px !important; padding:10px 0 12px; cursor:pointer; }
 .fs-queue-dock.fs-collapsed .fs-qhead,
-.fs-queue-dock.fs-collapsed .fs-qbody,
-.fs-queue-dock.fs-collapsed .fs-qctl{ display:none; }
+.fs-queue-dock.fs-collapsed .fs-qbody{ display:none; }
+/* кнопки в згорнутому стані лишаються як іконки (текст через font-size:0,
+   ::before-іконка не залежить від шрифту) — інакше обрізались смугою */
+.fs-queue-dock.fs-collapsed .fs-qctl{
+  display:grid !important; grid-template-columns:1fr !important;
+  gap:6px !important; margin:6px 0 0 !important; padding:0 !important;
+  justify-items:center;
+}
+.fs-queue-dock.fs-collapsed .fs-qctl button{
+  width:36px !important; height:30px !important; padding:0 !important;
+  border:0 !important; background:none !important; box-shadow:none !important;
+  font-size:0 !important; display:flex !important; gap:0 !important;
+  align-items:center; justify-content:center; color:var(--fs-mut) !important;
+}
+/* gap:0 обовʼязковий: схований текст (font-size:0) лишається flex-елементом,
+   і gap:7px від button.fs-ico зсуває іконку вліво (7.5px зліва проти 14.5 справа) */
+.fs-queue-dock.fs-collapsed .fs-qctl button:hover{ color:var(--fs-acc) !important; }
 .fs-queue-dock .fs-qmini{ display:none; }
 .fs-queue-dock.fs-collapsed .fs-qmini{
   display:flex; flex-direction:column; align-items:center; gap:9px; width:100%;

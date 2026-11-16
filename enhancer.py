@@ -12,6 +12,83 @@ LLM_DIR = _cfg.llm_dir()
 LLM_PORT = 8081
 QWEN_SYS_PROMPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "qwen_enhancer_prompt.txt")
 
+# Фрагменти «вигляду» (чекбокси під промптом): домальовуються У ФІНАЛЬНИЙ
+# промпт ПІСЛЯ енхансера — їх неможливо «розчинити» при перезаписі.
+# Так працюють навіть коли Автопокращення вимкнене.
+AUTH_SNIPPET = ("candid amateur smartphone photo look, imperfect natural lighting, "
+                "authentic unretouched feel, realistic colors")
+SKIN_SNIPPET = ("natural skin texture with visible pores and slight imperfections, "
+                "no digital retouching")
+FILM_SNIPPET = ("35mm film photo, Kodak Portra color palette, subtle film grain, "
+                "analog camera aesthetic")
+FACE_SNIPPET = "preserve the person's exact facial identity and features"
+BODY_SNIPPET = ("consistent body condition across the whole figure: any dirt, sweat, or "
+                "moisture on visible skin continues onto newly revealed skin, no perfectly "
+                "clean skin under removed clothing, natural sweat and wetness continuity")
+WET_SNIPPET = "freshly moisturized skin with a soft natural sheen, subtle healthy glow"
+SOAKED_SNIPPET = ("soaking wet skin as if after swimming or rain, water droplets covering "
+                  "the skin, drops running down the body, glistening wet look")
+OILED_SNIPPET = ("skin generously coated in slick glossy body oil, wet-look shiny oiled "
+                 "skin, strong specular highlights on the curves")
+APOC_SNIPPET = ("post-apocalyptic look: dust, dirt smudges and grime on visible skin and "
+                "clothes, worn weathered appearance, wasteland survival vibe")
+VEINS_SNIPPET = ("faint blue veins visible under the skin on forearms, hands and chest, "
+                 "natural micro-variation of skin tone, lifelike skin depth")
+SIZE_TONE_SNIPPET = ("keep the person's exact breast size unchanged, no size reduction; "
+                     "newly revealed skin matches their existing skin tone")
+TONE_SNIPPET = "newly revealed skin matches their existing skin tone"
+
+# Повзунок «Розмір грудей» (bsize -2..+2): дескриптор + замок. Нейтраль (0)
+# НЕ пише нічого — згадка розміру сама провокує модель його міняти.
+BSIZE_SNIPPETS = {
+    -2: "noticeably smaller breasts",
+    -1: "slightly smaller breasts",
+    1: "slightly larger breasts",
+    2: "noticeably larger breasts",
+}
+BSIZE_LOCK = "keep her face, waist, hips, ass and skin tone exactly unchanged"
+BSIZE_LOCK_NOFACE = "keep her waist, hips, ass and skin tone exactly unchanged"
+# Умовний негатив при ненейтральному повзунку (страховка до замка:
+# працює на рівні дифузії на кожному кроці, а не як текст-інструкція)
+BSIZE_UC = "different face, altered body proportions, changed skin tone"
+NIPPLE_SNIPPET = ("prominent nipples with detailed areola, natural size and color, "
+                  "symmetric anatomically correct placement centered on each breast")
+
+
+def apply_look_snippets(prompt, auth=False, skin=False, film=False,
+                        face=False, body=False, stone=False,
+                        nipple=False, bsize=0,
+                        wet=False, soaked=False, oiled=False,
+                        apoc=False, veins=False):
+    """Домальовує фрагменти чекбоксів у промпт (без дублів, якщо вже є).
+    bsize — повзунок «Розмір грудей» (-2..+2): ненейтральне значення додає
+    дескриптор + замок; «face» із замка прибирається, якщо чекбокс
+    «Зберегти обличчя» увімкнений (щоб не дублювати); size-частина
+    чекбокса «Точний розмір» вимикається — вона суперечить повзунку
+    (tone-частина лишається)."""
+    bsize = int(bsize or 0)
+    parts = []
+    if bsize:
+        desc = BSIZE_SNIPPETS.get(bsize)
+        if desc and desc not in prompt:
+            parts.append(desc)
+        lock = BSIZE_LOCK_NOFACE if face else BSIZE_LOCK
+        if lock not in prompt:
+            parts.append(lock)
+        stone_snippet = TONE_SNIPPET
+    else:
+        stone_snippet = SIZE_TONE_SNIPPET
+    for flag, snippet in ((auth, AUTH_SNIPPET), (skin, SKIN_SNIPPET),
+                          (film, FILM_SNIPPET), (face, FACE_SNIPPET),
+                          (body, BODY_SNIPPET),
+                          (stone, stone_snippet), (nipple, NIPPLE_SNIPPET),
+                          (wet, WET_SNIPPET), (soaked, SOAKED_SNIPPET),
+                          (oiled, OILED_SNIPPET),
+                          (apoc, APOC_SNIPPET), (veins, VEINS_SNIPPET)):
+        if flag and snippet not in prompt:
+            parts.append(snippet)
+    return prompt + (", " + ", ".join(parts) if parts else "")
+
 
 def ensure_sidecar():
     """Запускає llama-server з 4B VL-моделлю, якщо ще не працює."""
@@ -92,7 +169,7 @@ def enhance_prompt(prompt, image_path=None, keep_style=False, mask_path=None):
             {"role": "system", "content": system},
             {"role": "user", "content": content + [{"type": "text", "text": hint}]},
         ],
-        "temperature": 0.2, "max_tokens": 300, "stream": False,
+        "temperature": 0.55, "max_tokens": 450, "stream": False,
     }
     out = api(f"http://127.0.0.1:{LLM_PORT}/v1/chat/completions", body, timeout=300)
     text = out["choices"][0]["message"]["content"].strip()

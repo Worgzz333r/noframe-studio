@@ -16,3 +16,7 @@ app_config.json
 logs/
 comfy_log.txt
 ui_log.txt
+
+# персист налаштувань UI (створюється app)
+ui_settings.json
+ui_settings.json.tmp

@@ -7,9 +7,9 @@
         with gr.Tab("Qwen Edit"):
             q = build_qwen_tab(lora_choices, run_fn=..., enhance_fn=...)
 
-run_fn(editor_value, prompt, final_prompt, auto_enhance, keep_style, lora, lora_strength, denoise, steps, seed, max_side, upscale, ref2, ref3, resolution_scale, mask_feather_pct, upscale_method)
+run_fn(editor_value, prompt, final_prompt, auto_enhance, keep_style, auth_look, natural_skin, film_look, preserve_face, body_continuity, size_tone, prominent_nipples, lora, lora_strength, denoise, steps, seed, max_side, upscale, ref2, ref3, resolution_scale, mask_feather_pct, upscale_method, model, breast_size)
     -> (result_image, used_seed)
-enhance_fn(editor_value, prompt, keep_style, ref2, ref3) -> final_prompt_text
+enhance_fn(editor_value, prompt, keep_style, auth_look, natural_skin, film_look, preserve_face, body_continuity, size_tone, prominent_nipples, ref2, ref3, breast_size) -> final_prompt_text
 ref2/ref3 — шляхи до референсів (одяг / персонаж / стиль) або None.
 editor_value — JSON-рядок з канваса; розпакуйте: img, mask = decode_canvas(editor_value)
 (img — PIL RGB, маска — PIL "L": біле = червоний мазок "що змінити"; None, якщо не малювали).
@@ -20,8 +20,8 @@ stop_fn/queue_fn тут більше не використовуються (па
 import json
 
 import gradio as gr
-from fs_common import (add_status, attach_status_timer, progress_pct,
-                       status_start, wire_run_events)
+from fs_common import (add_status, attach_status_timer, cmp_trigger_html,
+                       progress_pct, status_start, wire_run_events)
 from mask_canvas import mask_canvas, decode_canvas
 
 RESOLUTION_PRESETS = ("авто", "640", "768", "896", "1024")
@@ -57,15 +57,78 @@ def build_qwen_tab(lora_choices=("chatrlabs-omni-lora-v0.1-bf16.safetensors",), 
             with gr.Group(elem_classes="fs-card"):
                 gr.HTML('<p class="fs-sec">Запит</p>')
                 prompt = gr.Textbox(label="Що зробити / що згенерувати", lines=3, max_lines=6,
-                                    placeholder="make her D.Va from Overwatch — короткий запит теж ок, LLM розгорне його сам")
+                                    placeholder="Опиши, що змінити — англійською працює стабільніше; короткого запиту достатньо, LLM розгорне його сама")
                 with gr.Group(elem_classes="fs-checks"):
-                    auto = gr.Checkbox(label="Автопокращення промпта (швидка 4B-модель, ~30 сек)", value=True)
-                    keep = gr.Checkbox(label="Зберігати стиль фото (світло/кольори/плівковий вигляд)", value=False)
+                    auto = gr.Checkbox(label="Автопокращення промпта", value=True,
+                                        elem_classes="fs-core-chip")
+                    keep = gr.Checkbox(label="Стиль фото", value=False,
+                                       elem_classes="fs-core-chip")
                     ups = gr.Checkbox(value=False,
-                                      label="Збільшити готовий результат до розміру фото",
-                                      info="Збільшує готову картинку після генерації. Спосіб збільшення — в розширених налаштуваннях.",
-                                      elem_classes="fs-upscale-checkbox")
-                final = gr.Textbox(label="Фінальний промпт (опційно — генерація піде рівно з цього тексту)", lines=3, max_lines=8,
+                                      label="Апскейл до розміру фото",
+                                      elem_classes="fs-upscale-checkbox fs-core-chip")
+                    gr.HTML('<button type="button" class="fs-look-toggle">Додатки до промпта ▾</button>',
+                            elem_classes="fs-look-toggle-wrap")
+                    # --- додаткові категорії промпта (за розгорталкою) ---
+                    gr.HTML('<div>Стиль зйомки</div>',
+                            elem_classes="fs-chip-cat fs-chip-cat-first fs-look-extra")
+                    auth = gr.Checkbox(label="Аутентичний вигляд",
+                                       value=False, elem_classes="fs-look-extra")
+                    film = gr.Checkbox(label="Плівка 35мм",
+                                       value=False, elem_classes="fs-look-extra")
+                    gr.HTML('<div>Тіло</div>',
+                            elem_classes="fs-chip-cat fs-look-extra")
+                    skin = gr.Checkbox(label="Натуральна шкіра",
+                                       value=False, elem_classes="fs-look-extra")
+                    body = gr.Checkbox(label="Консистентність тіла",
+                                       value=False, elem_classes="fs-look-extra")
+                    nipple = gr.Checkbox(label="Виразні соски",
+                                         value=False, elem_classes="fs-look-extra")
+                    wet = gr.Checkbox(label="Волога шкіра",
+                                      value=False, elem_classes="fs-look-extra")
+                    soaked = gr.Checkbox(label="Мокра шкіра",
+                                         value=False, elem_classes="fs-look-extra")
+                    oiled = gr.Checkbox(label="Змазана маслом",
+                                        value=False, elem_classes="fs-look-extra")
+                    apoc = gr.Checkbox(label="Пост-апокаліпсис",
+                                       value=False, elem_classes="fs-look-extra")
+                    veins = gr.Checkbox(label="Жилки під шкірою",
+                                        value=False, elem_classes="fs-look-extra")
+                    gr.HTML('<div>Зберегти</div>',
+                            elem_classes="fs-chip-cat fs-look-extra")
+                    face = gr.Checkbox(label="Зберегти обличчя",
+                                       value=False, elem_classes="fs-look-extra")
+                    stone = gr.Checkbox(label="Точний розмір грудей",
+                                        value=False, elem_classes="fs-look-extra")
+                    # «Аутентичний» і «Плівка» — взаємовиключні стилі зйомки:
+                    # обидва сніпети одночасно = каша в промпті
+                    def _only_auth(v):
+                        return gr.update(value=False) if v else gr.update()
+
+                    def _only_film(v):
+                        return gr.update(value=False) if v else gr.update()
+
+                    auth.change(_only_auth, auth, film)
+                    film.change(_only_film, film, auth)
+                    # «Волога» / «Мокра» / «Олія» — драбина інтенсивності шкіри:
+                    # одночасно = каша в промпті (краплі дощу + олія суперечать)
+                    def _skin_excl(*others):
+                        def _fn(v):
+                            if v:
+                                return [gr.update(value=False) for _ in others]
+                            return [gr.update() for _ in others]
+                        return _fn
+
+                    _skin_chips = [wet, soaked, oiled]
+                    for _chip in _skin_chips:
+                        _others = [c for c in _skin_chips if c is not _chip]
+                        _chip.change(_skin_excl(*_others), _chip, _others)
+                with gr.Group(elem_classes="fs-slider-group"):
+                    gr.HTML('<button type="button" class="fs-slider-toggle">Параметри повзунків ▾</button>',
+                            elem_classes="fs-slider-toggle-wrap")
+                    with gr.Group(elem_classes="fs-slider-options"):
+                        bsize = gr.Slider(-2, 2, value=0, step=1, label="Розмір грудей",
+                                          elem_classes="fs-bsize")
+                final = gr.Textbox(label="Фінальний промпт", lines=3, max_lines=8,
                                    placeholder="Натисни «Покращити» — результат з'явиться тут, відредагуй за потреби. "
                                                "Порожньо = генерація бере поле «Що зробити» вище.")
 
@@ -138,9 +201,10 @@ def build_qwen_tab(lora_choices=("chatrlabs-omni-lora-v0.1-bf16.safetensors",), 
 
     # статус генерації (П.2)
     btn_run.click(status_start, inputs=None, outputs=[st_t0, st_flag])
-    _RUN_INPUTS = [editor, prompt, final, auto, keep, lora, lora_s, denoise,
-                   steps, seed, res, ups, ref2, ref3, scale, mask_feather,
-                   upscale_method, q_model]
+    _RUN_INPUTS = [editor, prompt, final, auto, keep, auth, skin, film, face,
+                   body, stone, nipple, lora, lora_s, denoise, steps, seed,
+                   res, ups, ref2, ref3, scale, mask_feather,
+                   upscale_method, q_model, bsize, wet, soaked, oiled, apoc, veins]
     if submit_fn is not None:
         # черга генерацій: submit лише кладе прогон у чергу ComfyUI і
         # реєструє його серверно (_PENDING у app_comfy); результат забирає
@@ -241,7 +305,6 @@ def build_qwen_tab(lora_choices=("chatrlabs-omni-lora-v0.1-bf16.safetensors",), 
     # (шлях у ComfyUI/output — дозволений allowed_paths); пара кладеться в
     # тригер-HTML, його ловить MutationObserver у HEAD app_comfy.
     def _show_cmp(editor_value, result_image):
-        import html as _h
         import base64 as _b64
         import io as _io
         img, _mask = decode_canvas(editor_value)
@@ -253,20 +316,21 @@ def build_qwen_tab(lora_choices=("chatrlabs-omni-lora-v0.1-bf16.safetensors",), 
         img.convert("RGB").save(buf, "JPEG", quality=92)
         before = "data:image/jpeg;base64," + _b64.b64encode(buf.getvalue()).decode()
         after = "/gradio_api/file=" + result_path.replace("\\", "/")
-        return gr.update(value=(f'<div class="fs-cmp-go" '
-                                f'data-before="{_h.escape(before, quote=True)}" '
-                                f'data-after="{_h.escape(after, quote=True)}"></div>'))
+        return gr.update(value=cmp_trigger_html(before, after))
 
     btn_cmp.click(_show_cmp, [editor, out], [cmp_trigger])
 
-    btn_enh.click(enhance_fn, [editor, prompt, keep, ref2, ref3], final)
+    btn_enh.click(enhance_fn, [editor, prompt, keep, auth, skin, film, face, body, stone, nipple, ref2, ref3, bsize, wet, soaked, oiled, apoc, veins], final)
     return dict(editor=editor, prompt=prompt, final=final, out=out, used=used, run=btn_run, enhance=btn_enh,
                 ref2=ref2, ref3=ref3, seed=seed,
                 st=st, st_flag=st_flag, st_t0=st_t0,
                 model=q_model,
                 lora=lora, lora_s=lora_s, denoise=denoise, steps=steps,
                 res=res, scale=scale, mask_feather=mask_feather,
-                ups=ups, auto=auto, keep=keep,
+                ups=ups, auto=auto, keep=keep, auth=auth, skin=skin,
+                film=film, face=face, body=body, stone=stone,
+                nipple=nipple, bsize=bsize, wet=wet, soaked=soaked,
+                oiled=oiled, apoc=apoc, veins=veins,
                 upscale_method=upscale_method,
                 resolution_preview=resolution_preview)
 
