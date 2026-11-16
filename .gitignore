@@ -20,3 +20,9 @@ ui_log.txt
 # персист налаштувань UI (створюється app)
 ui_settings.json
 ui_settings.json.tmp
+
+# відновлення/тимчасові (не комітаються)
+_recover/
+app_comfy_recovered_*.py
+ui_log*.txt
+logo_256_rejected.png
