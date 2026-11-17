@@ -94,7 +94,7 @@ def build_studio_tab(q, expand_fn=None):
     # ---- оновлення після кожної операції: список тут + пул на головній ----
     _slots, _heads = q["pill_slots"], q["pill_heads"]
     _core_out = ([dataset, pill_count] + _slots + _heads
-                 + [q["pill_toggle"], q["pill_tips"]])
+                 + [q["pill_toggle"], q["pill_tips"], q["pill_manage"]])
     _form_out = [f_label, f_text, f_tip, f_cat, f_group]
     # Сирі "" замість gr.update(value=""): спільний update-обʼєкт на 5 виходів
     # у Gradio 6.31 застосовується недетерміновано (перевірено наживо — поле
@@ -112,7 +112,8 @@ def build_studio_tab(q, expand_fn=None):
                           visible=bool(plan[i]["cat_head"]))
                 for i in range(pills.POOL_SIZE)]
         ups += [gr.update(visible=bool(pills.visible(cur))),
-                gr.update(value=_tips_html(pills.visible(cur)))]
+                gr.update(value=_tips_html(pills.visible(cur))),
+                gr.update(visible=bool(pills.visible(cur)))]
         return ups
 
     def _row_click_indexed(idx):
