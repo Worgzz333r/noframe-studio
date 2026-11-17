@@ -115,13 +115,13 @@ def build_studio_tab(q, expand_fn=None):
                 with gr.Row(elem_classes="fs-pill-edithead"):
                     edit_title = gr.HTML(_title_html(None))
                     btn_new = gr.Button("+ Нова пігулка", size="sm", elem_classes="fs-btn-sm")
-                f_label = gr.Textbox(label="Назва (укр)", placeholder="Волога шкіра")
-                f_cat = gr.Textbox(label="Категорія", placeholder="Тіло")
+                f_label = gr.Textbox(label="Назва (укр)", placeholder="Коротка назва українською")
+                f_cat = gr.Textbox(label="Категорія", placeholder="Необовʼязково — для групування у списку")
                 f_group = gr.Textbox(label="Група взаємовиключності (опційно)",
-                                     placeholder="шкіра-інтенсивність",
+                                     placeholder="Однакова назва для взаємовиключних",
                                      info="Пігулки однієї групи: активна максимум одна")
                 f_text = gr.Textbox(label="Сніпет (піде в промпт)", lines=2,
-                                    placeholder="damp skin with a soft natural sheen, subtle healthy glow")
+                                    placeholder="Англійський фрагмент, який допишеться у промпт")
                 with gr.Row(elem_classes="fs-pill-expandrow"):
                     f_desc = gr.Textbox(label="Опис українською",
                                         placeholder="Опиши вигляд своїми словами")
@@ -135,7 +135,7 @@ def build_studio_tab(q, expand_fn=None):
                 proposal_text_state = gr.State("")
                 proposal_tip_state = gr.State("")
                 f_tip = gr.Textbox(label="Тултіп (укр, опційно)",
-                                   placeholder="Зволожена шкіра: м’який природний блиск")
+                                   placeholder="Пояснення, яке показуватиметься у підказці чіпа")
                 with gr.Row(elem_classes="fs-pill-savebar"):
                     btn_cancel = gr.Button("Скинути", elem_classes="fs-pill-big")
                     btn_save = gr.Button("Створити", elem_classes="fs-pill-big fs-pill-primary")
