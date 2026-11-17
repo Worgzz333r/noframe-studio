@@ -163,7 +163,7 @@ def build_studio_tab(q, expand_fn=None):
     # ---- вихідні бандли (ВСІ повернення ПЛОСКІ — Gradio не розплющує списки) ----
     _slots, _heads = q["pill_slots"], q["pill_heads"]
     _core_out = ([pill_list, pill_count, chips, sel_hint] + _slots + _heads
-                 + [q["pill_toggle"], q["pill_tips"], q["pill_manage"]])
+                 + [q["pill_toggle"], q["pill_tips"]])
     _form_out = [f_label, f_text, f_tip, f_cat, f_group]
     _form_empty = ["", "", "", "", ""]  # сирі "": спільний update-обʼєкт на багато
     # виходів у Gradio 6.31 застосовується недетерміновано (перевірено наживо)
@@ -172,7 +172,7 @@ def build_studio_tab(q, expand_fn=None):
                       gr.update(value=""), gr.update(value="")]
 
     def _refresh(filter, sel_pid):
-        """Плоский бандл: список тут + пул головної вкладки. 4+32+32+3 = 71."""
+        """Плоский бандл: список тут + пул головної вкладки. 4+32+32+2 = 70."""
         cur = pills.load()
         vis = pills.visible(cur)
         sel_label = next((p["label"] for p in cur if p["id"] == sel_pid), None)
@@ -186,8 +186,7 @@ def build_studio_tab(q, expand_fn=None):
                           visible=bool(plan[i]["cat_head"]))
                 for i in range(pills.POOL_SIZE)]
         ups += [gr.update(visible=bool(vis)),
-                gr.update(value=_tips_html(vis)),
-                gr.update(visible=bool(vis))]
+                gr.update(value=_tips_html(vis))]
         return ups
 
     def _tips_html(vis):

@@ -74,7 +74,10 @@ def build_qwen_tab(lora_choices=("chatrlabs-omni-lora-v0.1-bf16.safetensors",), 
                     # тільки перемикачі + взаємовиключні групи з даних) ---
                     _vis = pills.visible(pills.load())
                     pill_toggle = gr.HTML(
-                        '<button type="button" class="fs-look-toggle">Додатки до промпта ▾</button>',
+                        '<div class="fs-pill-toggle-row">'
+                        '<button type="button" class="fs-look-toggle">Додатки до промпта ▾</button>'
+                        '<button type="button" class="fs-pill-manage fs-pill-manage-btn">Керувати пігулками</button>'
+                        '</div>',
                         elem_classes="fs-look-toggle-wrap", visible=bool(_vis))
                     # тултіпи пігулок для HEAD-скрипта (fsChipTips читає data-tips;
                     # скрипт через innerHTML не виконується, тому не <script>)
@@ -130,11 +133,6 @@ def build_qwen_tab(lora_choices=("chatrlabs-omni-lora-v0.1-bf16.safetensors",), 
                     for _i, _slot in enumerate(pill_slots):
                         _slot.change(_pill_excl(_i), _slot, pill_slots)
                         _slot.change(_pill_sync, pill_slots, pill_state)
-                    # керування пігулками поруч з дією: перекидання у Студію
-                    # (перемикання вкладки робить HEAD-скрипт по .fs-pill-manage)
-                    pill_manage = gr.Button("Керувати пігулками",
-                                            elem_classes="fs-pill-manage fs-btn-sm",
-                                            visible=bool(_vis))
                 with gr.Group(elem_classes="fs-slider-group"):
                     gr.HTML('<button type="button" class="fs-slider-toggle">Параметри повзунків ▾</button>',
                             elem_classes="fs-slider-toggle-wrap")
@@ -341,7 +339,7 @@ def build_qwen_tab(lora_choices=("chatrlabs-omni-lora-v0.1-bf16.safetensors",), 
                 ups=ups, auto=auto, keep=keep,
                 pill_state=pill_state, pill_slots=pill_slots,
                 pill_heads=pill_heads, pill_toggle=pill_toggle,
-                pill_tips=pill_tips, pill_manage=pill_manage,
+                pill_tips=pill_tips,
                 bsize=bsize,
                 upscale_method=upscale_method,
                 resolution_preview=resolution_preview)
