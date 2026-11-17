@@ -47,7 +47,13 @@ def build_studio_tab(q, expand_fn=None):
             'англійською (йде в модель). Пігулки однієї групи взаємовиключні: '
             'активна максимум одна.</div>')
     dataset = gr.Dataset(
-        components=[gr.Textbox(), gr.Textbox(), gr.Textbox(), gr.Textbox(), gr.Textbox()],
+        # visible=False на шаблонах: Gradio 6.31 малює компоненти-колонки
+        # як порожні «Textbox» над таблицею (дефолтна поведінка, не наш CSS —
+        # перевірено на чистому репро); visible=False прибирає їх з DOM,
+        # таблиця і кліки по рядках живі (репро: click → "row N")
+        components=[gr.Textbox(visible=False), gr.Textbox(visible=False),
+                    gr.Textbox(visible=False), gr.Textbox(visible=False),
+                    gr.Textbox(visible=False)],
         headers=["Назва", "Сніпет (англ)", "Категорія", "Група", "Стан"],
         samples=_samples(), type="index", elem_classes="fs-studio-dataset")
     pill_count = gr.HTML(_count_html())
