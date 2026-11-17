@@ -7,9 +7,10 @@
         with gr.Tab("Qwen Edit"):
             q = build_qwen_tab(lora_choices, run_fn=..., enhance_fn=...)
 
-run_fn(editor_value, prompt, final_prompt, auto_enhance, keep_style, auth_look, natural_skin, film_look, preserve_face, body_continuity, size_tone, prominent_nipples, lora, lora_strength, denoise, steps, seed, max_side, upscale, ref2, ref3, resolution_scale, mask_feather_pct, upscale_method, model, breast_size)
+run_fn(editor_value, prompt, final_prompt, auto_enhance, keep_style, pill_ids, lora, lora_strength, denoise, steps, seed, max_side, upscale, ref2, ref3, resolution_scale, mask_feather_pct, upscale_method, model, breast_size)
     -> (result_image, used_seed)
-enhance_fn(editor_value, prompt, keep_style, auth_look, natural_skin, film_look, preserve_face, body_continuity, size_tone, prominent_nipples, ref2, ref3, breast_size) -> final_prompt_text
+enhance_fn(editor_value, prompt, keep_style, pill_ids, ref2, ref3, breast_size) -> final_prompt_text
+pill_ids — список id активних пігулок (gr.State з пулу слотів, текст в enhancer.apply_pills)
 ref2/ref3 — шляхи до референсів (одяг / персонаж / стиль) або None.
 editor_value — JSON-рядок з канваса; розпакуйте: img, mask = decode_canvas(editor_value)
 (img — PIL RGB, маска — PIL "L": біле = червоний мазок "що змінити"; None, якщо не малювали).
@@ -17,9 +18,11 @@ editor_value — JSON-рядок з канваса; розпакуйте: img, m
 Черга/зупинка тепер у глобальному доці app_comfy (fs-queue-dock) —
 stop_fn/queue_fn тут більше не використовуються (параметри лишені для демо).
 """
+import html
 import json
 
 import gradio as gr
+import pills
 from fs_common import (add_status, attach_status_timer, cmp_trigger_html,
                        progress_pct, status_start, wire_run_events)
 from mask_canvas import mask_canvas, decode_canvas
@@ -66,62 +69,71 @@ def build_qwen_tab(lora_choices=("chatrlabs-omni-lora-v0.1-bf16.safetensors",), 
                     ups = gr.Checkbox(value=False,
                                       label="Апскейл до розміру фото",
                                       elem_classes="fs-upscale-checkbox fs-core-chip")
-                    gr.HTML('<button type="button" class="fs-look-toggle">Додатки до промпта ▾</button>',
-                            elem_classes="fs-look-toggle-wrap")
-                    # --- додаткові категорії промпта (за розгорталкою) ---
-                    gr.HTML('<div>Стиль зйомки</div>',
-                            elem_classes="fs-chip-cat fs-chip-cat-first fs-look-extra")
-                    auth = gr.Checkbox(label="Аутентичний вигляд",
-                                       value=False, elem_classes="fs-look-extra")
-                    film = gr.Checkbox(label="Плівка 35мм",
-                                       value=False, elem_classes="fs-look-extra")
-                    gr.HTML('<div>Тіло</div>',
-                            elem_classes="fs-chip-cat fs-look-extra")
-                    skin = gr.Checkbox(label="Натуральна шкіра",
-                                       value=False, elem_classes="fs-look-extra")
-                    body = gr.Checkbox(label="Консистентність тіла",
-                                       value=False, elem_classes="fs-look-extra")
-                    nipple = gr.Checkbox(label="Виразні соски",
-                                         value=False, elem_classes="fs-look-extra")
-                    wet = gr.Checkbox(label="Волога шкіра",
-                                      value=False, elem_classes="fs-look-extra")
-                    soaked = gr.Checkbox(label="Мокра шкіра",
-                                         value=False, elem_classes="fs-look-extra")
-                    oiled = gr.Checkbox(label="Змазана маслом",
-                                        value=False, elem_classes="fs-look-extra")
-                    apoc = gr.Checkbox(label="Пост-апокаліпсис",
-                                       value=False, elem_classes="fs-look-extra")
-                    veins = gr.Checkbox(label="Жилки під шкірою",
-                                        value=False, elem_classes="fs-look-extra")
-                    gr.HTML('<div>Зберегти</div>',
-                            elem_classes="fs-chip-cat fs-look-extra")
-                    face = gr.Checkbox(label="Зберегти обличчя",
-                                       value=False, elem_classes="fs-look-extra")
-                    stone = gr.Checkbox(label="Точний розмір грудей",
-                                        value=False, elem_classes="fs-look-extra")
-                    # «Аутентичний» і «Плівка» — взаємовиключні стилі зйомки:
-                    # обидва сніпети одночасно = каша в промпті
-                    def _only_auth(v):
-                        return gr.update(value=False) if v else gr.update()
+                    # --- пігулки: пул слотів, рендер з pills.json (все з нуля;
+                    # текст сніптів живе в pills.py→enhancer.apply_pills, а тут
+                    # тільки перемикачі + взаємовиключні групи з даних) ---
+                    _vis = pills.visible(pills.load())
+                    pill_toggle = gr.HTML(
+                        '<button type="button" class="fs-look-toggle">Додатки до промпта ▾</button>',
+                        elem_classes="fs-look-toggle-wrap", visible=bool(_vis))
+                    # тултіпи пігулок для HEAD-скрипта (fsChipTips читає data-tips;
+                    # скрипт через innerHTML не виконується, тому не <script>)
+                    _tips = {p["label"]: p["tip"] for p in _vis if p.get("tip")}
+                    gr.HTML('<div id="fs-pill-tips" style="display:none" data-tips="%s"></div>'
+                            % html.escape(json.dumps(_tips, ensure_ascii=False), quote=True))
+                    pill_slots, pill_heads = [], []
+                    for _i in range(pills.POOL_SIZE):
+                        # заголовок категорії — перед першою пігулкою своєї категорії
+                        _cat = _vis[_i].get("cat", "") if _i < len(_vis) else ""
+                        _first = (_i < len(_vis) and _cat
+                                  and (_i == 0 or _vis[_i - 1].get("cat", "") != _cat))
+                        _cls = "fs-chip-cat fs-look-extra"
+                        if _first and _i == 0:
+                            _cls += " fs-chip-cat-first"
+                        pill_heads.append(gr.HTML(
+                            f'<div>{html.escape(_cat)}</div>' if _first else "",
+                            visible=bool(_first), elem_classes=_cls))
+                        pill_slots.append(gr.Checkbox(
+                            label=_vis[_i]["label"] if _i < len(_vis) else "",
+                            value=False, visible=_i < len(_vis),
+                            elem_classes="fs-look-extra"))
+                    pill_state = gr.State([])  # id активних пігулок (синк у .change)
 
-                    def _only_film(v):
-                        return gr.update(value=False) if v else gr.update()
+                    def _pill_noop():
+                        return [gr.update() for _ in pill_slots]
 
-                    auth.change(_only_auth, auth, film)
-                    film.change(_only_film, film, auth)
-                    # «Волога» / «Мокра» / «Олія» — драбина інтенсивності шкіри:
-                    # одночасно = каша в промпті (краплі дощу + олія суперечать)
-                    def _skin_excl(*others):
+                    # взаємовиключні групи: вмикання однієї пігулки гасить решту
+                    # групи (захист від каші в промпті — колишні auth↔film і
+                    # волога/мокра/олія тепер просто поле «group» в даних)
+                    def _pill_excl(idx):
                         def _fn(v):
-                            if v:
-                                return [gr.update(value=False) for _ in others]
-                            return [gr.update() for _ in others]
+                            if not v:
+                                return _pill_noop()
+                            cur = pills.load()
+                            vis = pills.visible(cur)
+                            if idx >= len(vis):
+                                return _pill_noop()
+                            grp = vis[idx].get("group", "")
+                            if not grp:
+                                return _pill_noop()
+                            mates = {pid for pid in pills.groups(cur).get(grp, [])
+                                     if pid != vis[idx]["id"]}
+                            return [gr.update(value=False)
+                                    if i < len(vis) and vis[i]["id"] in mates
+                                    else gr.update()
+                                    for i in range(len(pill_slots))]
                         return _fn
 
-                    _skin_chips = [wet, soaked, oiled]
-                    for _chip in _skin_chips:
-                        _others = [c for c in _skin_chips if c is not _chip]
-                        _chip.change(_skin_excl(*_others), _chip, _others)
+                    # синк активних id в pill_state (порядок ряду — активності
+                    # клікають у будь-якій послідовності)
+                    def _pill_sync(*vals):
+                        vis = pills.visible(pills.load())
+                        return [vis[i]["id"]
+                                for i in range(min(len(vis), len(vals))) if vals[i]]
+
+                    for _i, _slot in enumerate(pill_slots):
+                        _slot.change(_pill_excl(_i), _slot, pill_slots)
+                        _slot.change(_pill_sync, pill_slots, pill_state)
                 with gr.Group(elem_classes="fs-slider-group"):
                     gr.HTML('<button type="button" class="fs-slider-toggle">Параметри повзунків ▾</button>',
                             elem_classes="fs-slider-toggle-wrap")
@@ -200,10 +212,9 @@ def build_qwen_tab(lora_choices=("chatrlabs-omni-lora-v0.1-bf16.safetensors",), 
 
     # статус генерації (П.2)
     btn_run.click(status_start, inputs=None, outputs=[st_t0, st_flag])
-    _RUN_INPUTS = [editor, prompt, final, auto, keep, auth, skin, film, face,
-                   body, stone, nipple, lora, lora_s, denoise, steps, seed,
-                   res, ups, ref2, ref3, scale, mask_feather,
-                   upscale_method, q_model, bsize, wet, soaked, oiled, apoc, veins]
+    _RUN_INPUTS = [editor, prompt, final, auto, keep, pill_state, lora, lora_s,
+                   denoise, steps, seed, res, ups, ref2, ref3, scale,
+                   mask_feather, upscale_method, q_model, bsize]
     if submit_fn is not None:
         # черга генерацій: submit лише кладе прогон у чергу ComfyUI і
         # реєструє його серверно (_PENDING у app_comfy); результат забирає
@@ -319,17 +330,17 @@ def build_qwen_tab(lora_choices=("chatrlabs-omni-lora-v0.1-bf16.safetensors",), 
 
     btn_cmp.click(_show_cmp, [editor, out], [cmp_trigger])
 
-    btn_enh.click(enhance_fn, [editor, prompt, keep, auth, skin, film, face, body, stone, nipple, ref2, ref3, bsize, wet, soaked, oiled, apoc, veins], final)
+    btn_enh.click(enhance_fn, [editor, prompt, keep, pill_state, ref2, ref3, bsize], final)
     return dict(editor=editor, prompt=prompt, final=final, out=out, used=used, run=btn_run, enhance=btn_enh,
                 ref2=ref2, ref3=ref3, seed=seed,
                 st=st, st_flag=st_flag, st_t0=st_t0,
                 model=q_model,
                 lora=lora, lora_s=lora_s, denoise=denoise, steps=steps,
                 res=res, scale=scale, mask_feather=mask_feather,
-                ups=ups, auto=auto, keep=keep, auth=auth, skin=skin,
-                film=film, face=face, body=body, stone=stone,
-                nipple=nipple, bsize=bsize, wet=wet, soaked=soaked,
-                oiled=oiled, apoc=apoc, veins=veins,
+                ups=ups, auto=auto, keep=keep,
+                pill_state=pill_state, pill_slots=pill_slots,
+                pill_heads=pill_heads, pill_toggle=pill_toggle,
+                bsize=bsize,
                 upscale_method=upscale_method,
                 resolution_preview=resolution_preview)
 

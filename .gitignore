@@ -21,6 +21,10 @@ ui_log.txt
 ui_settings.json
 ui_settings.json.tmp
 
+# пігулки користувача (створюється при першій пігулці, набір у кожного свій)
+pills.json
+pills.json.tmp
+
 # відновлення/тимчасові (не комітаються)
 _recover/
 app_comfy_recovered_*.py
