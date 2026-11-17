@@ -168,3 +168,21 @@ def groups(pills):
         if group:
             out.setdefault(group, []).append(pill["id"])
     return out
+
+
+def slots_view(pills):
+    """План пулу слотів для UI (qwen_tab будує з цього, Студія оновлює тим самим):
+    на кожен із POOL_SIZE слотів — label/visible чекбокса і заголовок категорії
+    перед першою пігулкою своєї категорії."""
+    vis = visible(pills)
+    out = []
+    for i in range(POOL_SIZE):
+        pill = vis[i] if i < len(vis) else None
+        cat = (pill.get("cat") or "") if pill else ""
+        prev_cat = (vis[i - 1].get("cat") or "") if pill and i else None
+        first = bool(pill and cat and (i == 0 or prev_cat != cat))
+        out.append({"label": pill["label"] if pill else "",
+                    "visible": pill is not None,
+                    "cat_head": cat if first else "",
+                    "tip": (pill.get("tip") or "") if pill else ""})
+    return out

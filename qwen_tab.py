@@ -79,23 +79,19 @@ def build_qwen_tab(lora_choices=("chatrlabs-omni-lora-v0.1-bf16.safetensors",), 
                     # тултіпи пігулок для HEAD-скрипта (fsChipTips читає data-tips;
                     # скрипт через innerHTML не виконується, тому не <script>)
                     _tips = {p["label"]: p["tip"] for p in _vis if p.get("tip")}
-                    gr.HTML('<div id="fs-pill-tips" style="display:none" data-tips="%s"></div>'
-                            % html.escape(json.dumps(_tips, ensure_ascii=False), quote=True))
+                    pill_tips = gr.HTML(
+                        '<div id="fs-pill-tips" style="display:none" data-tips="%s"></div>'
+                        % html.escape(json.dumps(_tips, ensure_ascii=False), quote=True))
                     pill_slots, pill_heads = [], []
-                    for _i in range(pills.POOL_SIZE):
-                        # заголовок категорії — перед першою пігулкою своєї категорії
-                        _cat = _vis[_i].get("cat", "") if _i < len(_vis) else ""
-                        _first = (_i < len(_vis) and _cat
-                                  and (_i == 0 or _vis[_i - 1].get("cat", "") != _cat))
+                    for _i, _v in enumerate(pills.slots_view(_vis)):
                         _cls = "fs-chip-cat fs-look-extra"
-                        if _first and _i == 0:
+                        if _v["cat_head"] and _i == 0:
                             _cls += " fs-chip-cat-first"
                         pill_heads.append(gr.HTML(
-                            f'<div>{html.escape(_cat)}</div>' if _first else "",
-                            visible=bool(_first), elem_classes=_cls))
+                            f'<div>{html.escape(_v["cat_head"])}</div>' if _v["cat_head"] else "",
+                            visible=bool(_v["cat_head"]), elem_classes=_cls))
                         pill_slots.append(gr.Checkbox(
-                            label=_vis[_i]["label"] if _i < len(_vis) else "",
-                            value=False, visible=_i < len(_vis),
+                            label=_v["label"], value=False, visible=_v["visible"],
                             elem_classes="fs-look-extra"))
                     pill_state = gr.State([])  # id активних пігулок (синк у .change)
 
@@ -134,6 +130,11 @@ def build_qwen_tab(lora_choices=("chatrlabs-omni-lora-v0.1-bf16.safetensors",), 
                     for _i, _slot in enumerate(pill_slots):
                         _slot.change(_pill_excl(_i), _slot, pill_slots)
                         _slot.change(_pill_sync, pill_slots, pill_state)
+                    # керування пігулками поруч з дією: перекидання у Студію
+                    # (перемикання вкладки робить HEAD-скрипт по .fs-pill-manage)
+                    pill_manage = gr.Button("Керувати пігулками",
+                                            elem_classes="fs-pill-manage fs-btn-sm",
+                                            visible=bool(_vis))
                 with gr.Group(elem_classes="fs-slider-group"):
                     gr.HTML('<button type="button" class="fs-slider-toggle">Параметри повзунків ▾</button>',
                             elem_classes="fs-slider-toggle-wrap")
@@ -340,6 +341,7 @@ def build_qwen_tab(lora_choices=("chatrlabs-omni-lora-v0.1-bf16.safetensors",), 
                 ups=ups, auto=auto, keep=keep,
                 pill_state=pill_state, pill_slots=pill_slots,
                 pill_heads=pill_heads, pill_toggle=pill_toggle,
+                pill_tips=pill_tips, pill_manage=pill_manage,
                 bsize=bsize,
                 upscale_method=upscale_method,
                 resolution_preview=resolution_preview)

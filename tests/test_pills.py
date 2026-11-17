@@ -165,5 +165,33 @@ class PillsTest(unittest.TestCase):
                          {"стиль": [base[0]["id"]]})  # схована випала з групи
 
 
+    # --- slots_view ---
+    def test_slots_view_empty(self):
+        plan = pills.slots_view([])
+        self.assertEqual(len(plan), pills.POOL_SIZE)
+        self.assertTrue(all(not s["visible"] and not s["cat_head"] for s in plan))
+
+    def test_slots_view_cats_and_labels(self):
+        cur = pills.add(pills.add(pills.add([], "А", "a", cat="Тіло"), "Б", "b"),
+                        "В", "c", cat="Стиль")
+        plan = pills.slots_view(cur)
+        self.assertEqual([s["label"] for s in plan[:3]], ["А", "Б", "В"])
+        self.assertEqual([s["visible"] for s in plan[:3]], [True, True, True])
+        self.assertFalse(plan[3]["visible"])
+        # категорія малюється перед першою пігулкою своєї категорії
+        self.assertEqual(plan[0]["cat_head"], "Тіло")
+        self.assertEqual(plan[1]["cat_head"], "")   # та сама категорія
+        self.assertEqual(plan[2]["cat_head"], "Стиль")
+        # пігулка без категорії не малює заголовок
+        self.assertEqual(plan[1]["label"], "Б")
+
+    def test_slots_view_hidden_shifts_plan(self):
+        cur = pills.add(pills.add([], "А", "a", cat="Тіло"), "Б", "b", cat="Тіло")
+        cur = pills.set_hidden(cur, cur[0]["id"], True)
+        plan = pills.slots_view(cur)
+        self.assertEqual(plan[0]["label"], "Б")
+        self.assertEqual(plan[0]["cat_head"], "Тіло")  # Б стала першою в категорії
+
+
 if __name__ == "__main__":
     unittest.main()
