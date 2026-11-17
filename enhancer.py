@@ -83,29 +83,40 @@ def ensure_sidecar():
     raise RuntimeError("llama-server не піднявся за 2 хвилини")
 
 
-def expand_snippet(text):
-    """Укр-опис вигляду → короткий англ сніпет для пігулки Студії.
-    Та сама 4B-модель sidecar, але без фото і з окремим систем-промптом
-    (qwen_pill_prompt.txt) — інша задача, ніж розгортання запиту."""
+def expand_pill(desc):
+    """Укр-опис вигляду → (англ сніпет, укр тултіп) для пігулки Студії.
+    Та сама 4B-модель sidecar без фото; відповідь ДВА рядки SNIPPET:/TOOLTIP:
+    (тултіп — укр пояснення для людини). Парсинг м'який: якщо модель не
+    вдержала формат — весь текст іде в сніпет, тултіп порожній."""
     ensure_sidecar()
     with open(PILL_SYS_PROMPT, encoding="utf-8") as f:
         system = f.read()
     body = {
         "messages": [
             {"role": "system", "content": system},
-            {"role": "user", "content": str(text or "")},
+            {"role": "user", "content": str(desc or "")},
         ],
-        "temperature": 0.4, "max_tokens": 60, "stream": False,
+        "temperature": 0.4, "max_tokens": 120, "stream": False,
     }
     out = api(f"http://127.0.0.1:{LLM_PORT}/v1/chat/completions", body, timeout=120)
     text = out["choices"][0]["message"]["content"].strip()
     # зняти <think>-блок, якщо модель його пише
     if "<think>" in text and "</think>" in text:
         text = text.split("</think>", 1)[1].strip()
-    text = text.strip().strip('"').rstrip(".").strip()
-    if not text or len(text) > 300:
+    snippet, tip = "", ""
+    for line in text.splitlines():
+        line = line.strip().strip('"').strip()
+        low = line.lower()
+        if low.startswith("snippet:"):
+            snippet = line[8:].strip().rstrip(".").strip()
+        elif low.startswith("tooltip:"):
+            tip = line[8:].strip().rstrip(".").strip()
+    if not snippet:
+        # формат не вдержано — весь текст як сніпет, тултіп не вигадуємо
+        snippet = text.replace("\n", " ").strip().strip('"').rstrip(".").strip()
+    if not snippet or len(snippet) > 300:
         raise RuntimeError("модель повернула не сніпет — спробуй переформулювати")
-    return text
+    return snippet, tip
 
 
 def enhance_prompt(prompt, image_path=None, keep_style=False, mask_path=None):

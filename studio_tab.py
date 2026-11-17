@@ -132,7 +132,8 @@ def build_studio_tab(q, expand_fn=None):
                         proposal_txt = gr.HTML("", elem_classes="fs-pill-proposal-txt")
                         btn_accept = gr.Button("Прийняти", size="sm",
                                                elem_classes="fs-btn-sm", scale=0)
-                proposal_state = gr.State("")
+                proposal_text_state = gr.State("")
+                proposal_tip_state = gr.State("")
                 f_tip = gr.Textbox(label="Тултіп (укр, опційно)",
                                    placeholder="Зволожена шкіра: м’який природний блиск")
                 with gr.Row(elem_classes="fs-pill-savebar"):
@@ -166,8 +167,9 @@ def build_studio_tab(q, expand_fn=None):
     _form_out = [f_label, f_text, f_tip, f_cat, f_group]
     _form_empty = ["", "", "", "", ""]  # сирі "": спільний update-обʼєкт на багато
     # виходів у Gradio 6.31 застосовується недетерміновано (перевірено наживо)
-    _proposal_out = [proposal_box, proposal_txt, proposal_state]
-    _proposal_hide = [gr.update(visible=False), gr.update(value=""), gr.update(value="")]
+    _proposal_out = [proposal_box, proposal_txt, proposal_text_state, proposal_tip_state]
+    _proposal_hide = [gr.update(visible=False), gr.update(value=""),
+                      gr.update(value=""), gr.update(value="")]
 
     def _refresh(filter, sel_pid):
         """Плоский бандл: список тут + пул головної вкладки. 4+32+32+3 = 71."""
@@ -303,21 +305,27 @@ def build_studio_tab(q, expand_fn=None):
                 _title_html(p["label"]), *_proposal_hide)
 
     def _expand(desc):
-        """«Розгорнути → англ»: укр опис → пропозиція (НЕ перезаписує сніпет
-        напряму — приймається кнопкою «Прийняти»)."""
+        """«Розгорнути → англ»: укр опис → ПРОПОЗИЦІЯ з двох рядків (сніпет
+        англ + тултіп укр, expand_fn=enhancer.expand_pill) — приймається
+        кнопкою «Прийняти», сніпет і тултіп не перезаписуються напряму."""
         if not (desc or "").strip():
             gr.Warning("Спершу опиши вигляд у полі «Опис українською»")
-            return gr.update(visible=False), gr.update(value=""), gr.update(value="")
+            return _proposal_hide
         try:
-            snippet = expand_fn(desc)
+            snippet, tip = expand_fn(desc)
         except Exception as e:  # noqa: BLE001 — sidecar/мережа/модель, будь-що
             gr.Warning(f"Розгортання не вдалося: {e}")
-            return gr.update(visible=False), gr.update(value=""), gr.update(value="")
-        box = ('<span class="mut">Пропозиція:</span> ' + _esc(snippet))
-        return gr.update(visible=True), gr.update(value=box), gr.update(value=snippet)
+            return _proposal_hide
+        box = ('<div class="fs-pill-prop-row"><span class="mut">Сніпет:</span> '
+               + _esc(snippet) + '</div>')
+        if tip:
+            box += ('<div class="fs-pill-prop-row"><span class="mut">Тултіп:</span> '
+                    + _esc(tip) + '</div>')
+        return (gr.update(visible=True), gr.update(value=box),
+                gr.update(value=snippet), gr.update(value=tip))
 
-    def _accept(proposal):
-        return gr.update(value=proposal or "")
+    def _accept(text, tip):
+        return gr.update(value=text or ""), gr.update(value=tip or "")
 
     def _export():
         gr.Info("Набір у полі нижче — скопіюй і збережи")
@@ -352,7 +360,8 @@ def build_studio_tab(q, expand_fn=None):
                   _core_out + _form_out + [edit_title, edit_pid] + _proposal_out)
     if expand_fn is not None:
         btn_expand.click(_expand, f_desc, _proposal_out)
-        btn_accept.click(_accept, proposal_state, f_text)
+        btn_accept.click(_accept, [proposal_text_state, proposal_tip_state],
+                         [f_text, f_tip])
     btn_export.click(_export, None, io_text)
     btn_import.click(_import, [io_text, filter_state],
                      _core_out + _form_out + [edit_title, edit_pid] + _proposal_out)
