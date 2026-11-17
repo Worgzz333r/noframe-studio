@@ -96,7 +96,10 @@ def build_studio_tab(q, expand_fn=None):
     _core_out = ([dataset, pill_count] + _slots + _heads
                  + [q["pill_toggle"], q["pill_tips"]])
     _form_out = [f_label, f_text, f_tip, f_cat, f_group]
-    _form_empty = [gr.update(value="")] * 5
+    # Сирі "" замість gr.update(value=""): спільний update-обʼєкт на 5 виходів
+    # у Gradio 6.31 застосовується недетерміновано (перевірено наживо — поле
+    # «Назва» чистилось, решта ні); сирі рядки з мінімального репро працюють.
+    _form_empty = ["", "", "", "", ""]
 
     def _slot_updates():
         cur = pills.load()
@@ -114,20 +117,24 @@ def build_studio_tab(q, expand_fn=None):
 
     def _row_click_indexed(idx):
         """Клік по рядку списку → пігулка у формі (редагування на місці).
-        Dataset type='index' віддає індекс рядка; мапимо на id через файл."""
+        Dataset type='index' віддає індекс рядка; мапимо на id через файл.
+        ВАЖЛИВО: повернення ПЛОСКЕ — Gradio не розплющує вкладені списки
+        (перевірено наживо: вкладений кортеж = ValueError «не вистачає
+        виходів» і мертва форма)."""
         cur = pills.load()
         if not isinstance(idx, int) or not 0 <= idx < len(cur):
             gr.Warning("Рядок не знайдено — список оновився?")
-            return None, _form_empty
+            return None, *_form_empty
         p = cur[idx]
-        return p["id"], [gr.update(value=p["label"]), gr.update(value=p["text"]),
-                         gr.update(value=p.get("tip") or ""),
-                         gr.update(value=p.get("cat") or ""),
-                         gr.update(value=p.get("group") or "")]
+        return (p["id"], gr.update(value=p["label"]), gr.update(value=p["text"]),
+                gr.update(value=p.get("tip") or ""),
+                gr.update(value=p.get("cat") or ""),
+                gr.update(value=p.get("group") or ""))
 
     def _new():
-        """Нова пігулка: форма чиста, збереження створить запис у кінці списку."""
-        return None, _form_empty
+        """Нова пігулка: форма чиста, збереження створить запис у кінці списку.
+        Плоске повернення — без вкладених списків (див. _row_click_indexed)."""
+        return None, *_form_empty
 
     def _save(label, text, tip, cat, group, pid):
         cur = pills.load()
