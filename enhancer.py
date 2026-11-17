@@ -12,6 +12,7 @@ from comfy_api import api
 LLM_DIR = _cfg.llm_dir()
 LLM_PORT = 8081
 QWEN_SYS_PROMPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "qwen_enhancer_prompt.txt")
+PILL_SYS_PROMPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "qwen_pill_prompt.txt")
 
 # Тексти «вигляду» більше НЕ хардкодні: це пігулки юзера з pills.json
 # (pills.py, «все з нуля» 2026-11-17). Тут лишилась механіка повзунка
@@ -80,6 +81,31 @@ def ensure_sidecar():
         except Exception:
             continue
     raise RuntimeError("llama-server не піднявся за 2 хвилини")
+
+
+def expand_snippet(text):
+    """Укр-опис вигляду → короткий англ сніпет для пігулки Студії.
+    Та сама 4B-модель sidecar, але без фото і з окремим систем-промптом
+    (qwen_pill_prompt.txt) — інша задача, ніж розгортання запиту."""
+    ensure_sidecar()
+    with open(PILL_SYS_PROMPT, encoding="utf-8") as f:
+        system = f.read()
+    body = {
+        "messages": [
+            {"role": "system", "content": system},
+            {"role": "user", "content": str(text or "")},
+        ],
+        "temperature": 0.4, "max_tokens": 60, "stream": False,
+    }
+    out = api(f"http://127.0.0.1:{LLM_PORT}/v1/chat/completions", body, timeout=120)
+    text = out["choices"][0]["message"]["content"].strip()
+    # зняти <think>-блок, якщо модель його пише
+    if "<think>" in text and "</think>" in text:
+        text = text.split("</think>", 1)[1].strip()
+    text = text.strip().strip('"').rstrip(".").strip()
+    if not text or len(text) > 300:
+        raise RuntimeError("модель повернула не сніпет — спробуй переформулювати")
+    return text
 
 
 def enhance_prompt(prompt, image_path=None, keep_style=False, mask_path=None):

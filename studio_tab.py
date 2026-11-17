@@ -37,9 +37,10 @@ def _samples():
              "схована" if p.get("hidden") else "активна"] for p in pills.load()]
 
 
-def build_studio_tab(q):
+def build_studio_tab(q, expand_fn=None):
     """Малює вкладку Студія; q — словник build_qwen_tab (для оновлення пулу
-    слотів головної вкладки після кожної операції)."""
+    слотів головної вкладки після кожної операції); expand_fn — enhancer
+    .expand_snippet («Розгорнути»: укр опис → англ сніпет)."""
     gr.HTML('<p class="fs-sec">Пігулки промпта</p>')
     gr.HTML('<div class="fs-hint">Перемикачі-додатки, які домальовуються у фінальний '
             'промпт при генерації. Назва — українською (текст на чіпі), сніпет — '
@@ -63,16 +64,28 @@ def build_studio_tab(q):
         f_cat = gr.Textbox(label="Категорія (опційно)", placeholder="Тіло")
         f_group = gr.Textbox(label="Група взаємовиключності (опційно)",
                              placeholder="шкіра-інтенсивність")
-    f_text = gr.Textbox(label="Сніпет (англ — піде у промпт)", lines=2,
-                        placeholder="damp skin with a soft natural sheen, subtle healthy glow")
+    f_text = gr.Textbox(label="Сніпет (піде у промпт)", lines=2,
+                        placeholder="Опиши вигляд українською і натисни «Розгорнути» — "
+                                    "або впиши готовий англ сніпет")
     f_tip = gr.Textbox(label="Опис-тултіп (укр, опційно)", lines=1,
                        placeholder="Зволожена шкіра: м’який природний блиск, здоровий вигляд")
     with gr.Row():
         btn_new = gr.Button("+ Нова пігулка", variant="secondary", size="sm",
                             elem_classes="fs-btn-sm")
+        btn_expand = gr.Button("Розгорнути (укр → англ)", variant="secondary",
+                               size="sm", elem_classes="fs-btn-sm")
         btn_save = gr.Button("Зберегти", variant="primary", size="sm",
                              elem_classes="fs-btn-sm")
     edit_pid = gr.State(None)
+
+    gr.HTML('<p class="fs-sec">Імпорт / Експорт</p>')
+    gr.HTML('<div class="fs-hint">Експорт — копія набору текстом: бекап або перенос '
+            'на іншу машину. Імпорт ЗАМІНЮЄ весь поточний набір.</div>')
+    io_text = gr.Textbox(label="JSON пігулок", lines=4,
+                         placeholder="Експорт заповнить це поле; імпорт читає звідси")
+    with gr.Row():
+        btn_export = gr.Button("Експорт у текст", size="sm", elem_classes="fs-btn-sm")
+        btn_import = gr.Button("Імпортувати (заміна)", size="sm", elem_classes="fs-btn-sm")
 
     gr.HTML('<p class="fs-sec">Пресети генерацій</p>')
     gr.HTML('<div class="fs-hint">Пізніше: збережений набір «промпт + пігулки + '
@@ -183,6 +196,32 @@ def build_studio_tab(q):
                 else "Повернуто в ряд генерації")
         return _slot_updates()
 
+    def _expand(text):
+        """«Розгорнути»: укр опис у полі сніпта → англ сніпет (4B-модель)."""
+        if not (text or "").strip():
+            gr.Warning("Спершу опиши вигляд у полі «Сніпет»")
+            return gr.update()
+        try:
+            return gr.update(value=expand_fn(text))
+        except Exception as e:  # noqa: BLE001 — sidecar/мережа/модель, будь-що
+            gr.Warning(f"Розгортання не вдалося: {e}")
+            return gr.update()
+
+    def _export():
+        gr.Info("Набір у полі нижче — скопіюй і збережи")
+        return gr.update(value=json.dumps(pills.load(), ensure_ascii=False, indent=1))
+
+    def _import(raw):
+        try:
+            data = json.loads(raw or "[]")
+        except (json.JSONDecodeError, TypeError) as e:
+            gr.Warning(f"Некоректний JSON: {e}")
+            return [gr.update()] * len(_core_out)
+        cur = pills.sanitize(data if isinstance(data, list) else [])
+        pills.save(cur)
+        gr.Info(f"Імпортовано {len(cur)} пігулок (набір замінено)")
+        return _slot_updates()
+
     # ---- wiring ----
     dataset.click(_row_click_indexed, dataset, [edit_pid] + _form_out)
     btn_new.click(_new, None, [edit_pid] + _form_out)
@@ -192,4 +231,8 @@ def build_studio_tab(q):
     btn_down.click(_move(1), edit_pid, _core_out)
     btn_hide.click(_toggle_hidden, edit_pid, _core_out)
     btn_del.click(_delete, edit_pid, _core_out)
+    if expand_fn is not None:
+        btn_expand.click(_expand, f_text, f_text)
+    btn_export.click(_export, None, io_text)
+    btn_import.click(_import, io_text, _core_out)
     return dict(dataset=dataset, edit_pid=edit_pid)

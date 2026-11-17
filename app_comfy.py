@@ -29,8 +29,9 @@ from comfy_api import (COMFY, COMFY_STARTING_FILE, COMFY_OUT, COMFY_INPUT,
                        fit_size, build_qwen_workflow, _wait_output,
                        _grab_image)
 
-from enhancer import (LLM_DIR, LLM_PORT, QWEN_SYS_PROMPT, ensure_sidecar,
-                      enhance_prompt, apply_pills, BSIZE_UC)
+from enhancer import (LLM_DIR, LLM_PORT, PILL_SYS_PROMPT, QWEN_SYS_PROMPT,
+                      ensure_sidecar, enhance_prompt, expand_snippet,
+                      apply_pills, BSIZE_UC)
 
 import pills
 
@@ -962,12 +963,12 @@ def build_ui():
 
             with gr.Tab("Студія", id="tab-studio", elem_id="tab-studio"):
                 # CRUD пігулок; кожна операція оновлює і пул на вкладці генерації
-                build_studio_tab(q)
+                build_studio_tab(q, expand_fn=expand_snippet)
 
             with gr.Tab("Бібліотека", id="tab-history", elem_id="tab-history"):
                 hist_state = gr.State(_visible_records())
                 sel_rec = gr.State(None)
-                # «основа» для порівняння ДВОХ генерацій (перший клік «Порівняти дві»)
+                # «основа» для порівняння ДВОХ генерацій (перший клік «Порівняти результати»)
                 cmp_base = gr.State(None)
                 with gr.Row():
                     with gr.Column(scale=6):
@@ -987,6 +988,11 @@ def build_ui():
                                           'тут зʼявляться деталі: референс, результат, промпт, '
                                           'налаштування.</div>')
                         with gr.Column(visible=False) as hist_sel:
+                            # «Порівняти результати» — ПІД мініатюрами: перший клік
+                            # ставить обраний запис основою, другий по іншому запису
+                            # відкриває оверлей результат|результат (проводка нижче)
+                            hist_cmp2 = gr.Button("Порівняти результати", size="sm",
+                                                  elem_classes="fs-btn-sm fs-ico fs-ico-cmp")
                             hist_prompt = gr.Textbox(label="Промпт цієї генерації", lines=3,
                                                      interactive=True)
                             with gr.Row(elem_classes="fs-hist-actions"):
@@ -996,8 +1002,6 @@ def build_ui():
                                                        elem_classes="fs-btn-sm fs-ico fs-ico-canvas")
                                 hist_cmp = gr.Button("Порівняти", size="sm",
                                                      elem_classes="fs-btn-sm fs-ico fs-ico-cmp")
-                                hist_cmp2 = gr.Button("Порівняти дві", size="sm",
-                                                      elem_classes="fs-btn-sm fs-ico fs-ico-cmp")
                                 hist_reroll = gr.Button("Перегенерувати (новий seed)", size="sm",
                                                         elem_classes="fs-btn-sm fs-reroll-btn fs-ico fs-ico-reload")
                                 hist_del = gr.Button("Видалити запис", size="sm",
@@ -1140,11 +1144,12 @@ def build_ui():
 
                 hist_cmp.click(_open_cmp, [sel_rec], [cmp_trigger])
 
-                # «Порівняти дві»: перший клік ставить поточний запис як «основа»,
-                # другий (по іншому запису) відкриває оверлей результат|результат
-                # з підписами-seed'ами. Повторний клік по тому самому запису
-                # знімає мітку; зниклий файл основи теж скидає мітку.
-                _CMP2_LABEL = "Порівняти дві"
+                # «Порівняти результати»: перший клік ставить поточний запис як
+                # «основа», другий (по іншому запису) відкриває оверлей
+                # результат|результат з підписами-seed'ами. Повторний клік по
+                # тому самому запису знімає мітку; зниклий файл основи теж
+                # скидає мітку.
+                _CMP2_LABEL = "Порівняти результати"
 
                 def _cmp2_start(sel, base):
                     sel = sel or {}
@@ -1159,7 +1164,7 @@ def build_ui():
                         seed = str(sel.get("seed") or "")
                         tail = ("…" + seed[-4:]) if len(seed) > 4 else seed
                         gr.Info("Основа обрана — тепер обери іншу генерацію "
-                                "і натисни «Порівняти дві» ще раз")
+                                "і натисни кнопку ще раз")
                         return (gr.update(value=f"Основа {tail or '✓'}"),
                                 sel, gr.update())
                     if base.get("out") == out:
