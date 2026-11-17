@@ -26,3 +26,6 @@ _recover/
 app_comfy_recovered_*.py
 ui_log*.txt
 logo_256_rejected.png
+
+# трей-менеджер: рантайм-стейт черги
+fs_pending.json

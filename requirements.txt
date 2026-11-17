@@ -96,6 +96,7 @@ pillow==12.3.0
 propcache==0.5.4
 protobuf==7.36.2
 psutil==7.2.2
+pystray==0.19.5
 pycparser==3.12
 pydantic==2.14.2
 pydantic-settings==2.16.2
