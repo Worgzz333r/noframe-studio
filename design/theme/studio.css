@@ -236,6 +236,23 @@ div.options .item.selected{ color:var(--fs-acc) !important; }
 /* праві чіпи: якір справа (клас ставить fsChipTips — щоб тултіп не виїжджав
    за правий край картки) */
 .fs-checks label.fs-tip-r::after{ left:auto; right:0; }
+/* мікро-фікс: під час анімації розгортання чіпи проїжджають під нерухомим
+   курсором і тултіп спалахує без наведення — на час анімації (клас ставить
+   look-toggle-обробник) тултіпи гасяться */
+.fs-checks.fs-tip-off label:hover::after{ display:none !important; }
+
+/* порожня бібліотека: скелетон-плитки Gradio (порожні .gallery-item)
+   замінюємо коротким текстом */
+.fs-gallery .gallery-item:empty{ display:none !important; }
+.fs-gallery .grid-container:has(.gallery-item:empty)::after{
+  content:"Бібліотека порожня — тут зʼявляться генерації";
+  grid-column:1/-1;
+  display:flex; align-items:center; justify-content:center;
+  min-height:180px;
+  font:400 13px/1.5 Inter,sans-serif;
+  color:var(--fs-mut);
+  text-align:center;
+}
 
 /* Клікабельні риски на слайдерах (fsTicks у HEAD): короткі маркери під
    доріжкою, щоб вони не перекреслювали її; клік по рисці змінює значення.
@@ -277,22 +294,26 @@ div.options .item.selected{ color:var(--fs-acc) !important; }
 #tab-qwen .fs-checks + .fs-slider-group{ margin-top:-6px !important; }
 .fs-slider-group .fs-slider-toggle-wrap{ width:100% !important; margin:0 !important; }
 .fs-slider-group .fs-slider-options{ display:none !important; }
-.fs-slider-group.fs-sliders-open .fs-slider-options{ display:block !important; animation:fsAccOpen .25s cubic-bezier(.2,.7,.3,1); }
+.fs-slider-group.fs-sliders-open .fs-slider-options{ display:block !important; }
+.fs-slider-group.fs-sliders-open.fs-anim-open .fs-slider-options{ animation:fsAccOpen .25s cubic-bezier(.2,.7,.3,1); }
 .fs-slider-group .fs-bsize{ width:100% !important; min-width:0 !important; }
 
+/* ⚠ Анімація появи вмикається ТІЛЬКИ класом .fs-anim-open (його на 400мс ставить JS
+   при кліку на розгорталку). Без цього при поверненні на вкладку (display none→block)
+   усі відкриті секції програвали анімацію появи заново — блимали. */
 /* ---------- Плавні аніми дропдаунів ----------
    Gradio перемикає inline display:none/block на контенті акордеона — display
    не трансіонується, але CSS-анімація перезапускається при кожній появі
    елемента (none→block), тож відкриття дає fade+slide без JS. Закриття
    лишається миттєвим (інакше треба воювати зі svelte). */
-#tab-qwen .gr-accordion [data-testid=accordion-content]{
+#tab-qwen .gr-accordion.fs-anim-open [data-testid=accordion-content]{
   animation: fsAccOpen .28s cubic-bezier(.2,.7,.3,1);
 }
 #tab-qwen .gr-accordion .label-wrap .icon{ transition: transform .25s ease !important; }
 /* чіпи «Додатки до промпта» — той самий fade при появі (display none→inline-flex) */
-.fs-checks .fs-look-extra{ animation: fsAccOpen .25s cubic-bezier(.2,.7,.3,1); }
+.fs-checks.fs-anim-open .fs-look-extra{ animation: fsAccOpen .25s cubic-bezier(.2,.7,.3,1); }
 /* «Як це працює» — нативний details */
-details.fs-help[open] .fs-help-body{ animation: fsAccOpen .25s ease; }
+details.fs-help.fs-anim-open[open] .fs-help-body{ animation: fsAccOpen .25s ease; }
 @keyframes fsAccOpen{
   from{ opacity:0; transform:translateY(-8px); }
   to{ opacity:1; transform:none; }
@@ -308,19 +329,17 @@ details.fs-help[open] .fs-help-body{ animation: fsAccOpen .25s ease; }
 .gradio-container button.secondary{ background:transparent !important; color:var(--fs-text) !important; border:1px solid var(--fs-line-3) !important; }
 .gradio-container button.secondary:hover{ background:var(--fs-hover) !important; }
 
-/* Компактні «пілюлі» (Завершити, Оновити, У бібліотеку…) — де б вони не стояли */
-.gradio-container button.fs-btn-sm, .gradio-container button.fs-exit-btn{
+/* Компактні «пілюлі» (Оновити, У бібліотеку, кнопки дока…) — де б вони не стояли */
+.gradio-container button.fs-btn-sm{
   height:32px !important; min-height:32px !important; width:auto !important; max-width:none !important; flex:none !important;
   padding:0 14px !important; border-radius:999px !important; white-space:nowrap;
   font:500 12.5px Inter,sans-serif !important;
   background:transparent !important; border:1px solid var(--fs-line-2) !important; color:var(--fs-mid) !important;
   transition:background .15s, color .15s, border-color .15s;
 }
-.gradio-container button.fs-btn-sm:hover, .gradio-container button.fs-exit-btn:hover{
+.gradio-container button.fs-btn-sm:hover{
   background:var(--fs-hover) !important; color:var(--fs-text-hi) !important; border-color:var(--fs-line-3) !important;
 }
-.gradio-container button.fs-exit-btn{ border-color:var(--fs-danger-line) !important; }
-.gradio-container button.fs-exit-btn:hover{ border-color:var(--fs-danger-line-hi) !important; }
 
 /* Перегенерація/запуск під час прогону: кнопка активна, текст «Генерація йде…»
    при ховері міняється на «Додати в чергу» (клас fs-reroll-busy вішає
@@ -334,6 +353,10 @@ details.fs-help[open] .fs-help-body{ animation: fsAccOpen .25s ease; }
 .gradio-container .fs-actions.fs-actions-one{ grid-template-columns:1fr; }
 .fs-actions > *{ min-width:0 !important; }
 .fs-btn-enh, .fs-btn-run{ width:100% !important; }
+
+/* Вторинний рядок під галереєю бібліотеки (Оновити, Очистити все) */
+.gradio-container .fs-exitrow{ display:grid !important; grid-template-columns:1fr 1fr; gap:8px !important; padding:0 !important; margin:0 !important; }
+.fs-exitrow > *{ min-width:0 !important; }
 
 /* ---------- Акордеон (вигляд картки — у спільному правилі вище) ---------- */
 .gr-accordion > button.label-wrap{
@@ -386,6 +409,14 @@ details.fs-help[open] .fs-help-body{ animation: fsAccOpen .25s ease; }
 .fs-drop button.upload-container .wrap, .fs-ref button.upload-container .wrap{ color:var(--fs-mut) !important; font-size:13px !important; }
 .fs-ref button.upload-container .wrap{ font-size:12px !important; }
 .empty, .empty .icon{ color:var(--fs-line-3) !important; }
+/* Плейсхолдер блоку результату коли зображення ще немає */
+.fs-result .empty{ flex-direction:column !important; gap:10px !important; }
+.fs-result .empty::after{
+  content:"Результат з'явиться тут";
+  font:400 13px/1.5 Inter,sans-serif;
+  color:var(--fs-mut);
+  text-align:center;
+}
 .gradio-container .icon-button-wrapper button, .gradio-container .icon-button{ background:var(--fs-glass) !important; border:1px solid var(--fs-line-2) !important; border-radius:9px !important; color:var(--fs-mid) !important; }
 
 /* ---------- Підказки під блоками ---------- */
@@ -415,14 +446,12 @@ details.fs-help[open] .fs-help-body{ animation: fsAccOpen .25s ease; }
 .gradio-container .mc input.mc-size::-webkit-slider-thumb{ box-shadow:0 0 0 3px var(--fs-card-2); }
 .gradio-container .mc input.mc-size::-moz-range-thumb{ box-shadow:0 0 0 3px var(--fs-card-2); }
 
-/* --- мобільний: нижчі блоки зображень --- */
+/* --- мобільний: нижчі блоки зображень (тільки наявні у проекті ID) --- */
 @media (max-width:640px){
-  #gen-out-img, #edit-out-img, #pose-out-img, #qwen-out-img{ height:340px !important; }
-  #edit-in-img{ height:260px !important; }
+  #qwen-out-img{ height:340px !important; }
 }
 @media (max-width:400px){
-  #gen-out-img, #edit-out-img, #pose-out-img, #qwen-out-img{ height:280px !important; }
-  #edit-in-img{ height:220px !important; }
+  #qwen-out-img{ height:280px !important; }
 }
 
 /* --- «Зупинити генерацію» + бейдж черги --- */
@@ -443,10 +472,6 @@ details.fs-help[open] .fs-help-body{ animation: fsAccOpen .25s ease; }
 .fs-queue.busy{ color:var(--fs-acc); border-color:var(--fs-acc-line); }
 .fs-queue.off{ border-style:dashed; }
 
-/* --- «Завершити програму» у шапці, поруч із чіпами (вигляд — .fs-exit-btn вище) --- */
-.fs-headexit{ flex:none !important; width:auto !important; margin:0 !important; }
-.fs-headexit > *{ min-width:0 !important; flex:none !important; width:auto !important; }
-.gradio-container .fs-headexit button.fs-exit-btn, .gradio-container .fs-headexit button.fs-restart-btn{ height:44px !important; min-height:44px !important; padding:0 24px !important; font-size:14px !important; font-weight:600 !important; }
 @media (max-width:900px){ .app-header{ flex-direction:column !important; align-items:flex-start; } }
 
 /* --- список черги: одна колонка, рівні рядки, без бейджів-пігулок --- */
@@ -523,7 +548,7 @@ details.fs-help[open] .fs-help-body{ animation: fsAccOpen .25s ease; }
 .fs-qcount{ margin-left:auto; font:500 11px Inter,sans-serif; color:var(--fs-mut); }
 .fs-qchevron{ display:none; }  /* стрілка черги не потрібна: у згорнутому стані хедер і так схований */
 .fs-qtoggle:hover .fs-qtitle{ color:var(--fs-acc); }
-.fs-queue-dock.fs-collapsed .fs-qchevron{ transform:rotate(-90deg); }
+/* .fs-queue-dock.fs-collapsed .fs-qchevron{ transform:rotate(-90deg); } — мертве: елемент display:none */
 .fs-qbody{ margin:0; }
 .fs-queue-dock .fs-qctl{ margin-top:8px !important; gap:8px !important; display:grid !important; grid-template-columns:1fr; }
 .fs-queue-dock .fs-qctl > *{ min-width:0 !important; width:auto !important; }
@@ -587,7 +612,6 @@ details.fs-help[open] .fs-help-body{ animation: fsAccOpen .25s ease; }
 .gradio-container .fs-status .empty, .fs-status:empty{ min-height:0; }
 
 /* ===== П.3: озброєна кнопка підтвердження (червоніє) ===== */
-.gradio-container button.stop-primary, .gradio-container .fs-exit-btn[style*="stop"]{ }
 
 /* ===== П.5: згорнута підказка Qwen ===== */
 .fs-help{ margin:0 0 14px; max-width:900px; }
@@ -625,9 +649,6 @@ details.fs-help[open] .fs-help-body{ animation: fsAccOpen .25s ease; }
   .gradio-container .fs-workspace > .fs-result-column{ position:static !important; top:auto !important; }
 }
 
-.gradio-container button.fs-restart-btn{ border-color:var(--fs-acc-line) !important; color:var(--fs-acc) !important; }
-.gradio-container button.fs-restart-btn:hover{ border-color:var(--fs-acc) !important; }
-
 /* Qwen: вирівнюємо короткий розрахунок розміру з рештою підписів і
    підтягуємо пояснення чекбокса під його текст, а не під квадрат. */
 #tab-qwen .fs-resolution-preview{ margin:0 10px !important; width:auto !important; }
@@ -653,12 +674,10 @@ details.fs-help[open] .fs-help-body{ animation: fsAccOpen .25s ease; }
 .gradio-container button.fs-ico{ display:inline-flex !important; align-items:center; gap:7px; }
 .gradio-container button.fs-ico::before{ content:""; width:14px; height:14px; flex:none;
   background:currentColor; -webkit-mask:var(--i) center / contain no-repeat; mask:var(--i) center / contain no-repeat; }
-.gradio-container .fs-headexit button.fs-ico::before{ width:16px; height:16px; }
 .gradio-container button.fs-ico-reload{ --i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M21 12a9 9 0 1 1-9-9c2.52 0 4.85 1 6.6 2.6L21 8'/%3E%3Cpath d='M21 3v5h-5'/%3E%3C/svg%3E"); }
 .gradio-container button.fs-ico-trash{ --i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 6h18'/%3E%3Cpath d='M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6'/%3E%3Cpath d='M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2'/%3E%3Cpath d='M10 11v6'/%3E%3Cpath d='M14 11v6'/%3E%3C/svg%3E"); }
 .gradio-container button.fs-ico-cmp{ --i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9 7l-5 5 5 5'/%3E%3Cpath d='M15 7l5 5-5 5'/%3E%3C/svg%3E"); }
 .gradio-container button.fs-ico-canvas{ --i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='3' y='3' width='18' height='18' rx='2'/%3E%3Ccircle cx='9' cy='9' r='2'/%3E%3Cpath d='M21 15l-3.086-3.086a2 2 0 0 0-2.828 0L6 21'/%3E%3C/svg%3E"); }
-.gradio-container button.fs-ico-power{ --i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 2v10'/%3E%3Cpath d='M18.4 6.6a9 9 0 1 1-12.77.04'/%3E%3C/svg%3E"); }
 .gradio-container button.fs-ico-play{ --i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='black' stroke='none'%3E%3Cpath d='M6 3l14 9-14 9z'/%3E%3C/svg%3E"); }
 .gradio-container button.fs-ico-spark{ --i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d=%22M3 21h4l13 -13a1.5 1.5 0 0 0 -4 -4l-13 13v4%22 /%3E%3Cpath d=%22M14.5 5.5l4 4%22 /%3E%3Cpath d=%22M12 8l-5 -5l-4 4l5 5%22 /%3E%3Cpath d=%22M7 8l-1.5 1.5%22 /%3E%3Cpath d=%22M16 12l5 5l-4 4l-5 -5%22 /%3E%3Cpath d=%22M16 17l-1.5 1.5%22 /%3E%3C/svg%3E"); }
 .gradio-container button.fs-ico-stop{ --i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='black' stroke='none'%3E%3Crect x='7' y='7' width='10' height='10' rx='1.5'/%3E%3C/svg%3E"); }

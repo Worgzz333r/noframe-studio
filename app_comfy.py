@@ -4,6 +4,7 @@
 Потрібен запущений ComfyUI:  python D:\\AI\\ComfyUI\\main.py --port 8188
 Запуск інтерфейсу:           .venv/Scripts/python app_comfy.py
 """
+import html
 import json
 import os
 import random
@@ -175,10 +176,20 @@ def qwen_generate(image_paths=None, prompt="", steps=25, seed=-1, enhance=True,
 
     crop_ctx = None
     if mask_path and image_paths:
-        crop_ctx = _prepare_masked_qwen_crop(image_paths[0], mask_path, max_side, upscale)
-        if crop_ctx:
-            crop_path, mask_path, crop_box, work_image = crop_ctx
+        _raw_crop = _prepare_masked_qwen_crop(image_paths[0], mask_path, max_side, upscale)
+        if _raw_crop:
+            import uuid as _uuid
+            crop_path, _crop_mask, crop_box, work_image = _raw_crop
+            mask_path = _crop_mask
             image_paths = [crop_path] + image_paths[1:]
+            # Зберігаємо work_image на диск — потрібно для стичу після рестарту UI
+            _wip = os.path.join(tempfile.gettempdir(),
+                                f"fs_work_{_uuid.uuid4().hex}.png")
+            work_image.save(_wip, "PNG")
+            crop_ctx = {
+                "crop_path": crop_path, "crop_mask_path": _crop_mask,
+                "crop_box": list(crop_box), "work_image_path": _wip,
+            }
 
     up_size = None
     if image_paths:
@@ -256,18 +267,7 @@ def _qwen_collect(ctx):
             print("raw render save error:", e)
     crop_ctx = ctx["crop_ctx"]
     if crop_ctx:
-        from PIL import Image as _PILImage
-        _, _, crop_box, work_image = crop_ctx
-        x0, y0, x1, y1 = crop_box
-        with _PILImage.open(path) as rendered:
-            rendered = rendered.convert("RGB")
-            if rendered.size != (x1 - x0, y1 - y0):
-                rendered = rendered.resize((x1 - x0, y1 - y0), _PILImage.Resampling.LANCZOS)
-            work_image.paste(rendered, (x0, y0))
-        import uuid
-        stitched_path = os.path.join(tempfile.gettempdir(), f"qwen_mask_result_{uuid.uuid4().hex}.png")
-        work_image.save(stitched_path, "PNG")
-        path = stitched_path
+        path = _apply_crop_stitch(path, crop_ctx)
     return _log_and_return("qwen", ctx["prompt"], ctx["log"], ctx["original_ref_path"], path, str(ctx["seed"]), ctx["prompt_raw"], raw_download, mask_path=ctx["orig_mask_path"], ref_files=ctx["orig_ref_files"])
 
 
@@ -341,6 +341,102 @@ def _canvas_run_args(editor_value, seed, steps, max_side, ref2, ref3):
 _PENDING = []
 _PENDING_LOCK = threading.Lock()
 
+_PENDING_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fs_pending.json")
+
+
+def _save_pending():
+    """Атомарний запис _PENDING у JSON (ctx має бути JSON-серіалізованим)."""
+    data = []
+    for p in _PENDING:
+        ctx = p.get("ctx", {})
+        if isinstance(ctx.get("crop_ctx"), tuple):
+            continue  # PIL tuple не серіалізується — пропустити
+        data.append({"kind": p["kind"], "t0": p["t0"], "ctx": ctx})
+    tmp = _PENDING_FILE + ".tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False)
+        os.replace(tmp, _PENDING_FILE)
+    except OSError as e:
+        print(f"[PENDING] save error: {e}", flush=True)
+
+
+def _load_pending():
+    """Завантажує збережені прогони при старті. Повертає список або []."""
+    if not os.path.isfile(_PENDING_FILE):
+        return []
+    try:
+        with open(_PENDING_FILE, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except (json.JSONDecodeError, OSError) as e:
+        print(f"[PENDING] load error: {e}", flush=True)
+        return []
+
+
+def _recover_orphans():
+    """При старті: забирає завершені прогони з ComfyUI history → history.jsonl.
+    Незавершені повертаються в _PENDING для продовження полінгу таймером."""
+    saved = _load_pending()
+    if not saved:
+        return
+    print(f"[RECOVER] знайдено {len(saved)} збережених прогонів", flush=True)
+    try:
+        with urllib.request.urlopen(f"{COMFY}/history", timeout=5) as r:
+            history = json.loads(r.read().decode())
+    except Exception as e:
+        print(f"[RECOVER] ComfyUI недоступний ({e}) — прогони повернуто в чергу", flush=True)
+        with _PENDING_LOCK:
+            _PENDING.extend(saved)
+        return
+    recovered = 0
+    to_queue = []
+    for p in saved:
+        ctx = p.get("ctx", {})
+        pid = ctx.get("prompt_id", "")
+        if history.get(pid, {}).get("outputs"):
+            try:
+                result = _qwen_finish(ctx)
+                if result is not None:
+                    recovered += 1
+                    print(f"[RECOVER] відновлено {pid[:8]}", flush=True)
+                    continue
+            except Exception as e:
+                print(f"[RECOVER] помилка {pid[:8]}: {e}", flush=True)
+        to_queue.append(p)
+    if to_queue:
+        with _PENDING_LOCK:
+            _PENDING.extend(to_queue)
+    print(f"[RECOVER] відновлено: {recovered}, в чергу: {len(to_queue)}", flush=True)
+    with _PENDING_LOCK:
+        _save_pending()
+
+
+def _apply_crop_stitch(rendered_path, crop_ctx):
+    """Вставляє відрендерений кроп назад у повне зображення.
+    Підтримує dict (серіалізований, новий) і tuple (legacy in-memory) формати."""
+    from PIL import Image as _PILImage
+    import uuid as _uuid
+    if isinstance(crop_ctx, dict):
+        crop_box = tuple(crop_ctx["crop_box"])
+        wip = crop_ctx.get("work_image_path")
+        if not wip or not os.path.isfile(wip):
+            print("[STITCH] work_image загублено — результат без стичу", flush=True)
+            return rendered_path
+        work_image = _PILImage.open(wip).copy()
+    else:
+        # Legacy tuple: (crop_path, crop_mask_path, crop_box, work_image)
+        _, _, crop_box, work_image = crop_ctx
+    x0, y0, x1, y1 = crop_box
+    with _PILImage.open(rendered_path) as rendered:
+        rendered = rendered.convert("RGB")
+        if rendered.size != (x1 - x0, y1 - y0):
+            rendered = rendered.resize((x1 - x0, y1 - y0), _PILImage.Resampling.LANCZOS)
+        work_image.paste(rendered, (x0, y0))
+    stitched = os.path.join(tempfile.gettempdir(),
+                            f"qwen_mask_result_{_uuid.uuid4().hex}.png")
+    work_image.save(stitched, "PNG")
+    return stitched
+
 
 def _qwen_finish(ctx):
     """Неблокуюча перевірка прогону: None = ще виконується; (path, seed) =
@@ -362,18 +458,7 @@ def _qwen_finish(ctx):
             print("raw render save error:", e)
     crop_ctx = ctx["crop_ctx"]
     if crop_ctx:
-        from PIL import Image as _PILImage
-        _, _, crop_box, work_image = crop_ctx
-        x0, y0, x1, y1 = crop_box
-        with _PILImage.open(path) as rendered:
-            rendered = rendered.convert("RGB")
-            if rendered.size != (x1 - x0, y1 - y0):
-                rendered = rendered.resize((x1 - x0, y1 - y0), _PILImage.Resampling.LANCZOS)
-            work_image.paste(rendered, (x0, y0))
-        import uuid
-        stitched_path = os.path.join(tempfile.gettempdir(), f"qwen_mask_result_{uuid.uuid4().hex}.png")
-        work_image.save(stitched_path, "PNG")
-        path = stitched_path
+        path = _apply_crop_stitch(path, crop_ctx)
     return _log_and_return("qwen", ctx["prompt"], ctx["log"], ctx["original_ref_path"], path, str(ctx["seed"]), ctx["prompt_raw"], raw_download, mask_path=ctx["orig_mask_path"], ref_files=ctx["orig_ref_files"])
 
 
@@ -414,6 +499,7 @@ def qwen_submit_canvas(editor_value, prompt, final_prompt, auto_enhance,
                               submit_only=True, **kw)
     with _PENDING_LOCK:
         _PENDING.append({"kind": "run", "t0": time.time(), "ctx": ctx})
+        _save_pending()
     print(f"[RUN] submit ok pid={ctx['prompt_id'][:8]}", flush=True)
     return gr.update(value="Генерація йде…")
 
@@ -617,18 +703,26 @@ FS_BUILD = time.strftime("%Y%m%d%H%M%S")
 # Шрифти підключаються через head (Gradio 6: head/css живуть у launch())
 # + глобальний JS: Ctrl+Enter = запуск (П.4), дії рядків черги-дока (П.1),
 # авто-згортання дока на вузьких екранах.
-_HEAD_P1 = r'''<link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet"><script>document.addEventListener('keydown',function(e){if((e.ctrlKey||e.metaKey)&&e.key==='Enter'){var ae=document.activeElement;if(ae&&/TEXTAREA|INPUT/.test(ae.tagName)){var panes=document.querySelectorAll('[role=tabpanel]');var panel=null;for(var i=0;i<panes.length;i++){if(panes[i].offsetParent!==null){panel=panes[i];break;}}var scope=panel||document;var btns=scope.querySelectorAll('.fs-btn-run');for(var j=0;j<btns.length;j++){if(btns[j].offsetParent!==null){e.preventDefault();btns[j].click();break;}}}}});window.fsQueueAnim=function(d,collapse){if(d.dataset.fsQAnim)return;d.dataset.fsQAnim='1';var h0=d.offsetHeight;d.style.transition='width .22s ease,height .22s ease,padding .22s ease';d.style.height=h0+'px';if(collapse)d.classList.add('fs-collapsed');else d.classList.remove('fs-collapsed');d.style.height='';var target=d.offsetHeight;d.style.height=h0+'px';void d.offsetHeight;d.style.height=target+'px';var fade=collapse?[d.querySelector('.fs-qmini')]:[].slice.call(d.querySelectorAll('.fs-qhead,.fs-qbody,.fs-qctl'));for(var k=0;k<fade.length;k++){if(fade[k]&&fade[k].animate)fade[k].animate([{opacity:0},{opacity:1}],{duration:180,easing:'ease'});}setTimeout(function(){d.style.height='';d.style.transition='';delete d.dataset.fsQAnim;},260);};document.addEventListener('click',function(e){var d=e.target.closest('.fs-qdel');if(d){e.preventDefault();var ta=document.querySelector('.fs-q-target textarea');if(ta){ta.value=d.getAttribute('data-pid')||'';ta.dispatchEvent(new Event('input',{bubbles:true}));setTimeout(function(){var b=document.getElementById('q-del-btn');if(b)b.click();},80);}return;}var cd=e.target.closest('.fs-queue-dock.fs-collapsed');if(cd&&!e.target.closest('.fs-qctl')){window.fsQueueAnim(cd,false);return;}var lt=e.target.closest('.fs-look-toggle');if(lt){var g=lt.closest('.fs-checks');if(g){if(g.classList.contains('fs-look-open')){var ex=g.querySelectorAll('.fs-look-extra');var k=0;var h0=g.offsetHeight;g.style.setProperty('overflow','hidden','important');for(k=0;k<ex.length;k++)ex[k].style.setProperty('display','none','important');var hc=g.offsetHeight;for(k=0;k<ex.length;k++)ex[k].style.removeProperty('display');for(k=0;k<ex.length;k++)ex[k].style.setProperty('display','inline-flex','important');g.classList.remove('fs-look-open');window.fsAnimBusy=1;var anms=[];if(g.animate){anms.push(g.animate([{height:h0+'px'},{height:hc+'px'}],{duration:220,easing:'cubic-bezier(.4,0,.2,1)',fill:'forwards'}));for(k=0;k<ex.length;k++){if(ex[k].animate)anms.push(ex[k].animate([{opacity:1},{opacity:0}],{duration:180,easing:'ease',fill:'forwards'}));}}var fin=function(){window.fsAnimBusy=0;for(k=0;k<ex.length;k++)ex[k].style.removeProperty('display');g.style.overflow='';for(var i=0;i<anms.length;i++){try{anms[i].cancel();}catch(e){}}};if(anms.length)anms[0].onfinish=fin;setTimeout(fin,400);lt.textContent='Додатки до промпта ▾';;}else{var hcur=g.offsetHeight;g.style.setProperty('overflow','hidden','important');g.style.height=hcur+'px';g.classList.add('fs-look-open');var hf=g.scrollHeight;void g.offsetHeight;g.style.transition='height .22s cubic-bezier(.4,0,.2,1)';g.style.height=hf+'px';setTimeout(function(){g.style.transition='';g.style.height='';g.style.overflow='';},230);lt.textContent='Сховати додатки ▴';}}}var st=e.target.closest('.fs-slider-toggle');if(st){var sg=st.closest('.fs-slider-group');if(sg){var so=sg.querySelector('.fs-slider-options');if(so){if(sg.classList.contains('fs-sliders-open')){var h0=so.offsetHeight;window.fsAnimBusy=1;so.style.setProperty('overflow','hidden','important');var anms=[];if(so.animate){anms.push(so.animate([{height:h0+'px'},{height:'0px'}],{duration:220,easing:'cubic-bezier(.4,0,.2,1)',fill:'forwards'}));anms.push(so.animate([{opacity:1},{opacity:0}],{duration:180,easing:'ease',fill:'forwards'}));var sfin=function(){window.fsAnimBusy=0;sg.classList.remove('fs-sliders-open');st.textContent='Параметри повзунків ▾';so.style.overflow='';so.style.height='';so.style.opacity='';window.fsTicks();for(var i=0;i<anms.length;i++){try{anms[i].cancel();}catch(e){}}};anms[0].onfinish=sfin;setTimeout(sfin,400);}else{sg.classList.remove('fs-sliders-open');so.style.overflow='';}}else{sg.classList.add('fs-sliders-open');st.textContent='Сховати повзунки ▴';so.style.setProperty('overflow','hidden','important');so.style.height='0px';void so.offsetHeight;so.style.transition='height .22s cubic-bezier(.4,0,.2,1)';so.style.height=so.scrollHeight+'px';setTimeout(function(){so.style.transition='';so.style.height='';so.style.overflow='';window.fsTicks();},240);}}}}var t=e.target.closest('.fs-qtoggle');if(t){var root=t.closest('.fs-queue-dock');if(root)window.fsQueueAnim(root,!root.classList.contains('fs-collapsed'));}var qr=e.target.closest('.fs-qrow[data-pid]');if(qr){var ta=document.querySelector('.fs-q-load-target textarea');if(ta){ta.value=qr.getAttribute('data-pid');ta.dispatchEvent(new Event('input',{bubbles:true}));var lb=document.getElementById('q-load-btn');if(lb)setTimeout(function(){lb.click();},80);}return;}});function fsCollapseDock(){if(window.innerWidth<1360){document.querySelectorAll('.fs-queue-dock').forEach(function(d){d.classList.add('fs-collapsed');});}}window.addEventListener('DOMContentLoaded',fsCollapseDock);setTimeout(fsCollapseDock,3000);setTimeout(fsCollapseDock,8000);window.fsShowFull=function(src){var ov=document.createElement('div');ov.style.cssText='position:fixed;inset:0;background:rgba(0,0,0,.86);z-index:99999;display:flex;align-items:center;justify-content:center;cursor:zoom-out';var im=document.createElement('img');im.src=src;im.style.cssText='max-width:96vw;max-height:96vh;object-fit:contain';ov.appendChild(im);var close=function(){document.removeEventListener('keydown',esc);ov.remove();};var esc=function(e){if(e.key==='Escape')close();};document.addEventListener('keydown',esc);ov.addEventListener('click',close);document.body.appendChild(ov);};new MutationObserver(function(){if(window.fsAnimBusy)return;var t=document.querySelector('.fs-cmp-go:not(.fs-done)');if(t){t.classList.add('fs-done');fsShowCompare(t.getAttribute('data-before'),t.getAttribute('data-after'));}var rbs=document.querySelectorAll('.fs-reroll-btn,.fs-btn-run');for(var k=0;k<rbs.length;k++){var rb=rbs[k];var busy=rb.textContent.indexOf('Генерація йде')!==-1;if(busy!==rb.classList.contains('fs-reroll-busy'))rb.classList.toggle('fs-reroll-busy',busy);}fsChipTips();fsTicks();}).observe(document.body,{childList:true,subtree:true,characterData:true});window.fsChipSync=function(){var ls=document.querySelectorAll('.fs-checks label.checkbox-container');for(var k=0;k<ls.length;k++){var ci=ls[k].querySelector('input');if(ci)ls[k].classList.toggle('fs-chip-on',!!ci.checked);}};window.fsChipTips=function(){var tips={'Автопокращення промпта':'Швидка 4B-модель (~30 сек) розгортає короткий запит у детальний промпт','Стиль фото':'Зберігати світло, кольори і плівковий вигляд оригінального фото','Апскейл до розміру фото':'Збільшити готовий результат до розміру оригінального фото','Аутентичний вигляд':'Як знято на телефон: природне світло, автентичність, без ретуші','Натуральна шкіра':'Текстура шкіри з порами і дрібними недосконалостями, без пластику','Плівка 35мм':'Kodak Portra, легке зерно, аналогова естетика','Зберегти обличчя':'Жорстка фіксація ідентичності та рис обличчя','Консистентність тіла':'Бруд, піт і волога продовжуються на нововідкритій шкірі','Точний розмір грудей':'Без зменшення; тон нової шкіри збігається з оригіналом','Виразні соски':'Детальні, природного розміру, анатомічно правильне розташування','Волога шкіра':'Зволожена шкіра: м’який природний блиск, здоровий вигляд','Мокра шкіра':'Як після дощу чи купання: краплі води на шкірі, що стікають','Змазана маслом':'Глянцевий шар масла на тілі, блискучі відблиски','Пост-апокаліпсис':'Пил, бруд і подряпини на шкірі й одязі, вишерпаний вигляд','Жилки під шкірою':'Ледь помітні вени на передпліччях, кистях і декольте — проти воскової однорідності'};var ls=document.querySelectorAll('.fs-checks label.checkbox-container');for(var k=0;k<ls.length;k++){var t=ls[k].textContent.trim();var tip=tips[t];if(tip&&ls[k].getAttribute('data-tip')!==tip)ls[k].setAttribute('data-tip',tip);var card=ls[k].closest('.fs-card');if(card){var lr=ls[k].getBoundingClientRect(),cr=card.getBoundingClientRect();ls[k].classList.toggle('fs-tip-r',!!tip&&(lr.left-cr.left)+240>cr.width);}}};window.addEventListener('resize',function(){fsChipTips();fsTicks();});window.fsTicks=function(){var ins=document.querySelectorAll('input[type=range]');for(var k=0;k<ins.length;k++){var inp=ins[k];if(inp.closest('.mc'))continue;var mn=parseFloat(inp.min||inp.getAttribute('aria-valuemin')),mx=parseFloat(inp.max||inp.getAttribute('aria-valuemax')),st=parseFloat(inp.step)||1;if(!isFinite(mn)||!isFinite(mx))continue;var n=Math.round((mx-mn)/st);if(n<1)continue;var ts=st;var tot=n+1;if(tot>16){ts=st*Math.ceil(tot/12);tot=Math.round((mx-mn)/ts)+1;}var cont=inp.closest('.fs-bsize')||inp.closest('.slider_input_container')||inp.parentElement;if(!cont)continue;var rect=inp.getBoundingClientRect(),cr=cont.getBoundingClientRect();if(!rect.width)continue;var left=rect.left-cr.left,width=rect.width,top=rect.top-cr.top+rect.height/2+3;var box=cont.querySelector('.fs-ticks');if(box){box.style.left=left+'px';box.style.top=top+'px';box.style.width=width+'px';var span=Math.max(0,width-14);for(var j=0;j<box.children.length;j++){var p=box.children.length>1?j/(box.children.length-1):0;box.children[j].style.left=(span*p+6.5)+'px';}continue;}box=document.createElement('div');box.className='fs-ticks';box.style.left=left+'px';box.style.top=top+'px';box.style.width=width+'px';for(var i=0;i<tot;i++)(function(i){var d=document.createElement('div');d.className='fs-tick';var p=tot>1?i/(tot-1):0;d.style.left=(Math.max(0,width-14)*p+6.5)+'px';d.addEventListener('click',function(e){e.stopPropagation();inp.value=mn+i*ts;inp.dispatchEvent(new Event('input',{bubbles:true}));inp.dispatchEvent(new Event('change',{bubbles:true}));});box.appendChild(d);})(i);cont.appendChild(box);}};window.fsScrollBy=function(px){var y0=window.scrollY;try{window.scrollBy({top:px,behavior:'smooth'});}catch(e){}setTimeout(function(){if(Math.abs(window.scrollY-y0)<2)window.scrollTo(0,y0+px);},180);};document.addEventListener('click',function(e){var b=e.target.closest('#tab-qwen button.label-wrap');if(b){var acc=b.closest('.gr-accordion');if(!acc)return;var c=acc.querySelector('[data-testid=accordion-content]');if(!c)return;if(b.dataset.fsAnim){return;}if(c.style.display!=='none'){e.stopPropagation();e.preventDefault();b.dataset.fsAnim='1';c.style.overflow='hidden';c.style.height=c.scrollHeight+'px';b.style.marginBottom='0px';void c.offsetHeight;c.style.transition='height .22s cubic-bezier(.4,0,.2,1),opacity .2s ease,transform .22s ease';c.style.height='0px';c.style.opacity='0';c.style.transform='translateY(-6px)';setTimeout(function(){c.style.transition='';c.style.height='';c.style.overflow='';c.style.opacity='';c.style.transform='';if(c.style.display!=='none')b.click();setTimeout(function(){delete b.dataset.fsAnim;b.style.marginBottom='';},60);},230);return;}e.stopPropagation();e.preventDefault();b.dataset.fsAnim='1';b.click();c.style.overflow='hidden';c.style.height='0px';c.style.transition='height .22s cubic-bezier(.4,0,.2,1)';var n=0;requestAnimationFrame(function retry(){if(c.scrollHeight<2&&n++<60){requestAnimationFrame(retry);return;}c.style.height=c.scrollHeight+'px';setTimeout(function(){c.style.transition='';c.style.height='';c.style.overflow='';fsTicks();var r=c.getBoundingClientRect();var over=r.bottom-window.innerHeight;if(over>0){var hb=b.getBoundingClientRect();var byHeader=hb.top-16;if(byHeader<0)byHeader=0;fsScrollBy(Math.min(over+16,byHeader));}delete b.dataset.fsAnim;},230);});return;}var lt=e.target.closest('.fs-look-toggle');if(lt){setTimeout(function(){var g=lt.closest('.fs-checks');if(!g||!g.classList.contains('fs-look-open'))return;var ex=g.querySelectorAll('.fs-look-extra');var last=ex[ex.length-1];if(!last)return;var r=last.getBoundingClientRect();var over=r.bottom-window.innerHeight;if(over>0)fsScrollBy(over+12);},260);return;}var d=e.target.closest('details.fs-help');if(d){setTimeout(function(){if(!d.open)return;var b=d.querySelector('.fs-help-body');if(!b)return;var r=b.getBoundingClientRect();var over=r.bottom-window.innerHeight;if(over>0)fsScrollBy(over+12);},250);return;}},true);document.addEventListener('change',function(){fsChipSync();},true);document.addEventListener('DOMContentLoaded',function(){fsChipSync();fsChipTips();fsTicks();});window.setInterval(function(){fsChipSync();},1500);fsChipSync();fsChipTips();fsTicks();window.fsShowCompare=function(before,after){var ov=document.createElement('div');ov.style.cssText='position:fixed;inset:0;background:rgba(0,0,0,.9);z-index:100000;display:flex;align-items:center;justify-content:center;cursor:ew-resize';var wrap=document.createElement('div');wrap.style.cssText='position:relative;max-width:96vw;max-height:96vh;touch-action:none';var afterImg=new Image();afterImg.src=after;afterImg.style.cssText='max-width:96vw;max-height:96vh;object-fit:contain;display:block;pointer-events:none';var beforeImg=new Image();beforeImg.src=before;beforeImg.style.cssText='position:absolute;top:0;left:0;width:100%;height:100%;object-fit:contain;pointer-events:none';var bar=document.createElement('div');bar.style.cssText='position:absolute;top:0;bottom:0;width:3px;background:#fff;box-shadow:0 0 6px rgba(0,0,0,.6);pointer-events:none';wrap.appendChild(afterImg);wrap.appendChild(beforeImg);wrap.appendChild(bar);var mkLbl=function(t,side){var l=document.createElement('div');l.textContent=t;l.style.cssText='position:absolute;top:8px;'+side+':10px;font:600 12px Inter,sans-serif;color:#fff;background:rgba(0,0,0,.55);padding:3px 10px;border-radius:999px;pointer-events:none';return l;};wrap.appendChild(mkLbl('До','left'));wrap.appendChild(mkLbl('Після','right'));var pos=50;var setPos=function(p){pos=Math.max(0,Math.min(100,p));beforeImg.style.clipPath='inset(0 '+(100-pos)+'% 0 0)';bar.style.left=pos+'%';};var drag=false;wrap.addEventListener('pointerdown',function(e){e.preventDefault();drag=true;wrap.setPointerCapture(e.pointerId);mv(e);});var mv=function(e){if(!drag)return;e.preventDefault();var r=wrap.getBoundingClientRect();setPos((e.clientX-r.left)/r.width*100);};wrap.addEventListener('pointermove',mv);wrap.addEventListener('pointerup',function(){drag=false;});var close=function(){document.removeEventListener('keydown',esc);ov.remove();};var esc=function(e){if(e.key==='Escape')close();};document.addEventListener('keydown',esc);ov.addEventListener('click',function(e){if(e.target===ov)close();});ov.appendChild(wrap);document.body.appendChild(ov);setPos(50);};var fsB=''' + chr(39)
+_HEAD_P1 = r'''<link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet"><script>document.addEventListener('keydown',function(e){if((e.ctrlKey||e.metaKey)&&e.key==='Enter'){var ae=document.activeElement;if(ae&&/TEXTAREA|INPUT/.test(ae.tagName)){var panes=document.querySelectorAll('[role=tabpanel]');var panel=null;for(var i=0;i<panes.length;i++){if(panes[i].offsetParent!==null){panel=panes[i];break;}}var scope=panel||document;var btns=scope.querySelectorAll('.fs-btn-run');for(var j=0;j<btns.length;j++){if(btns[j].offsetParent!==null){e.preventDefault();btns[j].click();break;}}}}});window.fsQueueAnim=function(d,collapse){if(d.dataset.fsQAnim)return;d.dataset.fsQAnim='1';window.fsDockTouched=1;var r0=d.getBoundingClientRect(),c0=getComputedStyle(d);var a={width:r0.width+'px',height:r0.height+'px',paddingLeft:c0.paddingLeft,paddingRight:c0.paddingRight};d.style.transition='none';if(collapse)d.classList.add('fs-collapsed');else d.classList.remove('fs-collapsed');var r1=d.getBoundingClientRect(),c1=getComputedStyle(d);var b={width:r1.width+'px',height:r1.height+'px',paddingLeft:c1.paddingLeft,paddingRight:c1.paddingRight};var cw=r1.width-parseFloat(c1.paddingLeft)-parseFloat(c1.paddingRight);d.style.setProperty('min-width','0px','important');var anim=d.animate?d.animate([a,b],{duration:220,easing:'cubic-bezier(.4,0,.2,1)'}):null;var fade=collapse?[d.querySelector('.fs-qmini')]:[].slice.call(d.querySelectorAll('.fs-qhead,.fs-qbody,.fs-qctl'));for(var k=0;k<fade.length;k++){if(!fade[k])continue;if(!collapse)fade[k].style.minWidth=cw+'px';if(fade[k].animate)fade[k].animate([{opacity:0},{opacity:1}],{duration:180,easing:'ease'});}var done=0;var fin=function(){if(done)return;done=1;if(anim){try{anim.cancel();}catch(e){}}d.style.removeProperty('min-width');d.style.transition='';for(var k=0;k<fade.length;k++){if(fade[k])fade[k].style.minWidth='';}delete d.dataset.fsQAnim;};if(anim)anim.onfinish=fin;setTimeout(fin,320);};document.addEventListener('click',function(e){var d=e.target.closest('.fs-qdel');if(d){e.preventDefault();var ta=document.querySelector('.fs-q-target textarea');if(ta){ta.value=d.getAttribute('data-pid')||'';ta.dispatchEvent(new Event('input',{bubbles:true}));setTimeout(function(){var b=document.getElementById('q-del-btn');if(b)b.click();},80);}return;}var cd=e.target.closest('.fs-queue-dock.fs-collapsed');if(cd&&!e.target.closest('.fs-qctl')){window.fsQueueAnim(cd,false);return;}var lt=e.target.closest('.fs-look-toggle');if(lt){var g=lt.closest('.fs-checks');if(g){if(g.getAttribute('data-fs-anim'))return;g.setAttribute('data-fs-anim','1');setTimeout(function(){g.removeAttribute('data-fs-anim');},300);if(g.classList.contains('fs-look-open')){var ex=g.querySelectorAll('.fs-look-extra');var k=0;var h0=g.getBoundingClientRect().height;g.style.setProperty('overflow','hidden','important');for(k=0;k<ex.length;k++)ex[k].style.setProperty('display','none','important');var hc=g.getBoundingClientRect().height;for(k=0;k<ex.length;k++)ex[k].style.removeProperty('display');for(k=0;k<ex.length;k++){ex[k].style.setProperty('display','inline-flex','important');ex[k].style.setProperty('animation','none','important');}g.classList.remove('fs-look-open');g.classList.add('fs-tip-off');window.fsAnimBusy=1;var anms=[];if(g.animate){anms.push(g.animate([{height:h0+'px'},{height:hc+'px'}],{duration:220,easing:'cubic-bezier(.4,0,.2,1)',fill:'forwards'}));for(k=0;k<ex.length;k++){if(ex[k].animate)anms.push(ex[k].animate([{opacity:1},{opacity:0}],{duration:180,easing:'ease',fill:'forwards'}));}}var fdone=0;var fin=function(){if(fdone)return;fdone=1;window.fsAnimBusy=0;g.classList.remove('fs-tip-off');for(k=0;k<ex.length;k++){ex[k].style.removeProperty('display');ex[k].style.removeProperty('animation');}g.style.overflow='';for(var i=0;i<anms.length;i++){try{anms[i].cancel();}catch(e){}}};if(anms.length)anms[0].onfinish=fin;setTimeout(fin,400);lt.textContent='Додатки до промпта ▾';;}else{var hcur=g.getBoundingClientRect().height;window.fsAnimBusy=1;window.fsAnimOpen(g);g.style.setProperty('overflow','hidden','important');g.style.height=hcur+'px';g.classList.add('fs-look-open');g.classList.add('fs-tip-off');g.style.height='auto';var hf=g.getBoundingClientRect().height;g.style.height=hcur+'px';void g.offsetHeight;g.style.transition='height .22s cubic-bezier(.4,0,.2,1)';g.style.height=hf+'px';setTimeout(function(){g.style.transition='';g.style.height='';g.style.overflow='';window.fsAnimBusy=0;g.classList.remove('fs-tip-off');window.fsChipTips();window.fsTicks();},230);lt.textContent='Сховати додатки ▴';}}}var st=e.target.closest('.fs-slider-toggle');if(st){var sg=st.closest('.fs-slider-group');if(sg){var so=sg.querySelector('.fs-slider-options');if(so){if(sg.getAttribute('data-fs-anim'))return;sg.setAttribute('data-fs-anim','1');setTimeout(function(){sg.removeAttribute('data-fs-anim');},300);var fsg=window.fsGap(so);if(sg.classList.contains('fs-sliders-open')){var h0=so.getBoundingClientRect().height;window.fsAnimBusy=1;so.style.setProperty('overflow','hidden','important');var anms=[];if(so.animate){anms.push(so.animate([{height:h0+'px',marginTop:'0px'},{height:'0px',marginTop:(-fsg)+'px'}],{duration:220,easing:'cubic-bezier(.4,0,.2,1)',fill:'forwards'}));anms.push(so.animate([{opacity:1},{opacity:0}],{duration:180,easing:'ease',fill:'forwards'}));var sdone=0;var sfin=function(){if(sdone)return;sdone=1;window.fsAnimBusy=0;sg.classList.remove('fs-sliders-open');st.textContent='Параметри повзунків ▾';so.style.overflow='';so.style.height='';so.style.marginTop='';so.style.opacity='';window.fsTicks();for(var i=0;i<anms.length;i++){try{anms[i].cancel();}catch(e){}}};anms[0].onfinish=sfin;setTimeout(sfin,400);}else{sg.classList.remove('fs-sliders-open');so.style.overflow='';}}else{window.fsAnimBusy=1;window.fsAnimOpen(sg);sg.classList.add('fs-sliders-open');st.textContent='Сховати повзунки ▴';so.style.setProperty('overflow','hidden','important');so.style.height='0px';so.style.marginTop=(-fsg)+'px';void so.offsetHeight;so.style.transition='height .22s cubic-bezier(.4,0,.2,1),margin-top .22s cubic-bezier(.4,0,.2,1)';so.style.height=so.scrollHeight+'px';so.style.marginTop='0px';setTimeout(function(){so.style.transition='';so.style.height='';so.style.marginTop='';so.style.overflow='';window.fsAnimBusy=0;window.fsTicks();},240);}}}}var t=e.target.closest('.fs-qtoggle');if(t){var root=t.closest('.fs-queue-dock');if(root)window.fsQueueAnim(root,!root.classList.contains('fs-collapsed'));}var qr=e.target.closest('.fs-qrow[data-pid]');if(qr){var ta=document.querySelector('.fs-q-load-target textarea');if(ta){ta.value=qr.getAttribute('data-pid');ta.dispatchEvent(new Event('input',{bubbles:true}));var lb=document.getElementById('q-load-btn');if(lb)setTimeout(function(){lb.click();},80);}return;}});function fsCollapseDock(){if(window.fsDockTouched)return;if(window.innerWidth<1360){document.querySelectorAll('.fs-queue-dock').forEach(function(d){d.classList.add('fs-collapsed');});}}window.addEventListener('DOMContentLoaded',fsCollapseDock);setTimeout(fsCollapseDock,3000);setTimeout(fsCollapseDock,8000);window.fsShowFull=function(src){var ov=document.createElement('div');ov.style.cssText='position:fixed;inset:0;background:rgba(0,0,0,.86);z-index:99999;display:flex;align-items:center;justify-content:center;cursor:zoom-out';var im=document.createElement('img');im.src=src;im.style.cssText='max-width:96vw;max-height:96vh;object-fit:contain';ov.appendChild(im);var close=function(){document.removeEventListener('keydown',esc);ov.remove();};var esc=function(e){if(e.key==='Escape')close();};document.addEventListener('keydown',esc);ov.addEventListener('click',close);document.body.appendChild(ov);};new MutationObserver(function(){if(window.fsAnimBusy)return;var t=document.querySelector('.fs-cmp-go:not(.fs-done)');if(t){t.classList.add('fs-done');fsShowCompare(t.getAttribute('data-before'),t.getAttribute('data-after'));}var rbs=document.querySelectorAll('.fs-reroll-btn,.fs-btn-run');for(var k=0;k<rbs.length;k++){var rb=rbs[k];var busy=rb.textContent.indexOf('Генерація йде')!==-1;if(busy!==rb.classList.contains('fs-reroll-busy'))rb.classList.toggle('fs-reroll-busy',busy);}fsChipTips();fsTicks();}).observe(document.body,{childList:true,subtree:true,characterData:true});window.fsChipSync=function(){var ls=document.querySelectorAll('.fs-checks label.checkbox-container');for(var k=0;k<ls.length;k++){var ci=ls[k].querySelector('input');if(ci)ls[k].classList.toggle('fs-chip-on',!!ci.checked);}};window.fsChipTips=function(){var tips={'Автопокращення промпта':'Швидка 4B-модель (~30 сек) розгортає короткий запит у детальний промпт','Стиль фото':'Зберігати світло, кольори і плівковий вигляд оригінального фото','Апскейл до розміру фото':'Збільшити готовий результат до розміру оригінального фото','Аутентичний вигляд':'Як знято на телефон: природне світло, автентичність, без ретуші','Натуральна шкіра':'Текстура шкіри з порами і дрібними недосконалостями, без пластику','Плівка 35мм':'Kodak Portra, легке зерно, аналогова естетика','Зберегти обличчя':'Жорстка фіксація ідентичності та рис обличчя','Консистентність тіла':'Бруд, піт і волога продовжуються на нововідкритій шкірі','Точний розмір грудей':'Без зменшення; тон нової шкіри збігається з оригіналом','Виразні соски':'Детальні, природного розміру, анатомічно правильне розташування','Волога шкіра':'Зволожена шкіра: м’який природний блиск, здоровий вигляд','Мокра шкіра':'Як після дощу чи купання: краплі води на шкірі, що стікають','Змазана маслом':'Глянцевий шар масла на тілі, блискучі відблиски','Пост-апокаліпсис':'Пил, бруд і подряпини на шкірі й одязі, вишерпаний вигляд','Жилки під шкірою':'Ледь помітні вени на передпліччях, кистях і декольте — проти воскової однорідності'};var ls=document.querySelectorAll('.fs-checks label.checkbox-container');for(var k=0;k<ls.length;k++){var t=ls[k].textContent.trim();var tip=tips[t];if(tip&&ls[k].getAttribute('data-tip')!==tip)ls[k].setAttribute('data-tip',tip);var card=ls[k].closest('.fs-card');if(card){var lr=ls[k].getBoundingClientRect(),cr=card.getBoundingClientRect();ls[k].classList.toggle('fs-tip-r',!!tip&&(lr.left-cr.left)+240>cr.width);}}};window.addEventListener('resize',function(){fsChipTips();fsTicks();});window.fsTicks=function(){var ins=document.querySelectorAll('input[type=range]');for(var k=0;k<ins.length;k++){var inp=ins[k];if(inp.closest('.mc'))continue;var mn=parseFloat(inp.min||inp.getAttribute('aria-valuemin')),mx=parseFloat(inp.max||inp.getAttribute('aria-valuemax')),st=parseFloat(inp.step)||1;if(!isFinite(mn)||!isFinite(mx))continue;var n=Math.round((mx-mn)/st);if(n<1)continue;var ts=st;var tot=n+1;if(tot>16){ts=st*Math.ceil(tot/12);tot=Math.round((mx-mn)/ts)+1;}var cont=inp.closest('.fs-bsize')||inp.closest('.slider_input_container')||inp.parentElement;if(!cont)continue;var rect=inp.getBoundingClientRect(),cr=cont.getBoundingClientRect();if(!rect.width)continue;var left=rect.left-cr.left,width=rect.width,top=rect.top-cr.top+rect.height/2+3;var box=cont.querySelector('.fs-ticks');if(box){box.style.left=left+'px';box.style.top=top+'px';box.style.width=width+'px';var span=Math.max(0,width-14);for(var j=0;j<box.children.length;j++){var p=box.children.length>1?j/(box.children.length-1):0;box.children[j].style.left=(span*p+6.5)+'px';}continue;}box=document.createElement('div');box.className='fs-ticks';box.style.left=left+'px';box.style.top=top+'px';box.style.width=width+'px';for(var i=0;i<tot;i++)(function(i){var d=document.createElement('div');d.className='fs-tick';var p=tot>1?i/(tot-1):0;d.style.left=(Math.max(0,width-14)*p+6.5)+'px';d.addEventListener('click',function(e){e.stopPropagation();inp.value=mn+i*ts;inp.dispatchEvent(new Event('input',{bubbles:true}));inp.dispatchEvent(new Event('change',{bubbles:true}));});box.appendChild(d);})(i);cont.appendChild(box);}};window.fsAnimOpen=function(el){el.classList.add('fs-anim-open');clearTimeout(el._fsAO);el._fsAO=setTimeout(function(){el.classList.remove('fs-anim-open');},400);};window.fsGap=function(el){var p=el.parentElement;while(p&&getComputedStyle(p).display==='contents')p=p.parentElement;if(!p)return 0;var cs=getComputedStyle(p);if(cs.display.indexOf('flex')===-1&&cs.display.indexOf('grid')===-1)return 0;return parseFloat(cs.rowGap)||0;};window.fsScrollBy=function(px){var y0=window.scrollY;try{window.scrollBy({top:px,behavior:'smooth'});}catch(e){}setTimeout(function(){if(Math.abs(window.scrollY-y0)<2)window.scrollTo(0,y0+px);},180);};document.addEventListener('click',function(e){var b=e.target.closest('#tab-qwen button.label-wrap');if(b){var acc=b.closest('.gr-accordion');if(!acc)return;var c=acc.querySelector('[data-testid=accordion-content]');if(!c)return;if(b.dataset.fsAnim){return;}if(c.style.display!=='none'){e.stopPropagation();e.preventDefault();b.dataset.fsAnim='1';c.style.overflow='hidden';c.style.height=c.scrollHeight+'px';b.style.marginBottom='0px';void c.offsetHeight;c.style.transition='height .22s cubic-bezier(.4,0,.2,1),opacity .2s ease,transform .22s ease';c.style.height='0px';c.style.opacity='0';c.style.transform='translateY(-6px)';setTimeout(function(){c.style.transition='';c.style.height='';c.style.overflow='';c.style.opacity='';c.style.transform='';if(c.style.display!=='none')b.click();setTimeout(function(){delete b.dataset.fsAnim;b.style.marginBottom='';},60);},230);return;}e.stopPropagation();e.preventDefault();b.dataset.fsAnim='1';window.fsAnimOpen(acc);b.click();c.style.overflow='hidden';c.style.height='0px';c.style.transition='height .22s cubic-bezier(.4,0,.2,1)';var n=0;requestAnimationFrame(function retry(){if(c.scrollHeight<2&&n++<60){requestAnimationFrame(retry);return;}c.style.height=c.scrollHeight+'px';setTimeout(function(){c.style.transition='';c.style.height='';c.style.overflow='';fsTicks();var r=c.getBoundingClientRect();var over=r.bottom-window.innerHeight;if(over>0){var hb=b.getBoundingClientRect();var byHeader=hb.top-16;if(byHeader<0)byHeader=0;fsScrollBy(Math.min(over+16,byHeader));}delete b.dataset.fsAnim;},230);});return;}var lt=e.target.closest('.fs-look-toggle');if(lt){setTimeout(function(){var g=lt.closest('.fs-checks');if(!g||!g.classList.contains('fs-look-open'))return;var ex=g.querySelectorAll('.fs-look-extra');var last=ex[ex.length-1];if(!last)return;var r=last.getBoundingClientRect();var over=r.bottom-window.innerHeight;if(over>0)fsScrollBy(over+12);},260);return;}var d=e.target.closest('details.fs-help');if(d){var sm=e.target.closest('summary');if(!sm||sm.parentNode!==d)return;e.preventDefault();if(d.dataset.fsAnim)return;d.dataset.fsAnim='1';var hb=d.querySelector('.fs-help-body');var wasOpen=d.open;var h0=d.getBoundingClientRect().height;var h1;if(wasOpen){d.open=false;h1=d.getBoundingClientRect().height;d.open=true;}else{d.open=true;h1=d.getBoundingClientRect().height;}d.style.setProperty('overflow','hidden','important');var an=[];if(d.animate){an.push(d.animate([{height:h0+'px'},{height:h1+'px'}],{duration:220,easing:'cubic-bezier(.4,0,.2,1)',fill:'forwards'}));if(wasOpen&&hb&&hb.animate)an.push(hb.animate([{opacity:1},{opacity:0}],{duration:180,easing:'ease',fill:'forwards'}));}if(!wasOpen)window.fsAnimOpen(d);var hdone=0;var hfin=function(){if(hdone)return;hdone=1;if(wasOpen)d.open=false;for(var i=0;i<an.length;i++){try{an[i].cancel();}catch(x){}}d.style.removeProperty('overflow');delete d.dataset.fsAnim;};if(an.length)an[0].onfinish=hfin;setTimeout(hfin,320);if(!wasOpen)setTimeout(function(){if(!d.open||!hb)return;var r=hb.getBoundingClientRect();var over=r.bottom-window.innerHeight;if(over>0)fsScrollBy(over+12);},250);return;}},true);document.addEventListener('change',function(){fsChipSync();},true);document.addEventListener('DOMContentLoaded',function(){fsChipSync();fsChipTips();fsTicks();});window.setInterval(function(){fsChipSync();},1500);fsChipSync();fsChipTips();fsTicks();window.fsShowCompare=function(before,after){var ov=document.createElement('div');ov.style.cssText='position:fixed;inset:0;background:rgba(0,0,0,.9);z-index:100000;display:flex;align-items:center;justify-content:center;cursor:ew-resize';var wrap=document.createElement('div');wrap.style.cssText='position:relative;max-width:96vw;max-height:96vh;touch-action:none';var afterImg=new Image();afterImg.src=after;afterImg.style.cssText='max-width:96vw;max-height:96vh;object-fit:contain;display:block;pointer-events:none';var beforeImg=new Image();beforeImg.src=before;beforeImg.style.cssText='position:absolute;top:0;left:0;width:100%;height:100%;object-fit:contain;pointer-events:none';var bar=document.createElement('div');bar.style.cssText='position:absolute;top:0;bottom:0;width:3px;background:#fff;box-shadow:0 0 6px rgba(0,0,0,.6);pointer-events:none';wrap.appendChild(afterImg);wrap.appendChild(beforeImg);wrap.appendChild(bar);var mkLbl=function(t,side){var l=document.createElement('div');l.textContent=t;l.style.cssText='position:absolute;top:8px;'+side+':10px;font:600 12px Inter,sans-serif;color:#fff;background:rgba(0,0,0,.55);padding:3px 10px;border-radius:999px;pointer-events:none';return l;};wrap.appendChild(mkLbl('До','left'));wrap.appendChild(mkLbl('Після','right'));var pos=50;var setPos=function(p){pos=Math.max(0,Math.min(100,p));beforeImg.style.clipPath='inset(0 '+(100-pos)+'% 0 0)';bar.style.left=pos+'%';};var drag=false;wrap.addEventListener('pointerdown',function(e){e.preventDefault();drag=true;wrap.setPointerCapture(e.pointerId);mv(e);});var mv=function(e){if(!drag)return;e.preventDefault();var r=wrap.getBoundingClientRect();setPos((e.clientX-r.left)/r.width*100);};wrap.addEventListener('pointermove',mv);wrap.addEventListener('pointerup',function(){drag=false;});var close=function(){document.removeEventListener('keydown',esc);ov.remove();};var esc=function(e){if(e.key==='Escape')close();};document.addEventListener('keydown',esc);ov.addEventListener('click',function(e){if(e.target===ov)close();});ov.appendChild(wrap);document.body.appendChild(ov);setPos(50);};var fsB=''' + chr(39)
 _HEAD_P2 = r'''';var fsBanner=function(){var d=document.createElement('div');d.style.cssText='position:fixed;top:0;left:0;right:0;z-index:200001;background:#a33;color:#fff;font:600 14px Inter,sans-serif;padding:10px;text-align:center';d.textContent='Сторінка застаріла після оновлення — натисни Ctrl+Shift+R';document.body.appendChild(d);};var fsCheck=function(){fetch('/',{cache:'no-store'}).then(function(r){return r.text()}).then(function(t){var m=t.match(/FS_BUILD='([0-9]+)'/);if(m&&m[1]!==fsB)fsBanner();}).catch(function(){})};fsCheck();setInterval(fsCheck,15000);</script>'''
 HEAD = _HEAD_P1 + FS_BUILD + _HEAD_P2
-HEADER_HTML = '''
+# Чіп моделі в шапці — живе дзеркало дропдауна «Модель дифузки» (єдине джерело
+# істини — канвас, шапка тільки показує). Мапа значення → короткий чіп-лейбл
+# поповнюється з choices при білді, тож майбутній скан папки моделей підхопиться сам.
+_MODEL_CHIP_LABELS = {"uc_int8": "UC int8 (Q6)"}
+
+
+def _header_html(model_value="uc_int8"):
+    model_lbl = _MODEL_CHIP_LABELS.get(model_value, model_value)
+    return '''
 <div class="app-head">
   <img class="app-logo" alt="Filthy Studios" src="%s">
   <div>
     <h1 class="app-title">Filthy <span class="accent">Studios</span></h1>
     <p class="app-sub">Без цензури. Без лімітів. Без питань.</p>
   </div>
-  <div class="app-chips"><span class="chip">Qwen Image 2.1</span><span class="chip">ComfyUI</span><span class="chip">без фільтрів</span></div>
-</div>''' % _logo_data_uri()
+  <div class="app-chips"><span class="chip">%s</span><span class="chip">ComfyUI</span></div>
+</div>''' % (_logo_data_uri(), html.escape(str(model_lbl)))
 
 SEC = lambda t: gr.HTML(f'<p class="fs-sec">{t}</p>')
 
@@ -850,61 +944,11 @@ def _owned_server_processes():
     return targets
 
 
-def ui_shutdown():
-    """Завершує налаштовані ComfyUI/LLM, потім сам застосунок."""
-    import psutil
-    gr.Info("Завершую роботу: зупиняю власні фонові сервіси й закриваю застосунок…")
-    targets = _owned_server_processes()
-    for proc in targets:
-        try:
-            proc.terminate()
-        except (psutil.NoSuchProcess, psutil.AccessDenied):
-            pass
-    _, alive = psutil.wait_procs(targets, timeout=10)
-    for proc in alive:
-        try:
-            proc.kill()
-        except (psutil.NoSuchProcess, psutil.AccessDenied):
-            pass
-    time.sleep(1.0)          # дати тосту/відповіді піти
-    os._exit(0)              # завершити сам app
-
-
-
-def ui_restart_interface():
-    """Перезапускає лише Gradio UI; ComfyUI та LLM лишаються працювати."""
-    import subprocess
-    app_dir = os.path.dirname(os.path.abspath(__file__))
-    helper = os.path.join(app_dir, "restart_interface.bat")
-    gr.Info("Перезапускаю лише інтерфейс…")
-    subprocess.Popen(
-        ["cmd.exe", "/c", "start", "", "/min", helper],
-        cwd=app_dir,
-        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    time.sleep(1.0)
-    os._exit(0)
-
-def add_exit_btn():
-    """Компактна кнопка «Завершити програму» з підтвердженням + авто-скиданням."""
-    btn = gr.Button("Завершити програму", variant="secondary", size="sm",
-                    elem_classes="fs-exit-btn fs-ico fs-ico-power")
-    make_confirm(btn, "Завершити програму", "Точно завершити?", ui_shutdown)
-
-
-
-def add_restart_btn():
-    btn = gr.Button("Перезапустити UI", size="sm",
-                    elem_classes="fs-btn-sm fs-restart-btn fs-ico fs-ico-reload")
-    btn.click(ui_restart_interface, inputs=None, outputs=None)
-
 def build_ui():
     with gr.Blocks(title="Filthy Studios — Qwen Edit",
                    fill_width=True) as demo:
         with gr.Column(elem_classes="app-header"):
-            gr.HTML(HEADER_HTML)
-            with gr.Row(elem_classes="fs-headexit"):
-                add_restart_btn()
-                add_exit_btn()
+            header = gr.HTML(_header_html())
 
         # Глобальна панель черги (П.1): видима на всіх вкладках, одна на все вікно
         queue_html, has_running, has_pending = ui_queue_panel()
@@ -950,6 +994,14 @@ def build_ui():
                 # фото+референси+промпт+налаштування з ctx прогону
                 q_load_btn.click(load_queue_item, [q_load_target],
                                  [q[k] for k in _QUEUE_LOAD_KEYS])
+
+                # живий чіп моделі в шапці: дропдаун «Модель дифузки» — джерело
+                # істини, шапка тільки показує вибір (.change ловить і відновлення
+                # налаштувань з demo.load — gr.update(value=…) стріляє change)
+                for _lbl, _val in q["model"].choices:
+                    _MODEL_CHIP_LABELS.setdefault(
+                        _val, str(_lbl).split(" — ")[0])
+                q["model"].change(_header_html, [q["model"]], [header])
 
 
             with gr.Tab("Бібліотека", id="tab-history", elem_id="tab-history"):
@@ -1087,6 +1139,7 @@ def build_ui():
                     with _PENDING_LOCK:
                         _PENDING.append({"kind": "reroll", "t0": time.time(),
                                          "ctx": ctx})
+                        _save_pending()
                     print(f"[REROLL] submit ok pid={ctx['prompt_id'][:8]}",
                           flush=True)
                     return gr.update(value=_REROLL_BUSY_LABEL)
@@ -1178,6 +1231,7 @@ def build_ui():
             run_upd = gr.update()
             still_run = still_rr = 0
             done_list = []
+            _pending_modified = False
             with _PENDING_LOCK:
                 for p in list(_PENDING):
                     try:
@@ -1186,6 +1240,7 @@ def build_ui():
                         print(f"[POLL] помилка прогону: {e}", flush=True)
                         gr.Warning(f"Помилка генерації: {e}")
                         _PENDING.remove(p)
+                        _pending_modified = True
                         continue
                     if r is None:
                         if p["kind"] == "run":
@@ -1194,7 +1249,10 @@ def build_ui():
                             still_rr += 1
                         continue
                     _PENDING.remove(p)
+                    _pending_modified = True
                     done_list.append((p, r))
+            if _pending_modified:
+                _save_pending()
             if done_list:
                 p, (path, seed_str) = done_list[-1]
                 _poll_tick.last["pid"] = p["ctx"]["prompt_id"]
@@ -1214,11 +1272,14 @@ def build_ui():
                                 else "Запустити Qwen")
             rr_upd = gr.update(value=_REROLL_BUSY_LABEL if still_rr
                                else _REROLL_LABEL)
-            # статус: прогони спорожніли — «Готово · N с»
+            # статус: прогони спорожніли — «Готово · N с» (ОДИН раз: prev
+            # скидається, інакше кожен тік переписував би «Готово» з новим,
+            # зростаючим secs — час «тікає» після завершення)
             if not still_run and not still_rr and _poll_tick.prev:
                 secs = max(0, time.time() - float(_poll_tick.prev_t0 or 0))
                 st_upd = f"Готово · {secs:.0f} с"
                 flag_upd = False
+                _poll_tick.prev = False
             if still_run:
                 _poll_tick.prev = True
                 _poll_tick.prev_t0 = min(
@@ -1335,6 +1396,7 @@ def build_ui():
 if __name__ == "__main__":
     cleanup_old_files()
     _migrate_history_files()
+    _recover_orphans()   # відновити прогони що були в черзі під час рестарту
     build_ui().launch(server_name="127.0.0.1", server_port=7860, inbrowser=os.environ.get("FS_STARTUP_BROWSER") != "1",
                       css=CSS, head=HEAD,
                       allowed_paths=[COMFY_OUT, HISTORY_DIR],

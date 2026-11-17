@@ -197,7 +197,6 @@ def build_qwen_tab(lora_choices=("chatrlabs-omni-lora-v0.1-bf16.safetensors",), 
             cmp_trigger = gr.HTML("", visible=True, elem_classes="fs-cmp-trigger")
             with gr.Group(elem_classes="fs-card"):
                 used = gr.Textbox(label="Використаний seed", interactive=False, placeholder="—")
-            gr.HTML('<div class="fs-hint">Модель важка для 8 ГБ VRAM; невеликий розмір рендера працює стабільніше.</div>')
 
     # статус генерації (П.2)
     btn_run.click(status_start, inputs=None, outputs=[st_t0, st_flag])
