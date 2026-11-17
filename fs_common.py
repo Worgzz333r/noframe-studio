@@ -19,12 +19,18 @@ import gradio as gr
 _cmp_seq = itertools.count(1)
 
 
-def cmp_trigger_html(before, after):
-    """HTML тригера .fs-cmp-go з унікальним номером кліка (data-seq)."""
+def cmp_trigger_html(before, after, lbl1=None, lbl2=None):
+    """HTML тригера .fs-cmp-go з унікальним номером кліка (data-seq).
+    lbl1/lbl2 — підписи бейджів оверлея (без них JS ставить «До»/«Після»)."""
     import html as _h
+    extra = ""
+    if lbl1:
+        extra += f' data-lbl1="{_h.escape(str(lbl1), quote=True)}"'
+    if lbl2:
+        extra += f' data-lbl2="{_h.escape(str(lbl2), quote=True)}"'
     return (f'<div class="fs-cmp-go" data-seq="{next(_cmp_seq)}" '
             f'data-before="{_h.escape(before, quote=True)}" '
-            f'data-after="{_h.escape(after, quote=True)}"></div>')
+            f'data-after="{_h.escape(after, quote=True)}"{extra}></div>')
 
 
 # ---------- Прогрес генерації ----------
