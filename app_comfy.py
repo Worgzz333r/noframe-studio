@@ -30,7 +30,7 @@ from comfy_api import (COMFY, COMFY_STARTING_FILE, COMFY_OUT, COMFY_INPUT,
                        _grab_image)
 
 from enhancer import (LLM_DIR, LLM_PORT, PILL_SYS_PROMPT, QWEN_SYS_PROMPT,
-                      ensure_sidecar, enhance_prompt, expand_snippet,
+                      ensure_sidecar, enhance_prompt, complete_pill,
                       apply_pills, BSIZE_UC)
 
 import pills
@@ -205,10 +205,12 @@ def qwen_generate(image_paths=None, prompt="", steps=25, seed=-1, enhance=True,
     if final_prompt and final_prompt.strip():
         # юзер вже бачив/редагував промпт (кнопка ✨) — беремо як є
         prompt = final_prompt.strip()
-    elif enhance:
-        prompt = (enhance_prompt(prompt, image_paths, keep_style=keep_style,
-                                 mask_path=mask_path)
-                  if image_paths else prompt)
+    elif enhance and (prompt or "").strip():
+        # авто-покращення тільки при непорожній інструкції; порожні поля +
+        # активні чіпи = генерація ТІЛЬКИ з чіпами (запит юзера 2026-11-18),
+        # опис фото можна отримати явно кнопкою «Покращити» — у фінальному
+        prompt = enhance_prompt(prompt, image_paths, keep_style=keep_style,
+                                mask_path=mask_path)
     bsize = max(-2, min(2, int(breast_size or 0)))
     pill_ids = [pid for pid in (pill_ids or []) if isinstance(pid, str)]
     prompt = apply_pills(prompt, pills.active_texts(pills.load(), pill_ids),
@@ -599,10 +601,16 @@ def qwen_run_canvas(editor_value, prompt, final_prompt, auto_enhance,
                          upscale_method=upscale_method, model=model, **kw)
 
 
-def qwen_enhance_canvas(editor_value, prompt, keep_style=False, pill_ids=None,
-                        ref2=None, ref3=None, breast_size=0):
+def qwen_enhance_canvas(editor_value, prompt, final_prompt="", keep_style=False,
+                        pill_ids=None, ref2=None, ref3=None, breast_size=0):
     """«Покращити промпт» для канваса mask_canvas: показує результат
     enhancer'а ДО генерації, юзер може відредагувати фінальний промпт.
+    ДЖЕРЕЛО = «Фінальний промпт», якщо непорожній, інакше «Що зробити»
+    (фікс 2026-11-18: кнопка читала лише «Що зробити» → з порожнім полем
+    4B вигадував «інструкцію» сам і роздягав; юзер же пише у фінальне).
+    Пігулки і повзунок ДОЛІПЛЮЮТЬСЯ до результату (юзер хоче бачити у
+    «Фінальному» готовий текст з чіпами; apply_pills ідемпотентний —
+    при генерації дубля не буде).
     Референси передаються далі — enhancer бачить одяг/стиль і описує
     перенесення, а не вигадує річ сам."""
     img, mask = decode_canvas(editor_value)
@@ -611,7 +619,8 @@ def qwen_enhance_canvas(editor_value, prompt, keep_style=False, pill_ids=None,
     refs = [r for r in (ref2, ref3) if r]
     if not photo and refs:
         photo, refs = refs[0], refs[1:]
-    text = enhance_prompt(prompt, ([photo] if photo else []) + refs,
+    src = (final_prompt or "").strip() or (prompt or "").strip()
+    text = enhance_prompt(src, ([photo] if photo else []) + refs,
                           keep_style=bool(keep_style), mask_path=maskp)
     return apply_pills(text, pills.active_texts(pills.load(), pill_ids or []),
                        bsize=int(breast_size or 0))
@@ -653,14 +662,16 @@ def _logo_data_uri():
 # Позначка збірки для детектора застарілої сторінки: Gradio роздає головну
 # сторінку БЕЗ кеш-заголовків, тож після рестарту браузер може тримати старий
 # фронтенд — його події бʼють у новий бекенд (прогони «зникають»). HEAD містить
-# FS_BUILD; той самий скрипт порівнює свою мітку з / (no-store) і показує банер.
+# FS_BUILD; той самий скрипт порівнює свою мітку з / (no-store) і сам
+# перезавантажує сторінку, коли сервер повернувся з новим білдом (рестарт
+# з трея — стара вкладка оживає сама, без банера і Ctrl+Shift+R).
 FS_BUILD = time.strftime("%Y%m%d%H%M%S")
 
 # Шрифти підключаються через head (Gradio 6: head/css живуть у launch())
 # + глобальний JS: Ctrl+Enter = запуск (П.4), дії рядків черги-дока (П.1),
 # авто-згортання дока на вузьких екранах.
-_HEAD_P1 = r'''<link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet"><script>document.addEventListener('keydown',function(e){if((e.ctrlKey||e.metaKey)&&e.key==='Enter'){var ae=document.activeElement;if(ae&&/TEXTAREA|INPUT/.test(ae.tagName)){var panes=document.querySelectorAll('[role=tabpanel]');var panel=null;for(var i=0;i<panes.length;i++){if(panes[i].offsetParent!==null){panel=panes[i];break;}}var scope=panel||document;var btns=scope.querySelectorAll('.fs-btn-run');for(var j=0;j<btns.length;j++){if(btns[j].offsetParent!==null){e.preventDefault();btns[j].click();break;}}}}});window.fsQueueAnim=function(d,collapse){if(d.dataset.fsQAnim)return;d.dataset.fsQAnim='1';window.fsDockTouched=1;var r0=d.getBoundingClientRect(),c0=getComputedStyle(d);var a={width:r0.width+'px',height:r0.height+'px',paddingLeft:c0.paddingLeft,paddingRight:c0.paddingRight};d.style.transition='none';if(collapse)d.classList.add('fs-collapsed');else d.classList.remove('fs-collapsed');var r1=d.getBoundingClientRect(),c1=getComputedStyle(d);var b={width:r1.width+'px',height:r1.height+'px',paddingLeft:c1.paddingLeft,paddingRight:c1.paddingRight};var cw=r1.width-parseFloat(c1.paddingLeft)-parseFloat(c1.paddingRight);d.style.setProperty('min-width','0px','important');var anim=d.animate?d.animate([a,b],{duration:220,easing:'cubic-bezier(.4,0,.2,1)'}):null;var fade=collapse?[d.querySelector('.fs-qmini')]:[].slice.call(d.querySelectorAll('.fs-qhead,.fs-qbody,.fs-qctl'));for(var k=0;k<fade.length;k++){if(!fade[k])continue;if(!collapse)fade[k].style.minWidth=cw+'px';if(fade[k].animate)fade[k].animate([{opacity:0},{opacity:1}],{duration:180,easing:'ease'});}var done=0;var fin=function(){if(done)return;done=1;if(anim){try{anim.cancel();}catch(e){}}d.style.removeProperty('min-width');d.style.transition='';for(var k=0;k<fade.length;k++){if(fade[k])fade[k].style.minWidth='';}delete d.dataset.fsQAnim;};if(anim)anim.onfinish=fin;setTimeout(fin,320);};document.addEventListener('click',function(e){var d=e.target.closest('.fs-qdel');if(d){e.preventDefault();var ta=document.querySelector('.fs-q-target textarea');if(ta){ta.value=d.getAttribute('data-pid')||'';ta.dispatchEvent(new Event('input',{bubbles:true}));setTimeout(function(){var b=document.getElementById('q-del-btn');if(b)b.click();},80);}return;}var cd=e.target.closest('.fs-queue-dock.fs-collapsed');if(cd&&!e.target.closest('.fs-qctl')){window.fsQueueAnim(cd,false);return;}var lt=e.target.closest('.fs-look-toggle');if(lt){var g=lt.closest('.fs-checks');if(g){if(g.getAttribute('data-fs-anim'))return;g.setAttribute('data-fs-anim','1');setTimeout(function(){g.removeAttribute('data-fs-anim');},300);if(g.classList.contains('fs-look-open')){var ex=g.querySelectorAll('.fs-look-extra');var k=0;var h0=g.getBoundingClientRect().height;g.style.setProperty('overflow','hidden','important');for(k=0;k<ex.length;k++)ex[k].style.setProperty('display','none','important');var hc=g.getBoundingClientRect().height;for(k=0;k<ex.length;k++)ex[k].style.removeProperty('display');for(k=0;k<ex.length;k++){ex[k].style.setProperty('display','inline-flex','important');ex[k].style.setProperty('animation','none','important');}g.classList.remove('fs-look-open');g.classList.add('fs-tip-off');window.fsAnimBusy=1;var anms=[];if(g.animate){anms.push(g.animate([{height:h0+'px'},{height:hc+'px'}],{duration:220,easing:'cubic-bezier(.4,0,.2,1)',fill:'forwards'}));for(k=0;k<ex.length;k++){if(ex[k].animate)anms.push(ex[k].animate([{opacity:1},{opacity:0}],{duration:180,easing:'ease',fill:'forwards'}));}}var fdone=0;var fin=function(){if(fdone)return;fdone=1;window.fsAnimBusy=0;g.classList.remove('fs-tip-off');for(k=0;k<ex.length;k++){ex[k].style.removeProperty('display');ex[k].style.removeProperty('animation');}g.style.overflow='';for(var i=0;i<anms.length;i++){try{anms[i].cancel();}catch(e){}}};if(anms.length)anms[0].onfinish=fin;setTimeout(fin,400);lt.textContent='Додатки до промпта ▾';;}else{var hcur=g.getBoundingClientRect().height;window.fsAnimBusy=1;window.fsAnimOpen(g);g.style.setProperty('overflow','hidden','important');g.style.height=hcur+'px';g.classList.add('fs-look-open');g.classList.add('fs-tip-off');g.style.height='auto';var hf=g.getBoundingClientRect().height;g.style.height=hcur+'px';void g.offsetHeight;g.style.transition='height .22s cubic-bezier(.4,0,.2,1)';g.style.height=hf+'px';setTimeout(function(){g.style.transition='';g.style.height='';g.style.overflow='';window.fsAnimBusy=0;g.classList.remove('fs-tip-off');window.fsChipTips();window.fsTicks();},230);lt.textContent='Сховати додатки ▴';}}}var st=e.target.closest('.fs-slider-toggle');if(st){var sg=st.closest('.fs-slider-group');if(sg){var so=sg.querySelector('.fs-slider-options');if(so){if(sg.getAttribute('data-fs-anim'))return;sg.setAttribute('data-fs-anim','1');setTimeout(function(){sg.removeAttribute('data-fs-anim');},300);var fsg=window.fsGap(so);if(sg.classList.contains('fs-sliders-open')){var h0=so.getBoundingClientRect().height;window.fsAnimBusy=1;so.style.setProperty('overflow','hidden','important');var anms=[];if(so.animate){anms.push(so.animate([{height:h0+'px',marginTop:'0px'},{height:'0px',marginTop:(-fsg)+'px'}],{duration:220,easing:'cubic-bezier(.4,0,.2,1)',fill:'forwards'}));anms.push(so.animate([{opacity:1},{opacity:0}],{duration:180,easing:'ease',fill:'forwards'}));var sdone=0;var sfin=function(){if(sdone)return;sdone=1;window.fsAnimBusy=0;sg.classList.remove('fs-sliders-open');st.textContent='Параметри повзунків ▾';so.style.overflow='';so.style.height='';so.style.marginTop='';so.style.opacity='';window.fsTicks();for(var i=0;i<anms.length;i++){try{anms[i].cancel();}catch(e){}}};anms[0].onfinish=sfin;setTimeout(sfin,400);}else{sg.classList.remove('fs-sliders-open');so.style.overflow='';}}else{window.fsAnimBusy=1;window.fsAnimOpen(sg);sg.classList.add('fs-sliders-open');st.textContent='Сховати повзунки ▴';so.style.setProperty('overflow','hidden','important');so.style.height='0px';so.style.marginTop=(-fsg)+'px';void so.offsetHeight;so.style.transition='height .22s cubic-bezier(.4,0,.2,1),margin-top .22s cubic-bezier(.4,0,.2,1)';so.style.height=so.scrollHeight+'px';so.style.marginTop='0px';setTimeout(function(){so.style.transition='';so.style.height='';so.style.marginTop='';so.style.overflow='';window.fsAnimBusy=0;window.fsTicks();},240);}}}}var t=e.target.closest('.fs-qtoggle');if(t){var root=t.closest('.fs-queue-dock');if(root)window.fsQueueAnim(root,!root.classList.contains('fs-collapsed'));}var qr=e.target.closest('.fs-qrow[data-pid]');if(qr){var ta=document.querySelector('.fs-q-load-target textarea');if(ta){ta.value=qr.getAttribute('data-pid');ta.dispatchEvent(new Event('input',{bubbles:true}));var lb=document.getElementById('q-load-btn');if(lb)setTimeout(function(){lb.click();},80);}return;}});function fsCollapseDock(){if(window.fsDockTouched)return;if(window.innerWidth<1360){document.querySelectorAll('.fs-queue-dock').forEach(function(d){d.classList.add('fs-collapsed');});}}window.addEventListener('DOMContentLoaded',fsCollapseDock);setTimeout(fsCollapseDock,3000);setTimeout(fsCollapseDock,8000);window.fsShowFull=function(src){var ov=document.createElement('div');ov.style.cssText='position:fixed;inset:0;background:rgba(0,0,0,.86);z-index:99999;display:flex;align-items:center;justify-content:center;cursor:zoom-out';var im=document.createElement('img');im.src=src;im.style.cssText='max-width:96vw;max-height:96vh;object-fit:contain';ov.appendChild(im);var close=function(){document.removeEventListener('keydown',esc);ov.remove();};var esc=function(e){if(e.key==='Escape')close();};document.addEventListener('keydown',esc);ov.addEventListener('click',close);document.body.appendChild(ov);};new MutationObserver(function(){if(window.fsAnimBusy)return;var t=document.querySelector('.fs-cmp-go:not(.fs-done)');if(t){t.classList.add('fs-done');fsShowCompare(t.getAttribute('data-before'),t.getAttribute('data-after'),t.getAttribute('data-lbl1'),t.getAttribute('data-lbl2'));}var rbs=document.querySelectorAll('.fs-reroll-btn,.fs-btn-run');for(var k=0;k<rbs.length;k++){var rb=rbs[k];var busy=rb.textContent.indexOf('Генерація йде')!==-1;if(busy!==rb.classList.contains('fs-reroll-busy'))rb.classList.toggle('fs-reroll-busy',busy);}fsChipTips();fsTicks();}).observe(document.body,{childList:true,subtree:true,characterData:true});window.fsChipSync=function(){var ls=document.querySelectorAll('.fs-checks label.checkbox-container');for(var k=0;k<ls.length;k++){var ci=ls[k].querySelector('input');if(ci)ls[k].classList.toggle('fs-chip-on',!!ci.checked);}};window.fsChipTips=function(){var tips=(function(){var el=document.getElementById('fs-pill-tips');try{return el?JSON.parse(el.getAttribute('data-tips')||'{}'):{}}catch(e){return{}}})();;var ls=document.querySelectorAll('.fs-checks label.checkbox-container');for(var k=0;k<ls.length;k++){var t=ls[k].textContent.trim();var tip=tips[t];if(tip&&ls[k].getAttribute('data-tip')!==tip)ls[k].setAttribute('data-tip',tip);var card=ls[k].closest('.fs-card');if(card){var lr=ls[k].getBoundingClientRect(),cr=card.getBoundingClientRect();ls[k].classList.toggle('fs-tip-r',!!tip&&(lr.left-cr.left)+240>cr.width);}}};window.addEventListener('resize',function(){fsChipTips();fsTicks();});window.fsTicks=function(){var ins=document.querySelectorAll('input[type=range]');for(var k=0;k<ins.length;k++){var inp=ins[k];if(inp.closest('.mc'))continue;var mn=parseFloat(inp.min||inp.getAttribute('aria-valuemin')),mx=parseFloat(inp.max||inp.getAttribute('aria-valuemax')),st=parseFloat(inp.step)||1;if(!isFinite(mn)||!isFinite(mx))continue;var n=Math.round((mx-mn)/st);if(n<1)continue;var ts=st;var tot=n+1;if(tot>16){ts=st*Math.ceil(tot/12);tot=Math.round((mx-mn)/ts)+1;}var cont=inp.closest('.fs-bsize')||inp.closest('.slider_input_container')||inp.parentElement;if(!cont)continue;var rect=inp.getBoundingClientRect(),cr=cont.getBoundingClientRect();if(!rect.width)continue;var left=rect.left-cr.left,width=rect.width,top=rect.top-cr.top+rect.height/2+3;var box=cont.querySelector('.fs-ticks');if(box){box.style.left=left+'px';box.style.top=top+'px';box.style.width=width+'px';var span=Math.max(0,width-14);for(var j=0;j<box.children.length;j++){var p=box.children.length>1?j/(box.children.length-1):0;box.children[j].style.left=(span*p+6.5)+'px';}continue;}box=document.createElement('div');box.className='fs-ticks';box.style.left=left+'px';box.style.top=top+'px';box.style.width=width+'px';for(var i=0;i<tot;i++)(function(i){var d=document.createElement('div');d.className='fs-tick';var p=tot>1?i/(tot-1):0;d.style.left=(Math.max(0,width-14)*p+6.5)+'px';d.addEventListener('click',function(e){e.stopPropagation();inp.value=mn+i*ts;inp.dispatchEvent(new Event('input',{bubbles:true}));inp.dispatchEvent(new Event('change',{bubbles:true}));});box.appendChild(d);})(i);cont.appendChild(box);}};window.fsAnimOpen=function(el){el.classList.add('fs-anim-open');clearTimeout(el._fsAO);el._fsAO=setTimeout(function(){el.classList.remove('fs-anim-open');},400);};window.fsGap=function(el){var p=el.parentElement;while(p&&getComputedStyle(p).display==='contents')p=p.parentElement;if(!p)return 0;var cs=getComputedStyle(p);if(cs.display.indexOf('flex')===-1&&cs.display.indexOf('grid')===-1)return 0;return parseFloat(cs.rowGap)||0;};window.fsScrollBy=function(px){var y0=window.scrollY;try{window.scrollBy({top:px,behavior:'smooth'});}catch(e){}setTimeout(function(){if(Math.abs(window.scrollY-y0)<2)window.scrollTo(0,y0+px);},180);};document.addEventListener('click',function(e){var b=e.target.closest('#tab-qwen button.label-wrap');if(b){var acc=b.closest('.gr-accordion');if(!acc)return;var c=acc.querySelector('[data-testid=accordion-content]');if(!c)return;if(b.dataset.fsAnim){return;}if(c.style.display!=='none'){e.stopPropagation();e.preventDefault();b.dataset.fsAnim='1';c.style.overflow='hidden';c.style.height=c.scrollHeight+'px';b.style.marginBottom='0px';void c.offsetHeight;c.style.transition='height .22s cubic-bezier(.4,0,.2,1),opacity .2s ease,transform .22s ease';c.style.height='0px';c.style.opacity='0';c.style.transform='translateY(-6px)';setTimeout(function(){c.style.transition='';c.style.height='';c.style.overflow='';c.style.opacity='';c.style.transform='';if(c.style.display!=='none')b.click();setTimeout(function(){delete b.dataset.fsAnim;b.style.marginBottom='';},60);},230);return;}e.stopPropagation();e.preventDefault();b.dataset.fsAnim='1';window.fsAnimOpen(acc);b.click();c.style.overflow='hidden';c.style.height='0px';c.style.transition='height .22s cubic-bezier(.4,0,.2,1)';var n=0;requestAnimationFrame(function retry(){if(c.scrollHeight<2&&n++<60){requestAnimationFrame(retry);return;}c.style.height=c.scrollHeight+'px';setTimeout(function(){c.style.transition='';c.style.height='';c.style.overflow='';fsTicks();var r=c.getBoundingClientRect();var over=r.bottom-window.innerHeight;if(over>0){var hb=b.getBoundingClientRect();var byHeader=hb.top-16;if(byHeader<0)byHeader=0;fsScrollBy(Math.min(over+16,byHeader));}delete b.dataset.fsAnim;},230);});return;}var lt=e.target.closest('.fs-look-toggle');if(lt){setTimeout(function(){var g=lt.closest('.fs-checks');if(!g||!g.classList.contains('fs-look-open'))return;var ex=g.querySelectorAll('.fs-look-extra');var last=ex[ex.length-1];if(!last)return;var r=last.getBoundingClientRect();var over=r.bottom-window.innerHeight;if(over>0)fsScrollBy(over+12);},260);return;}var d=e.target.closest('details.fs-help');if(d){var sm=e.target.closest('summary');if(!sm||sm.parentNode!==d)return;e.preventDefault();if(d.dataset.fsAnim)return;d.dataset.fsAnim='1';var hb=d.querySelector('.fs-help-body');var wasOpen=d.open;var h0=d.getBoundingClientRect().height;var h1;if(wasOpen){d.open=false;h1=d.getBoundingClientRect().height;d.open=true;}else{d.open=true;h1=d.getBoundingClientRect().height;}d.style.setProperty('overflow','hidden','important');var an=[];if(d.animate){an.push(d.animate([{height:h0+'px'},{height:h1+'px'}],{duration:220,easing:'cubic-bezier(.4,0,.2,1)',fill:'forwards'}));if(wasOpen&&hb&&hb.animate)an.push(hb.animate([{opacity:1},{opacity:0}],{duration:180,easing:'ease',fill:'forwards'}));}if(!wasOpen)window.fsAnimOpen(d);var hdone=0;var hfin=function(){if(hdone)return;hdone=1;if(wasOpen)d.open=false;for(var i=0;i<an.length;i++){try{an[i].cancel();}catch(x){}}d.style.removeProperty('overflow');delete d.dataset.fsAnim;};if(an.length)an[0].onfinish=hfin;setTimeout(hfin,320);if(!wasOpen)setTimeout(function(){if(!d.open||!hb)return;var r=hb.getBoundingClientRect();var over=r.bottom-window.innerHeight;if(over>0)fsScrollBy(over+12);},250);return;}},true);document.addEventListener('change',function(){fsChipSync();},true);document.addEventListener('DOMContentLoaded',function(){fsChipSync();fsChipTips();fsTicks();});window.setInterval(function(){fsChipSync();},1500);fsChipSync();fsChipTips();fsTicks();window.fsShowCompare=function(before,after,lbl1,lbl2){var ov=document.createElement('div');ov.style.cssText='position:fixed;inset:0;background:rgba(0,0,0,.9);z-index:100000;display:flex;align-items:center;justify-content:center;cursor:ew-resize';var wrap=document.createElement('div');wrap.style.cssText='position:relative;max-width:96vw;max-height:96vh;touch-action:none';var afterImg=new Image();afterImg.src=after;afterImg.style.cssText='max-width:96vw;max-height:96vh;object-fit:contain;display:block;pointer-events:none';var beforeImg=new Image();beforeImg.src=before;beforeImg.style.cssText='position:absolute;top:0;left:0;width:100%;height:100%;object-fit:contain;pointer-events:none';var bar=document.createElement('div');bar.style.cssText='position:absolute;top:0;bottom:0;width:3px;background:#fff;box-shadow:0 0 6px rgba(0,0,0,.6);pointer-events:none';wrap.appendChild(afterImg);wrap.appendChild(beforeImg);wrap.appendChild(bar);var mkLbl=function(t,side){var l=document.createElement('div');l.textContent=t;l.style.cssText='position:absolute;top:8px;'+side+':10px;font:600 12px Inter,sans-serif;color:#fff;background:rgba(0,0,0,.55);padding:3px 10px;border-radius:999px;pointer-events:none';return l;};wrap.appendChild(mkLbl(lbl1||'До','left'));wrap.appendChild(mkLbl(lbl2||'Після','right'));var pos=50;var setPos=function(p){pos=Math.max(0,Math.min(100,p));beforeImg.style.clipPath='inset(0 '+(100-pos)+'% 0 0)';bar.style.left=pos+'%';};var drag=false;wrap.addEventListener('pointerdown',function(e){e.preventDefault();drag=true;wrap.setPointerCapture(e.pointerId);mv(e);});var mv=function(e){if(!drag)return;e.preventDefault();var r=wrap.getBoundingClientRect();setPos((e.clientX-r.left)/r.width*100);};wrap.addEventListener('pointermove',mv);wrap.addEventListener('pointerup',function(){drag=false;});var close=function(){document.removeEventListener('keydown',esc);ov.remove();};var esc=function(e){if(e.key==='Escape')close();};document.addEventListener('keydown',esc);ov.addEventListener('click',function(e){if(e.target===ov)close();});ov.appendChild(wrap);document.body.appendChild(ov);setPos(50);};document.addEventListener('click',function(e){var m=e.target.closest('.fs-pill-manage');if(m){var ts=document.querySelectorAll('[role=tab]');for(var i=0;i<ts.length;i++){if(ts[i].textContent.indexOf('Студія')!==-1){ts[i].click();break;}}}},true);var fsB=''' + chr(39)
-_HEAD_P2 = r'''';var fsBanner=function(){var d=document.createElement('div');d.style.cssText='position:fixed;top:0;left:0;right:0;z-index:200001;background:#a33;color:#fff;font:600 14px Inter,sans-serif;padding:10px;text-align:center';d.textContent='Сторінка застаріла після оновлення — натисни Ctrl+Shift+R';document.body.appendChild(d);};var fsCheck=function(){fetch('/',{cache:'no-store'}).then(function(r){return r.text()}).then(function(t){var m=t.match(/FS_BUILD='([0-9]+)'/);if(m&&m[1]!==fsB)fsBanner();}).catch(function(){})};fsCheck();setInterval(fsCheck,15000);</script>'''
+_HEAD_P1 = r'''<link rel="preconnect" href="https://fonts.googleapis.com"><link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet"><script>document.addEventListener('keydown',function(e){if((e.ctrlKey||e.metaKey)&&e.key==='Enter'){var ae=document.activeElement;if(ae&&/TEXTAREA|INPUT/.test(ae.tagName)){var panes=document.querySelectorAll('[role=tabpanel]');var panel=null;for(var i=0;i<panes.length;i++){if(panes[i].offsetParent!==null){panel=panes[i];break;}}var scope=panel||document;var btns=scope.querySelectorAll('.fs-btn-run');for(var j=0;j<btns.length;j++){if(btns[j].offsetParent!==null){e.preventDefault();btns[j].click();break;}}}}});window.fsQueueAnim=function(d,collapse){if(d.dataset.fsQAnim)return;d.dataset.fsQAnim='1';window.fsDockTouched=1;var r0=d.getBoundingClientRect(),c0=getComputedStyle(d);var a={width:r0.width+'px',height:r0.height+'px',paddingLeft:c0.paddingLeft,paddingRight:c0.paddingRight};d.style.transition='none';if(collapse)d.classList.add('fs-collapsed');else d.classList.remove('fs-collapsed');var r1=d.getBoundingClientRect(),c1=getComputedStyle(d);var b={width:r1.width+'px',height:r1.height+'px',paddingLeft:c1.paddingLeft,paddingRight:c1.paddingRight};var cw=r1.width-parseFloat(c1.paddingLeft)-parseFloat(c1.paddingRight);d.style.setProperty('min-width','0px','important');var anim=d.animate?d.animate([a,b],{duration:220,easing:'cubic-bezier(.4,0,.2,1)'}):null;var fade=collapse?[d.querySelector('.fs-qmini')]:[].slice.call(d.querySelectorAll('.fs-qhead,.fs-qbody,.fs-qctl'));for(var k=0;k<fade.length;k++){if(!fade[k])continue;if(!collapse)fade[k].style.minWidth=cw+'px';if(fade[k].animate)fade[k].animate([{opacity:0},{opacity:1}],{duration:180,easing:'ease'});}var done=0;var fin=function(){if(done)return;done=1;if(anim){try{anim.cancel();}catch(e){}}d.style.removeProperty('min-width');d.style.transition='';for(var k=0;k<fade.length;k++){if(fade[k])fade[k].style.minWidth='';}delete d.dataset.fsQAnim;};if(anim)anim.onfinish=fin;setTimeout(fin,320);};document.addEventListener('click',function(e){var d=e.target.closest('.fs-qdel');if(d){e.preventDefault();var ta=document.querySelector('.fs-q-target textarea');if(ta){ta.value=d.getAttribute('data-pid')||'';ta.dispatchEvent(new Event('input',{bubbles:true}));setTimeout(function(){var b=document.getElementById('q-del-btn');if(b)b.click();},80);}return;}var cd=e.target.closest('.fs-queue-dock.fs-collapsed');if(cd&&!e.target.closest('.fs-qctl')){window.fsQueueAnim(cd,false);return;}var lt=e.target.closest('.fs-look-toggle');if(lt){var g=lt.closest('.fs-checks');if(g){if(g.getAttribute('data-fs-anim'))return;g.setAttribute('data-fs-anim','1');setTimeout(function(){g.removeAttribute('data-fs-anim');},300);if(g.classList.contains('fs-look-open')){var ex=g.querySelectorAll('.fs-look-extra');var k=0;var h0=g.getBoundingClientRect().height;g.style.setProperty('overflow','hidden','important');for(k=0;k<ex.length;k++)ex[k].style.setProperty('display','none','important');var hc=g.getBoundingClientRect().height;for(k=0;k<ex.length;k++)ex[k].style.removeProperty('display');for(k=0;k<ex.length;k++){ex[k].style.setProperty('display','inline-flex','important');ex[k].style.setProperty('animation','none','important');}g.classList.remove('fs-look-open');g.classList.add('fs-tip-off');window.fsAnimBusy=1;var anms=[];if(g.animate){anms.push(g.animate([{height:h0+'px'},{height:hc+'px'}],{duration:220,easing:'cubic-bezier(.4,0,.2,1)',fill:'forwards'}));for(k=0;k<ex.length;k++){if(ex[k].animate)anms.push(ex[k].animate([{opacity:1},{opacity:0}],{duration:180,easing:'ease',fill:'forwards'}));}}var fdone=0;var fin=function(){if(fdone)return;fdone=1;window.fsAnimBusy=0;g.classList.remove('fs-tip-off');for(k=0;k<ex.length;k++){ex[k].style.removeProperty('display');ex[k].style.removeProperty('animation');}g.style.overflow='';for(var i=0;i<anms.length;i++){try{anms[i].cancel();}catch(e){}}};if(anms.length)anms[0].onfinish=fin;setTimeout(fin,400);lt.textContent='Додатки до промпта ▾';;}else{var hcur=g.getBoundingClientRect().height;window.fsAnimBusy=1;window.fsAnimOpen(g);g.style.setProperty('overflow','hidden','important');g.style.height=hcur+'px';g.classList.add('fs-look-open');g.classList.add('fs-tip-off');g.style.height='auto';var hf=g.getBoundingClientRect().height;g.style.height=hcur+'px';void g.offsetHeight;g.style.transition='height .22s cubic-bezier(.4,0,.2,1)';g.style.height=hf+'px';setTimeout(function(){g.style.transition='';g.style.height='';g.style.overflow='';window.fsAnimBusy=0;g.classList.remove('fs-tip-off');window.fsChipTips();window.fsTicks();},230);lt.textContent='Сховати додатки ▴';}}}var st=e.target.closest('.fs-slider-toggle');if(st){var sg=st.closest('.fs-slider-group');if(sg){var so=sg.querySelector('.fs-slider-options');if(so){if(sg.getAttribute('data-fs-anim'))return;sg.setAttribute('data-fs-anim','1');setTimeout(function(){sg.removeAttribute('data-fs-anim');},300);var fsg=window.fsGap(so);if(sg.classList.contains('fs-sliders-open')){var h0=so.getBoundingClientRect().height;window.fsAnimBusy=1;so.style.setProperty('overflow','hidden','important');var anms=[];if(so.animate){anms.push(so.animate([{height:h0+'px',marginTop:'0px'},{height:'0px',marginTop:(-fsg)+'px'}],{duration:220,easing:'cubic-bezier(.4,0,.2,1)',fill:'forwards'}));anms.push(so.animate([{opacity:1},{opacity:0}],{duration:180,easing:'ease',fill:'forwards'}));var sdone=0;var sfin=function(){if(sdone)return;sdone=1;window.fsAnimBusy=0;sg.classList.remove('fs-sliders-open');st.textContent='Параметри повзунків ▾';so.style.overflow='';so.style.height='';so.style.marginTop='';so.style.opacity='';window.fsTicks();for(var i=0;i<anms.length;i++){try{anms[i].cancel();}catch(e){}}};anms[0].onfinish=sfin;setTimeout(sfin,400);}else{sg.classList.remove('fs-sliders-open');so.style.overflow='';}}else{window.fsAnimBusy=1;window.fsAnimOpen(sg);sg.classList.add('fs-sliders-open');st.textContent='Сховати повзунки ▴';so.style.setProperty('overflow','hidden','important');so.style.height='0px';so.style.marginTop=(-fsg)+'px';void so.offsetHeight;so.style.transition='height .22s cubic-bezier(.4,0,.2,1),margin-top .22s cubic-bezier(.4,0,.2,1)';so.style.height=so.scrollHeight+'px';so.style.marginTop='0px';setTimeout(function(){so.style.transition='';so.style.height='';so.style.marginTop='';so.style.overflow='';window.fsAnimBusy=0;window.fsTicks();},240);}}}}var t=e.target.closest('.fs-qtoggle');if(t){var root=t.closest('.fs-queue-dock');if(root)window.fsQueueAnim(root,!root.classList.contains('fs-collapsed'));}var qr=e.target.closest('.fs-qrow[data-pid]');if(qr){var ta=document.querySelector('.fs-q-load-target textarea');if(ta){ta.value=qr.getAttribute('data-pid');ta.dispatchEvent(new Event('input',{bubbles:true}));var lb=document.getElementById('q-load-btn');if(lb)setTimeout(function(){lb.click();},80);}return;}});function fsCollapseDock(){if(window.fsDockTouched)return;if(window.innerWidth<1360){document.querySelectorAll('.fs-queue-dock').forEach(function(d){d.classList.add('fs-collapsed');});}}window.addEventListener('DOMContentLoaded',fsCollapseDock);setTimeout(fsCollapseDock,3000);setTimeout(fsCollapseDock,8000);window.fsShowFull=function(src){var ov=document.createElement('div');ov.style.cssText='position:fixed;inset:0;background:rgba(0,0,0,.86);z-index:99999;display:flex;align-items:center;justify-content:center;cursor:zoom-out';var im=document.createElement('img');im.src=src;im.style.cssText='width:96vw;height:92vh;object-fit:contain';ov.appendChild(im);var close=function(){document.removeEventListener('keydown',esc);ov.remove();};var esc=function(e){if(e.key==='Escape')close();};document.addEventListener('keydown',esc);ov.addEventListener('click',close);document.body.appendChild(ov);};window.fsHelpFabSync=function(){var col=document.querySelector('.fs-sticky.fs-result-column');var btn=document.querySelector('.fs-help-btn');if(!col||!btn)return;if(!window.fsLabEl||!window.fsLabEl.isConnected){var w=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT);var n;while((n=w.nextNode())){if((n.nodeValue||'').trim().toLowerCase()==='результат'){window.fsLabEl=n.parentElement;break;}}}if(!window.fsLabEl)return;var img=document.getElementById('qwen-out-img');if(!img)return;var cr=col.getBoundingClientRect(),lr=window.fsLabEl.getBoundingClientRect(),br=btn.getBoundingClientRect();var ir=img.getBoundingClientRect();btn.style.top=Math.max(0,Math.round(lr.top+lr.height/2-cr.top-br.height/2))+'px';btn.style.right=Math.max(0,Math.round(cr.right-ir.right+14))+'px';};window.setInterval(fsHelpFabSync,1000);window.fsCmpPickSync=function(){var h=document.querySelector('.fs-cmp-pick-hint .fs-cmp-pick-on');document.body.classList.toggle('fs-cmp-picking',!!h);var g=document.querySelector('.fs-gallery .grid-container');if(!g)return;var pk=h?(h.getAttribute('data-picks')||'').split(','):[];var its=g.querySelectorAll('.gallery-item');for(var k=0;k<its.length;k++){its[k].classList.toggle('fs-picked',pk.indexOf(''+k)!==-1);}};new MutationObserver(function(){if(window.fsAnimBusy)return;var t=document.querySelector('.fs-cmp-go:not(.fs-done)');if(t){t.classList.add('fs-done');fsShowCompare(t.getAttribute('data-before'),t.getAttribute('data-after'),t.getAttribute('data-lbl1'),t.getAttribute('data-lbl2'));}var rbs=document.querySelectorAll('.fs-reroll-btn,.fs-btn-run');for(var k=0;k<rbs.length;k++){var rb=rbs[k];var busy=rb.textContent.indexOf('Генерація йде')!==-1;if(busy!==rb.classList.contains('fs-reroll-busy'))rb.classList.toggle('fs-reroll-busy',busy);}fsChipTips();fsTicks();fsCmpPickSync();fsHelpFabSync();}).observe(document.body,{childList:true,subtree:true,characterData:true});window.fsHelpClose=function(){var p=document.getElementById('fs-help-pop');if(!p)return;p.classList.add('fs-help-pop-out');setTimeout(function(){p.remove();},130);document.removeEventListener('keydown',fsHelpEsc);document.removeEventListener('click',fsHelpOut);window.removeEventListener('scroll',fsHelpClose,true);};window.fsHelpEsc=function(e){if(e.key==='Escape')fsHelpClose();};window.fsHelpOut=function(e){var p=document.getElementById('fs-help-pop');if(p&&!p.contains(e.target)&&!(window.fsHelpBtn&&window.fsHelpBtn.contains(e.target)))fsHelpClose();};window.fsHelpToggle=function(btn){if(document.getElementById('fs-help-pop')){fsHelpClose();return;}var src=document.getElementById('fs-help-src');if(!src)return;var pop=document.createElement('div');pop.id='fs-help-pop';pop.className='fs-help-pop';pop.innerHTML=src.innerHTML;var x=document.createElement('button');x.type='button';x.className='fs-help-x';x.textContent='\u2715';x.addEventListener('click',function(e){e.stopPropagation();fsHelpClose();});pop.appendChild(x);document.body.appendChild(pop);var r=btn.getBoundingClientRect();pop.style.top=(r.bottom+8)+'px';pop.style.right=Math.max(10,window.innerWidth-r.right-2)+'px';window.fsHelpBtn=btn;setTimeout(function(){document.addEventListener('click',fsHelpOut);},0);document.addEventListener('keydown',fsHelpEsc);window.addEventListener('scroll',fsHelpClose,true);};document.addEventListener('click',function(e){var b=e.target.closest('.fs-help-btn');if(b){e.preventDefault();window.fsHelpToggle(b);}});window.fsChipSync=function(){var ls=document.querySelectorAll('.fs-checks label.checkbox-container');for(var k=0;k<ls.length;k++){var ci=ls[k].querySelector('input');if(ci)ls[k].classList.toggle('fs-chip-on',!!ci.checked);}};window.fsChipTips=function(){var tips=(function(){var el=document.getElementById('fs-pill-tips');try{return el?JSON.parse(el.getAttribute('data-tips')||'{}'):{}}catch(e){return{}}})();;var ls=document.querySelectorAll('.fs-checks label.checkbox-container');for(var k=0;k<ls.length;k++){var t=ls[k].textContent.trim();var tip=tips[t];if(tip&&ls[k].getAttribute('data-tip')!==tip)ls[k].setAttribute('data-tip',tip);var card=ls[k].closest('.fs-card');if(card){var lr=ls[k].getBoundingClientRect(),cr=card.getBoundingClientRect();ls[k].classList.toggle('fs-tip-r',!!tip&&(lr.left-cr.left)+240>cr.width);}}};window.addEventListener('resize',function(){fsChipTips();fsTicks();});window.fsTicks=function(){var ins=document.querySelectorAll('input[type=range]');for(var k=0;k<ins.length;k++){var inp=ins[k];if(inp.closest('.mc'))continue;var mn=parseFloat(inp.min||inp.getAttribute('aria-valuemin')),mx=parseFloat(inp.max||inp.getAttribute('aria-valuemax')),st=parseFloat(inp.step)||1;if(!isFinite(mn)||!isFinite(mx))continue;var n=Math.round((mx-mn)/st);if(n<1)continue;var ts=st;var tot=n+1;if(tot>16){ts=st*Math.ceil(tot/12);tot=Math.round((mx-mn)/ts)+1;}var cont=inp.closest('.fs-bsize')||inp.closest('.slider_input_container')||inp.parentElement;if(!cont)continue;var rect=inp.getBoundingClientRect(),cr=cont.getBoundingClientRect();if(!rect.width)continue;var left=rect.left-cr.left,width=rect.width,top=rect.top-cr.top+rect.height/2+3;var box=cont.querySelector('.fs-ticks');if(box){box.style.left=left+'px';box.style.top=top+'px';box.style.width=width+'px';var span=Math.max(0,width-14);for(var j=0;j<box.children.length;j++){var p=box.children.length>1?j/(box.children.length-1):0;box.children[j].style.left=(span*p+6.5)+'px';}continue;}box=document.createElement('div');box.className='fs-ticks';box.style.left=left+'px';box.style.top=top+'px';box.style.width=width+'px';for(var i=0;i<tot;i++)(function(i){var d=document.createElement('div');d.className='fs-tick';var p=tot>1?i/(tot-1):0;d.style.left=(Math.max(0,width-14)*p+6.5)+'px';d.addEventListener('click',function(e){e.stopPropagation();inp.value=mn+i*ts;inp.dispatchEvent(new Event('input',{bubbles:true}));inp.dispatchEvent(new Event('change',{bubbles:true}));});box.appendChild(d);})(i);cont.appendChild(box);}};window.fsAnimOpen=function(el){el.classList.add('fs-anim-open');clearTimeout(el._fsAO);el._fsAO=setTimeout(function(){el.classList.remove('fs-anim-open');},400);};window.fsGap=function(el){var p=el.parentElement;while(p&&getComputedStyle(p).display==='contents')p=p.parentElement;if(!p)return 0;var cs=getComputedStyle(p);if(cs.display.indexOf('flex')===-1&&cs.display.indexOf('grid')===-1)return 0;return parseFloat(cs.rowGap)||0;};window.fsScrollBy=function(px){var y0=window.scrollY;try{window.scrollBy({top:px,behavior:'smooth'});}catch(e){}setTimeout(function(){if(Math.abs(window.scrollY-y0)<2)window.scrollTo(0,y0+px);},180);};document.addEventListener('click',function(e){var b=e.target.closest('#tab-qwen button.label-wrap');if(b){var acc=b.closest('.gr-accordion');if(!acc)return;var c=acc.querySelector('[data-testid=accordion-content]');if(!c)return;if(b.dataset.fsAnim){return;}if(c.style.display!=='none'){e.stopPropagation();e.preventDefault();b.dataset.fsAnim='1';c.style.overflow='hidden';c.style.height=c.scrollHeight+'px';b.style.marginBottom='0px';void c.offsetHeight;c.style.transition='height .22s cubic-bezier(.4,0,.2,1),opacity .2s ease,transform .22s ease';c.style.height='0px';c.style.opacity='0';c.style.transform='translateY(-6px)';setTimeout(function(){c.style.transition='';c.style.height='';c.style.overflow='';c.style.opacity='';c.style.transform='';if(c.style.display!=='none')b.click();setTimeout(function(){delete b.dataset.fsAnim;b.style.marginBottom='';},60);},230);return;}e.stopPropagation();e.preventDefault();b.dataset.fsAnim='1';window.fsAnimOpen(acc);b.click();c.style.overflow='hidden';c.style.height='0px';c.style.transition='height .22s cubic-bezier(.4,0,.2,1)';var n=0;requestAnimationFrame(function retry(){if(c.scrollHeight<2&&n++<60){requestAnimationFrame(retry);return;}c.style.height=c.scrollHeight+'px';setTimeout(function(){c.style.transition='';c.style.height='';c.style.overflow='';fsTicks();var r=c.getBoundingClientRect();var over=r.bottom-window.innerHeight;if(over>0){var hb=b.getBoundingClientRect();var byHeader=hb.top-16;if(byHeader<0)byHeader=0;fsScrollBy(Math.min(over+16,byHeader));}delete b.dataset.fsAnim;},230);});return;}var lt=e.target.closest('.fs-look-toggle');if(lt){setTimeout(function(){var g=lt.closest('.fs-checks');if(!g||!g.classList.contains('fs-look-open'))return;var ex=g.querySelectorAll('.fs-look-extra');var last=ex[ex.length-1];if(!last)return;var r=last.getBoundingClientRect();var over=r.bottom-window.innerHeight;if(over>0)fsScrollBy(over+12);},260);return;}var d=e.target.closest('details.fs-help');if(d){var sm=e.target.closest('summary');if(!sm||sm.parentNode!==d)return;e.preventDefault();if(d.dataset.fsAnim)return;d.dataset.fsAnim='1';var hb=d.querySelector('.fs-help-body');var wasOpen=d.open;var h0=d.getBoundingClientRect().height;var h1;if(wasOpen){d.open=false;h1=d.getBoundingClientRect().height;d.open=true;}else{d.open=true;h1=d.getBoundingClientRect().height;}d.style.setProperty('overflow','hidden','important');var an=[];if(d.animate){an.push(d.animate([{height:h0+'px'},{height:h1+'px'}],{duration:220,easing:'cubic-bezier(.4,0,.2,1)',fill:'forwards'}));if(wasOpen&&hb&&hb.animate)an.push(hb.animate([{opacity:1},{opacity:0}],{duration:180,easing:'ease',fill:'forwards'}));}if(!wasOpen)window.fsAnimOpen(d);var hdone=0;var hfin=function(){if(hdone)return;hdone=1;if(wasOpen)d.open=false;for(var i=0;i<an.length;i++){try{an[i].cancel();}catch(x){}}d.style.removeProperty('overflow');delete d.dataset.fsAnim;};if(an.length)an[0].onfinish=hfin;setTimeout(hfin,320);if(!wasOpen)setTimeout(function(){if(!d.open||!hb)return;var r=hb.getBoundingClientRect();var over=r.bottom-window.innerHeight;if(over>0)fsScrollBy(over+12);},250);return;}},true);document.addEventListener('change',function(){fsChipSync();},true);document.addEventListener('DOMContentLoaded',function(){fsChipSync();fsChipTips();fsTicks();fsCmpPickSync();fsHelpFabSync();});window.setInterval(function(){fsChipSync();},1500);fsChipSync();fsChipTips();fsTicks();window.fsShowCompare=function(before,after,lbl1,lbl2){var ov=document.createElement('div');ov.style.cssText='position:fixed;inset:0;background:rgba(0,0,0,.9);z-index:100000;display:flex;align-items:center;justify-content:center;cursor:ew-resize';var wrap=document.createElement('div');wrap.style.cssText='position:relative;width:96vw;height:92vh;touch-action:none';var afterImg=new Image();afterImg.src=after;afterImg.style.cssText='width:100%;height:100%;object-fit:contain;display:block;pointer-events:none';afterImg.onload=function(){var vw=window.innerWidth*.96,vh=window.innerHeight*.92;var s=Math.min(vw/this.naturalWidth,vh/this.naturalHeight);wrap.style.width=Math.round(this.naturalWidth*s)+'px';wrap.style.height=Math.round(this.naturalHeight*s)+'px';setPos(pos);};var beforeImg=new Image();beforeImg.src=before;beforeImg.style.cssText='position:absolute;top:0;left:0;width:100%;height:100%;object-fit:contain;pointer-events:none';var bar=document.createElement('div');bar.style.cssText='position:absolute;top:0;bottom:0;width:3px;background:#fff;box-shadow:0 0 6px rgba(0,0,0,.6);pointer-events:none';wrap.appendChild(afterImg);wrap.appendChild(beforeImg);wrap.appendChild(bar);var mkLbl=function(t,side){var l=document.createElement('div');l.textContent=t;l.style.cssText='position:absolute;top:8px;'+side+':10px;font:600 12px Inter,sans-serif;color:#fff;background:rgba(0,0,0,.55);padding:3px 10px;border-radius:999px;pointer-events:none';return l;};wrap.appendChild(mkLbl(lbl1||'До','left'));wrap.appendChild(mkLbl(lbl2||'Після','right'));var pos=50;var setPos=function(p){pos=Math.max(0,Math.min(100,p));beforeImg.style.clipPath='inset(0 '+(100-pos)+'% 0 0)';bar.style.left=pos+'%';};var drag=false;wrap.addEventListener('pointerdown',function(e){e.preventDefault();drag=true;wrap.setPointerCapture(e.pointerId);mv(e);});var mv=function(e){if(!drag)return;e.preventDefault();var r=wrap.getBoundingClientRect();setPos((e.clientX-r.left)/r.width*100);};wrap.addEventListener('pointermove',mv);wrap.addEventListener('pointerup',function(){drag=false;});var close=function(){document.removeEventListener('keydown',esc);ov.remove();};var esc=function(e){if(e.key==='Escape')close();};document.addEventListener('keydown',esc);ov.addEventListener('click',function(e){if(e.target===ov)close();});ov.appendChild(wrap);document.body.appendChild(ov);setPos(50);};document.addEventListener('click',function(e){var m=e.target.closest('.fs-pill-manage');if(m){var ts=document.querySelectorAll('[role=tab]');for(var i=0;i<ts.length;i++){if(ts[i].textContent.indexOf('Студія')!==-1){ts[i].click();break;}}}},true);document.addEventListener('click',function(e){var r=e.target.closest('.fs-pill-tr[data-pid]');if(r){var t=document.querySelector('#st-pid-target textarea');if(t){t.value=r.getAttribute('data-pid');t.dispatchEvent(new Event('input',{bubbles:true}));setTimeout(function(){var b=document.getElementById('st-row-btn');if(b)b.click();},80);}return;}var c=e.target.closest('.fs-pill-chip[data-cat]');if(c){var t2=document.querySelector('#st-filter-target textarea');if(t2){t2.value=c.getAttribute('data-cat');t2.dispatchEvent(new Event('input',{bubbles:true}));setTimeout(function(){var b2=document.getElementById('st-filter-btn');if(b2)b2.click();},80);}return;}},true);var fsB=''' + chr(39)
+_HEAD_P2 = r'''';document.addEventListener('click',function(e){var im=e.target.closest('#qwen-out-img img');if(im&&im.src)window.fsShowFull(im.src);});var fsSt=document.createElement('style');fsSt.textContent='#qwen-out-img img{cursor:zoom-in}';document.head.appendChild(fsSt);var fsCheck=function(){fetch('/',{cache:'no-store'}).then(function(r){return r.text()}).then(function(t){var m=t.match(/fsB=(?:\\u0027|&#39;|&#x27;|&quot;|'|")([0-9]{14})/);if(m&&m[1]!==fsB)location.reload();}).catch(function(){})};fsCheck();setInterval(fsCheck,15000);</script>'''
 HEAD = _HEAD_P1 + FS_BUILD + _HEAD_P2
 # Чіп моделі в шапці — живе дзеркало дропдауна «Модель дифузки» (єдине джерело
 # істини — канвас, шапка тільки показує). Мапа значення → короткий чіп-лейбл
@@ -668,7 +679,9 @@ HEAD = _HEAD_P1 + FS_BUILD + _HEAD_P2
 _MODEL_CHIP_LABELS = {"uc_int8": "UC int8 (Q6)"}
 
 
-def _header_html(model_value="uc_int8"):
+def _header_html(model_value="uc_int8", comfy="off"):
+    """Шапка. comfy — стан бекенду для чіпа-індикатора:
+    off (сірий) / ready (зелений, вільний) / busy (бурштин, генерує)."""
     model_lbl = _MODEL_CHIP_LABELS.get(model_value, model_value)
     return '''
 <div class="app-head">
@@ -677,8 +690,8 @@ def _header_html(model_value="uc_int8"):
     <h1 class="app-title">Filthy <span class="accent">Studios</span></h1>
     <p class="app-sub">Без цензури. Без лімітів. Без питань.</p>
   </div>
-  <div class="app-chips"><span class="chip">%s</span><span class="chip">ComfyUI</span></div>
-</div>''' % (_logo_data_uri(), html.escape(str(model_lbl)))
+  <div class="app-chips"><span class="chip">%s</span><span class="chip fs-comfy %s"><i class="fs-cdot"></i>ComfyUI</span></div>
+</div>''' % (_logo_data_uri(), html.escape(str(model_lbl)), comfy)
 
 SEC = lambda t: gr.HTML(f'<p class="fs-sec">{t}</p>')
 
@@ -802,13 +815,13 @@ def _queue_unavailable_html():
 
 
 def ui_queue_panel():
-    """Повертає HTML черги та стани кнопок керування."""
+    """Повертає HTML черги, стани кнопок і стан бекенду off|ready|busy."""
     try:
         with urllib.request.urlopen(f"{COMFY}/queue", timeout=3) as r:
             q = json.loads(r.read().decode())
     except Exception:
         reset_progress()
-        return _queue_unavailable_html(), False, False
+        return _queue_unavailable_html(), False, False, "off"
 
     entries = [_q_entry(e, status) for status, key in (("Генерується", "queue_running"),
                                                         ("У черзі", "queue_pending"))
@@ -819,17 +832,30 @@ def ui_queue_panel():
     if not n_running:
         reset_progress()
         pct = None
-    return _render_queue(entries, pct), bool(n_running), bool(n_pending)
+    state = "busy" if n_running else "ready"
+    return _render_queue(entries, pct), bool(n_running), bool(n_pending), state
 
 
 def ui_queue_html():
     return ui_queue_panel()[0]
 
 
-def refresh_queue_panel():
-    markup, has_running, has_pending = ui_queue_panel()
+def _comfy_state():
+    """off | ready | busy — живий чіп ComfyUI в шапці (окремий GET: виклики
+    рідкі — .change моделі / поза 3с-тіком черги)."""
+    try:
+        with urllib.request.urlopen(f"{COMFY}/queue", timeout=3) as r:
+            q = json.loads(r.read().decode())
+    except Exception:
+        return "off"
+    return "busy" if q.get("queue_running") else "ready"
+
+
+def refresh_queue_panel(model_value="uc_int8"):
+    markup, has_running, has_pending, state = ui_queue_panel()
     return (markup, gr.update(interactive=has_running),
-            gr.update(interactive=has_pending))
+            gr.update(interactive=has_pending),
+            _header_html(model_value, state))
 
 def ui_delete_pending(pid):
     """Прибирає очікуючий запис із черги ComfyUI (✕ у рядку дока)."""
@@ -907,7 +933,7 @@ def build_ui():
             header = gr.HTML(_header_html())
 
         # Глобальна панель черги (П.1): видима на всіх вкладках, одна на все вікно
-        queue_html, has_running, has_pending = ui_queue_panel()
+        queue_html, has_running, has_pending, _comfy0 = ui_queue_panel()
         with gr.Column(elem_classes="fs-queue-dock"):
             dock_html = gr.HTML(queue_html, elem_classes="fs-queue-body",
                                 show_label=False, container=False)
@@ -936,7 +962,8 @@ def build_ui():
                                    elem_classes="fs-q-hidden", size="sm",
                                    variant="secondary")
             dock_tmr = gr.Timer(3)
-            dock_tmr.tick(refresh_queue_panel, inputs=None, outputs=[dock_html, q_stop, q_clear])
+            # тік переїхав під build_qwen_tab: йому потрібен q["model"] для
+            # живого чіпа моделі і header для чіпа-статусу ComfyUI
 
         with gr.Tabs() as tabs:
             with gr.Tab("Qwen Edit", id="tab-qwen", elem_id="tab-qwen"):
@@ -958,18 +985,24 @@ def build_ui():
                 for _lbl, _val in q["model"].choices:
                     _MODEL_CHIP_LABELS.setdefault(
                         _val, str(_lbl).split(" — ")[0])
-                q["model"].change(_header_html, [q["model"]], [header])
 
+                def _render_header(model_value):
+                    return _header_html(model_value, _comfy_state())
 
-            with gr.Tab("Студія", id="tab-studio", elem_id="tab-studio"):
-                # CRUD пігулок; кожна операція оновлює і пул на вкладці генерації
-                build_studio_tab(q, expand_fn=expand_snippet)
+                q["model"].change(_render_header, [q["model"]], [header])
+
+                # 3с-тік черги тепер і за статус-чіп ComfyUI в шапці
+                # (off сірий / ready зелений / busy бурштин)
+                dock_tmr.tick(refresh_queue_panel, [q["model"]],
+                              [dock_html, q_stop, q_clear, header])
+
 
             with gr.Tab("Бібліотека", id="tab-history", elem_id="tab-history"):
                 hist_state = gr.State(_visible_records())
                 sel_rec = gr.State(None)
-                # «основа» для порівняння ДВОХ генерацій (перший клік «Порівняти результати»)
-                cmp_base = gr.State(None)
+                # режим вибору ДВОХ генерацій для порівняння: None = вимкнений,
+                # [] / [rec] = озброєний і стільки-то мініатюр позначено ✓
+                cmp_picks = gr.State(None)
                 with gr.Row():
                     with gr.Column(scale=6):
                         gal = gr.Gallery(label="Останні генерації (новіші зверху)",
@@ -977,9 +1010,18 @@ def build_ui():
                                          columns=10, height=440, interactive=False,
                                          allow_preview=False, object_fit="cover",
                                          elem_classes="fs-gallery")
+                        # підказка режиму вибору (заповнюється при озброєнні,
+                        # несе data-picks для JS-галочок на мініатюрах)
+                        cmp_pick_hint = gr.HTML("", elem_classes="fs-cmp-pick-hint",
+                                                show_label=False, container=False)
                         with gr.Row(elem_classes="fs-exitrow"):
                             refresh_btn = gr.Button("Оновити", size="sm",
                                                     elem_classes="fs-btn-sm fs-ico fs-ico-reload")
+                            # «Порівняти результати» — друга по порядку (посередині):
+                            # клік вмикає режим вибору двох мініатюр (✓), друга ✓
+                            # одразу відкриває порівняння (див. _on_select)
+                            hist_cmp2 = gr.Button("Порівняти результати", size="sm",
+                                                  elem_classes="fs-btn-sm fs-ico fs-ico-cmp")
                             clear_btn = gr.Button("Очистити все", size="sm",
                                                   elem_classes="fs-btn-sm fs-ico fs-ico-trash")
                         clear_arm = gr.State(False)
@@ -988,11 +1030,6 @@ def build_ui():
                                           'тут зʼявляться деталі: референс, результат, промпт, '
                                           'налаштування.</div>')
                         with gr.Column(visible=False) as hist_sel:
-                            # «Порівняти результати» — ПІД мініатюрами: перший клік
-                            # ставить обраний запис основою, другий по іншому запису
-                            # відкриває оверлей результат|результат (проводка нижче)
-                            hist_cmp2 = gr.Button("Порівняти результати", size="sm",
-                                                  elem_classes="fs-btn-sm fs-ico fs-ico-cmp")
                             hist_prompt = gr.Textbox(label="Промпт цієї генерації", lines=3,
                                                      interactive=True)
                             with gr.Row(elem_classes="fs-hist-actions"):
@@ -1044,15 +1081,42 @@ def build_ui():
 
                 gr.Timer(5).tick(_auto_refresh, None, [gal, hist_state])
 
-                def _on_select(evt: gr.SelectData, recs):
+                def _on_select(evt: gr.SelectData, recs, picks):
                     try:
                         rec = recs[evt.index]
                     except Exception:
-                        return gr.update(), gr.update(), "", None
-                    return (_details_html(rec), gr.update(visible=True),
-                            rec.get("prompt") or "", rec)
+                        rec = None
+                    if rec is None:
+                        return (gr.update(), gr.update(), "", None,
+                                gr.update(), gr.update(), gr.update(), gr.update())
+                    det = (_details_html(rec), gr.update(visible=True),
+                           rec.get("prompt") or "", rec)
+                    if picks is None:            # режим вимкнений — тільки деталки
+                        return det + (gr.update(), gr.update(), gr.update(),
+                                      gr.update())
+                    key = rec.get("out")
+                    cur = [p for p in picks if p.get("out") != key]
+                    if len(cur) < len(picks):    # клік по позначеній ✓ — зняти
+                        new_picks = cur
+                    elif picks:                  # друга ✓ — одразу порівняння
+                        base = picks[0]
+                        a = _file_url(base.get("out"))
+                        b = _file_url(key)
+                        if a and b and key and os.path.isfile(key):
+                            l1 = f"Seed {base.get('seed')}" if base.get("seed") else "А"
+                            l2 = f"Seed {rec.get('seed')}" if rec.get("seed") else "Б"
+                            return det + (gr.update(value=cmp_trigger_html(a, b, l1, l2)),
+                                          None, "", gr.update(value=_CMP2_LABEL))
+                        gr.Warning("Файл однієї з генерацій зник — режим скинуто")
+                        new_picks = []
+                    else:                        # перша ✓
+                        new_picks = [rec]
+                    return det + (gr.update(), new_picks,
+                                  _pick_hint(new_picks, recs), gr.update())
 
-                gal.select(_on_select, [hist_state], [details, hist_sel, hist_prompt, sel_rec])
+                gal.select(_on_select, [hist_state, cmp_picks],
+                           [details, hist_sel, hist_prompt, sel_rec,
+                            cmp_trigger, cmp_picks, cmp_pick_hint, hist_cmp2])
 
                 # «Перегенерувати (новий seed)»: та сама фотка/промпт/налаштування,
                 # seed новий; промпт у записі вже фінальний — enhancer не чіпаємо.
@@ -1144,44 +1208,39 @@ def build_ui():
 
                 hist_cmp.click(_open_cmp, [sel_rec], [cmp_trigger])
 
-                # «Порівняти результати»: перший клік ставить поточний запис як
-                # «основа», другий (по іншому запису) відкриває оверлей
-                # результат|результат з підписами-seed'ами. Повторний клік по
-                # тому самому запису знімає мітку; зниклий файл основи теж
-                # скидає мітку.
+                # «Порівняти результати»: клік вмикає режим вибору — під галереєю
+                # з'являється підказка, на мініатюрах ✓ (JS за data-picks з
+                # підказки), друга ✓ ОДРАЗУ відкриває порівняння результат|результат
+                # з підписами-seed'ами (логіка в _on_select). Повторний клік по
+                # кнопці скасовує режим.
                 _CMP2_LABEL = "Порівняти результати"
+                _CMP2_ARMED = "Скасувати вибір"
 
-                def _cmp2_start(sel, base):
-                    sel = sel or {}
-                    out = sel.get("out")
-                    if not out or not os.path.isfile(out):
-                        gr.Warning("Спочатку обери генерацію зліва — з неї беремо результат")
-                        return gr.update(), gr.update(), gr.update()
-                    if base and (not (base.get("out") or "")
-                                 or not os.path.isfile(base["out"])):
-                        base = None        # основа видалена/файл зник — мітка втрачена
-                    if not base:
-                        seed = str(sel.get("seed") or "")
-                        tail = ("…" + seed[-4:]) if len(seed) > 4 else seed
-                        gr.Info("Основа обрана — тепер обери іншу генерацію "
-                                "і натисни кнопку ще раз")
-                        return (gr.update(value=f"Основа {tail or '✓'}"),
-                                sel, gr.update())
-                    if base.get("out") == out:
-                        gr.Info("Позначку основи знято")
-                        return (gr.update(value=_CMP2_LABEL), None, gr.update())
-                    a = _file_url(base.get("out"))
-                    b = _file_url(out)
-                    if not a or not b or a == b:
-                        gr.Warning("Немає пари для порівняння — файли результатів зникли")
-                        return (gr.update(value=_CMP2_LABEL), None, gr.update())
-                    l1 = f"Seed {base.get('seed')}" if base.get("seed") else "А"
-                    l2 = f"Seed {sel.get('seed')}" if sel.get("seed") else "Б"
-                    return (gr.update(value=_CMP2_LABEL), None,
-                            gr.update(value=cmp_trigger_html(a, b, l1, l2)))
+                def _pick_hint(picks, recs):
+                    """Підказка під галереєю: текст стану + data-picks (індекси
+                    позначених мініатюр — їх читає HEAD-JS для ✓ на плитках)."""
+                    if picks is None:
+                        return ""
+                    idxs = []
+                    for p in picks:
+                        for i, r in enumerate(recs):
+                            if r.get("out") == p.get("out"):
+                                idxs.append(str(i))
+                                break
+                    txt = ("Вибери ДВІ генерації з мініатюр — порівняння "
+                           "відкриється сам; клік по вибраній знімає галочку")
+                    if len(picks) == 1:
+                        txt = "Вибрано 1 з 2 — клікни ще одну мініатюру"
+                    return (f'<div class="fs-hint fs-cmp-pick-on" '
+                            f'data-picks="{",".join(idxs)}">{txt}</div>')
 
-                hist_cmp2.click(_cmp2_start, [sel_rec, cmp_base],
-                                [hist_cmp2, cmp_base, cmp_trigger])
+                def _cmp2_toggle(picks):
+                    if picks is not None:
+                        return (gr.update(value=_CMP2_LABEL), None, "")
+                    return (gr.update(value=_CMP2_ARMED), [], _pick_hint([], []))
+
+                hist_cmp2.click(_cmp2_toggle, [cmp_picks],
+                                [hist_cmp2, cmp_picks, cmp_pick_hint])
 
                 # «Очистити все» — двоклікоке озброєння (як у стоп-кнопки)
                 _CLEAR_HINT = ('<div class="fs-hint">Обери генерацію зліва — '
@@ -1224,6 +1283,10 @@ def build_ui():
                             gr.Tabs(selected="tab-qwen"))
 
                 hist_ref_q.click(_open_ref_in_qwen, [sel_rec], [q["editor"], tabs])
+
+            with gr.Tab("Студія", id="tab-studio", elem_id="tab-studio"):
+                # CRUD пігулок; кожна операція оновлює і пул на вкладці генерації
+                build_studio_tab(q, complete_fn=complete_pill)
 
         # Полінг завершених прогонів (раз на 2с): submit лише кладе
         # прогон у чергу ComfyUI і реєструє його в _PENDING, тут
@@ -1275,18 +1338,24 @@ def build_ui():
                                 else "Запустити Qwen")
             rr_upd = gr.update(value=_REROLL_BUSY_LABEL if still_rr
                                else _REROLL_LABEL)
-            # статус: прогони спорожніли — «Готово · N с» (ОДИН раз: prev
-            # скидається, інакше кожен тік переписував би «Готово» з новим,
-            # зростаючим secs — час «тікає» після завершення)
-            if not still_run and not still_rr and _poll_tick.prev:
-                secs = max(0, time.time() - float(_poll_tick.prev_t0 or 0))
-                st_upd = f"Готово · {secs:.0f} с"
-                flag_upd = False
-                _poll_tick.prev = False
-            if still_run:
+            # статус: прогони спорожніли — «Готово · N с». Пишемо КОЖНИЙ
+            # idle-тик (текст сталий: secs від фіксованого t0, тому не
+            # «тікають») — це зцілює гонку з 1с таймером статусу: його
+            # запізніла відповідь «Генерується… N с» може прилетіти ПІЗНІШЕ
+            # за одноразове «Готово» і тоді застигала б назавжди (flag вже
+            # False → 1с таймер мовчить). flag тут НЕ чіпаємо: запізнілий
+            # idle-тик не має права гасити новий запуск (status_start).
+            if not still_run and not still_rr:
+                if _poll_tick.last["path"]:
+                    secs = max(0, time.time() - float(_poll_tick.prev_t0 or 0))
+                    st_upd = f"Готово · {secs:.0f} с"
+                if _poll_tick.prev:
+                    flag_upd = False
+                    _poll_tick.prev = False
+            if still_run or still_rr:
                 _poll_tick.prev = True
                 _poll_tick.prev_t0 = min(
-                    (p["t0"] for p in _PENDING if p["kind"] == "run"),
+                    (p["t0"] for p in _PENDING),
                     default=_poll_tick.prev_t0)
             return (out_upd, used_upd, run_upd, rr_upd, st_upd, flag_upd)
 
@@ -1374,6 +1443,7 @@ def build_ui():
                 saved_pills = []
             saved_pills = [pid for pid in saved_pills if isinstance(pid, str)
                            and any(p["id"] == pid for p in pills.visible(pills.load()))]
+            data["q_pills"] = saved_pills  # валідоване — TRACK-цикл відновить state
             lora_ok = set(list_loras())
             upd = []
             for key, _comp, _ev in TRACK:
@@ -1382,13 +1452,12 @@ def build_ui():
                     upd.append(gr.update())     # немає/некоректне — лишається дефолт
                 else:
                     upd.append(gr.update(value=v))
-            # відновлення активних пігулок: 32 слоти + pill_state (слоти
-            # оновлюються значеннями, .change синкне state сам, але для
-            # надійності пишемо і state явно — однакове значення, без циклу)
+            # відновлення активних пігулок: 32 слоти (чекбокси), сам pill_state
+            # відновлює TRACK-пара q_pills вище; слотові .change → _pill_sync
+            # перепишуть state тим самим значенням (без циклу: state→слоти не зʼєднані)
             vis = pills.visible(pills.load())
             upd += [gr.update(value=bool(i < len(vis) and vis[i]["id"] in saved_pills))
                     for i in range(pills.POOL_SIZE)]
-            upd += [gr.update(value=saved_pills)]
             # синхронізуємо видимість слайдера сили з відновленою LoRA
             # (.change при старті не стріляє — виставляємо видимість вручну)
             restored_lora = data.get("q_lora")
@@ -1399,6 +1468,10 @@ def build_ui():
             return upd
 
         demo.load(_load_settings, [settings_bs], _tracked_comps)
+        # синхронізація pill_state на завантаженні сторінки: якщо чекбокси
+        # чіпів відновились з персисту, а gr.State скинувся після рестарту
+        # сервера — без цього чіп виглядає активним, а в генерацію не падає
+        demo.load(q["pill_sync"], q["pill_slots"], q["pill_state"])
 
     return demo
 

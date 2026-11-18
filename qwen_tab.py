@@ -9,7 +9,7 @@
 
 run_fn(editor_value, prompt, final_prompt, auto_enhance, keep_style, pill_ids, lora, lora_strength, denoise, steps, seed, max_side, upscale, ref2, ref3, resolution_scale, mask_feather_pct, upscale_method, model, breast_size)
     -> (result_image, used_seed)
-enhance_fn(editor_value, prompt, keep_style, pill_ids, ref2, ref3, breast_size) -> final_prompt_text
+enhance_fn(editor_value, prompt, final_prompt, keep_style, pill_ids, ref2, ref3, breast_size) -> final_prompt_text (джерело = фінальний, інакше «Що зробити»; чіпи і повзунок доліплюються до результату)
 pill_ids — список id активних пігулок (gr.State з пулу слотів, текст в enhancer.apply_pills)
 ref2/ref3 — шляхи до референсів (одяг / персонаж / стиль) або None.
 editor_value — JSON-рядок з канваса; розпакуйте: img, mask = decode_canvas(editor_value)
@@ -39,17 +39,18 @@ LEAD = ("Локальний аналог nano banana: генерація + ре�
 KEYS = ("Ctrl+Z / Ctrl+Y — назад/вперед · [ ] — розмір пензля · B/E/L — пензель/гумка/ласо · "
         "Esc — вихід з фулскріну. Червоним — що змінити; решта кадру лишиться піксель-в-піксель.")
 
-HELP_HTML = ('<details class="fs-help"><summary>Як це працює</summary><div class="fs-help-body">'
-             + LEAD + "</div></details>")
+# «Як це працює» — плаваюча пілюля над зображенням результату: клік відкриває
+# фулскрін-оверлей з текстом (fsHelpShow у HEAD). Контент ховається в #fs-help-src.
+HELP_FAB_HTML = ('<div id="fs-help-src" style="display:none">' + LEAD + "</div>"
+                 '<button type="button" class="fs-help-btn" '
+                 'aria-label="Як це працює">Як це працює</button>')
 
 
 def build_qwen_tab(lora_choices=("chatrlabs-omni-lora-v0.1-bf16.safetensors",), run_fn=None,
                    enhance_fn=None, stop_fn=None, queue_fn=None,
                    submit_fn=None, wait_fn=None):
     run_fn = run_fn or (lambda *a: (None, "—"))
-    enhance_fn = enhance_fn or (lambda ed, p: p)
-
-    gr.HTML(HELP_HTML)
+    enhance_fn = enhance_fn or (lambda ed, p, f: f or p)
 
     with gr.Row(elem_classes="fs-workspace"):
         with gr.Column(scale=5, elem_classes="fs-input-column"):
@@ -194,7 +195,9 @@ def build_qwen_tab(lora_choices=("chatrlabs-omni-lora-v0.1-bf16.safetensors",), 
                     info="Lanczos чисто масштабує пікселі. UltraSharp додає різкість і може змінити текстури.")
 
         with gr.Column(scale=6, elem_classes="fs-sticky fs-result-column"):
-            out = gr.Image(label="Результат", type="filepath", interactive=False, height=660, elem_id="qwen-out-img", elem_classes="fs-result", buttons=["download", "fullscreen"])
+            out = gr.Image(label="Результат", type="filepath", interactive=False, height=660, elem_id="qwen-out-img", elem_classes="fs-result", buttons=[])
+            # пілюля «Як це працює» у верхньому правому куті результату
+            gr.HTML(HELP_FAB_HTML, elem_classes="fs-help-fab")
             with gr.Row(elem_classes="fs-actions"):
                 btn_enh = gr.Button("Покращити промпт", variant="secondary", size="lg", elem_classes="fs-btn-enh fs-ico fs-ico-spark")
                 btn_run = gr.Button("Запустити Qwen", variant="primary", size="lg", elem_classes="fs-btn-run fs-ico fs-ico-play")
@@ -329,7 +332,7 @@ def build_qwen_tab(lora_choices=("chatrlabs-omni-lora-v0.1-bf16.safetensors",), 
 
     btn_cmp.click(_show_cmp, [editor, out], [cmp_trigger])
 
-    btn_enh.click(enhance_fn, [editor, prompt, keep, pill_state, ref2, ref3, bsize], final)
+    btn_enh.click(enhance_fn, [editor, prompt, final, keep, pill_state, ref2, ref3, bsize], final)
     return dict(editor=editor, prompt=prompt, final=final, out=out, used=used, run=btn_run, enhance=btn_enh,
                 ref2=ref2, ref3=ref3, seed=seed,
                 st=st, st_flag=st_flag, st_t0=st_t0,
@@ -338,6 +341,7 @@ def build_qwen_tab(lora_choices=("chatrlabs-omni-lora-v0.1-bf16.safetensors",), 
                 res=res, scale=scale, mask_feather=mask_feather,
                 ups=ups, auto=auto, keep=keep,
                 pill_state=pill_state, pill_slots=pill_slots,
+                pill_sync=_pill_sync,
                 pill_heads=pill_heads, pill_toggle=pill_toggle,
                 pill_tips=pill_tips,
                 bsize=bsize,

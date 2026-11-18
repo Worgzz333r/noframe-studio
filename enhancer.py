@@ -2,6 +2,7 @@
 промптів. Авто-старт при першому виклику.
 (Виділено з app_comfy.py 2026-11-14, механічний спліт без зміни логіки.)"""
 import os
+import re
 import subprocess
 import tempfile
 
@@ -53,7 +54,11 @@ def apply_pills(prompt, texts, bsize=0):
             continue
         seen.add(text)
         parts.append(text)
-    return prompt + (", " + ", ".join(parts) if parts else "")
+    if not parts:
+        return prompt
+    if not prompt.strip():
+        return ", ".join(parts)  # порожня база: тільки чіпи, без ведучої коми
+    return prompt + ", " + ", ".join(parts)
 
 
 def ensure_sidecar():
@@ -119,6 +124,81 @@ def expand_pill(desc):
     return snippet, tip
 
 
+PILL_COMPLETE_SYS_PROMPT = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                        "qwen_pill_complete_prompt.txt")
+
+
+def _parse_complete(text):
+    """Мʼкий парс відповіді LABEL:/SNIPPET:/TOOLTIP: для complete_pill."""
+    # think-блок вирізається де б він не стояв (обрив по </think> губить
+    # LABEL/SNIPPET, якщо модель вставила think між рядками)
+    text = re.sub(r"<think>.*?</think>", "", text, flags=re.S).strip()
+    out = {}
+    for line in text.splitlines():
+        line = line.strip().strip('"').strip()
+        low = line.lower()
+        for key, name in (("label:", "label"), ("snippet:", "snippet"),
+                          ("tooltip:", "tooltip")):
+            if low.startswith(key):
+                out[name] = (line[len(key):].strip().strip('"').strip()
+                             .rstrip(".").strip())
+                break
+    return out
+
+
+def complete_pill(label, snippet, tip):
+    """Автодоповнення пігулки Студії з будь-якого заданого поля: юзер вписав
+    назву / сніпет / тултіп (щось одне або кілька) — модель добудує решту.
+    Та сама 4B sidecar; відповідь ТРИ рядки LABEL:/SNIPPET:/TOOLTIP:.
+    Повертає dict(label/snippet/tooltip); сніпет обовʼязковий — без нього
+    RuntimeError. Викликається на blur — гварди (щось задано, щось порожнє)
+    живуть у studio_tab, тут тільки валідність сніпета."""
+    ensure_sidecar()
+    given = []
+    if (label or "").strip():
+        given.append(f"Назва: {label.strip()}")
+    if (snippet or "").strip():
+        given.append(f"Сніпет: {snippet.strip()}")
+    if (tip or "").strip():
+        given.append(f"Тултіп: {tip.strip()}")
+    if not given:
+        raise ValueError("усі поля порожні — нема чого доповнювати")
+    with open(PILL_COMPLETE_SYS_PROMPT, encoding="utf-8") as f:
+        system = f.read()
+    body = {
+        "messages": [
+            {"role": "system", "content": system},
+            {"role": "user", "content": "\n".join(given)},
+        ],
+        "temperature": 0.4, "max_tokens": 300, "stream": False,
+    }
+    out = api(f"http://127.0.0.1:{LLM_PORT}/v1/chat/completions", body, timeout=120)
+    text = out["choices"][0]["message"]["content"].strip()
+    filled = _parse_complete(text)
+    new_snippet = filled.get("snippet", "")
+    if not new_snippet or len(new_snippet) > 300:
+        raise RuntimeError("модель повернула не сніпет — спробуй переформулювати")
+    return {"label": filled.get("label", ""), "snippet": new_snippet,
+            "tooltip": filled.get("tooltip", "")}
+
+
+def sleep_sidecar():
+    """Кіляє llama-server: звільняє ~1-1.5 ГБ VRAM + ~4 ГБ ОЗП перед
+    батч-генерацією. Безпечно з окремих хендлерів — LLM-виклики синхронні,
+    під час сну in-flight запитів нема. Наступний виклик LLM чесно підніме
+    заново (ensure_sidecar, ~10-15 с). Повертає кількість кіллів."""
+    import psutil
+    killed = 0
+    for proc in psutil.process_iter(["name"]):
+        try:
+            if (proc.info["name"] or "").lower() == "llama-server.exe":
+                proc.terminate()
+                killed += 1
+        except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
+            continue
+    return killed
+
+
 def enhance_prompt(prompt, image_path=None, keep_style=False, mask_path=None):
     """Швидкий prompt enhancer: 4B VL-модель через llama.cpp sidecar.
     Бачить фото + розгортає коротку інструкцію у детальний промпт.
@@ -163,7 +243,11 @@ def enhance_prompt(prompt, image_path=None, keep_style=False, mask_path=None):
         add_image(p, label)
     with open(QWEN_SYS_PROMPT, encoding="utf-8") as f:
         system = f.read()
-    hint = "\n\nUser instruction: " + (prompt or "")
+    instr = (prompt or "").strip()
+    hint = ("\n\nUser instruction (follow it exactly; add only photographic detail "
+            "around it, no changes it does not mention): "
+            + (instr if instr else
+               "(empty — describe the base image as it is; do not invent any edit)"))
     if keep_style:
         hint += "\nPreserve the source photo's lighting, colors, and photographic look."
     body = {
@@ -171,7 +255,7 @@ def enhance_prompt(prompt, image_path=None, keep_style=False, mask_path=None):
             {"role": "system", "content": system},
             {"role": "user", "content": content + [{"type": "text", "text": hint}]},
         ],
-        "temperature": 0.55, "max_tokens": 450, "stream": False,
+        "temperature": 0.35, "max_tokens": 450, "stream": False,
     }
     out = api(f"http://127.0.0.1:{LLM_PORT}/v1/chat/completions", body, timeout=300)
     text = out["choices"][0]["message"]["content"].strip()
