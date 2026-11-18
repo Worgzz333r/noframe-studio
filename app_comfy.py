@@ -9,9 +9,18 @@ import json
 import os
 import random
 import shutil
+import sys
 import tempfile
 import threading
 import time
+
+# логи у UTF-8 замість системної CP1251 (кракозябри в redirected-консолі)
+for _stream in (sys.stdout, sys.stderr):
+    if _stream and hasattr(_stream, "reconfigure"):
+        try:
+            _stream.reconfigure(encoding="utf-8", errors="replace")
+        except (ValueError, OSError):
+            pass
 import urllib.parse
 import urllib.request
 
