@@ -108,10 +108,12 @@ def _kill_port(port: int) -> None:
 
 
 # ── Підняти існуюче вікно браузера з вкладкою UI ────────────────────────────
-def _focus_ui_window() -> bool:
+def _focus_ui_window(exact_only: bool = False) -> bool:
     """Шукає вікно браузера з відкритою вкладкою UI (за заголовком сторінки
     «Filthy Studios — …») і виводить його наперед. False — такого вікна немає,
-    треба відкривати нову вкладку."""
+    треба відкривати нову вкладку. exact_only — приймати ТІЛЬКИ точну сторінку
+    апки («… Qwen Edit»), без фолбеку на будь-яку вкладку з «filthy studios»
+    у заголовку (мокап тощо)."""
     if sys.platform != "win32":
         return False
     try:
@@ -137,6 +139,8 @@ def _focus_ui_window() -> bool:
         # вище, бо будь-яка інша вкладка з «filthy studios» у заголовку
         # (наприклад, HTML-мокап трею) інакше перебиває фокус
         hits.sort(key=lambda pair: pair[0])
+        if exact_only and hits[0][0] != 0:
+            return False
         hwnd = hits[0][1]
         if user32.IsIconic(hwnd):
             user32.ShowWindow(hwnd, 9)   # SW_RESTORE
@@ -227,6 +231,13 @@ def _wait_open_ui() -> None:
     # перевірки і додавав до 2с марного очікування після підйому порту
     for _ in range(240):
         if _port_alive(UI_PORT):
+            # Рестарт: стара вкладка досі відкрита (мертва, з минулим
+            # білдом) — підняти ЇЇ замість відкривання нової; вона оживе
+            # сама: fsCheck у HEAD бачить новий FS_BUILD і робить reload.
+            # Тільки точна сторінка апки («… Qwen Edit») — інакше фокус
+            # міг би зʼїсти мокап/інша вкладка, а нова б не відкрилась.
+            if _focus_ui_window(exact_only=True):
+                return
             webbrowser.open(f"http://127.0.0.1:{UI_PORT}")
             return
         time.sleep(0.5)
