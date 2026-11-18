@@ -1,4 +1,7 @@
-"""Вкладка «Студія» v8 — верстка за мокапом юзера (Downloads/studio-mockup):
+"""Вкладка «Студія» v9 — верстка за новим макетом (Claude Design «Студія — макет:
+Пігулки та Повзунки»): лічильник у шапці картки, під-вкладки-сегмент, футер
+«Нова пігулка» + 3 дії в ряд, «Доповнити» в рядку підпису, сходинки повзунка
+як «значення | фраза». Логіка і дата-шар — як у v8:
 ліворуч список пігулок (пошук за назвою, сортування дата/А-Я, фільтр-чіпи,
 таблиця з мультивибором-квадратиками по ховеру і іконкою ока замість «Стан»),
 праворуч картка редагування: заповни будь-яке з трьох полів → кнопка
@@ -39,23 +42,22 @@ def _chips_html(filter):
     return "".join(out)
 
 
-def _list_html(filter, sel_pid, picked=None, search="", sort="date"):
+def _list_html(filter, sel_pid, picked=None, sort="date"):
     """Таблиця списку: [квадратик/вибрати-все] Назва / Категорія / [око].
     Селект — .sel, позначені на масову дію — .fs-picked (квадратик по ховеру
     рядка, клік ловить HEAD-JS і НЕ відкриває рядок). filter — категорія або
-    ""; search — підстрока назви; sort — date (порядок створення) | alpha."""
+    ""; sort — date (порядок створення) | alpha."""
     cur = pills.load()
     picked = set(picked or [])
     rows = [p for p in cur if not filter or p.get("cat", "") == filter]
-    q = (search or "").strip().lower()
-    if q:
-        rows = [p for p in rows if q in p.get("label", "").lower()]
     if sort == "alpha":
         rows = sorted(rows, key=lambda p: p.get("label", "").lower())
+    # всі видимі рядки позначені → квадратик «вибрати все» сам показує галочку
+    all_picked = bool(rows) and all(p["id"] in picked for p in rows)
     # шапка таблиці завжди видима; при 0 рядків підказка живе всередині таблиці
     out = ['<div class="fs-pill-table">',
            '<div class="fs-pill-th">'
-           '<span class="fs-pill-pick fs-pill-pick-all" title="Вибрати все / зняти все"></span>'
+           f'<span class="fs-pill-pick fs-pill-pick-all{" fs-all" if all_picked else ""}" title="Вибрати все / зняти все"></span>'
            '<span>Назва</span><span>Категорія</span><span></span></div>',
            '<div class="fs-pill-body">']
     if not cur:
@@ -75,7 +77,7 @@ def _list_html(filter, sel_pid, picked=None, search="", sort="date"):
                 cls += " fs-picked"
             if hidden:
                 cls += " mut"
-            state = "схована" if hidden else "активна"
+            state = "Показати" if hidden else "Сховати"
             out.append(f'<div class="{cls}" data-pid="{_esc(p["id"])}">'
                        f'<span class="fs-pill-pick"></span>'
                        f'<span>{_esc(p["label"])}</span>'
@@ -90,8 +92,9 @@ def _count_html():
     if not cur:
         return ""
     hidden_n = sum(1 for p in cur if p.get("hidden"))
-    tail = f", сховано {hidden_n}" if hidden_n else ""
-    return f'<div class="fs-hint">Пігулок: {len(cur)} з {pills.POOL_SIZE}{tail}.</div>'
+    tail = f" · сховано {hidden_n}" if hidden_n else ""
+    # живе в шапці картки праворуч від заголовка: «7 з 32 · сховано 1»
+    return f'<div class="fs-hint fs-cnt">{len(cur)} з {pills.POOL_SIZE}{tail}</div>'
 
 
 def _sort_html(mode):
@@ -131,35 +134,42 @@ def _selhint_html(label):
 
 # ==== повзунки (sliders.json, дзеркало пігулок) ====
 
-def _sl_range_html(sl):
-    """Людський діапазон для колонки списку: «-2 … 2 · крок 1»."""
-    return (f"{sliders._key(sl['min'])} … {sliders._key(sl['max'])}"
-            f" · крок {sliders._key(sl['step'])}")
 
-
-def _sl_list_html(sel_sid):
-    """Таблиця слайдерів: Назва / Діапазон / Стан (класи пігулкової таблиці,
-    рядки несуть data-sid — HEAD-делегація клікає їх у форму)."""
+def _sl_list_html(sel_sid, picked=None, sort="date"):
+    """Таблиця повзунків — ІДЕНТИЧНА пігулковій: [квадратик/вибрати-все]
+    Назва / Категорія / [око]. Селект — .sel, позначені — .fs-picked (квадратик
+    по ховеру, HEAD-JS, клік не відкриває рядок). sort — date | alpha."""
     cur = sliders.load()
+    picked = set(picked or [])
+    rows = cur
+    if sort == "alpha":
+        rows = sorted(cur, key=lambda s: s.get("label", "").lower())
+    # всі видимі рядки позначені → квадратик «вибрати все» сам показує галочку
+    all_picked = bool(rows) and all(s["id"] in picked for s in rows)
     out = ['<div class="fs-pill-table fs-sl-table">',
-           '<div class="fs-pill-th"><span>Назва</span><span>Діапазон</span><span>Стан</span></div>',
+           '<div class="fs-pill-th">'
+           f'<span class="fs-pill-pick fs-pill-pick-all{" fs-all" if all_picked else ""}" title="Вибрати все / зняти все"></span>'
+           '<span>Назва</span><span>Категорія</span><span></span></div>',
            '<div class="fs-pill-body">']
     if not cur:
         out.append('<div class="fs-pill-emptyrow">Повзунків ще нема. Натисни '
                    '«+ Новий повзунок», задай шкалу (мін/макс/крок), розпишись '
                    'текстами сходинок — і «Створити»: з’явиться тут і на вкладці '
                    'генерації.</div>')
-    for s in cur:
+    for s in rows:
         hidden = bool(s.get("hidden"))
         cls = "fs-pill-tr fs-sl-tr"
         if s["id"] == sel_sid:
             cls += " sel"
+        if s["id"] in picked:
+            cls += " fs-picked"
         if hidden:
             cls += " mut"
-        state = "схований" if hidden else "активний"
+        state = "Показати" if hidden else "Сховати"
         out.append(f'<div class="{cls}" data-sid="{_esc(s["id"])}">'
+                   f'<span class="fs-pill-pick"></span>'
                    f'<span>{_esc(s["label"])}</span>'
-                   f'<span class="mut">{_esc(_sl_range_html(s))}</span>'
+                   f'<span class="mut">{_esc(s.get("cat") or "—")}</span>'
                    f'<span class="fs-pill-eye{" off" if hidden else ""}" title="{state}"></span></div>')
     out.append("</div></div>")
     return "".join(out)
@@ -170,13 +180,13 @@ def _sl_count_html():
     if not cur:
         return ""
     hidden_n = sum(1 for s in cur if s.get("hidden"))
-    tail = f", сховано {hidden_n}" if hidden_n else ""
-    return (f'<div class="fs-hint">Повзунків: {len(cur)} з '
-            f'{sliders.SLIDER_POOL_SIZE}{tail}. Клік по рядку відкриває '
-            'його у формі.</div>')
+    tail = f" · сховано {hidden_n}" if hidden_n else ""
+    return (f'<div class="fs-hint fs-cnt">{len(cur)} з '
+            f'{sliders.SLIDER_POOL_SIZE}{tail}</div>')
 
 
 def _sl_selhint_html(label):
+    # рудимент (sel_hint прибрано з футерів обох списків)
     if label:
         return (f'<div class="fs-hint fs-pill-selhint">Обрано: '
                 f'<span class="fs-pill-selname">«{_esc(label)}»</span></div>')
@@ -196,7 +206,9 @@ def _sl_step_ups(sl):
     сходинок, value = збережений текст (порожня форма → все сховано)."""
     vals = sliders.scale_vals(sl) if sl else []
     steps = (sl or {}).get("steps") or {}
-    return [gr.update(visible=True, label=f"Значення {sliders._key(vals[i])}",
+    # лейбл = ЛИШЕ значення шкали («-2»): CSS (.fs-sl-step) малює його як
+    # плашку ліворуч від поля, як у макеті
+    return [gr.update(visible=True, label=sliders._key(vals[i]),
                       value=str(steps.get(sliders._key(vals[i]), "")))
             if i < len(vals) else gr.update(visible=False, value="")
             for i in range(sliders.MAX_STEPS)]
@@ -206,34 +218,40 @@ def build_studio_tab(q, complete_fn=None):
     """Малює вкладку Студія за мокапом; q — словник build_qwen_tab
     (пул слотів головної вкладки оновлюється після кожної операції);
     complete_fn — enhancer.complete_pill (кнопка «Доповнити» добудує порожні)."""
+    # ---- під-вкладки Студії: чіпи-перемикачі (HEAD-JS ховає/показує
+    # workspace-ряди через класи на body) ----
+    gr.HTML('<div class="fs-subtabs">'
+            '<button type="button" class="fs-subtab on" data-subtab="pills">Пігулки</button>'
+            '<button type="button" class="fs-subtab" data-subtab="sl">Повзунки</button>'
+            '</div>')
     with gr.Row(elem_classes="fs-pill-workspace"):
         # ---- ЛІВА КАРТКА: список ----
         with gr.Column(scale=1, elem_classes="fs-pill-leftcol"):
             with gr.Group(elem_classes="fs-card fs-pill-listcard"):
-                gr.HTML('<p class="fs-sec">Пігулки промпта</p>')
+                # шапка картки: заголовок ліворуч, лічильник праворуч (макет)
+                with gr.Row(elem_classes="fs-pill-listhead"):
+                    gr.HTML('<p class="fs-sec">Пігулки промпта</p>')
+                    pill_count = gr.HTML(_count_html())
                 filter_state = gr.State("")
                 sort_state = gr.State("date")
                 chips = gr.HTML(_chips_html(""))
-                with gr.Row(elem_classes="fs-pill-searchrow"):
-                    search = gr.Textbox(show_label=False, container=False, scale=1,
-                                        placeholder="Пошук за назвою…",
-                                        elem_classes="fs-pill-search")
-                    sort_html = gr.HTML(_sort_html("date"), scale=0)
-                pill_list = gr.HTML(_list_html("", None))
-                pill_count = gr.HTML(_count_html())
+                # тулбар всередині каркасу таблиці: чіпи сортування (пошук
+                # прибрано до запиту юзера); .on чіпів перемикає HEAD-JS
+                # локально, серверу йде delegation через st-sort-target/btn
+                with gr.Group(elem_classes="fs-pill-tablewrap"):
+                    gr.HTML('<div class="fs-pill-toolbar">' + _sort_html("date") + '</div>')
+                    pill_list = gr.HTML(_list_html("", None))
                 with gr.Group(elem_classes="fs-pill-foot"):
                     with gr.Row(elem_classes="fs-pill-pickedrow"):
                         picked_hint = gr.HTML(_picks_hint_html([]), scale=1)
+                        # «Зняти вибір» — текстове посилання (fs-pill-lnk), не пілюля
                         btn_clear_picks = gr.Button("Зняти вибір", size="sm", scale=0,
                                                     visible=False,
-                                                    elem_classes="fs-btn-sm")
+                                                    elem_classes="fs-btn-sm fs-pill-lnk")
+                    # «Нова пігулка» — окрема кнопка на всю ширину з плюсом (CSS-іконка)
+                    btn_new = gr.Button("Нова пігулка", size="sm",
+                                        elem_classes="fs-btn-sm fs-pill-newbtn fs-ico fs-ico-plus")
                     with gr.Row(elem_classes="fs-pill-actions"):
-                        btn_new = gr.Button("+ Нова пігулка", size="sm",
-                                            elem_classes="fs-btn-sm")
-                        btn_hide = gr.Button("Сховати", size="sm",
-                                             elem_classes="fs-btn-sm fs-act-target")
-                        btn_show = gr.Button("Показати", size="sm",
-                                             elem_classes="fs-btn-sm fs-act-target")
                         btn_del = gr.Button("Видалити", size="sm",
                                             elem_classes="fs-btn-sm fs-pill-danger fs-act-target")
 
@@ -252,17 +270,19 @@ def build_studio_tab(q, complete_fn=None):
                 # добудує порожні — РУЧНИЙ тригер, blur відхилено юзером
                 # (переписував під час редагування); категорія/група внизу,
                 # тільки вручну
-                f_label = gr.Textbox(label="Назва (укр)",
+                f_label = gr.Textbox(label="Назва (укр)", elem_classes="fs-pill-line",
                                      placeholder="Напиши назву або просто суть")
                 f_text = gr.Textbox(label="Сніпет (піде в промпт)", lines=2,
                                     placeholder="Англ фрагмент промпта — можна лишити порожнім, «Доповнити» запише")
                 with gr.Row(elem_classes="fs-pill-completerow"):
-                    f_tip = gr.Textbox(label="Опис / тултіп (укр)",
+                    f_tip = gr.Textbox(label="Опис / тултіп (укр)", elem_classes="fs-pill-line",
                                        placeholder="Опиши вигляд своїми словами — це стане тултіпом, решту добуде модель")
+                    # CSS виносить кнопку в рядок підпису поля (праворуч), з іскрою
                     btn_complete = gr.Button("Доповнити", size="sm", scale=0,
-                                             elem_classes="fs-btn-sm")
-                f_cat = gr.Textbox(label="Категорія", placeholder="Необовʼязково — для групування у списку")
-                f_group = gr.Textbox(label="Група взаємовиключності (опційно)",
+                                             elem_classes="fs-btn-sm fs-ico fs-ico-sparkle")
+                f_cat = gr.Textbox(label="Категорія", elem_classes="fs-pill-line",
+                                   placeholder="Необовʼязково — для групування у списку")
+                f_group = gr.Textbox(label="Група взаємовиключності (опційно)", elem_classes="fs-pill-line",
                                      placeholder="Однакова назва для взаємовиключних",
                                      info="Пігулки однієї групи: активна максимум одна")
                 with gr.Row(elem_classes="fs-pill-savebar"):
@@ -276,18 +296,24 @@ def build_studio_tab(q, complete_fn=None):
         # ---- ЛІВА КАРТКА: список повзунків ----
         with gr.Column(scale=1, elem_classes="fs-pill-leftcol"):
             with gr.Group(elem_classes="fs-card fs-pill-listcard"):
-                gr.HTML('<p class="fs-sec">Повзунки промпта</p>')
-                sl_list = gr.HTML(_sl_list_html(None))
-                sl_count = gr.HTML(_sl_count_html())
+                with gr.Row(elem_classes="fs-pill-listhead"):
+                    gr.HTML('<p class="fs-sec">Повзунки промпта</p>')
+                    sl_count = gr.HTML(_sl_count_html())
+                sl_sort_state = gr.State("date")
+                with gr.Group(elem_classes="fs-pill-tablewrap"):
+                    gr.HTML('<div class="fs-pill-toolbar">' + _sort_html("date") + '</div>')
+                    sl_list = gr.HTML(_sl_list_html(None))
                 with gr.Group(elem_classes="fs-pill-foot"):
-                    sl_sel_hint = gr.HTML(_sl_selhint_html(None))
+                    with gr.Row(elem_classes="fs-pill-pickedrow"):
+                        sl_picked_hint = gr.HTML(_picks_hint_html([]), scale=1)
+                        sl_btn_clear_picks = gr.Button("Зняти вибір", size="sm", scale=0,
+                                                       visible=False,
+                                                       elem_classes="fs-btn-sm fs-pill-lnk")
+                    sl_btn_new = gr.Button("Новий повзунок", size="sm",
+                                           elem_classes="fs-btn-sm fs-pill-newbtn fs-ico fs-ico-plus")
                     with gr.Row(elem_classes="fs-pill-actions"):
-                        sl_btn_new = gr.Button("+ Новий повзунок", size="sm",
-                                               elem_classes="fs-btn-sm")
-                        sl_btn_hide = gr.Button("Сховати / показати", size="sm",
-                                                elem_classes="fs-btn-sm")
                         sl_btn_del = gr.Button("Видалити", size="sm",
-                                               elem_classes="fs-btn-sm fs-pill-danger")
+                                               elem_classes="fs-btn-sm fs-pill-danger fs-act-target")
 
         # ---- ПРАВА КАРТКА: редагування повзунка ----
         with gr.Column(scale=1, elem_classes="fs-pill-rightcol"):
@@ -297,11 +323,11 @@ def build_studio_tab(q, complete_fn=None):
                 gr.HTML('<div class="fs-hint">Обери повзунок зі списку або натисни '
                         '«+ Новий повзунок» — поля розблокуються</div>',
                         elem_classes="fs-pill-edit-hintwrap")
-                sf_label = gr.Textbox(label="Назва (укр)",
+                sf_label = gr.Textbox(label="Назва (укр)", elem_classes="fs-pill-line",
                                       placeholder="Напр. «Вологість шкіри»")
-                sf_cat = gr.Textbox(label="Категорія",
+                sf_cat = gr.Textbox(label="Категорія", elem_classes="fs-pill-line",
                                     placeholder="Необовʼязково — для списку")
-                sf_tip = gr.Textbox(label="Підказка / тултіп (укр)",
+                sf_tip = gr.Textbox(label="Підказка / тултіп (укр)", elem_classes="fs-pill-line",
                                     placeholder="Що робить повзунок — бачитиметься при наведенні")
                 with gr.Row(elem_classes="fs-sl-scale-row"):
                     sf_min = gr.Number(label="Мін", value=-2)
@@ -309,14 +335,20 @@ def build_studio_tab(q, complete_fn=None):
                     sf_step = gr.Number(label="Крок", value=1)
                     sf_default = gr.Number(label="Дефолт", value=0)
                 # текст сходинок: MAX_STEPS статичних полів; лейбл = фактичне
-                # значення шкали (синк від мін/макс/крок), видимість по кількості
-                sf_steps = [gr.Textbox(label=f"Сходинка {i + 1}", visible=False,
-                                       placeholder="Англ фраза; порожньо = нічого не писати")
-                            for i in range(sliders.MAX_STEPS)]
-                sf_lock = gr.Textbox(label="Фраза-замок (опційно)",
+                # значення шкали (синк від мін/макс/крок), видимість по кількості.
+                # Макет: «Фрази сходинок» + рядки «[значення] [фраза]» — лейбл поля
+                # CSS (.fs-sl-step) малює плашкою ліворуч; заголовок ховається,
+                # коли жодної сходинки не видно (спляча форма / крива шкала)
+                with gr.Group(elem_classes="fs-sl-steps"):
+                    gr.HTML('<p class="fs-sl-steps-t">Фрази сходинок</p>')
+                    sf_steps = [gr.Textbox(label=f"{i + 1}", visible=False,
+                                           elem_classes="fs-sl-step",
+                                           placeholder="Англ фраза; порожньо = нічого не писати")
+                                for i in range(sliders.MAX_STEPS)]
+                sf_lock = gr.Textbox(label="Фраза-замок (опційно)", elem_classes="fs-pill-line",
                                      placeholder="Додається разом з фразою, коли значення ≠ дефолту",
-                                     info="Напр. «keep face and body proportions exactly unchanged» — фіксує решту тіла")
-                sf_uc = gr.Textbox(label="Negative-prompt фраза (опційно)",
+                                     info="Напр. «keep face and body proportions exactly unchanged»")
+                sf_uc = gr.Textbox(label="Negative-prompt фраза (опційно)", elem_classes="fs-pill-line",
                                    placeholder="Страховка на рівні дифузії при активному значенні")
                 with gr.Row(elem_classes="fs-pill-savebar"):
                     sl_btn_cancel = gr.Button("Скинути", elem_classes="fs-pill-big")
@@ -337,6 +369,10 @@ def build_studio_tab(q, complete_fn=None):
                                   elem_id="st-picked-target",
                                   elem_classes="fs-q-hidden fs-pill-pid-target")
     st_picked_btn = gr.Button("p", elem_id="st-picked-btn", elem_classes="fs-q-hidden")
+    st_eye_target = gr.Textbox(show_label=False, container=False,
+                               elem_id="st-eye-target",
+                               elem_classes="fs-q-hidden fs-pill-pid-target")
+    st_eye_btn = gr.Button("e", elem_id="st-eye-btn", elem_classes="fs-q-hidden")
     st_sort_target = gr.Textbox(show_label=False, container=False,
                                 elem_id="st-sort-target",
                                 elem_classes="fs-q-hidden fs-pill-filter-target")
@@ -345,32 +381,40 @@ def build_studio_tab(q, complete_fn=None):
     # ---- прихована машинерія повзунків (та сама схема: рядок списку →
     # HEAD-делегація → таргет → button → хендлер) ----
     edit_sid = gr.State(None)
+    sl_picked = gr.State([])   # sid з мультивибору (квадратики в таблиці)
     sl_armed = gr.State(0.0)   # озброєння підтвердження видалення
     sl_pid_target = gr.Textbox(show_label=False, container=False,
                                elem_id="sl-pid-target",
                                elem_classes="fs-q-hidden fs-pill-pid-target")
     sl_row_btn = gr.Button("s", elem_id="sl-row-btn", elem_classes="fs-q-hidden")
+    sl_picked_target = gr.Textbox(show_label=False, container=False,
+                                  elem_id="sl-picked-target",
+                                  elem_classes="fs-q-hidden fs-pill-pid-target")
+    sl_picked_btn = gr.Button("p", elem_id="sl-picked-btn", elem_classes="fs-q-hidden")
+    sl_eye_target = gr.Textbox(show_label=False, container=False,
+                               elem_id="sl-eye-target",
+                               elem_classes="fs-q-hidden fs-pill-pid-target")
+    sl_eye_btn = gr.Button("e", elem_id="sl-eye-btn", elem_classes="fs-q-hidden")
+    sl_sort_target = gr.Textbox(show_label=False, container=False,
+                                elem_id="sl-sort-target",
+                                elem_classes="fs-q-hidden fs-pill-filter-target")
+    sl_sort_btn = gr.Button("t", elem_id="sl-sort-btn", elem_classes="fs-q-hidden")
 
-    # ---- імпорт / експорт: згорнутий акордеон ----
-    with gr.Accordion("Імпорт / експорт", open=False, elem_classes="fs-pill-io"):
-        gr.HTML('<div class="fs-hint">Експорт — копія набору текстом: бекап або '
-                'перенос на іншу машину. Імпорт ЗАМІНЮЄ весь поточний набір.</div>')
-        io_text = gr.Textbox(label="JSON пігулок", lines=4,
+    # ---- імпорт / експорт: СПІЛЬНИЙ (пігулки + повзунки одним файлом;
+    # імпорт розуміє і спільний JSON, і старі окремі — замінює лише те,
+    # що у файлі є) ----
+    with gr.Accordion("Імпорт / експорт (пігулки + повзунки)", open=False,
+                      elem_classes="fs-pill-io"):
+        gr.HTML('<div class="fs-hint">Експорт — повна копія набору (пігулки + '
+                'повзунки) одним JSON: бекап або перенос на іншу машину. Імпорт '
+                'розуміє і спільний файл, і старі окремі — замінює лише те, що в '
+                'ньому є (пресет «Розмір грудей» повернеться автоматично, якщо '
+                'повзунків у файлі не буде).</div>')
+        io_text = gr.Textbox(label="JSON пігулок і повзунків", lines=5,
                              placeholder="Експорт заповнить це поле; імпорт читає звідси")
         with gr.Row():
             btn_export = gr.Button("Експорт у текст", size="sm", elem_classes="fs-btn-sm")
             btn_import = gr.Button("Імпортувати (заміна)", size="sm", elem_classes="fs-btn-sm")
-
-    # ---- імпорт / експорт повзунків ----
-    with gr.Accordion("Імпорт / експорт повзунків", open=False, elem_classes="fs-pill-io"):
-        gr.HTML('<div class="fs-hint">Експорт — копія набору повзунків текстом. '
-                'Імпорт ЗАМІНЮЄ весь поточний набір (пресет «Розмір грудей» '
-                'повернеться автоматично, якщо у файлі його не буде).</div>')
-        sl_io_text = gr.Textbox(label="JSON повзунків", lines=4,
-                                placeholder="Експорт заповнить це поле; імпорт читає звідси")
-        with gr.Row():
-            sl_btn_export = gr.Button("Експорт у текст", size="sm", elem_classes="fs-btn-sm")
-            sl_btn_import = gr.Button("Імпортувати (заміна)", size="sm", elem_classes="fs-btn-sm")
 
     # ---- вихідні бандли (ВСІ повернення ПЛОСКІ — Gradio не розплющує списки) ----
     _slots, _heads = q["pill_slots"], q["pill_heads"]
@@ -382,19 +426,19 @@ def build_studio_tab(q, complete_fn=None):
 
     # ==== бандли повзунків (теж ПЛОСКІ, свіжі gr.update на кожну позицію) ====
     _sl_pool = q["sl_pool"]
-    _sl_core_out = ([sl_list, sl_count, sl_sel_hint] + _sl_pool
-                    + [q["sl_toggle"], q["sl_tips"]])              # 3+12+2 = 17
+    _sl_core_out = ([sl_list, sl_count] + _sl_pool
+                    + [q["sl_toggle"], q["sl_tips"]])              # 2+12+2 = 16
     _sl_form_out = ([sf_label, sf_cat, sf_tip, sf_min, sf_max, sf_step,
                      sf_default, sf_lock, sf_uc] + sf_steps)       # 9+9 = 18
     _sl_form_empty = (["", "", "", None, None, None, None, "", ""]
                       + [gr.update(visible=False, value="")
                          for _ in range(sliders.MAX_STEPS)])
 
-    def _refresh(filter, sel_pid, picked=None, search="", sort="date"):
+    def _refresh(filter, sel_pid, picked=None, sort="date"):
         """Плоский бандл: список тут + пул головної вкладки. 3+32+32+2 = 69."""
         cur = pills.load()
         vis = pills.visible(cur)
-        ups = [_list_html(filter, sel_pid, picked, search, sort), _count_html(),
+        ups = [_list_html(filter, sel_pid, picked, sort), _count_html(),
                _chips_html(filter)]
         plan = pills.slots_view(cur)
         ups += [gr.update(label=plan[i]["label"], visible=plan[i]["visible"], value=False)
@@ -415,7 +459,7 @@ def build_studio_tab(q, complete_fn=None):
                    _esc(json.dumps(groups, ensure_ascii=False))))
 
     # ---- клік по рядку списку (HEAD-делегація → таргет → цей хендлер) ----
-    def _row_pick(pid, filter, picked, search, sort):
+    def _row_pick(pid, filter, picked, sort):
         cur = pills.load()
         p = next((x for x in cur if x["id"] == pid), None)
         if p is None:
@@ -427,58 +471,44 @@ def build_studio_tab(q, complete_fn=None):
                 gr.update(value=p.get("tip") or ""), gr.update(value=p.get("cat") or ""),
                 gr.update(value=p.get("group") or ""),
                 _title_html(p["label"], True),
-                gr.update(value=_list_html(filter, pid, picked, search, sort)),
+                gr.update(value=_list_html(filter, pid, picked, sort)),
                 gr.update(value="Оновити"),
                 picked)
 
     # ---- фільтр-чіп ----
-    def _filter_apply(cat, picked, edit_pid, search, sort):
+    def _filter_apply(cat, picked, edit_pid, sort):
         cat = str(cat or "")
         return (gr.update(value=cat), _chips_html(cat),
-                _list_html(cat, edit_pid, picked, search, sort), picked)
+                _list_html(cat, edit_pid, picked, sort), picked)
 
-    # ---- сортування (HEAD-делегація чіпів data-sort) ----
-    def _sort_apply(mode, filter, picked, edit_pid, search):
+    # ---- сортування (HEAD-делегація чіпів data-sort; .on перемкнув JS) ----
+    def _sort_apply(mode, filter, picked, edit_pid):
         mode = str(mode or "date")
         if mode not in ("date", "alpha"):
             mode = "date"
-        return mode, _sort_html(mode), _list_html(filter, edit_pid, picked, search, mode)
-
-    def _search_apply(search, filter, picked, edit_pid, sort):
-        return _list_html(filter, edit_pid, picked, search, sort)
+        return mode, _list_html(filter, edit_pid, picked, mode)
 
     # ---- мультивибір: HEAD-JS зібрав pid у таргет → State ----
     def _picks_store(raw):
         ids = [s.strip() for s in str(raw or "").split(",") if s.strip()]
         return ids, _picks_hint_html(ids), gr.update(visible=bool(ids))
 
-    def _clear_picks(edit_pid, filter, search, sort):
-        return ([], _list_html(filter, edit_pid, [], search, sort),
+    def _clear_picks(edit_pid, filter, sort):
+        return ([], _list_html(filter, edit_pid, [], sort),
                 "", gr.update(visible=False))
 
-    # ---- сховати/показати: ОКРЕМІ дії (перемикання на змішаному виборі
-    # давало непередбачуваний результат); мультивибір якщо є, інакше обрана ----
-    def _set_hidden(value):
-        def _fn(pid, picked, filter, search, sort):
-            targets = list(picked or []) or ([pid] if pid else [])
-            if not targets:
-                gr.Warning("Спершу клікни по рядку або познач пігулки квадратиками")
-                return [gr.skip()] * len(_core_out) + [picked]
-            cur = pills.load()
-            changed = 0
-            for t in targets:
-                if next((p for p in cur if p["id"] == t), None) is not None:
-                    cur = pills.set_hidden(cur, t, value)
-                    changed += 1
-            if not changed:
-                gr.Warning("Пігулку не знайдено — список оновився?")
-                return [gr.skip()] * len(_core_out) + [picked]
-            pills.save(cur)
-            gr.Info(("Сховано: %d" if value else "Повернуто в ряд: %d") % changed)
-            return _refresh(filter, pid, picked, search, sort) + [picked]
-        return _fn
+    # ---- око в рядку: клік перемикає приховування одного рядка (без тостів) ----
+    def _eye_toggle(pid, picked, filter, sort):
+        cur = pills.load()
+        p = next((x for x in cur if x["id"] == pid), None)
+        if p is None:
+            gr.Warning("Пігулку не знайдено — список оновився?")
+            return [gr.skip()] * len(_core_out)
+        cur = pills.set_hidden(cur, pid, not p.get("hidden"))
+        pills.save(cur)
+        return _refresh(filter, pid, picked, sort)
 
-    def _delete(pid, picked, filter, armed_now, search, sort):
+    def _delete(pid, picked, filter, armed_now, sort):
         """Видалення з ПІДТВЕРДЖЕННЯМ: перший клік озброює (кнопка «Точно
         видалити (N)?»), другий протягом 10с — виконує. Таргети: мультивибір
         якщо є, інакше обрана."""
@@ -508,10 +538,10 @@ def build_studio_tab(q, complete_fn=None):
         gr.Info(f"Видалено: {removed}")
         left = [x for x in (picked or []) if x not in targets]
         if pid in targets or not pid:
-            return (_refresh(filter, None, left, search, sort) + _form_empty
+            return (_refresh(filter, None, left, sort) + _form_empty
                     + [_title_html(None), gr.update(value=None), gr.update(value="Створити")]
                     + [left, 0.0, gr.update(value="Видалити")])
-        return (_refresh(filter, pid, left, search, sort) + [gr.skip()] * 5 + [gr.skip()] * 3
+        return (_refresh(filter, pid, left, sort) + [gr.skip()] * 5 + [gr.skip()] * 3
                 + [left, 0.0, gr.update(value="Видалити")])
 
     # ---- форма ----
@@ -520,7 +550,7 @@ def build_studio_tab(q, complete_fn=None):
         Підпис кнопки збереження їде разом (Створити/Оновити за наявності обраної)."""
         return None, *_form_empty, _title_html(None, True), gr.update(value="Створити")
 
-    def _save(label, text, tip, cat, group, pid, filter, picked, search, sort):
+    def _save(label, text, tip, cat, group, pid, filter, picked, sort):
         cur = pills.load()
         try:
             if pid and any(p["id"] == pid for p in cur):
@@ -542,7 +572,7 @@ def build_studio_tab(q, complete_fn=None):
                 + [gr.update(), gr.update(), gr.update()] + [picked]
         pills.save(cur)
         gr.Info(msg)
-        return (_refresh(filter, sel, picked, search, sort) + _form_empty
+        return (_refresh(filter, sel, picked, sort) + _form_empty
                 + [_title_html(label.strip(), True), gr.update(value=sel),
                    gr.update(value="Оновити")] + [picked])
 
@@ -587,34 +617,69 @@ def build_studio_tab(q, complete_fn=None):
         return out
 
     def _export():
+        """Спільний експорт: пігулки + повзунки одним JSON."""
         gr.Info("Набір у полі нижче — скопіюй і збережи")
-        return gr.update(value=json.dumps(pills.load(), ensure_ascii=False, indent=1))
+        return gr.update(value=json.dumps(
+            {"pills": pills.load(), "sliders": sliders.load()},
+            ensure_ascii=False, indent=1))
 
-    def _import(raw, filter, picked, search, sort):
+    def _import(raw, filter, picked, sort):
+        """Спільний імпорт: {"pills": [...], "sliders": [...]} — замінює лише
+        ті набори, що є у файлі; старий формат (список = тільки пігулки)
+        теж розуміє. Сторона, якої у файлі нема — no-op (без ре-рендера)."""
+        noop_pills = ([gr.update()] * len(_core_out) + [gr.update()] * len(_form_out)
+                      + [gr.update()] * 3)
+        noop_sl = ([gr.update()] * len(_sl_core_out) + [gr.update()] * len(_sl_form_out)
+                   + [gr.update()] * 3)
         try:
-            data = json.loads(raw or "[]")
+            data = json.loads(raw or "")
         except (json.JSONDecodeError, TypeError) as e:
             gr.Warning(f"Некоректний JSON: {e}")
-            return [gr.update()] * len(_core_out) + [gr.update()] * 5 \
-                + [gr.update(), gr.update(), gr.update()] + [picked]
-        cur = pills.sanitize(data if isinstance(data, list) else [])
-        pills.save(cur)
-        gr.Info(f"Імпортовано {len(cur)} пігулок (набір замінено)")
-        alive = {p["id"] for p in cur}
-        left = [x for x in (picked or []) if x in alive]
-        return (_refresh(filter, None, left, search, sort) + _form_empty
-                + [_title_html(None), gr.update(value=None), gr.update(value="Створити")]
-                + [left])
+            return noop_pills + [picked] + noop_sl
+        pills_part, sl_part = None, None
+        if isinstance(data, dict):
+            if "pills" in data:
+                pills_part = data["pills"]
+            if "sliders" in data:
+                sl_part = data["sliders"]
+            if pills_part is None and sl_part is None:
+                gr.Warning("У файлі нема ні «pills», ні «sliders»")
+                return noop_pills + [picked] + noop_sl
+        elif isinstance(data, list):
+            pills_part = data  # легаси: старий експорт — тільки пігулки
+        else:
+            gr.Warning("Незрозумілий формат — очікую список або обʼєкт")
+            return noop_pills + [picked] + noop_sl
+        out_pills, out_sl = noop_pills, noop_sl
+        msg = []
+        left = picked
+        if pills_part is not None:
+            cur = pills.sanitize(pills_part if isinstance(pills_part, list) else [])
+            pills.save(cur)
+            alive = {p["id"] for p in cur}
+            left = [x for x in (picked or []) if x in alive]
+            msg.append(f"пігулок {len(cur)}")
+            out_pills = (_refresh(filter, None, left, sort) + _form_empty
+                         + [_title_html(None), gr.update(value=None),
+                            gr.update(value="Створити")] + [left])
+        if sl_part is not None:
+            scur = sliders.sanitize(sl_part if isinstance(sl_part, list) else [])
+            sliders.save(scur)
+            msg.append(f"повзунків {len(scur)}")
+            out_sl = (_sl_refresh(None) + _sl_form_empty
+                      + [_title_html(None), gr.update(value=None),
+                         gr.update(value="Створити")])
+        gr.Info("Імпортовано: " + ", ".join(msg))
+        return out_pills + [left] + out_sl
 
     # ==== повзунки: хендлери (дзеркало пігулкових, плоскі повернення) ====
-    def _sl_refresh(sel_sid):
-        """Плоский бандл: список тут + пул головної вкладки. 3+12+2 = 17.
+    def _sl_refresh(sel_sid, picked=None, sort="date"):
+        """Плоский бандл: список тут + пул головної вкладки. 2+12+2 = 16.
         value=default у слотах — свідомо як у пігулок value=False: операція
         Студії скидає позиції, персист відновиться на наступному release."""
         cur = sliders.load()
         vis = sliders.visible(cur)
-        sel_label = next((s["label"] for s in cur if s["id"] == sel_sid), None)
-        ups = [_sl_list_html(sel_sid), _sl_count_html(), _sl_selhint_html(sel_label)]
+        ups = [_sl_list_html(sel_sid, picked, sort), _sl_count_html()]
         plan = sliders.slots_view(cur)
         ups += [gr.update(label=plan[i]["label"], visible=plan[i]["visible"],
                           minimum=plan[i]["min"], maximum=plan[i]["max"],
@@ -623,13 +688,13 @@ def build_studio_tab(q, complete_fn=None):
         ups += [gr.update(visible=bool(vis)), gr.update(value=_sl_tips_html(vis))]
         return ups
 
-    def _sl_row_pick(sid):
+    def _sl_row_pick(sid, sl_picked, sort):
         """Клік по рядку списку (HEAD-делегація → sl-pid-target → цей хендлер)."""
         cur = sliders.load()
         s = next((x for x in cur if x["id"] == sid), None)
         if s is None:
             gr.Warning("Рядок не знайдено — список оновився?")
-            return [gr.update()] * (1 + len(_sl_form_out) + 4)
+            return ([gr.update()] * (1 + len(_sl_form_out) + 3) + [sl_picked])
         return (gr.update(value=sid),
                 gr.update(value=s["label"]), gr.update(value=s.get("cat") or ""),
                 gr.update(value=s.get("tip") or ""),
@@ -639,15 +704,15 @@ def build_studio_tab(q, complete_fn=None):
                 gr.update(value=s.get("uc") or ""),
                 *_sl_step_ups(s),
                 _title_html(s["label"], True),
-                gr.update(value=_sl_selhint_html(s["label"])),
-                gr.update(value=_sl_list_html(sid)),
-                gr.update(value="Оновити"))
+                gr.update(value=_sl_list_html(sid, sl_picked, sort)),
+                gr.update(value="Оновити"),
+                sl_picked)
 
     def _sl_stepsync(mn, mx, st):
         """Лейбли/видимість полів сходинок за поточною шкалою (value не чіпає —
         юзер уже щось написав). Крива шкала → усі сховані."""
         vals = sliders.scale_vals({"min": mn, "max": mx, "step": st})
-        return [gr.update(visible=True, label=f"Значення {sliders._key(vals[i])}")
+        return [gr.update(visible=True, label=sliders._key(vals[i]))
                 if i < len(vals) else gr.update(visible=False)
                 for i in range(sliders.MAX_STEPS)]
 
@@ -657,10 +722,11 @@ def build_studio_tab(q, complete_fn=None):
                 *_sl_step_ups(None),
                 _title_html(None, True), gr.update(value="Створити"))
 
-    def _sl_save(label, cat, tip, mn, mx, st, df, lock, uc, sid, *step_texts):
+    def _sl_save(sl_picked, sort, label, cat, tip, mn, mx, st, df, lock, uc, sid, *step_texts):
         """Створити/Оновити: сходинки збираються у steps {значення: фраза}
         за поточною шкалою; порожній текст сходинки = та сходинка нічого
-        не пише. Помилка валідації → тост + повний no-op (рівно 38 виходів)."""
+        не пише. sl_picked/sort першими — щоб список перерендерився з
+        позначками. Помилка валідації → тост + повний no-op."""
         cur = sliders.load()
         try:
             vals = sliders.scale_vals({"min": mn, "max": mx, "step": st})
@@ -684,7 +750,7 @@ def build_studio_tab(q, complete_fn=None):
             return [gr.update()] * (len(_sl_core_out) + len(_sl_form_out) + 3)
         sliders.save(cur)
         gr.Info(msg)
-        return (_sl_refresh(sel) + _sl_form_empty
+        return (_sl_refresh(sel, sl_picked, sort) + _sl_form_empty
                 + [_title_html(str(label).strip(), True), gr.update(value=sel),
                    gr.update(value="Оновити")])
 
@@ -704,90 +770,95 @@ def build_studio_tab(q, complete_fn=None):
                 gr.update(value=s.get("uc") or ""),
                 *_sl_step_ups(s), _title_html(s["label"], True))
 
-    def _sl_toggle_hidden(sid):
-        """Сховати/показати обраний повзунок (око на вкладці генерації)."""
-        if not sid:
-            gr.Warning("Спершу клікни по рядку списку")
-            return [gr.skip()] * len(_sl_core_out)
+    # ---- сховати/показати повзунки: ОКРЕМІ дії, мультивибір якщо є ----
+    # ---- око в рядку повзунка: перемикання приховування одного рядка ----
+    def _sl_eye_toggle(sid, sl_picked, sort):
         cur = sliders.load()
-        target = next((s for s in cur if s["id"] == sid), None)
-        if target is None:
+        s = next((x for x in cur if x["id"] == sid), None)
+        if s is None:
             gr.Warning("Повзунок не знайдено — список оновився?")
             return [gr.skip()] * len(_sl_core_out)
-        cur = sliders.set_hidden(cur, sid, not target.get("hidden"))
+        cur = sliders.set_hidden(cur, sid, not s.get("hidden"))
         sliders.save(cur)
-        gr.Info("Перемкнено схованість")
-        return _sl_refresh(sid)
+        return _sl_refresh(sid, sl_picked, sort)
 
-    def _sl_delete(sid, armed_now):
+    # ---- мультивибір/сортування повзунків ----
+    def _sl_picks_store(raw):
+        ids = [s.strip() for s in str(raw or "").split(",") if s.strip()]
+        return ids, _picks_hint_html(ids), gr.update(visible=bool(ids))
+
+    def _sl_clear_picks(edit_sid, sort):
+        return ([], _sl_list_html(edit_sid, [], sort),
+                "", gr.update(visible=False))
+
+    def _sl_sort_apply(mode, edit_sid, sl_picked):
+        mode = str(mode or "date")
+        if mode not in ("date", "alpha"):
+            mode = "date"
+        return mode, _sl_list_html(edit_sid, sl_picked, mode)
+
+    def _sl_delete(sid, sl_picked, armed_now, sort):
         """Видалення з ПІДТВЕРДЖЕННЯМ (як у пігулок): перший клік озброює,
-        другий протягом 10с — виконує. Рівно 40 виходів у кожній гілці."""
+        другий протягом 10с — виконує. Таргети: мультивибір якщо є, інакше
+        обраний. Рівно 40 виходів у кожній гілці."""
+        targets = list(sl_picked or []) or ([sid] if sid else [])
         noop = ([gr.skip()] * len(_sl_core_out)
                 + [gr.skip()] * len(_sl_form_out) + [gr.skip()] * 3)
-        if not sid:
-            gr.Warning("Спершу клікни по рядку списку")
-            return noop + [gr.skip(), gr.update(value="Видалити")]
+        if not targets:
+            gr.Warning("Спершу клікни по рядку або познач повзунки квадратиками")
+            return noop + [sl_picked, False, gr.update(value="Видалити")]
         now = time.time()
         if not armed_now or (now - float(armed_now or 0)) > 10:
-            gr.Info("Точно видалити? Клікни ще раз протягом 10с")
-            return noop + [now, gr.update(value="Точно видалити?")]
+            label = (f"Точно видалити ({len(targets)})?" if len(targets) > 1
+                     else "Точно видалити?")
+            gr.Info(label + " Клікни ще раз протягом 10с")
+            return noop + [sl_picked, now, gr.update(value=label)]
         cur = sliders.load()
-        try:
-            cur = sliders.delete(cur, sid)
-        except ValueError:
+        removed = 0
+        for t in targets:
+            try:
+                cur = sliders.delete(cur, t)
+                removed += 1
+            except ValueError:
+                pass
+        if not removed:
             gr.Warning("Повзунок не знайдено — список оновився?")
-            return noop + [gr.skip(), gr.update(value="Видалити")]
+            return noop + [sl_picked, False, gr.update(value="Видалити")]
         sliders.save(cur)
-        gr.Info("Видалено")
-        return (_sl_refresh(None) + _sl_form_empty
-                + [_title_html(None), gr.update(value=None),
-                   gr.update(value="Створити"), 0.0, gr.update(value="Видалити")])
-
-    def _sl_export():
-        gr.Info("Набір у полі нижче — скопіюй і збережи")
-        return gr.update(value=json.dumps(sliders.load(), ensure_ascii=False, indent=1))
-
-    def _sl_import(raw):
-        try:
-            data = json.loads(raw or "[]")
-        except (json.JSONDecodeError, TypeError) as e:
-            gr.Warning(f"Некоректний JSON: {e}")
-            return [gr.update()] * (len(_sl_core_out) + len(_sl_form_out) + 3)
-        cur = sliders.sanitize(data if isinstance(data, list) else [])
-        sliders.save(cur)
-        gr.Info(f"Імпортовано {len(cur)} повзунків (набір замінено)")
-        return (_sl_refresh(None) + _sl_form_empty
-                + [_title_html(None), gr.update(value=None),
-                   gr.update(value="Створити")])
+        gr.Info(f"Видалено: {removed}")
+        left = [x for x in (sl_picked or []) if x not in targets]
+        if sid in targets or not sid:
+            return (_sl_refresh(None, left, sort) + _sl_form_empty
+                    + [_title_html(None), gr.update(value=None),
+                       gr.update(value="Створити"), left, 0.0,
+                       gr.update(value="Видалити")])
+        return (_sl_refresh(sid, left, sort) + [gr.skip()] * len(_sl_form_out)
+                + [gr.skip()] * 3 + [left, 0.0, gr.update(value="Видалити")])
 
     # ---- wiring (show_progress="hidden" скрізь на швидких діях — без
     # підвантажень; повільний LLM-клік «Доповнити» лишає індикатор) ----
-    st_row_btn.click(_row_pick, [st_pid_target, filter_state, picked, search, sort_state],
+    st_row_btn.click(_row_pick, [st_pid_target, filter_state, picked, sort_state],
                      [edit_pid] + _form_out + [edit_title, pill_list, btn_save, picked],
                      show_progress="hidden")
-    st_filter_btn.click(_filter_apply, [st_filter_target, picked, edit_pid, search, sort_state],
+    st_filter_btn.click(_filter_apply, [st_filter_target, picked, edit_pid, sort_state],
                         [filter_state, chips, pill_list, picked], show_progress="hidden")
     st_picked_btn.click(_picks_store, [st_picked_target],
                         [picked, picked_hint, btn_clear_picks], show_progress="hidden")
-    st_sort_btn.click(_sort_apply, [st_sort_target, filter_state, picked, edit_pid, search],
-                      [sort_state, sort_html, pill_list], show_progress="hidden")
-    search.input(_search_apply, [search, filter_state, picked, edit_pid, sort_state],
-                 [pill_list], show_progress="hidden")
+    st_sort_btn.click(_sort_apply, [st_sort_target, filter_state, picked, edit_pid],
+                      [sort_state, pill_list], show_progress="hidden")
     btn_new.click(_new, None, [edit_pid] + _form_out + [edit_title, btn_save],
                   show_progress="hidden")
     btn_save.click(_save, [f_label, f_text, f_tip, f_cat, f_group, edit_pid, filter_state,
-                           picked, search, sort_state],
+                           picked, sort_state],
                    _core_out + _form_out + [edit_title, edit_pid, btn_save, picked],
                    show_progress="hidden")
     btn_cancel.click(_cancel, edit_pid, _form_out + [edit_title], show_progress="hidden")
-    btn_hide.click(_set_hidden(True), [edit_pid, picked, filter_state, search, sort_state],
-                   _core_out + [picked], show_progress="hidden")
-    btn_show.click(_set_hidden(False), [edit_pid, picked, filter_state, search, sort_state],
-                   _core_out + [picked], show_progress="hidden")
-    btn_del.click(_delete, [edit_pid, picked, filter_state, armed, search, sort_state],
+    st_eye_btn.click(_eye_toggle, [st_eye_target, picked, filter_state, sort_state],
+                     _core_out, show_progress="hidden")
+    btn_del.click(_delete, [edit_pid, picked, filter_state, armed, sort_state],
                   _core_out + _form_out + [edit_title, edit_pid, btn_save, picked, armed, btn_del],
                   show_progress="hidden")
-    btn_clear_picks.click(_clear_picks, [edit_pid, filter_state, search, sort_state],
+    btn_clear_picks.click(_clear_picks, [edit_pid, filter_state, sort_state],
                           [picked, pill_list, picked_hint, btn_clear_picks],
                           show_progress="hidden")
     if complete_fn is not None:
@@ -796,36 +867,43 @@ def build_studio_tab(q, complete_fn=None):
         btn_complete.click(_complete, [f_label, f_text, f_tip],
                            [f_label, f_text, f_tip])
     btn_export.click(_export, None, io_text, show_progress="hidden")
-    btn_import.click(_import, [io_text, filter_state, picked, search, sort_state],
-                     _core_out + _form_out + [edit_title, edit_pid, btn_save, picked],
+    btn_import.click(_import, [io_text, filter_state, picked, sort_state],
+                     _core_out + _form_out + [edit_title, edit_pid, btn_save, picked]
+                     + _sl_core_out + _sl_form_out
+                     + [sl_title, edit_sid, sl_btn_save],
                      show_progress="hidden")
 
     # ==== wiring повзунків ====
     for _num in (sf_min, sf_max, sf_step):
         _num.change(_sl_stepsync, [sf_min, sf_max, sf_step], sf_steps,
                     show_progress="hidden")
-    sl_row_btn.click(_sl_row_pick, [sl_pid_target],
+    sl_row_btn.click(_sl_row_pick, [sl_pid_target, sl_picked, sl_sort_state],
                      [edit_sid] + _sl_form_out
-                     + [sl_title, sl_sel_hint, sl_list, sl_btn_save],
+                     + [sl_title, sl_list, sl_btn_save, sl_picked],
                      show_progress="hidden")
+    sl_picked_btn.click(_sl_picks_store, [sl_picked_target],
+                        [sl_picked, sl_picked_hint, sl_btn_clear_picks],
+                        show_progress="hidden")
+    sl_sort_btn.click(_sl_sort_apply, [sl_sort_target, edit_sid, sl_picked],
+                      [sl_sort_state, sl_list], show_progress="hidden")
     sl_btn_new.click(_sl_new, None,
                      [edit_sid] + _sl_form_out + [sl_title, sl_btn_save],
                      show_progress="hidden")
     sl_btn_save.click(_sl_save,
+                      [sl_picked, sl_sort_state] +
                       [sf_label, sf_cat, sf_tip, sf_min, sf_max, sf_step,
                        sf_default, sf_lock, sf_uc, edit_sid] + sf_steps,
                       _sl_core_out + _sl_form_out + [sl_title, edit_sid, sl_btn_save],
                       show_progress="hidden")
     sl_btn_cancel.click(_sl_cancel, edit_sid, _sl_form_out + [sl_title],
                         show_progress="hidden")
-    sl_btn_hide.click(_sl_toggle_hidden, [edit_sid], _sl_core_out,
-                      show_progress="hidden")
-    sl_btn_del.click(_sl_delete, [edit_sid, sl_armed],
+    sl_eye_btn.click(_sl_eye_toggle, [sl_eye_target, sl_picked, sl_sort_state],
+                     _sl_core_out, show_progress="hidden")
+    sl_btn_del.click(_sl_delete, [edit_sid, sl_picked, sl_armed, sl_sort_state],
                      _sl_core_out + _sl_form_out
-                     + [sl_title, edit_sid, sl_btn_save, sl_armed, sl_btn_del],
+                     + [sl_title, edit_sid, sl_btn_save, sl_picked, sl_armed, sl_btn_del],
                      show_progress="hidden")
-    sl_btn_export.click(_sl_export, None, sl_io_text, show_progress="hidden")
-    sl_btn_import.click(_sl_import, [sl_io_text],
-                        _sl_core_out + _sl_form_out + [sl_title, edit_sid, sl_btn_save],
-                        show_progress="hidden")
+    sl_btn_clear_picks.click(_sl_clear_picks, [edit_sid, sl_sort_state],
+                             [sl_picked, sl_list, sl_picked_hint, sl_btn_clear_picks],
+                             show_progress="hidden")
     return dict(edit_pid=edit_pid, edit_sid=edit_sid)

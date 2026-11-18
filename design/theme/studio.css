@@ -738,21 +738,28 @@ body.fs-cmp-picking .fs-gallery .gallery-item.fs-picked::before{
 
 /* ==== СТУДІЯ v6 — верстка за мокапом юзера (Downloads/studio-mockup) ==== */
 /* список: чіпи фільтра */
-.fs-pill-chips{ display:flex; gap:8px; margin-bottom:12px; flex-wrap:wrap; }
+.fs-pill-chips{ display:flex; gap:8px; margin:0; flex-wrap:wrap; }
 .fs-pill-chip{ display:inline-flex; align-items:center; height:32px; padding:0 14px; border-radius:999px; border:1px solid var(--fs-line-2,#3e3e46); background:transparent; color:#b4b4bb; font:500 12.5px Inter,sans-serif; white-space:nowrap; cursor:pointer; }
 .fs-pill-chip:hover{ border-color:var(--fs-acc,#a3b350); color:var(--fs-acc,#a3b350); }
-.fs-pill-chip.on{ background:#27272c; color:var(--fs-acc,#a3b350); }
+.fs-pill-chip.on{ background:#27272c; color:var(--fs-acc,#a3b350); border-color:var(--fs-acc-line); }
+/* під-вкладки Студії: Пігулки / Повзунки (HEAD перемикає видимість
+   workspace-рядів класом на body) */
+.fs-subtabs{ display:flex; gap:4px; padding:4px; width:max-content; max-width:100%; margin:0 0 24px; background:var(--fs-card-2); border:1px solid var(--fs-line); border-radius:12px; }
+.fs-subtab{ height:36px; padding:0 20px; border:0; border-radius:9px; background:transparent; color:var(--fs-mut,#92929a); font:600 14px Inter,sans-serif; cursor:pointer; transition:color .15s, background .15s; }
+.fs-subtab:hover{ color:var(--fs-text); }
+.fs-subtab.on{ background:#27272c; color:var(--fs-acc,#a3b350); }
+body.fs-subtab-sl .fs-pill-workspace:not(.fs-sl-workspace){ display:none !important; }
+body:not(.fs-subtab-sl) .fs-sl-workspace{ display:none !important; }
 /* список: таблиця */
 .fs-pill-table{ border:1px solid var(--fs-line,#2e2e34); border-radius:12px; overflow:hidden; }
 .fs-pill-body{ max-height:400px; overflow-y:auto; }
 .fs-pill-body::-webkit-scrollbar{ width:8px; }
 .fs-pill-body::-webkit-scrollbar-thumb{ background:#3a3a41; border-radius:4px; }
-.fs-pill-th{ display:grid; grid-template-columns:26px 1.5fr 1fr .8fr; gap:12px; align-items:center; padding:0 14px; min-height:34px; font:600 11px Inter,sans-serif; letter-spacing:.08em; text-transform:uppercase; background:#101012; color:var(--fs-mut,#92929a); }
+.fs-pill-th{ display:grid; grid-template-columns:20px minmax(0,1.5fr) minmax(0,1fr) 24px; gap:12px; align-items:center; padding:0 14px; min-height:36px; font:600 11px Inter,sans-serif; letter-spacing:.08em; text-transform:uppercase; background:#1b1b1f; border-bottom:1px solid var(--fs-line,#2e2e34); color:var(--fs-mut,#92929a); }
 /* «вибрати все» в шапці — зʼявляється на ховері шапки */
 .fs-pill-th .fs-pill-pick-all{ opacity:0; }
 .fs-pill-th:hover .fs-pill-pick-all{ opacity:1; border-color:var(--fs-mut,#92929a); }
-.fs-pill-body .fs-pill-tr:nth-child(even){ background:#222227; }
-.fs-pill-tr{ display:grid; grid-template-columns:26px 1.5fr 1fr .8fr; gap:12px; align-items:center; padding:0 14px; min-height:42px; font-size:14px; color:var(--fs-fg,#ececee); cursor:pointer; }
+.fs-pill-tr{ display:grid; grid-template-columns:20px minmax(0,1.5fr) minmax(0,1fr) 24px; gap:12px; align-items:center; padding:0 14px; min-height:44px; font-size:14px; color:var(--fs-fg,#ececee); cursor:pointer; }
 /* мультивибір: квадратик у першій колонці; ПО ВИКЛИКУ — прихований, з'являється
    на ховері рядка (позначені — з галочкою постійно); позначені — оливковий підтін */
 .fs-pill-pick{ width:16px; height:16px; border:1px solid var(--fs-line-2,#4a4a53); border-radius:4px; background:#101012; opacity:0; transition:opacity .15s ease; }
@@ -766,26 +773,43 @@ body.fs-cmp-picking .fs-gallery .gallery-item.fs-picked::before{
 .fs-pill-th span:last-child{ justify-self:end; }
 .fs-pill-eye{ width:18px; height:18px; justify-self:end; background:var(--fs-acc,#a3b350); -webkit-mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M10 12a2 2 0 1 0 4 0a2 2 0 0 0 -4 0'/%3E%3Cpath d='M21 12c-2.4 4 -5.4 6 -9 6c-3.6 0 -6.6 -2 -9 -6c2.4 -4 5.4 -6 9 -6c3.6 0 6.6 2 9 6'/%3E%3C/svg%3E") center/18px 18px no-repeat; mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M10 12a2 2 0 1 0 4 0a2 2 0 0 0 -4 0'/%3E%3Cpath d='M21 12c-2.4 4 -5.4 6 -9 6c-3.6 0 -6.6 -2 -9 -6c2.4 -4 5.4 -6 9 -6c3.6 0 6.6 2 9 6'/%3E%3C/svg%3E") center/18px 18px no-repeat; }
 .fs-pill-eye.off{ background:var(--fs-mut,#92929a); -webkit-mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M21 9c-2.4 2.667 -5.4 4 -9 4c-3.6 0 -6.6 -1.333 -9 -4'/%3E%3Cpath d='M3 15l2.5 -3.8'/%3E%3Cpath d='M21 14.976l-2.492 -3.776'/%3E%3Cpath d='M9 17l.5 -4'/%3E%3Cpath d='M15 17l-.5 -4'/%3E%3C/svg%3E") center/18px 18px no-repeat; mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M21 9c-2.4 2.667 -5.4 4 -9 4c-3.6 0 -6.6 -1.333 -9 -4'/%3E%3Cpath d='M3 15l2.5 -3.8'/%3E%3Cpath d='M21 14.976l-2.492 -3.776'/%3E%3Cpath d='M9 17l.5 -4'/%3E%3Cpath d='M15 17l-.5 -4'/%3E%3C/svg%3E") center/18px 18px no-repeat; }
+/* порядок важливий (однакова специфічність): зебра → ховер → позначений → обраний */
+.fs-pill-tr:nth-child(even){ background:#1c1c20; }
 .fs-pill-tr:hover{ background:#232328; }
+.fs-pill-tr.fs-picked, .fs-pill-tr.fs-picked:hover{ background:#2b2e21; }
 /* обрана пігулка: акцентна рейка зліва + оливковий підтін — інакше сел
    не відрізняється від ховера (обидва були #27272c) */
 .fs-pill-tr.sel{ background:#2b2e21; color:var(--fs-acc,#a3b350); box-shadow:inset 3px 0 0 var(--fs-acc,#a3b350); }
 .fs-pill-tr .mut{ color:var(--fs-mut,#92929a); }
+.fs-pill-tr > span, .fs-pill-th > span{ min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .fs-pill-empty{ padding:14px; }
 .fs-pill-emptyrow{ padding:14px; font-size:13px; color:var(--fs-mut,#92929a); cursor:default; }
 /* список: низ картки — «Обрано» + дії прилиплені до низу */
 .fs-pill-listcard{ display:flex; flex-direction:column; }
-/* пошук + чіпи сортування в одному ряду */
-.fs-pill-searchrow{ margin:0 !important; align-items:center; }
+/* пошук + чіпи сортування — тулбар ВСЕРЕДИНІ каркасу таблиці; каркас несе
+   рамку, .fs-pill-table всередині без власної; тулбар не перерендерюється,
+   тому фокус і текст пошуку живуть крізь оновлення списку */
+.fs-pill-tablewrap{ border:1px solid var(--fs-line,#2e2e34); border-radius:12px; overflow:hidden; }
+.fs-pill-tablewrap .fs-pill-table{ border:0; border-radius:0; }
+.fs-pill-toolbar{ display:flex; align-items:center; flex-wrap:nowrap; gap:8px; padding:8px 14px; background:#101012; border-bottom:1px solid var(--fs-line,#2e2e34); }
+/* док черги потрібен тільки на вкладці генерації — на Студії він
+   перекривав праву картку; HEAD вішає body.fs-studio-tab по кліку на таб */
+body.fs-studio-tab .fs-queue-dock{ display:none !important; }
+.fs-pill-search{ flex:1; min-width:0; background:#1a1a1f; border:1px solid var(--fs-line-2,#4a4a53); border-radius:8px; padding:6px 10px; font-size:13px; color:var(--fs-fg,#ececee); outline:none; }
+.fs-pill-search:focus{ border-color:var(--fs-acc,#a3b350); }
+.fs-pill-toolbar{ justify-content:flex-end; }
 .fs-pill-sorts{ display:flex; gap:6px; }
+.fs-pill-sorts .fs-pill-chip{ height:28px; padding:0 12px; font-size:12px; }
 .fs-pill-pickedrow{ margin:0 !important; align-items:center; }
 .fs-pill-foot{ margin-top:auto; padding-top:14px; border-top:1px solid var(--fs-line,#2e2e34); }
 /* дії 2×2; Сховати/Показати/Видалити гаснуть, поки нема таргетів
    (ні обраної, ні позначених) — :has по таблиці */
-.fs-pill-actions{ margin:0 !important; display:grid; grid-template-columns:repeat(2,1fr); }
+.fs-pill-actions{ margin:0 !important; display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px !important; }
+.gradio-container .fs-pill-actions button.fs-btn-sm{ width:100% !important; }
 .fs-pill-actions .fs-act-target{ transition:opacity .2s ease; }
 .fs-pill-listcard:not(:has(.fs-pill-tr.fs-picked)):not(:has(.fs-pill-tr.sel)) .fs-pill-actions .fs-act-target{ opacity:.4; pointer-events:none; }
-.fs-pill-danger{ border-color:rgba(224,82,82,.55) !important; }
+.gradio-container button.fs-pill-danger{ border-color:var(--fs-danger-line) !important; color:#e98a8a !important; }
+.gradio-container button.fs-pill-danger:hover{ border-color:var(--fs-danger-line-hi) !important; background:rgba(224,82,82,.08) !important; color:#f2a0a0 !important; }
 /* картка редагування */
 .fs-pill-editcard{ display:flex; flex-direction:column; gap:10px; }
 .fs-pill-edithead{ align-items:center; margin-bottom:-6px !important; }
@@ -801,13 +825,14 @@ body.fs-cmp-picking .fs-gallery .gallery-item.fs-picked::before{
 .fs-pill-editcard:has(.fs-sec[data-form="off"]) .fs-pill-completerow button { opacity:.38; pointer-events:none; }
 /* кнопка «Доповнити» біля опису/тултіпа — ручний тригер замість blur */
 .fs-pill-completerow{ align-items:flex-end; margin:0 !important; }
-.fs-pill-completerow button{ height:46px; border-radius:10px; }
+.gradio-container .fs-pill-completerow button.fs-btn-sm{ height:46px !important; min-height:46px !important; border-radius:10px !important; }
 /* підказка сплячої форми — ховається разом з розблокуванням */
 .fs-pill-edit-hintwrap{ display:none !important; }
 .fs-pill-editcard:has(.fs-sec[data-form="off"]) .fs-pill-edit-hintwrap{ display:block !important; }
 /* Скасувати / Оновити */
 .fs-pill-savebar{ margin:0 !important; }
-.fs-pill-savebar button{ height:48px; border-radius:12px; font:600 15px Inter,sans-serif; }
+.fs-pill-savebar{ gap:10px !important; }
+.fs-pill-savebar button{ flex:1 1 0 !important; height:44px !important; min-height:44px !important; border-radius:10px !important; font:600 14px Inter,sans-serif !important; }
 .fs-pill-primary{ background:var(--fs-acc,#a3b350) !important; border:0 !important; color:#12130a !important; }
 /* «Керувати пігулками» — накладка скраю смуги «Додатки до промпта»
    (окремий button-сусід у .fs-pill-toggle-row: НЕ всередині .fs-look-toggle,
@@ -826,9 +851,151 @@ body.fs-cmp-picking .fs-gallery .gallery-item.fs-picked::before{
 .fs-sl-scale-row > div{ min-width:0 !important; }
 /* таблиця слайдерів: 3 колонки (без квадратика мультивибору) замість
    пігулкових 4 — перевикористовує .fs-pill-table/.fs-pill-tr */
-.fs-sl-table .fs-pill-th, .fs-sl-table .fs-pill-tr{ grid-template-columns:1.5fr 1.2fr .8fr; }
+.fs-sl-table .fs-pill-th, .fs-sl-table .fs-pill-tr{ grid-template-columns:20px minmax(0,1.3fr) minmax(0,1.2fr) 24px; }
 /* повзунки на вкладці генерації: на всю ширину опційної секції */
 /* тултіпи повзунків: той самий механізм data-tip (fsChipTips читає
    #fs-slider-tips), overflow:visible щоб не обрізались по краях секції */
 .fs-slider-group, .fs-slider-group .styler, .fs-slider-group .styler .form,
 .fs-slider-group .fs-slider-options{ overflow:visible !important; }
+
+/* ==== СТУДІЯ — вирівнювання (прохід по всьому інтерфейсу) ==== */
+/* обидві картки workspace однієї висоти (раніше .row тягнув flex-start →
+   ліва й права картки різного розміру; foot із margin-top:auto тепер реально
+   притискається донизу, на одній лінії з кнопками збереження) */
+.gradio-container .fs-pill-workspace{ align-items:stretch !important; }
+.fs-pill-leftcol, .fs-pill-rightcol{ display:flex !important; flex-direction:column; }
+.fs-pill-leftcol > .fs-card, .fs-pill-rightcol > .fs-card{ flex:1 1 auto; }
+/* рядок «Вибрано: N / Зняти вибір»: без мін-ширини 320px, без порожнього
+   проміжку, коли нічого не вибрано */
+.fs-pill-pickedrow{ gap:10px !important; flex-wrap:nowrap !important; justify-content:space-between; }
+.fs-pill-pickedrow > *{ min-width:0 !important; }
+.fs-pill-pickedrow:not(:has(.fs-pill-pickedhint)){ display:none !important; }
+/* єдині відступи всередині карток: 10px між елементами рядків */
+.fs-pill-completerow{ gap:10px !important; }
+.fs-sl-scale-row{ flex-wrap:nowrap !important; }
+
+/* ==== СТУДІЯ v9 — новий макет (Claude Design «Студія — макет: Пігулки та Повзунки») ====
+   Усе нижче — ДОДАТОК до v6-блоку вище (той самий механізм: fs-pill-*, fs-sl-*);
+   де спільних правил не вистачало специфічності — пишемо з .gradio-container. */
+
+/* шапка картки списку: заголовок ліворуч, лічильник «7 з 32 · сховано 1» праворуч */
+.gradio-container .fs-pill-listhead{ display:flex !important; flex-wrap:nowrap !important; align-items:center !important; justify-content:space-between; gap:10px !important; min-height:28px; margin:0 !important; }
+.gradio-container .fs-pill-listhead > *{ min-width:0 !important; width:auto !important; flex:0 1 auto !important; }
+.fs-pill-listhead .fs-sec{ margin:0 !important; }
+.fs-cnt{ margin:0 !important; white-space:nowrap; text-align:right; }
+.fs-pill-edithead{ min-height:28px; }
+
+/* рамка таблиці тягнеться до футера (у макеті таблиця займає вільну висоту картки) */
+.fs-pill-listcard .fs-pill-tablewrap{ flex:1 1 auto; }
+
+/* футер списку: усередині 10px; кнопки 36px / радіус 10 (не пілюлі) */
+.fs-pill-foot .styler{ gap:10px; }
+.gradio-container .fs-pill-foot button.fs-btn-sm{ height:36px !important; min-height:36px !important; border-radius:10px !important; font:500 13px Inter,sans-serif !important; border-color:var(--fs-line-2) !important; color:var(--fs-mid) !important; }
+.gradio-container .fs-pill-foot button.fs-btn-sm:hover{ border-color:var(--fs-line-3) !important; color:var(--fs-text-hi) !important; background:var(--fs-hover) !important; }
+.gradio-container .fs-pill-foot button.fs-pill-newbtn{ width:100% !important; border-color:var(--fs-acc-line) !important; color:var(--fs-acc) !important; }
+.gradio-container .fs-pill-foot button.fs-pill-newbtn:hover{ border-color:var(--fs-acc) !important; color:var(--fs-acc) !important; background:rgba(163,179,80,.08) !important; }
+.gradio-container .fs-pill-foot button.fs-pill-danger{ border-color:var(--fs-danger-line) !important; color:#e98a8a !important; }
+.gradio-container .fs-pill-foot button.fs-pill-danger:hover{ border-color:var(--fs-danger-line-hi) !important; background:rgba(224,82,82,.08) !important; color:#f2a0a0 !important; }
+.gradio-container .fs-pill-foot .fs-pill-actions button.fs-btn-sm{ width:100% !important; overflow:hidden; text-overflow:ellipsis; }
+/* «Зняти вибір» — текстове посилання в рядку «Вибрано: N» */
+.gradio-container .fs-pill-foot button.fs-pill-lnk{ height:auto !important; min-height:0 !important; padding:0 !important; border:0 !important; border-radius:0 !important; background:none !important; color:var(--fs-acc) !important; font:500 12px Inter,sans-serif !important; }
+.gradio-container .fs-pill-foot button.fs-pill-lnk:hover{ background:none !important; color:var(--fs-acc) !important; text-decoration:underline; }
+
+/* іконки «плюс» і «іскра» (через .fs-ico → --i, див. блок іконок вище) */
+.gradio-container button.fs-ico-plus{ --i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 5v14M5 12h14'/%3E%3C/svg%3E"); }
+.gradio-container button.fs-ico-sparkle{ --i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z'/%3E%3C/svg%3E"); }
+.gradio-container button.fs-pill-newbtn.fs-ico, .gradio-container button.fs-ico-sparkle{ gap:8px; }
+.gradio-container button.fs-pill-newbtn.fs-ico::before, .gradio-container button.fs-ico-sparkle::before{ width:16px; height:16px; }
+
+/* картка редагування: поля 44px, textarea 76px (як у макеті) */
+.gradio-container .fs-pill-editcard input:not([type=radio]):not([type=checkbox]):not([type=range]){ height:44px !important; padding:0 14px !important; }
+.gradio-container .fs-pill-editcard textarea{ min-height:76px !important; padding:10px 14px !important; resize:none !important; }
+/* підказка під полем (макет): у Gradio .info стоїть між підписом і полем — виносимо вниз */
+.fs-pill-editcard label{ display:flex; flex-direction:column; }
+.fs-pill-editcard label > .info{ order:3; margin:6px 0 0 !important; font-size:12px; }
+/* «Доповнити» — пілюля в рядку підпису поля «Опис / тултіп», праворуч */
+.fs-pill-completerow{ position:relative; }
+.fs-pill-completerow > :not(button){ flex:1 1 100% !important; min-width:0 !important; }
+.gradio-container .fs-pill-completerow button.fs-btn-sm{ position:absolute !important; top:-4px; right:0; z-index:2; height:28px !important; min-height:28px !important; padding:0 12px !important; border-radius:999px !important; font-size:12px !important; }
+/* кнопки збереження притиснуті до низу картки */
+.fs-pill-savebar{ margin:auto 0 0 !important; padding-top:6px; }
+.gradio-container .fs-pill-savebar button:not(.fs-pill-primary){ background:transparent !important; border:1px solid var(--fs-line-2) !important; color:var(--fs-mid) !important; }
+.gradio-container .fs-pill-savebar button.fs-pill-primary{ background:var(--fs-acc) !important; color:var(--fs-acc-ink) !important; border:0 !important; }
+
+/* повзунки: Мін / Макс / Крок / Дефолт — чотири рівні колонки, повні поля */
+.gradio-container .fs-sl-scale-row{ display:grid !important; grid-template-columns:repeat(4,minmax(0,1fr)); gap:10px !important; }
+.gradio-container .fs-sl-scale-row > *{ min-width:0 !important; width:auto !important; }
+.gradio-container .fs-sl-scale-row input[data-testid=number-input]{ width:100% !important; min-width:0 !important; text-align:left !important; border-radius:10px !important; font:400 14px Inter,sans-serif !important; }
+/* «Фрази сходинок»: рядок = [плашка зі значенням] [поле фрази]; лейбл Textbox
+   (його текст — саме значення шкали) малюється плашкою. Заголовок ховається,
+   коли жодної сходинки не видно (спляча форма / крива шкала) */
+.fs-sl-steps-t{ margin:0 !important; font:600 13px Inter,sans-serif; color:var(--fs-text-hi); }
+.fs-sl-steps .styler{ gap:10px !important; }
+.fs-sl-steps:not(:has(.fs-sl-step:not(.hidden))){ display:none !important; }
+.fs-sl-step label{ display:grid !important; grid-template-columns:44px minmax(0,1fr); gap:10px; align-items:center; }
+.gradio-container .fs-sl-step label > span[data-testid=block-info]{ grid-column:1; grid-row:1; display:flex !important; align-items:center; justify-content:center; height:44px; margin:0 !important; border-radius:10px; background:var(--fs-card-2) !important; border:1px solid var(--fs-line); color:var(--fs-acc) !important; font:600 13px Inter,sans-serif !important; }
+.fs-sl-step label > *:not(span[data-testid=block-info]){ grid-column:2; grid-row:1; min-width:0; }
+
+/* «Імпорт / експорт» — рядок-пілюля 52px під робочою парою карток */
+.gradio-container .gr-accordion.fs-pill-io, .gradio-container .fs-pill-io{ padding:0 20px !important; margin-top:6px !important; }
+.fs-pill-io > button.label-wrap{ min-height:52px; font:600 13px Inter,sans-serif !important; color:var(--fs-mid) !important; }
+.fs-pill-io:has(> button.label-wrap.open){ padding-bottom:20px !important; }
+
+/* === Паритет з dc-макетами Пігулки/Повзунки (18.11) ===
+   Грабля каскаду: Gradio-правила виду .gradio-container-6-31-0 .contain .row
+   та .fs-card .gr-group мають !important при специфічності (0,4,0)-(0,5,0) —
+   вони перебивають слабші перезаписи; тут усе піднято до (0,5,0)+ */
+.gradio-container.gradio-container-6-31-0 .contain .row.fs-pill-workspace{ align-items:stretch !important; }
+.gradio-container.gradio-container-6-31-0 .contain .row.fs-pill-listhead{ flex-wrap:nowrap !important; align-items:center !important; }
+.gradio-container.gradio-container-6-31-0 .contain .row.fs-pill-listhead > .block{ min-width:0 !important; width:auto !important; flex:0 1 auto !important; }
+.gradio-container.gradio-container-6-31-0 .contain .row.fs-pill-listhead > .block.fs-cnt{ flex:1 1 0 !important; text-align:right !important; }
+.fs-pill-listcard{ gap:14px !important; }
+.fs-pill-listcard .fs-pill-tablewrap{ flex:1 1 auto !important; }
+/* подвійна вкладеність Gradio Group: card > styler > card > styler > контент —
+   внутрішні шари мають рости, інакше foot margin-top:auto не притиснеться до низу */
+.fs-pill-leftcol{ display:flex !important; flex-direction:column !important; }
+.fs-pill-leftcol > .fs-card{ flex:1 1 auto !important; }
+.fs-card.fs-pill-listcard .fs-card.fs-pill-listcard{ flex:1 1 auto !important; }
+.fs-card.fs-pill-listcard > .styler{ display:flex !important; flex-direction:column !important; flex:1 1 auto !important; }
+.fs-pill-editcard{ gap:14px !important; }
+.gradio-container.gradio-container-6-31-0 .contain .gr-group.fs-pill-foot{ margin-top:auto !important; padding-top:14px !important; border-top:1px solid var(--fs-line,#2e2e34) !important; gap:10px !important; }
+.fs-pill-eye{ background:var(--fs-acc,#a3b350) !important; }
+.fs-pill-eye.off{ background:var(--fs-mut,#92929a) !important; }
+.fs-pill-tr .fs-pill-pick{ border-color:var(--fs-line-2,#4a4a53) !important; }
+.fs-pill-toolbar{ gap:6px !important; }
+.fs-sl-scale-row > .form{ grid-column:1 / -1 !important; display:grid !important; grid-template-columns:repeat(4,1fr) !important; gap:10px !important; width:100% !important; min-width:0 !important; }
+.fs-sl-scale-row .form > .block{ min-width:0 !important; }
+/* флекс-колонка тільки для полів з info-підказкою (інфо під інпут, як у макеті);
+   БЕЗ :has ламає рядки «Фрази сходинок» (.fs-sl-step label — grid 44px+1fr) */
+.fs-pill-editcard label.container:has(> .info-text){ display:flex !important; flex-direction:column !important; }
+.fs-pill-editcard label.container:has(> .info-text) .info-text{ order:3 !important; }
+.fs-pill-editcard label.container:has(> .info-text) .input-container{ order:2 !important; }
+.fs-pill-io{ min-height:52px !important; padding:0 20px !important; }
+.fs-pill-io > label{ min-height:52px !important; }
+.fs-pill-editcard .fs-pill-savebar{ display:grid !important; grid-template-columns:1fr 1fr !important; margin-top:auto !important; }
+/* таблиця — заокруглена рамка 12px як у макеті; Gradio-правила знімають бордери
+   з gr-group, тому специфічність (0,5,0)+; внутрішній подвоєний шар — без рамки */
+.gradio-container.gradio-container-6-31-0 .contain .fs-card.fs-pill-listcard .fs-pill-tablewrap{ border:1px solid var(--fs-line,#2e2e34) !important; border-radius:12px !important; }
+.gradio-container.gradio-container-6-31-0 .contain .fs-card.fs-pill-listcard .fs-pill-tablewrap .fs-pill-tablewrap{ border:0 !important; }
+/* тулбар (сортування) і таблиця — два окремі HTML-блоки всередині tablewrap;
+   стайлер між ними має gap 14px → виглядає двома коробками, а в макеті один блок */
+.fs-pill-tablewrap > .styler{ gap:0 !important; display:flex !important; flex-direction:column !important; }
+/* фут подвоєний як gr-group: обидва шари ловлять border-top → дві риски;
+   внутрішньому — без рамки */
+.fs-pill-foot .fs-pill-foot{ border-top:0 !important; }
+/* однострічкові поля — 44px (Gradio 6 рендерить Textbox як textarea,
+   а правило вище дає всім textarea 76px); Сніпет лишиться 76 (без класу) */
+.fs-pill-line textarea{ height:44px !important; min-height:44px !important; padding:12px 14px !important; }
+.fs-sl-step textarea{ height:44px !important; min-height:44px !important; padding:12px 14px !important; }
+/* око = кнопка перемикання приховування рядка (кнопки Сховати/Показати зняті);
+   «Видалити» лишився сам у foot-actions → на всю ширину */
+.fs-pill-actions{ grid-template-columns:1fr !important; }
+.fs-pill-eye{ cursor:pointer; }
+.fs-pill-eye:hover{ filter:brightness(1.25); }
+/* під-вкладки: Gradio вішає margin-bottom на кнопку → контейнер роздутий знизу
+   (5 зверху / 9 знизу); нуль — симетрія 4+1 з обох боків, як у макеті */
+.gradio-container.gradio-container-6-31-0 .contain .fs-subtabs .fs-subtab{ margin:0 !important; }
+/* «вибрати все»: коли всі видимі рядки позначені — квадратик у шапці сам
+   показує галочку і лиш видимим (без ховера); вигляд = як у рядків .fs-picked */
+.fs-pill-th .fs-pill-pick-all.fs-all{ opacity:1 !important; background:var(--fs-acc,#a3b350) !important; border-color:var(--fs-acc,#a3b350) !important; position:relative; }
+.fs-pill-th .fs-pill-pick-all.fs-all::after{ content:""; position:absolute; inset:0; background:#12130a; -webkit-mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 6L9 17l-5-5'/%3E%3C/svg%3E") center/11px 11px no-repeat; mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 6L9 17l-5-5'/%3E%3C/svg%3E") center/11px 11px no-repeat; }
