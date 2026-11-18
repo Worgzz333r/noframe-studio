@@ -7,10 +7,11 @@
         with gr.Tab("Qwen Edit"):
             q = build_qwen_tab(lora_choices, run_fn=..., enhance_fn=...)
 
-run_fn(editor_value, prompt, final_prompt, auto_enhance, keep_style, pill_ids, lora, lora_strength, denoise, steps, seed, max_side, upscale, ref2, ref3, resolution_scale, mask_feather_pct, upscale_method, model, breast_size)
+run_fn(editor_value, prompt, final_prompt, auto_enhance, keep_style, pill_ids, lora, lora_strength, denoise, steps, seed, max_side, upscale, ref2, ref3, resolution_scale, mask_feather_pct, upscale_method, model, *slider_vals)
     -> (result_image, used_seed)
-enhance_fn(editor_value, prompt, final_prompt, keep_style, pill_ids, ref2, ref3, breast_size) -> final_prompt_text (джерело = фінальний, інакше «Що зробити»; чіпи і повзунок доліплюються до результату)
+enhance_fn(editor_value, prompt, final_prompt, keep_style, pill_ids, ref2, ref3, *slider_vals) -> final_prompt_text (джерело = фінальний, інакше «Що зробити»; чіпи і повзунки доліплюються до результату)
 pill_ids — список id активних пігулок (gr.State з пулу слотів, текст в enhancer.apply_pills)
+slider_vals — позиційні значення пулу слайдерів (слот i ↔ sliders.visible()[i], текст в enhancer.apply_sliders)
 ref2/ref3 — шляхи до референсів (одяг / персонаж / стиль) або None.
 editor_value — JSON-рядок з канваса; розпакуйте: img, mask = decode_canvas(editor_value)
 (img — PIL RGB, маска — PIL "L": біле = червоний мазок "що змінити"; None, якщо не малювали).
@@ -23,6 +24,7 @@ import json
 
 import gradio as gr
 import pills
+import sliders
 from fs_common import (add_status, attach_status_timer, cmp_trigger_html,
                        progress_pct, status_start, wire_run_events)
 from mask_canvas import mask_canvas, decode_canvas
@@ -83,9 +85,11 @@ def build_qwen_tab(lora_choices=("chatrlabs-omni-lora-v0.1-bf16.safetensors",), 
                     # тултіпи пігулок для HEAD-скрипта (fsChipTips читає data-tips;
                     # скрипт через innerHTML не виконується, тому не <script>)
                     _tips = {p["label"]: p["tip"] for p in _vis if p.get("tip")}
+                    _groups = {p["label"]: (p.get("group") or "") for p in _vis}
                     pill_tips = gr.HTML(
-                        '<div id="fs-pill-tips" style="display:none" data-tips="%s"></div>'
-                        % html.escape(json.dumps(_tips, ensure_ascii=False), quote=True))
+                        '<div id="fs-pill-tips" style="display:none" data-tips="%s" data-groups="%s"></div>'
+                        % (html.escape(json.dumps(_tips, ensure_ascii=False), quote=True),
+                           html.escape(json.dumps(_groups, ensure_ascii=False), quote=True)))
                     pill_slots, pill_heads = [], []
                     for _i, _v in enumerate(pills.slots_view(_vis)):
                         _cls = "fs-chip-cat fs-look-extra"
@@ -100,7 +104,9 @@ def build_qwen_tab(lora_choices=("chatrlabs-omni-lora-v0.1-bf16.safetensors",), 
                     pill_state = gr.State([])  # id активних пігулок (синк у .change)
 
                     def _pill_noop():
-                        return [gr.update() for _ in pill_slots]
+                        # skip замість порожніх update: без цього Gradio
+                        # переприймає всі 32 чекбокси → мікро-підгрузка ряду
+                        return [gr.skip() for _ in pill_slots]
 
                     # взаємовиключні групи: вмикання однієї пігулки гасить решту
                     # групи (захист від каші в промпті — колишні auth↔film і
@@ -120,7 +126,7 @@ def build_qwen_tab(lora_choices=("chatrlabs-omni-lora-v0.1-bf16.safetensors",), 
                                      if pid != vis[idx]["id"]}
                             return [gr.update(value=False)
                                     if i < len(vis) and vis[i]["id"] in mates
-                                    else gr.update()
+                                    else gr.skip()
                                     for i in range(len(pill_slots))]
                         return _fn
 
@@ -132,14 +138,31 @@ def build_qwen_tab(lora_choices=("chatrlabs-omni-lora-v0.1-bf16.safetensors",), 
                                 for i in range(min(len(vis), len(vals))) if vals[i]]
 
                     for _i, _slot in enumerate(pill_slots):
-                        _slot.change(_pill_excl(_i), _slot, pill_slots)
-                        _slot.change(_pill_sync, pill_slots, pill_state)
+                        _slot.change(_pill_excl(_i), _slot, pill_slots,
+                                     show_progress="hidden")
+                        _slot.change(_pill_sync, pill_slots, pill_state,
+                                     show_progress="hidden")
+                # --- кастомні повзунки (sliders.json, «як пігулки»): пул
+                # статичних слотів, рендер зі sliders.json; фрази сходинок
+                # вживлює enhancer.apply_sliders (слот i ↔ visible[i]) ---
+                _sl = sliders.visible(sliders.load())
                 with gr.Group(elem_classes="fs-slider-group"):
-                    gr.HTML('<button type="button" class="fs-slider-toggle">Параметри повзунків ▾</button>',
-                            elem_classes="fs-slider-toggle-wrap")
+                    sl_toggle = gr.HTML(
+                        '<button type="button" class="fs-slider-toggle">Повзунки ▾</button>',
+                        elem_classes="fs-slider-toggle-wrap", visible=bool(_sl))
                     with gr.Group(elem_classes="fs-slider-options"):
-                        bsize = gr.Slider(-2, 2, value=0, step=1, label="Розмір грудей",
-                                          elem_classes="fs-bsize")
+                        # тултіпи повзунків для HEAD-скрипта (fsChipTips читає
+                        # data-tips — те саме, що pill_tips для чіпів)
+                        _sl_tips = {s["label"]: s["tip"] for s in _sl if s.get("tip")}
+                        sl_tips = gr.HTML(
+                            '<div id="fs-slider-tips" style="display:none" data-tips="%s"></div>'
+                            % html.escape(json.dumps(_sl_tips, ensure_ascii=False), quote=True))
+                        sl_pool = []
+                        for _v in sliders.slots_view(_sl):
+                            sl_pool.append(gr.Slider(
+                                _v["min"], _v["max"], value=_v["default"],
+                                step=_v["step"], label=_v["label"],
+                                visible=_v["visible"], elem_classes="fs-sl"))
                 final = gr.Textbox(label="Фінальний промпт", lines=3, max_lines=8,
                                    placeholder="Натисни «Покращити» — результат з'явиться тут, відредагуй за потреби. "
                                                "Порожньо = генерація бере поле «Що зробити» вище.")
@@ -216,7 +239,7 @@ def build_qwen_tab(lora_choices=("chatrlabs-omni-lora-v0.1-bf16.safetensors",), 
     btn_run.click(status_start, inputs=None, outputs=[st_t0, st_flag])
     _RUN_INPUTS = [editor, prompt, final, auto, keep, pill_state, lora, lora_s,
                    denoise, steps, seed, res, ups, ref2, ref3, scale,
-                   mask_feather, upscale_method, q_model, bsize]
+                   mask_feather, upscale_method, q_model] + sl_pool
     if submit_fn is not None:
         # черга генерацій: submit лише кладе прогон у чергу ComfyUI і
         # реєструє його серверно (_PENDING у app_comfy); результат забирає
@@ -332,7 +355,7 @@ def build_qwen_tab(lora_choices=("chatrlabs-omni-lora-v0.1-bf16.safetensors",), 
 
     btn_cmp.click(_show_cmp, [editor, out], [cmp_trigger])
 
-    btn_enh.click(enhance_fn, [editor, prompt, final, keep, pill_state, ref2, ref3, bsize], final)
+    btn_enh.click(enhance_fn, [editor, prompt, final, keep, pill_state, ref2, ref3] + sl_pool, final)
     return dict(editor=editor, prompt=prompt, final=final, out=out, used=used, run=btn_run, enhance=btn_enh,
                 ref2=ref2, ref3=ref3, seed=seed,
                 st=st, st_flag=st_flag, st_t0=st_t0,
@@ -344,7 +367,7 @@ def build_qwen_tab(lora_choices=("chatrlabs-omni-lora-v0.1-bf16.safetensors",), 
                 pill_sync=_pill_sync,
                 pill_heads=pill_heads, pill_toggle=pill_toggle,
                 pill_tips=pill_tips,
-                bsize=bsize,
+                sl_pool=sl_pool, sl_toggle=sl_toggle, sl_tips=sl_tips,
                 upscale_method=upscale_method,
                 resolution_preview=resolution_preview)
 

@@ -16,37 +16,16 @@ QWEN_SYS_PROMPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "qwen
 PILL_SYS_PROMPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "qwen_pill_prompt.txt")
 
 # Тексти «вигляду» більше НЕ хардкодні: це пігулки юзера з pills.json
-# (pills.py, «все з нуля» 2026-11-17). Тут лишилась механіка повзунка
-# «Розмір грудей», яка спільна для будь-яких пігулок. Попередні 12 сніптів
-# (AUTH/SKIN/FILM/...) — у git-історії цього файлу.
-
-# Повзунок «Розмір грудей» (bsize -2..+2): дескриптор + замок. Нейтраль (0)
-# НЕ пише нічого — згадка розміру сама провокує модель його міняти.
-BSIZE_SNIPPETS = {
-    -2: "noticeably smaller breasts",
-    -1: "slightly smaller breasts",
-    1: "slightly larger breasts",
-    2: "noticeably larger breasts",
-}
-BSIZE_LOCK = "keep her face, waist, hips, ass and skin tone exactly unchanged"
-# Умовний негатив при ненейтральному повзунку (страховка до замка:
-# працює на рівні дифузії на кожному кроці, а не як текст-інструкція)
-BSIZE_UC = "different face, altered body proportions, changed skin tone"
+# (pills.py, «все з нуля» 2026-11-17), а повзунки — зі sliders.json
+# (sliders.py, «як пігулки» 2026-11-18; пресет «Розмір грудей» живе там же).
+# Попередні 12 вбудованих сніптів (AUTH/SKIN/FILM/...) — у git-історії.
 
 
-def apply_pills(prompt, texts, bsize=0):
-    """Домальовує у кінець промпта частини повзунка «Розмір грудей»
-    (bsize -2..+2; ненуль = дескриптор + замок) і тексти активних пігулок
-    (texts — список англійських сніптів у порядку ряду, з pills.active_texts).
+def apply_pills(prompt, texts):
+    """Домальовує у кінець промпта тексти активних пігулок (texts — список
+    англійських сніптів у порядку ряду, з pills.active_texts).
     Дублі відсікаються: exact-substring проти промпта і всередині списку."""
-    bsize = int(bsize or 0)
     parts = []
-    if bsize:
-        desc = BSIZE_SNIPPETS.get(bsize)
-        if desc and desc not in prompt:
-            parts.append(desc)
-        if BSIZE_LOCK not in prompt:
-            parts.append(BSIZE_LOCK)
     seen = set()
     for text in texts or []:
         text = str(text).strip()
@@ -59,6 +38,45 @@ def apply_pills(prompt, texts, bsize=0):
     if not prompt.strip():
         return ", ".join(parts)  # порожня база: тільки чіпи, без ведучої коми
     return prompt + ", " + ", ".join(parts)
+
+
+def apply_sliders(prompt, defs, vals):
+    """Домальовує у кінець промпта фрази активних повзунків (sliders.json,
+    драбини «значення → фраза»): для кожного слайдера зі значенням ≠ дефолту
+    — фраза сходинки з steps і фраза-замок (lock) один раз; фрази-пустки
+    (сходинка без тексту) нічого не пишуть. defs — видимі слайдери
+    (sliders.visible(load())), vals — позиційні значення пулу (слот i ↔
+    defs[i], пари ріже sliders.active_sliders). Дублі відсікаються тим самим
+    exact-substring механізмом, що й apply_pills."""
+    import sliders
+    parts = []
+    seen = set()
+    for sl, v in sliders.active_sliders(defs, vals):
+        text = str((sl.get("steps") or {}).get(sliders._key(v)) or "").strip()
+        if text and text not in seen and text not in prompt:
+            seen.add(text)
+            parts.append(text)
+        lock = str(sl.get("lock") or "").strip()
+        if lock and lock not in prompt and lock not in seen:
+            seen.add(lock)
+            parts.append(lock)
+    if not parts:
+        return prompt
+    if not prompt.strip():
+        return ", ".join(parts)  # порожня база: тільки слайдери, без коми
+    return prompt + ", " + ", ".join(parts)
+
+
+def slider_uc(defs, vals):
+    """UC-фрази активних повзунків (≠ дефолт) — у negative prompt
+    (страховка на рівні дифузії, не текст-інструкція). Без дублів."""
+    import sliders
+    out = []
+    for sl, _v in sliders.active_sliders(defs, vals):
+        uc = str(sl.get("uc") or "").strip()
+        if uc and uc not in out:
+            out.append(uc)
+    return out
 
 
 def ensure_sidecar():

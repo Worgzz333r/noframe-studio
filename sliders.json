@@ -1,0 +1,21 @@
+[
+ {
+  "id": "saa96d675",
+  "label": "Розмір грудей",
+  "tip": "Драбина -2..+2; 0 = не згадувати взагалі. Змінює тільки груди — інше тіло фіксує фраза-замок.",
+  "cat": "Тіло",
+  "min": -2,
+  "max": 2,
+  "step": 1,
+  "default": 0,
+  "steps": {
+   "-2": "noticeably smaller breasts",
+   "-1": "slightly smaller breasts",
+   "1": "slightly larger breasts",
+   "2": "noticeably larger breasts"
+  },
+  "lock": "keep her face, waist, hips, ass and skin tone exactly unchanged",
+  "uc": "different face, altered body proportions, changed skin tone",
+  "hidden": false
+ }
+]

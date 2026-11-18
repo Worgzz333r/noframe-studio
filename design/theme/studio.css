@@ -208,7 +208,7 @@ div.options .item.selected{ color:var(--fs-acc) !important; }
    двічі, клас open ставиться лише на внутрішню. Оболонки самі h=0, але
    row-gap стайлера додає по 8px після кожної = фантомний відступ. */
 .fs-checks .fs-core-chip label{ white-space:nowrap; padding-left:12px !important; padding-right:12px !important; font-size:12.5px !important; }
-.fs-checks .styler .form > .fs-bsize{ flex:0 0 100% !important; width:100% !important; }
+.fs-checks .styler .form > .fs-sl{ flex:0 0 100% !important; width:100% !important; }
 .fs-checks .styler .form .fs-look-toggle-wrap{ flex:0 0 100% !important; width:100% !important; }
 .fs-checks .fs-look-toggle-wrap{ width:100% !important; }
 /* маржн тільки на ЗОВНІШНЬОМУ block (клас fs-look-toggle-wrap є і на
@@ -220,9 +220,10 @@ div.options .item.selected{ color:var(--fs-acc) !important; }
    над верхнім рядом чіпів обрізається (form/styler/group мають hidden). */
 .fs-checks, .fs-checks .styler, .fs-checks .styler .form{ overflow:visible !important; }
 .fs-checks label{ position:relative; }
+.fs-slider-group label{ position:relative; }
 /* якір по ЛІВОМУ краю чіпа (без центрування): на лівих пігулках центрований
    тултіп виїжджав за край картки і обрізався; вправо местa вистачає завжди */
-.fs-checks label::after{
+.fs-checks label::after, .fs-slider-group label::after{
   content:attr(data-tip);
   position:absolute; left:0; bottom:calc(100% + 7px);
   transform:translateY(3px);
@@ -233,7 +234,7 @@ div.options .item.selected{ color:var(--fs-acc) !important; }
   transition:opacity .12s ease,transform .12s ease;
   box-shadow:0 6px 18px rgba(0,0,0,.45); z-index:200001;
 }
-.fs-checks label:hover::after{ opacity:1; transform:translateY(0); }
+.fs-checks label:hover::after, .fs-slider-group label:hover::after{ opacity:1; transform:translateY(0); }
 /* праві чіпи: якір справа (клас ставить fsChipTips — щоб тултіп не виїжджав
    за правий край картки) */
 .fs-checks label.fs-tip-r::after{ left:auto; right:0; }
@@ -259,7 +260,7 @@ div.options .item.selected{ color:var(--fs-acc) !important; }
    доріжкою, щоб вони не перекреслювали її; клік по рисці змінює значення.
    Позиції рахуються під thumb 14px з теми. */
 .slider_input_container{ position:relative !important; overflow:visible !important; }
-.fs-bsize{ position:relative !important; }
+.fs-sl{ position:relative !important; }
 .fs-ticks{ position:absolute; height:8px; pointer-events:none; z-index:5; }
 .fs-tick{
   position:absolute; top:0;
@@ -297,7 +298,7 @@ div.options .item.selected{ color:var(--fs-acc) !important; }
 .fs-slider-group .fs-slider-options{ display:none !important; }
 .fs-slider-group.fs-sliders-open .fs-slider-options{ display:block !important; }
 .fs-slider-group.fs-sliders-open.fs-anim-open .fs-slider-options{ animation:fsAccOpen .25s cubic-bezier(.2,.7,.3,1); }
-.fs-slider-group .fs-bsize{ width:100% !important; min-width:0 !important; }
+.fs-slider-group .fs-sl{ width:100% !important; min-width:0 !important; }
 
 /* ⚠ Анімація появи вмикається ТІЛЬКИ класом .fs-anim-open (його на 400мс ставить JS
    при кліку на розгорталку). Без цього при поверненні на вкладку (display none→block)
@@ -743,18 +744,47 @@ body.fs-cmp-picking .fs-gallery .gallery-item.fs-picked::before{
 .fs-pill-chip.on{ background:#27272c; color:var(--fs-acc,#a3b350); }
 /* список: таблиця */
 .fs-pill-table{ border:1px solid var(--fs-line,#2e2e34); border-radius:12px; overflow:hidden; }
-.fs-pill-th{ display:grid; grid-template-columns:1.5fr 1fr .8fr; gap:12px; align-items:center; padding:0 14px; min-height:34px; font:600 11px Inter,sans-serif; letter-spacing:.08em; text-transform:uppercase; background:#101012; color:var(--fs-mut,#92929a); }
+.fs-pill-body{ max-height:400px; overflow-y:auto; }
+.fs-pill-body::-webkit-scrollbar{ width:8px; }
+.fs-pill-body::-webkit-scrollbar-thumb{ background:#3a3a41; border-radius:4px; }
+.fs-pill-th{ display:grid; grid-template-columns:26px 1.5fr 1fr .8fr; gap:12px; align-items:center; padding:0 14px; min-height:34px; font:600 11px Inter,sans-serif; letter-spacing:.08em; text-transform:uppercase; background:#101012; color:var(--fs-mut,#92929a); }
+/* «вибрати все» в шапці — зʼявляється на ховері шапки */
+.fs-pill-th .fs-pill-pick-all{ opacity:0; }
+.fs-pill-th:hover .fs-pill-pick-all{ opacity:1; border-color:var(--fs-mut,#92929a); }
 .fs-pill-body .fs-pill-tr:nth-child(even){ background:#222227; }
-.fs-pill-tr{ display:grid; grid-template-columns:1.5fr 1fr .8fr; gap:12px; align-items:center; padding:0 14px; min-height:42px; font-size:14px; color:var(--fs-fg,#ececee); cursor:pointer; }
-.fs-pill-tr:hover{ background:#27272c; }
-.fs-pill-tr.sel{ background:#27272c; color:var(--fs-acc,#a3b350); }
+.fs-pill-tr{ display:grid; grid-template-columns:26px 1.5fr 1fr .8fr; gap:12px; align-items:center; padding:0 14px; min-height:42px; font-size:14px; color:var(--fs-fg,#ececee); cursor:pointer; }
+/* мультивибір: квадратик у першій колонці; ПО ВИКЛИКУ — прихований, з'являється
+   на ховері рядка (позначені — з галочкою постійно); позначені — оливковий підтін */
+.fs-pill-pick{ width:16px; height:16px; border:1px solid var(--fs-line-2,#4a4a53); border-radius:4px; background:#101012; opacity:0; transition:opacity .15s ease; }
+.fs-pill-tr:hover .fs-pill-pick{ border-color:var(--fs-mut,#92929a); opacity:1; }
+.fs-pill-tr.fs-picked{ background:#2b2e21; }
+.fs-pill-tr.fs-picked .fs-pill-pick{ background:var(--fs-acc,#a3b350); border-color:var(--fs-acc,#a3b350); position:relative; opacity:1; }
+.fs-pill-tr.fs-picked .fs-pill-pick::after{ content:""; position:absolute; inset:0; background:#12130a; -webkit-mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 6L9 17l-5-5'/%3E%3C/svg%3E") center/11px 11px no-repeat; mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 6L9 17l-5-5'/%3E%3C/svg%3E") center/11px 11px no-repeat; }
+/* стан пігулки: іконка ока (таблер, через mask) замість тексту — око = активна
+   (акцент), закрите око = схована (приглушена); title тримає слово для людини;
+   око і слово «Стан» в шапці — притиснуті до САМОГО ПРАВОГО краю плашок */
+.fs-pill-th span:last-child{ justify-self:end; }
+.fs-pill-eye{ width:18px; height:18px; justify-self:end; background:var(--fs-acc,#a3b350); -webkit-mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M10 12a2 2 0 1 0 4 0a2 2 0 0 0 -4 0'/%3E%3Cpath d='M21 12c-2.4 4 -5.4 6 -9 6c-3.6 0 -6.6 -2 -9 -6c2.4 -4 5.4 -6 9 -6c3.6 0 6.6 2 9 6'/%3E%3C/svg%3E") center/18px 18px no-repeat; mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M10 12a2 2 0 1 0 4 0a2 2 0 0 0 -4 0'/%3E%3Cpath d='M21 12c-2.4 4 -5.4 6 -9 6c-3.6 0 -6.6 -2 -9 -6c2.4 -4 5.4 -6 9 -6c3.6 0 6.6 2 9 6'/%3E%3C/svg%3E") center/18px 18px no-repeat; }
+.fs-pill-eye.off{ background:var(--fs-mut,#92929a); -webkit-mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M21 9c-2.4 2.667 -5.4 4 -9 4c-3.6 0 -6.6 -1.333 -9 -4'/%3E%3Cpath d='M3 15l2.5 -3.8'/%3E%3Cpath d='M21 14.976l-2.492 -3.776'/%3E%3Cpath d='M9 17l.5 -4'/%3E%3Cpath d='M15 17l-.5 -4'/%3E%3C/svg%3E") center/18px 18px no-repeat; mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M21 9c-2.4 2.667 -5.4 4 -9 4c-3.6 0 -6.6 -1.333 -9 -4'/%3E%3Cpath d='M3 15l2.5 -3.8'/%3E%3Cpath d='M21 14.976l-2.492 -3.776'/%3E%3Cpath d='M9 17l.5 -4'/%3E%3Cpath d='M15 17l-.5 -4'/%3E%3C/svg%3E") center/18px 18px no-repeat; }
+.fs-pill-tr:hover{ background:#232328; }
+/* обрана пігулка: акцентна рейка зліва + оливковий підтін — інакше сел
+   не відрізняється від ховера (обидва були #27272c) */
+.fs-pill-tr.sel{ background:#2b2e21; color:var(--fs-acc,#a3b350); box-shadow:inset 3px 0 0 var(--fs-acc,#a3b350); }
 .fs-pill-tr .mut{ color:var(--fs-mut,#92929a); }
 .fs-pill-empty{ padding:14px; }
 .fs-pill-emptyrow{ padding:14px; font-size:13px; color:var(--fs-mut,#92929a); cursor:default; }
 /* список: низ картки — «Обрано» + дії прилиплені до низу */
 .fs-pill-listcard{ display:flex; flex-direction:column; }
+/* пошук + чіпи сортування в одному ряду */
+.fs-pill-searchrow{ margin:0 !important; align-items:center; }
+.fs-pill-sorts{ display:flex; gap:6px; }
+.fs-pill-pickedrow{ margin:0 !important; align-items:center; }
 .fs-pill-foot{ margin-top:auto; padding-top:14px; border-top:1px solid var(--fs-line,#2e2e34); }
-.fs-pill-actions{ margin:0 !important; }
+/* дії 2×2; Сховати/Показати/Видалити гаснуть, поки нема таргетів
+   (ні обраної, ні позначених) — :has по таблиці */
+.fs-pill-actions{ margin:0 !important; display:grid; grid-template-columns:repeat(2,1fr); }
+.fs-pill-actions .fs-act-target{ transition:opacity .2s ease; }
+.fs-pill-listcard:not(:has(.fs-pill-tr.fs-picked)):not(:has(.fs-pill-tr.sel)) .fs-pill-actions .fs-act-target{ opacity:.4; pointer-events:none; }
 .fs-pill-danger{ border-color:rgba(224,82,82,.55) !important; }
 /* картка редагування */
 .fs-pill-editcard{ display:flex; flex-direction:column; gap:10px; }
@@ -787,3 +817,18 @@ body.fs-cmp-picking .fs-gallery .gallery-item.fs-picked::before{
   background:none; border:0; padding:4px 8px; font:500 12px Inter,sans-serif;
   color:var(--fs-mut,#92929a); cursor:pointer; z-index:2; white-space:nowrap; }
 .fs-pill-manage-btn:hover{ color:var(--fs-acc,#a3b350); }
+
+/* ==== Повзунки (sliders.json, «як пігулки») ==== */
+/* друга пара карток у Студії: відступ від пігулкового workspace */
+.fs-sl-workspace{ margin-top:8px !important; }
+/* рядок шкали: 4 числа в один ряд, рівні частки */
+.fs-sl-scale-row{ gap:10px !important; }
+.fs-sl-scale-row > div{ min-width:0 !important; }
+/* таблиця слайдерів: 3 колонки (без квадратика мультивибору) замість
+   пігулкових 4 — перевикористовує .fs-pill-table/.fs-pill-tr */
+.fs-sl-table .fs-pill-th, .fs-sl-table .fs-pill-tr{ grid-template-columns:1.5fr 1.2fr .8fr; }
+/* повзунки на вкладці генерації: на всю ширину опційної секції */
+/* тултіпи повзунків: той самий механізм data-tip (fsChipTips читає
+   #fs-slider-tips), overflow:visible щоб не обрізались по краях секції */
+.fs-slider-group, .fs-slider-group .styler, .fs-slider-group .styler .form,
+.fs-slider-group .fs-slider-options{ overflow:visible !important; }

@@ -27,13 +27,14 @@ TOOLTIP: підвищує різкість і чіткість дрібних д
 
 Input: Назва: Сперма на обличчі
 LABEL: Сперма на обличчі
-SNIPPET: thick white semen strands on the face, glossy dripping streaks on cheeks and lips, stringy sticky texture, wet shiny highlights
-TOOLTIP: додає сперму на обличчі
+SNIPPET: face covered in thick white semen after a facial, streaks dripping down cheeks and chin, glazed messy skin, stringy texture
+TOOLTIP: обличчя вкрите спермою після facial
 
 Rules:
 - LABEL is a short Ukrainian name for the pill button; TOOLTIP is a plain-Ukrainian explanation for a human, not for the model.
 - If the user gave an English snippet, keep its meaning and enrich it into a fuller look description.
-- This tool handles explicit adult content: when the description involves sexual content or bodily fluids, SNIPPET must name them concretely and explicitly, stating WHAT it is, WHERE it is, and its TEXTURE — never dilute it with vague filler like "clear droplet", "fluid sheen", "droplet texture", "intimate realism", "natural lighting", "no filters".
+- This tool handles explicit adult content: when the description involves sexual content or bodily fluids, SNIPPET must name them concretely and explicitly, stating WHAT it is, WHERE it is, its TEXTURE, and the STATE: aftermath/covered states use "covered in", "after a facial", "streaks dripping down", "glazed"; active streams use "flowing", "streaming from". Never dilute it with vague filler like "clear droplet", "fluid sheen", "droplet texture", "intimate realism", "natural lighting", "no filters".
+- Match the described INTENSITY: light or casual descriptions get restrained wording ("a few thin strands", "light traces", "subtle sheen") — never default to maximum intensity ("thick", "heavy", "dripping streaks") unless the description says so.
 - Do NOT add framing words ("close-up", "macro", "portrait shot") unless the description explicitly asks for framing — a pill must not hijack the shot composition. BAD: "realistic close-up, no filters".
 - Exactly three lines, no numbering, no quotes, no extra text.
 If the request is ambiguous, pick the most common photographic interpretation.
