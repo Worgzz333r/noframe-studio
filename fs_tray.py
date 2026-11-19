@@ -47,12 +47,12 @@ LLM_PORT   = 8081
 UI_PORT    = 7860
 NO_WINDOW  = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
-COMFY_CMD = [VENV_PYC, "main.py", "--port", str(COMFY_PORT)]
+COMFY_CMD = [VENV_PYC, "main.py", "--port", str(COMFY_PORT), "--cache-none"]
 LLM_EXE   = os.path.join(LLM_DIR, "llama-server.exe")
 LLM_CMD   = [LLM_EXE,
              "-m",       os.path.join(LLM_DIR, "models", "Qwen3-VL-4B-Q4_K_M.gguf"),
              "--mmproj", os.path.join(LLM_DIR, "models", "mmproj-F16.gguf"),
-             "-ngl", "12", "--host", "127.0.0.1", "--port", str(LLM_PORT), "-c", "16384"]
+             "-ngl", "12", "--host", "127.0.0.1", "--port", str(LLM_PORT), "-c", "8192"]
 UI_CMD    = [VENV_PYC, os.path.join(APP_DIR, "app_comfy.py")]
 
 # ── Design tokens (1:1 з HTML-макета) ────────────────────────────────────────
