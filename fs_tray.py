@@ -648,7 +648,7 @@ class TrayPopup:
 
         # Заголовок (стриманий, нативний)
         tk.Label(self.body, text="Filthy Studios", bg=C["bg"], fg=C["muted"],
-                 font=(FF, 9), anchor="w", padx=_S(8), pady=_S(3)
+                 font=(FF, 9), anchor="w", padx=_S(14), pady=_S(3)
                  ).pack(fill="x")
 
         # Рядки сервісів
@@ -680,7 +680,7 @@ class TrayPopup:
         # Крапка статусу
         d = _S(7)
         dot = tk.Canvas(row, width=d, height=d, bg=C["bg"], highlightthickness=0)
-        dot.pack(side="left", padx=(_S(8), _S(8)))
+        dot.pack(side="left", padx=(_S(14), _S(10)))
         dot_img = _dot_image(s["state"], d)
         dot.create_image(d / 2, d / 2, anchor="center", image=dot_img)
 
@@ -690,7 +690,7 @@ class TrayPopup:
 
         # Мікро-кнопки дій
         acts = tk.Frame(row, bg=C["bg"])
-        acts.pack(side="right", padx=(0, _S(6)))
+        acts.pack(side="right", padx=(0, _S(12)))
         off, wait = s["state"] == "off", s["state"] == "wait"
         if off:
             Icon(acts, "play", lambda: self.cb["start"](i),
@@ -710,14 +710,14 @@ class TrayPopup:
         bg_hover = C["danger_hover"] if danger else C["hover"]
 
         lbl = tk.Label(row, text=text, bg=C["bg"], fg=fg_norm,
-                       font=(FF, 9), anchor="w", padx=_S(8), pady=_S(3))
+                       font=(FF, 9), anchor="w", padx=_S(14), pady=_S(3))
         lbl.pack(side="left")
 
         ic_cv = None
         if right_icon:
             ic_sz = _S(14)
             ic_cv = tk.Canvas(row, width=ic_sz, height=ic_sz, bg=C["bg"], highlightthickness=0)
-            ic_cv.pack(side="right", padx=(_S(8), _S(8)))
+            ic_cv.pack(side="right", padx=(_S(10), _S(14)))
             img_norm = _icon_photo(right_icon, C["muted"], ic_sz)
             img_hover = _icon_photo(right_icon, "#ffffff", ic_sz)
             ic_cv.create_image(ic_sz / 2, ic_sz / 2, anchor="center", image=img_norm)
