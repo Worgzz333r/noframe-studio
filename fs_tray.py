@@ -468,7 +468,10 @@ def _dot_image(state: str, d: int) -> "ImageTk.PhotoImage":
         sz = d * ss
         img = Image.new("RGBA", (sz, sz), (0, 0, 0, 0))
         dr = ImageDraw.Draw(img)
-        dr.ellipse([0, 0, sz - 1, sz - 1], fill=C[state])
+        # інсет ~1/8: еліпс не торкається меж картинки — AA-край лишається
+        # всередині і крапка ЧИТАЄТЬСЯ круглою (дотик до межі = квадрат-вигляд)
+        m = max(1, sz // 8)
+        dr.ellipse([m, m, sz - 1 - m, sz - 1 - m], fill=C[state])
         img = img.resize((d, d), Image.LANCZOS)
         _dot_cache[key] = ImageTk.PhotoImage(img)
     return _dot_cache[key]
@@ -676,11 +679,13 @@ class TrayPopup:
         row.pack_propagate(False)
 
         # Крапка статусу
-        d = _S(7)
+        d = _S(9)
         dot = tk.Canvas(row, width=d, height=d, bg=C["bg"], highlightthickness=0)
         dot.pack(side="left", padx=(_S(18), _S(12)))
         dot_img = _dot_image(s["state"], d)
-        dot.create_image(d / 2, d / 2, anchor="center", image=dot_img)
+        # nw-якор у (0,0): дробовий центр (d/2) тк-trunkate'ить позицію і
+        # обрізає правий/нижній край картинки (асиметрія крапки)
+        dot.create_image(0, 0, anchor="nw", image=dot_img)
 
         # Назва сервісу
         tk.Label(row, text=s["name"], bg=C["bg"], fg=C["text"], font=(FF, 9)
