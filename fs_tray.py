@@ -511,17 +511,15 @@ def _icon_photo(kind: str, fg: str, size: int) -> "ImageTk.PhotoImage":
 
 
 class Icon(tk.Canvas):
-    """Мікро-кнопка дії (20x20) зі стриманим ховером у стилі Telegram."""
+    """Мікро-кнопка дії (20x20): ховер міняє КОЛІР ЛИШЕ ГЛІФА — квадрат не підсвічується."""
 
-    def __init__(self, master, kind, command, disabled=False, hover_bg=None, hover_fg=None):
+    def __init__(self, master, kind, command, disabled=False, hover_fg=None):
         size = _S(20)
         super().__init__(master, width=size, height=size, bg=C["bg"],
                          highlightthickness=0, bd=0)
         self.kind, self.command, self.disabled = kind, command, disabled
         self._size = size
         self._inner = max(1, round(size * 0.75))
-        self._norm_bg = C["bg"]
-        self._hover_bg = hover_bg or C["hover"]
         self._norm_fg = C["off"] if disabled else C["muted"]
         self._hover_fg = hover_fg or "#ffffff"
         self._img = _icon_photo(kind, self._norm_fg, self._inner)
@@ -533,13 +531,11 @@ class Icon(tk.Canvas):
             self.bind("<Button-1>", lambda e: self.command())
 
     def _on_enter(self):
-        self.configure(bg=self._hover_bg)
         self.delete("all")
         self._img = _icon_photo(self.kind, self._hover_fg, self._inner)
         self.create_image(self._size / 2, self._size / 2, anchor="center", image=self._img)
 
     def _on_leave(self):
-        self.configure(bg=self._norm_bg)
         self.delete("all")
         self._img = _icon_photo(self.kind, self._norm_fg, self._inner)
         self.create_image(self._size / 2, self._size / 2, anchor="center", image=self._img)
@@ -694,12 +690,12 @@ class TrayPopup:
         off, wait = s["state"] == "off", s["state"] == "wait"
         if off:
             Icon(acts, "play", lambda: self.cb["start"](i),
-                 hover_bg=C["btn_play_hover"], hover_fg=C["on"]).pack(side="left", padx=1)
+                 hover_fg=C["on"]).pack(side="left", padx=1)
         else:
             Icon(acts, "stop", lambda: self.cb["stop"](i), disabled=wait,
-                 hover_bg=C["btn_stop_hover"], hover_fg=C["danger"]).pack(side="left", padx=1)
+                 hover_fg=C["danger"]).pack(side="left", padx=1)
             Icon(acts, "restart", lambda: self.cb["restart"](i), disabled=wait,
-                 hover_bg=C["btn_restart_hover"], hover_fg=C["wait"]).pack(side="left", padx=1)
+                 hover_fg=C["wait"]).pack(side="left", padx=1)
 
     def _item(self, text, command, right_icon=None, danger=False):
         row = tk.Frame(self.body, bg=C["bg"], cursor="hand2")
