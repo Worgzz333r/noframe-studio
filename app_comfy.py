@@ -451,10 +451,19 @@ def _qwen_finish(ctx):
     готово (логує в історію); RuntimeError = ComfyUI повідомив помилку."""
     hist = api(f"{COMFY}/history/{ctx['prompt_id']}")
     entry = hist.get(ctx["prompt_id"]) or {}
+    # СТАТУС ПЕРЕВІРЯЄМО ДО outputs: перерваний/помилковий прогон має
+    # порожні outputs — інакше він назавжди застрягав би в _PENDING як
+    # «виконується» (статус тікав «Генерується… N с», кнопка стоп
+    # лишалась активною, а запис оживав би після рестарту з
+    # fs_pending.json)
+    st = (entry.get("status") or {})
+    if st.get("status_str") == "error":
+        interrupted = any("interrupted" in str(m).lower()
+                          for m in (st.get("messages") or []))
+        raise RuntimeError("Генерацію зупинено" if interrupted
+                           else "ComfyUI повідомив помилку генерації")
     if not entry.get("outputs"):
         return None
-    if entry.get("status", {}).get("status_str") == "error":
-        raise RuntimeError("ComfyUI повідомив помилку генерації")
     path = _grab_image(entry, "23")
     if not path:
         return None
@@ -1362,7 +1371,12 @@ def build_ui():
                         r = _qwen_finish(p["ctx"])
                     except Exception as e:
                         print(f"[POLL] помилка прогону: {e}", flush=True)
-                        gr.Warning(f"Помилка генерації: {e}")
+                        if "зупинено" in str(e).lower():
+                            gr.Info(str(e))
+                            _poll_tick.st_sticky = "Зупинено"
+                        else:
+                            gr.Warning(f"Помилка генерації: {e}")
+                            _poll_tick.st_sticky = "Помилка"
                         _PENDING.remove(p)
                         _pending_modified = True
                         continue
@@ -1397,21 +1411,32 @@ def build_ui():
             rr_upd = gr.update(value=_REROLL_BUSY_LABEL if still_rr
                                else _REROLL_LABEL)
             # статус: прогони спорожніли — «Готово · N с». Пишемо КОЖНИЙ
-            # idle-тик (текст сталий: secs від фіксованого t0, тому не
-            # «тікають») — це зцілює гонку з 1с таймером статусу: його
-            # запізніла відповідь «Генерується… N с» може прилетіти ПІЗНІШЕ
-            # за одноразове «Готово» і тоді застигала б назавжди (flag вже
-            # False → 1с таймер мовчить). flag тут НЕ чіпаємо: запізнілий
-            # idle-тик не має права гасити новий запуск (status_start).
+            # idle-тик, але тривалість фіксуємо ОДИН раз (done_secs, перший
+            # idle-тик після завершення) — інакше лічильник тікав далі
+            # хвилинами («Готово · 345 с»). Текст сталий — це зцілює гонку
+            # з 1с таймером статусу: його запізніла відповідь «Генерується…
+            # N с» може прилетіти ПІЗНІШЕ за «Готово» і тоді застигала б
+            # назавжди (flag вже False → 1с таймер мовчить); наступний
+            # idle-тик перепише «Готово» назад. flag тут НЕ чіпаємо:
+            # запізнілий idle-тик не має права гасити новий запуск
+            # (status_start).
             if not still_run and not still_rr:
-                if _poll_tick.last["path"]:
-                    secs = max(0, time.time() - float(_poll_tick.prev_t0 or 0))
-                    st_upd = f"Готово · {secs:.0f} с"
+                if getattr(_poll_tick, "st_sticky", None):
+                    # липкий текст після зупинки/помилки — інакше статус
+                    # застигав би на «Генерується… N с» до наступного прогону
+                    st_upd = _poll_tick.st_sticky
+                elif _poll_tick.last["path"]:
+                    if _poll_tick.done_secs is None:
+                        _poll_tick.done_secs = max(
+                            0, time.time() - float(_poll_tick.prev_t0 or 0))
+                    st_upd = f"Готово · {_poll_tick.done_secs:.0f} с"
                 if _poll_tick.prev:
                     flag_upd = False
                     _poll_tick.prev = False
             if still_run or still_rr:
                 _poll_tick.prev = True
+                _poll_tick.done_secs = None
+                _poll_tick.st_sticky = None
                 _poll_tick.prev_t0 = min(
                     (p["t0"] for p in _PENDING),
                     default=_poll_tick.prev_t0)
@@ -1419,6 +1444,8 @@ def build_ui():
 
         _poll_tick.prev = False
         _poll_tick.prev_t0 = 0.0
+        _poll_tick.done_secs = None
+        _poll_tick.st_sticky = None
         _poll_tick.last = {"pid": None, "path": None, "seed": None}
         gr.Timer(2).tick(_poll_tick, None,
                          [q["out"], q["used"], q["run"], hist_reroll,
