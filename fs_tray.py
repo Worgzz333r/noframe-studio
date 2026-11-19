@@ -364,15 +364,17 @@ def _ui_proc_alive() -> bool:
 
 
 def _open_ui_in_browser() -> None:
-    """Пряме відкриття веб-інтерфейсу в браузері за замовчуванням."""
-    url = f"http://127.0.0.1:{UI_PORT}"
+    """Розумне відкриття (без стакання сторінок): UI мертвий → стартити
+    (вкладку відкриє _wait_open_ui); живий → сфокусувати ІСНУЮЧУ вкладку
+    з будь-якого браузера (EnumWindows за заголовком); вікна з вкладкою
+    немає взагалі → ОДНА нова вкладка. os.startfile тут заборонений —
+    він клепає нову вкладку на кожен клік."""
     if not _port_alive(UI_PORT):
         _start_ui()
         return
-    try:
-        os.startfile(url)
-    except Exception:
-        webbrowser.open(url)
+    if _focus_ui_window():
+        return
+    webbrowser.open(f"http://127.0.0.1:{UI_PORT}")
 
 
 def _start_ui() -> None:
