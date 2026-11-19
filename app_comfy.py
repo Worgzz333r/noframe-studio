@@ -290,15 +290,18 @@ def _pil_tmp(img, name):
 
 def _canvas_value(image_path):
     """Шлях до картинки → JSON-значення канваса mask_canvas (без маски):
-    {"image": dataURL-jpeg, "mask": null, "w", "h"}. JPEG 0.9 — щоб value
-    не роздувався (PNG 1024² ~1.5МБ → base64; jpeg ~0.3МБ)."""
+    {"image": dataURL-jpeg, "mask": null, "w", "h"}. JPEG 95 (не 90): саме
+    з цього dataURL будується work_image для маскового стичу, і артефакти
+    JPEG розповзались би по ВСЬОМУ кадру («решта піксель-в-піксель» у
+    підказці канваса). PNG дав би 0 артефактів, але 1024² ~1.5МБ → base64
+    роздув value у 5 разів — компроміс у 95."""
     import base64, io
     from PIL import Image as _PILImage
     with _PILImage.open(image_path) as im:
         im = im.convert("RGB")
         w, h = im.size
         buf = io.BytesIO()
-        im.save(buf, "JPEG", quality=90)
+        im.save(buf, "JPEG", quality=95)
     url = "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode()
     return json.dumps({"image": url, "mask": None, "w": int(w), "h": int(h)})
 
