@@ -692,12 +692,12 @@ class TrayPopup:
         off, wait = s["state"] == "off", s["state"] == "wait"
         if off:
             Icon(acts, "play", lambda: self.cb["start"](i),
-                 hover_fg=C["on"]).pack(side="left", padx=1)
+                 hover_fg=C["accent"]).pack(side="left", padx=1)
         else:
             Icon(acts, "stop", lambda: self.cb["stop"](i), disabled=wait,
-                 hover_fg=C["danger"]).pack(side="left", padx=1)
+                 hover_fg=C["accent"]).pack(side="left", padx=1)
             Icon(acts, "restart", lambda: self.cb["restart"](i), disabled=wait,
-                 hover_fg=C["wait"]).pack(side="left", padx=1)
+                 hover_fg=C["accent"]).pack(side="left", padx=1)
 
     def _item(self, text, command, right_icon=None, danger=False):
         row = tk.Frame(self.body, bg=C["bg"], cursor="hand2")
