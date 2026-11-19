@@ -55,10 +55,17 @@ LLM_CMD   = [LLM_EXE,
              "-ngl", "12", "--host", "127.0.0.1", "--port", str(LLM_PORT), "-c", "8192"]
 UI_CMD    = [VENV_PYC, os.path.join(APP_DIR, "app_comfy.py")]
 
-# ── Design tokens (1:1 з HTML-макета) ────────────────────────────────────────
-C = dict(bg="#1a1a1f", line="#26262d", hover="#24242b", text="#ececf1",
-         muted="#7c7c87", on="#34c759", wait="#f5a524", off="#4a4a54",
-         accent="#5b5bd6")
+# ── Design tokens (синхрон з studio.css :root — оливковий редизайн) ──────────
+# Якщо макет рестайлу змінить палітру — правиться ТІЛЬКИ цей dict (одне місце).
+C = dict(bg="#17171a",        # --fs-card
+         line="#27272c",      # --fs-line-0 (рамка і сепаратори)
+         hover="#27272c",     # --fs-hover
+         text="#ececee",      # --fs-text
+         muted="#92929a",     # --fs-mut
+         on="#34c759",        # крапка on — як fs-comfy.ready у шапці
+         wait="#f5a524",      # крапка wait — бурштин хедера
+         off="#4a4a53",       # --fs-line-3
+         accent="#a3b350")    # --fs-acc (олива — штрихи іконок)
 FF = "Segoe UI"
 SCALE = 1.0   # dpi/96, виставляється у __main__ після створення root
 
@@ -366,7 +373,7 @@ class TrayPopup:
     (викликається при кожному _build — popup живо оновлюється з монітора).
     """
 
-    R = 12   # радіус кутків (CSS px макета)
+    R = 16   # радіус кутків — паритет з --fs-r-card (16px карток апки)
 
     def __init__(self, root, services, cb):
         self.root, self.services, self.cb = root, services, cb
