@@ -570,10 +570,10 @@ class TrayPopup:
         w.attributes("-topmost", True)
         try: w.attributes("-toolwindow", True)
         except Exception: pass
-        w.configure(bg=C["line"])            # 1px акуратна рамка
+        w.configure(bg=C["bg"])              # без зовнішньої рамки — чистий card
         w.withdraw()
-        self.body = tk.Frame(w, bg=C["bg"], padx=_S(4), pady=_S(4))
-        self.body.pack(padx=1, pady=1)
+        self.body = tk.Frame(w, bg=C["bg"], pady=_S(4))
+        self.body.pack(fill="both", expand=True)
         self._build()
         self._place()
         w.deiconify()
@@ -756,7 +756,7 @@ class TrayPopup:
 
     def _sep(self):
         tk.Frame(self.body, bg=C["line"], height=1
-                 ).pack(fill="x", padx=_S(4), pady=_S(3))
+                 ).pack(fill="x", pady=_S(3))
 
     @staticmethod
     def _cursor_pos() -> "tuple[int, int]":
