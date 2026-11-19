@@ -821,6 +821,9 @@ SERVICES = [  # (ключ, назва, порт, health-path, запуск)
 ]
 _WAIT_SECS = 60   # скільки після кліку «Запустити» горить бурштинова крапка
                   # (холодний старт ComfyUI — 30-60с, 25 було замало)
+_STOP_SECS = 15   # скільки після кліку «Зупинити» горить бурштинова крапка
+                  # (жовтий = «ЩЕ ВМИРАЄ» — чесний стан замість миттєвої сірості;
+                  # знімається одразу, коли kill-потік реально добив процес)
 
 
 # ── Головний клас ────────────────────────────────────────────────────────────
@@ -829,6 +832,7 @@ class FSTray:
         self.root      = root
         self.states    = ["off"] * len(SERVICES)
         self._last_start = {key: 0.0 for key, *_ in SERVICES}
+        self._last_stop  = {key: 0.0 for key, *_ in SERVICES}
         self._icon: "pystray.Icon | None" = None
         self._running  = True
         self._popup    = TrayPopup(root, self._svc_list, self._callbacks())
@@ -839,10 +843,16 @@ class FSTray:
                 for (_, name, _, _, _), st in zip(SERVICES, self.states)]
 
     def _state(self, key, port, path):
+        now = time.time()
+        # 1. ЗУПИНЯЄТЬСЯ — жовтий ПОНАД УСЕ: порт ще живий поки процес вмирає,
+        #    і монітор не має переписувати жовтий назад на зелений (миготіння)
+        if now - self._last_stop.get(key, 0) < _STOP_SECS:
+            return "wait"
         alive = _port_alive(port, path) if path else _port_alive(port)
         if alive:
             return "on"
-        if time.time() - self._last_start.get(key, 0) < _WAIT_SECS:
+        # 2. СТАРТУЄ — жовтий до підйому порту
+        if now - self._last_start.get(key, 0) < _WAIT_SECS:
             return "wait"
         return "off"
 
@@ -905,17 +915,23 @@ class FSTray:
     def _cb_stop(self, i):
         key, _, port, _, _ = SERVICES[i]
         self._last_start[key] = 0.0
-        self.states[i] = "off"
-        self._refresh_ui_now()
-        threading.Thread(target=lambda: _kill_port(port), daemon=True).start()
-
-    def _cb_restart(self, i):
-        key, _, port, _, _ = SERVICES[i]
-        self._last_start[key] = time.time()
+        self._last_stop[key] = time.time()    # жовтий: ЩЕ ВМИРАЄ, не «помер»
         self.states[i] = "wait"
         self._refresh_ui_now()
         def _do():
             _kill_port(port)
+            self._last_stop[key] = 0.0        # kill завершився — тепер чесно сірий
+        threading.Thread(target=_do, daemon=True).start()
+
+    def _cb_restart(self, i):
+        key, _, port, _, _ = SERVICES[i]
+        self._last_start[key] = time.time()
+        self._last_stop[key] = time.time()    # жовтий і на фазі вбивства
+        self.states[i] = "wait"
+        self._refresh_ui_now()
+        def _do():
+            _kill_port(port)
+            self._last_stop[key] = 0.0        # вбитий — далі фаза старту
             self._spawn_clean(i)               # чекає порт/процес сам
         threading.Thread(target=_do, daemon=True).start()
 
@@ -930,13 +946,17 @@ class FSTray:
 
     def _cb_stop_all(self):
         for i in range(len(SERVICES)):
-            key, *_ = SERVICES[i]
+            key, _, port, _, _ = SERVICES[i]
             self._last_start[key] = 0.0
-            self.states[i] = "off"
+            self._last_stop[key] = time.time()  # жовтий: ще вмирають
+            self.states[i] = "wait"
         self._refresh_ui_now()
         for i in range(len(SERVICES)):
             key, _, port, _, _ = SERVICES[i]
-            threading.Thread(target=lambda p=port: _kill_port(p), daemon=True).start()
+            def _do(p=port, k=key):
+                _kill_port(p)
+                self._last_stop[k] = 0.0        # добитий — чесний сірий
+            threading.Thread(target=_do, daemon=True).start()
 
     def _quit(self) -> None:
         self._popup.hide()
