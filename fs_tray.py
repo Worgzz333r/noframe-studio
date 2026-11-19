@@ -55,19 +55,181 @@ LLM_CMD   = [LLM_EXE,
              "-ngl", "12", "--host", "127.0.0.1", "--port", str(LLM_PORT), "-c", "8192"]
 UI_CMD    = [VENV_PYC, os.path.join(APP_DIR, "app_comfy.py")]
 
-# ── Design tokens (синхрон з studio.css :root — оливковий редизайн) ──────────
-# Якщо макет рестайлу змінить палітру — правиться ТІЛЬКИ цей dict (одне місце).
-C = dict(bg="#17171a",        # --fs-card
-         line="#27272c",      # --fs-line-0 (рамка і сепаратори)
-         hover="#27272c",     # --fs-hover
-         text="#ececee",      # --fs-text
-         muted="#92929a",     # --fs-mut
-         on="#34c759",        # крапка on — як fs-comfy.ready у шапці
-         wait="#f5a524",      # крапка wait — бурштин хедера
-         off="#4a4a53",       # --fs-line-3
-         accent="#a3b350")    # --fs-acc (олива — штрихи іконок)
+# ── Design tokens (Telegram Desktop Minimalist Style) ────────────────────────
+C = dict(bg="#18191d",               # Матовий темний фон Telegram
+         line="#282a30",             # Тонка 1px лінія меж і сепараторів
+         hover="#26272e",            # Підсвічування рядків при наведенні
+         text="#e1e3e6",             # Чистий білий/світло-сірий текст
+         muted="#7a818c",            # Приглушений сірий текст і неактивні іконки
+         on="#22c55e",               # Смарагдова крапка активності
+         wait="#f59e0b",             # Бурштинова крапка очікування
+         off="#4e5058",              # Сіра крапка зупиненого сервісу
+         accent="#a3b350",           # Оливковий акцент
+         danger="#ff595a",           # Червоний акцент Telegram (ховер Вийти/Зупинити)
+         danger_hover="#2a1d20",     # Тонке червоне підсвічування ховеру
+         btn_stop_hover="#2d181b",   # Ховер кнопки Stop
+         btn_restart_hover="#2b2416",# Ховер кнопки Restart
+         btn_play_hover="#18281e")   # Ховер кнопки Play
 FF = "Segoe UI"
 SCALE = 1.0   # dpi/96, виставляється у __main__ після створення root
+
+
+# ── Життєвий цикл: ТРЕЙ = ВЛАСНИК СТЕКУ («намертво») ────────────────────────
+# Windows Job Object з KILL_ON_JOB_CLOSE: всі сервіси привʼязуються до job'а
+# трею — смерть трею (крах / кілл / «Вийти») вбиває все дерево СИЛАМИ ОС.
+# «Нема трея — нема проги» гарантоване навіть при kill -9, а не логікою коду.
+_JOB_HANDLE = None
+TRAY_MUTEX_NAME = "FilthyStudiosTrayMutex"
+TRAY_JOB_NAME = "FilthyStudiosJob"      # іменований: прямі запуски самопривʼязуються
+ERROR_ALREADY_EXISTS = 183
+
+# Явні прототипи kernel32: дефолтний restype c_int обрізає 64-бітні HANDLE
+# до сміття → SetInformation/Assign мовчки фейлились (грабля ctypes).
+if sys.platform == "win32":
+    _k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    _k32.CreateJobObjectW.restype = ctypes.c_void_p
+    _k32.CreateJobObjectW.argtypes = (ctypes.c_void_p, ctypes.c_wchar_p)
+    _k32.SetInformationJobObject.restype = ctypes.c_int
+    _k32.SetInformationJobObject.argtypes = (ctypes.c_void_p, ctypes.c_int,
+                                             ctypes.c_void_p, ctypes.c_uint32)
+    _k32.AssignProcessToJobObject.restype = ctypes.c_int
+    _k32.AssignProcessToJobObject.argtypes = (ctypes.c_void_p, ctypes.c_void_p)
+    _k32.OpenJobObjectW.restype = ctypes.c_void_p
+    _k32.OpenJobObjectW.argtypes = (ctypes.c_uint32, ctypes.c_int,
+                                    ctypes.c_wchar_p)
+    _k32.CreateMutexW.restype = ctypes.c_void_p
+    _k32.CreateMutexW.argtypes = (ctypes.c_void_p, ctypes.c_int,
+                                  ctypes.c_wchar_p)
+    _k32.OpenMutexW.restype = ctypes.c_void_p
+    _k32.OpenMutexW.argtypes = (ctypes.c_uint32, ctypes.c_int,
+                                ctypes.c_wchar_p)
+else:
+    _k32 = None
+
+
+def _job_create():
+    """Створити іменований job з kill-on-close. Один на життя трею, у __main__."""
+    global _JOB_HANDLE
+    if not _k32:
+        return
+    try:
+        class IO_COUNTERS(ctypes.Structure):
+            _fields_ = [(n, ctypes.c_uint64) for n in
+                        ("ReadOperationCount", "WriteOperationCount",
+                         "OtherOperationCount", "ReadTransferCount",
+                         "WriteTransferCount", "OtherTransferCount")]
+
+        class _BASIC(ctypes.Structure):
+            _fields_ = [("PerProcessUserTimeLimit", ctypes.c_int64),
+                        ("PerJobUserTimeLimit", ctypes.c_int64),
+                        ("LimitFlags", ctypes.c_uint32),
+                        ("MinimumWorkingSetSize", ctypes.c_size_t),
+                        ("MaximumWorkingSetSize", ctypes.c_size_t),
+                        ("ActiveProcessLimit", ctypes.c_uint32),
+                        ("Affinity", ctypes.c_size_t),
+                        ("PriorityClass", ctypes.c_uint32),
+                        ("UIRestrictionsClass", ctypes.c_uint32),
+                        ("IoInfo", IO_COUNTERS)]
+
+        class _EXT(ctypes.Structure):
+            # ⚠ БЕЗ окремого IoInfo: IoInfo ВЖЕ всередині _BASIC (64-112),
+            # дубль давав sizeof 192 замість 144 → ERROR_BAD_LENGTH (24)
+            _fields_ = [("Basic", _BASIC),
+                        ("ProcessMemoryLimit", ctypes.c_size_t),
+                        ("JobMemoryLimit", ctypes.c_size_t),
+                        ("PeakProcessMemoryUsed", ctypes.c_size_t),
+                        ("PeakJobMemoryUsed", ctypes.c_size_t)]
+
+        h = _k32.CreateJobObjectW(None, TRAY_JOB_NAME)
+        err1 = ctypes.get_last_error()
+        info = _EXT()
+        info.Basic.LimitFlags = 0x2000   # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        ok = _k32.SetInformationJobObject(h, 9, ctypes.byref(info),
+                                          ctypes.sizeof(info))
+        err2 = ctypes.get_last_error()
+        _JOB_HANDLE = h if (h and ok) else None
+        print(f"[JOB] handle={h} create_err={err1} setinfo_ok={ok} "
+              f"setinfo_err={err2} sizeof(EXT)={ctypes.sizeof(info)}",
+              flush=True)
+    except Exception as e:
+        _JOB_HANDLE = None
+        print("[JOB] create EXC:", type(e).__name__, str(e)[:120], flush=True)
+
+
+def _job_assign_handle(hproc):
+    """Привʼязати щойно спавнений процес (Popen handle) до job'а трею."""
+    if _JOB_HANDLE and hproc:
+        try:
+            _k32.AssignProcessToJobObject(_JOB_HANDLE, int(hproc))
+        except Exception:
+            pass
+
+
+def _job_assign_pid(pid):
+    """Адопція сироти: привʼязати ВЖЕ РОЗУМНИЙ процес до job'а трею
+    (запущений з консолі/до краху попереднього трею — продовжує жити,
+    але тепер помирає разом з треем)."""
+    if not _JOB_HANDLE or not pid:
+        return False
+    try:
+        PROCESS_SET_QUOTA, PROCESS_TERMINATE = 0x0100, 0x0001
+        h = _k32.OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, False,
+                             int(pid))
+        if not h:
+            return False
+        ok = bool(_k32.AssignProcessToJobObject(_JOB_HANDLE, h))
+        _k32.CloseHandle(h)
+        return ok
+    except Exception:
+        return False
+
+
+def _adopt_orphans():
+    """Сервіси, що живуть БЕЗ трею (запущені з консолі / хвости після
+    краху попереднього трею), привʼязуються до цього трею. UI і Comfy —
+    python-процеси (за cmdline), sidecar — llama-server.exe (за імʼям)."""
+    if not _JOB_HANDLE:
+        return
+    import psutil
+    for pr in psutil.process_iter():
+        try:
+            name = pr.name().lower()
+            hit = None
+            if name.startswith("python"):
+                cl = " ".join(pr.cmdline()).lower()
+                if "app_comfy.py" in cl and "imagegen" in cl:
+                    hit = "UI"
+                elif "main.py" in cl and "--port" in cl and "8188" in cl:
+                    hit = "ComfyUI"
+            elif name == "llama-server.exe":
+                hit = "sidecar"
+            if hit and _job_assign_pid(pr.pid):
+                print(f"[JOB] adopted orphan {hit} pid={pr.pid}", flush=True)
+        except Exception:
+            continue
+
+
+def tray_already_running() -> bool:
+    """Single-instance трею за named mutex: True = живий інший інстанс."""
+    if not _k32:
+        return False
+    h = _k32.CreateMutexW(None, False, TRAY_MUTEX_NAME)
+    exists = _k32.GetLastError() == ERROR_ALREADY_EXISTS
+    if h:
+        _k32.CloseHandle(h)
+    return bool(exists)
+
+
+def tray_mutex_acquire():
+    """Захопити mutex власності (initial owner) — тримаємо до смерті процесу."""
+    if not _k32:
+        return None
+    h = _k32.CreateMutexW(None, True, TRAY_MUTEX_NAME)
+    if h and _k32.GetLastError() == ERROR_ALREADY_EXISTS:
+        _k32.CloseHandle(h)
+        return None
+    return h
+
 
 def _S(px: int) -> int:
     """CSS-пікселі макета → фізичні пікселі екрана (DPI-скейл)."""
@@ -165,15 +327,17 @@ def _logs() -> str:
 
 def _start_comfy() -> None:
     if _port_alive(COMFY_PORT, "/queue"): return
-    subprocess.Popen(COMFY_CMD, cwd=COMFY_DIR,
+    proc = subprocess.Popen(COMFY_CMD, cwd=COMFY_DIR,
         stdout=open(os.path.join(_logs(), "comfy_log.txt"), "a"),
         stderr=subprocess.STDOUT, creationflags=NO_WINDOW)
+    _job_assign_handle(int(proc._handle))     # смерть трею = смерть Comfy
 
 def _start_llm() -> None:
     if _port_alive(LLM_PORT, "/health"): return
-    subprocess.Popen(LLM_CMD, cwd=LLM_DIR,
+    proc = subprocess.Popen(LLM_CMD, cwd=LLM_DIR,
         stdout=open(os.path.join(_logs(), "llm_log.txt"), "a"),
         stderr=subprocess.STDOUT, creationflags=NO_WINDOW)
+    _job_assign_handle(int(proc._handle))     # смерть трею = смерть sidecar
 
 def _ui_procs() -> list:
     """Процеси app_comfy.py, що живі зараз."""
@@ -197,6 +361,18 @@ def _ui_procs() -> list:
 def _ui_proc_alive() -> bool:
     """Чи вже працює процес app_comfy (може стартувати довго, порт ще ні)."""
     return bool(_ui_procs())
+
+
+def _open_ui_in_browser() -> None:
+    """Пряме відкриття веб-інтерфейсу в браузері за замовчуванням."""
+    url = f"http://127.0.0.1:{UI_PORT}"
+    if not _port_alive(UI_PORT):
+        _start_ui()
+        return
+    try:
+        os.startfile(url)
+    except Exception:
+        webbrowser.open(url)
 
 
 def _start_ui() -> None:
@@ -228,9 +404,10 @@ def _start_ui() -> None:
     # FS_STARTUP_BROWSER=1 — app_comfy НЕ відкриває свою вкладку (інакше
     # виходило дві: його inbrowser + наш _wait_open_ui)
     env = dict(os.environ, FS_STARTUP_BROWSER="1")
-    subprocess.Popen(UI_CMD, cwd=APP_DIR, env=env,
+    proc = subprocess.Popen(UI_CMD, cwd=APP_DIR, env=env,
         stdout=open(os.path.join(_logs(), "ui_log.txt"), "a"),
         stderr=subprocess.STDOUT, creationflags=NO_WINDOW)
+    _job_assign_handle(int(proc._handle))     # смерть трею = смерть UI
     threading.Thread(target=_wait_open_ui, daemon=True).start()
 
 def _wait_open_ui() -> None:
@@ -278,19 +455,18 @@ def _make_tray_icon(states) -> "Image.Image":
     return base
 
 
-# ── Кастомне popup-меню (1:1 з HTML-макета) ──────────────────────────────────
+# ── Кастомне popup-меню (Telegram Desktop Minimalist) ────────────────────────
 _dot_cache: dict = {}
 
 def _dot_image(state: str, d: int) -> "ImageTk.PhotoImage":
-    """Гладка крапка статусу. tk create_oval без антиаліасінгу на 8px
-    виглядає як «недо-квадрат», тому малюємо PIL-ом з суперсемплінгом 4×
-    і зводимо через LANCZOS — як border-radius:50% у браузері."""
+    """Чиста гладка крапка статусу через PIL з 4× суперсемплінгом і LANCZOS."""
     key = (state, d)
     if key not in _dot_cache:
         ss = 4
-        img = Image.new("RGBA", (d * ss, d * ss), (0, 0, 0, 0))
+        sz = d * ss
+        img = Image.new("RGBA", (sz, sz), (0, 0, 0, 0))
         dr = ImageDraw.Draw(img)
-        dr.ellipse([0, 0, d * ss - 1, d * ss - 1], fill=C[state])
+        dr.ellipse([0, 0, sz - 1, sz - 1], fill=C[state])
         img = img.resize((d, d), Image.LANCZOS)
         _dot_cache[key] = ImageTk.PhotoImage(img)
     return _dot_cache[key]
@@ -299,9 +475,8 @@ def _dot_image(state: str, d: int) -> "ImageTk.PhotoImage":
 _ic_cache: dict = {}
 
 def _icon_photo(kind: str, fg: str, size: int) -> "ImageTk.PhotoImage":
-    """Гладкі іконки через PIL з суперсемплінгом 4× — геометрія Tabler SVG
-    юзера (player-stop, refresh; play — Tabler player-play для єдиного
-    outline-стилю). tk create_* без AA — краї рвані."""
+    """Векторні іконки через PIL з 4× суперсемплінгом: stop, play, restart (кругові
+    стрілки юзера) та external_link (перехід у браузер)."""
     key = (kind, fg, size)
     if key not in _ic_cache:
         ss = 4
@@ -309,61 +484,65 @@ def _icon_photo(kind: str, fg: str, size: int) -> "ImageTk.PhotoImage":
         img = Image.new("RGBA", (px, px), (0, 0, 0, 0))
         dr = ImageDraw.Draw(img)
         k = px / 24.0
-        w = max(1, round(2 * k))          # stroke-width 2 з SVG
+        w = max(1, round(2.2 * k))
         if kind == "stop":
-            # ЗАЛИТИЙ заокруглений квадрат 6..18 (як було до Tabler-версії —
-            # outline-квадрат юзеру не зайшов)
-            dr.rounded_rectangle([6*k, 6*k, 18*k, 18*k], radius=2*k, fill=fg)
+            # Заокруглений акуратний квадрат Stop
+            dr.rounded_rectangle([6*k, 6*k, 18*k, 18*k], radius=2.5*k, fill=fg)
         elif kind == "play":
-            # Tabler player-play FILLED: M6 4v16a1...l13-8...z — залитий
-            # трикутник (6,4)→(6,20)→(~20.5,12), скруглення r=1 непомітне
-            # на 12px рендері
-            dr.polygon([(6*k, 4*k), (6*k, 20*k), (20.52*k, 12*k)], fill=fg)
-        else:  # refresh — дві дуги r8.1 навколо (12,12) зі L-стрілками
-            r = 8.1 * k
-            bbox = [12*k - r, 12*k - r, 12*k + r, 12*k + r]
-            dr.arc(bbox, start=202, end=353, fill=fg, width=w)     # верхня
-            dr.line([(4*k, 5*k), (4*k, 9*k), (8*k, 9*k)],
-                    fill=fg, width=w, joint="curve")               # стрілка ↖
-            dr.arc(bbox, start=22, end=173, fill=fg, width=w)      # нижня
-            dr.line([(20*k, 19*k), (20*k, 15*k), (16*k, 15*k)],
-                    fill=fg, width=w, joint="curve")               # стрілка ↘
+            # Акуратний трикутник Play
+            dr.polygon([(7*k, 5*k), (7*k, 19*k), (19*k, 12*k)], fill=fg)
+        elif kind == "restart":
+            # Симетричні подвійні кругові стрілки за годинниковою (за макетом юзера)
+            r = 7.5 * k
+            cx, cy = 12 * k, 12 * k
+            bbox = [cx - r, cy - r, cx + r, cy + r]
+            dr.arc(bbox, start=205, end=350, fill=fg, width=w)
+            dr.line([(4.5*k, 4.5*k), (4.5*k, 9.5*k), (9.5*k, 9.5*k)], fill=fg, width=w, joint="curve")
+            dr.arc(bbox, start=25, end=170, fill=fg, width=w)
+            dr.line([(19.5*k, 19.5*k), (19.5*k, 14.5*k), (14.5*k, 14.5*k)], fill=fg, width=w, joint="curve")
+        elif kind == "external_link":
+            # Квадрат з відкритим кутком + стрілка назовні (перехід у браузер)
+            dr.line([(10*k, 5*k), (5*k, 5*k), (5*k, 19*k), (19*k, 19*k), (19*k, 14*k)], fill=fg, width=w, joint="curve")
+            dr.line([(11*k, 13*k), (19.5*k, 4.5*k)], fill=fg, width=w)
+            dr.line([(14.5*k, 4.5*k), (19.5*k, 4.5*k), (19.5*k, 9.5*k)], fill=fg, width=w, joint="curve")
         img = img.resize((size, size), Image.LANCZOS)
         _ic_cache[key] = ImageTk.PhotoImage(img)
     return _ic_cache[key]
 
 
-# Наскільки іконка менша за свою 24px кнопку (запуск/стоп помітно менші,
-# перезапуск — трохи менший)
-_ICON_SHRINK = {"stop": 0.80, "play": 0.80, "restart": 0.90}
-
 class Icon(tk.Canvas):
-    """Іконка-кнопка 24x24: stop / play / restart (PIL-рендер, гладкі).
-    Сам гліф масштабується до центру кнопки за _ICON_SHRINK."""
+    """Мікро-кнопка дії (20x20) зі стриманим ховером у стилі Telegram."""
 
-    def __init__(self, master, kind, command, disabled=False):
-        size = _S(24)
+    def __init__(self, master, kind, command, disabled=False, hover_bg=None, hover_fg=None):
+        size = _S(20)
         super().__init__(master, width=size, height=size, bg=C["bg"],
                          highlightthickness=0, bd=0)
         self.kind, self.command, self.disabled = kind, command, disabled
         self._size = size
-        self._inner = max(1, round(size * _ICON_SHRINK.get(kind, 0.85)))
-        self._fg = C["off"] if disabled else C["muted"]
-        self._img = _icon_photo(kind, self._fg, self._inner)
+        self._inner = max(1, round(size * 0.75))
+        self._norm_bg = C["bg"]
+        self._hover_bg = hover_bg or C["hover"]
+        self._norm_fg = C["off"] if disabled else C["muted"]
+        self._hover_fg = hover_fg or "#ffffff"
+        self._img = _icon_photo(kind, self._norm_fg, self._inner)
         self.create_image(size / 2, size / 2, anchor="center", image=self._img)
         if not disabled:
             self.configure(cursor="hand2")
-            self.bind("<Enter>", lambda e: self._set(C["line"], C["text"]))
-            self.bind("<Leave>", lambda e: self._set(C["bg"], C["muted"]))
+            self.bind("<Enter>", lambda e: self._on_enter())
+            self.bind("<Leave>", lambda e: self._on_leave())
             self.bind("<Button-1>", lambda e: self.command())
 
-    def _set(self, bg, fg):
-        self.configure(bg=bg)
-        self._fg = fg
+    def _on_enter(self):
+        self.configure(bg=self._hover_bg)
         self.delete("all")
-        self._img = _icon_photo(self.kind, fg, self._inner)
-        self.create_image(self._size / 2, self._size / 2,
-                          anchor="center", image=self._img)
+        self._img = _icon_photo(self.kind, self._hover_fg, self._inner)
+        self.create_image(self._size / 2, self._size / 2, anchor="center", image=self._img)
+
+    def _on_leave(self):
+        self.configure(bg=self._norm_bg)
+        self.delete("all")
+        self._img = _icon_photo(self.kind, self._norm_fg, self._inner)
+        self.create_image(self._size / 2, self._size / 2, anchor="center", image=self._img)
 
 
 class TrayPopup:
@@ -373,7 +552,7 @@ class TrayPopup:
     (викликається при кожному _build — popup живо оновлюється з монітора).
     """
 
-    R = 16   # радіус кутків — паритет з --fs-r-card (16px карток апки)
+    R = 10   # 10px кутки в нативному стилі Telegram
 
     def __init__(self, root, services, cb):
         self.root, self.services, self.cb = root, services, cb
@@ -389,15 +568,11 @@ class TrayPopup:
         w = self.win = tk.Toplevel(self.root)
         w.overrideredirect(True)
         w.attributes("-topmost", True)
-        # toolwindow — прибирає вікно з панелі завдань і alt-tab
         try: w.attributes("-toolwindow", True)
         except Exception: pass
-        w.configure(bg=C["line"])            # 1px рамка
-        # withdraw до фінального geometry: вікно зʼявляється ОДРАЗУ на місці.
-        # Це повністю обходить гонку мапінгу tk, коли geometry/регіон у момент
-        # першого мапінгу скидали позицію в (0,0)
+        w.configure(bg=C["line"])            # 1px акуратна рамка
         w.withdraw()
-        self.body = tk.Frame(w, bg=C["bg"], padx=_S(6), pady=_S(6))
+        self.body = tk.Frame(w, bg=C["bg"], padx=_S(4), pady=_S(4))
         self.body.pack(padx=1, pady=1)
         self._build()
         self._place()
@@ -465,62 +640,123 @@ class TrayPopup:
         except Exception:
             pass   # без регіону кутки лишаться прямими
 
-    # ---------- побудова ----------
+    # ---------- побудова (Telegram Style) ----------
     def _build(self):
         for c in self.body.winfo_children():
             c.destroy()
         svcs = self.services()   # ОДИН знімок станів: рядки і лейбл узгоджені
+
+        # Заголовок (стриманий, нативний)
         tk.Label(self.body, text="Filthy Studios", bg=C["bg"], fg=C["muted"],
-                 font=(FF, 9), anchor="w", padx=_S(10), pady=_S(6)
+                 font=(FF, 9), anchor="w", padx=_S(8), pady=_S(3)
                  ).pack(fill="x")
 
+        # Рядки сервісів
         for i, s in enumerate(svcs):
             self._service_row(i, s)
 
         self._sep()
-        self._item("Відкрити у браузері", self.cb["open_browser"])
+
+        # Відкрити у браузері з іконкою external_link праворуч
+        self._item("Відкрити у браузері", self.cb["open_browser"],
+                   right_icon="external_link")
+
+        # Зупинити все / Запустити все
         running = any(s["state"] != "off" for s in svcs)
-        self._item("Зупинити все" if running else "Запустити все",
-                   self.cb["stop_all"] if running else self.cb["start_all"])
+        stop_txt = "Зупинити все" if running else "Запустити все"
+        stop_fn = self.cb["stop_all"] if running else self.cb["start_all"]
+        self._item(stop_txt, stop_fn)
+
         self._sep()
-        self._item("Вийти", self.cb["quit"], fg=C["muted"])
+
+        # Вийти з червоним делікатним ховером
+        self._item("Вийти", self.cb["quit"], danger=True)
 
     def _service_row(self, i, s):
-        row = tk.Frame(self.body, bg=C["bg"], height=_S(32), width=_S(248))
-        row.pack(fill="x")
+        row = tk.Frame(self.body, bg=C["bg"], height=_S(26), width=_S(224))
+        row.pack(fill="x", pady=1)
         row.pack_propagate(False)
 
-        d = _S(8)
-        dot = tk.Canvas(row, width=d, height=d, bg=C["bg"],
-                        highlightthickness=0)
-        dot.pack(side="left", padx=(_S(10), _S(10)))
-        dot.create_image(0, 0, anchor="nw", image=_dot_image(s["state"], d))
+        # Крапка статусу
+        d = _S(7)
+        dot = tk.Canvas(row, width=d, height=d, bg=C["bg"], highlightthickness=0)
+        dot.pack(side="left", padx=(_S(8), _S(8)))
+        dot_img = _dot_image(s["state"], d)
+        dot.create_image(d / 2, d / 2, anchor="center", image=dot_img)
 
-        tk.Label(row, text=s["name"], bg=C["bg"], fg=C["text"], font=(FF, 10)
+        # Назва сервісу
+        tk.Label(row, text=s["name"], bg=C["bg"], fg=C["text"], font=(FF, 9)
                  ).pack(side="left")
 
+        # Мікро-кнопки дій
         acts = tk.Frame(row, bg=C["bg"])
-        acts.pack(side="right", padx=(0, _S(16)))
+        acts.pack(side="right", padx=(0, _S(6)))
         off, wait = s["state"] == "off", s["state"] == "wait"
         if off:
-            Icon(acts, "play", lambda: self.cb["start"](i)).pack(side="left", padx=1)
+            Icon(acts, "play", lambda: self.cb["start"](i),
+                 hover_bg=C["btn_play_hover"], hover_fg=C["on"]).pack(side="left", padx=1)
         else:
-            Icon(acts, "stop", lambda: self.cb["stop"](i), wait).pack(side="left", padx=1)
-        Icon(acts, "restart", lambda: self.cb["restart"](i), off or wait
-             ).pack(side="left", padx=1)
+            Icon(acts, "stop", lambda: self.cb["stop"](i), disabled=wait,
+                 hover_bg=C["btn_stop_hover"], hover_fg=C["danger"]).pack(side="left", padx=1)
+            Icon(acts, "restart", lambda: self.cb["restart"](i), disabled=wait,
+                 hover_bg=C["btn_restart_hover"], hover_fg=C["wait"]).pack(side="left", padx=1)
 
-    def _item(self, text, command, fg=None):
-        lbl = tk.Label(self.body, text=text, bg=C["bg"], fg=fg or C["text"],
-                       font=(FF, 10), anchor="w", padx=_S(10), height=1,
-                       cursor="hand2")
-        lbl.pack(fill="x", ipady=_S(6))
-        lbl.bind("<Enter>", lambda e: lbl.configure(bg=C["hover"]))
-        lbl.bind("<Leave>", lambda e: lbl.configure(bg=C["bg"]))
-        lbl.bind("<Button-1>", lambda e: (self.hide(), command()))
+    def _item(self, text, command, right_icon=None, danger=False):
+        row = tk.Frame(self.body, bg=C["bg"], cursor="hand2")
+        row.pack(fill="x", pady=1)
+
+        fg_norm = C["muted"] if danger else C["text"]
+        fg_hover = C["danger"] if danger else "#ffffff"
+        bg_hover = C["danger_hover"] if danger else C["hover"]
+
+        lbl = tk.Label(row, text=text, bg=C["bg"], fg=fg_norm,
+                       font=(FF, 9), anchor="w", padx=_S(8), pady=_S(3))
+        lbl.pack(side="left")
+
+        ic_cv = None
+        if right_icon:
+            ic_sz = _S(14)
+            ic_cv = tk.Canvas(row, width=ic_sz, height=ic_sz, bg=C["bg"], highlightthickness=0)
+            ic_cv.pack(side="right", padx=(_S(8), _S(8)))
+            img_norm = _icon_photo(right_icon, C["muted"], ic_sz)
+            img_hover = _icon_photo(right_icon, "#ffffff", ic_sz)
+            ic_cv.create_image(ic_sz / 2, ic_sz / 2, anchor="center", image=img_norm)
+
+        widgets = [row, lbl]
+        if ic_cv:
+            widgets.append(ic_cv)
+
+        def on_enter(e):
+            for w in widgets:
+                w.configure(bg=bg_hover)
+            lbl.configure(fg=fg_hover)
+            if ic_cv:
+                ic_cv.delete("all")
+                ic_cv.create_image(ic_sz / 2, ic_sz / 2, anchor="center", image=img_hover)
+
+        def on_leave(e):
+            for w in widgets:
+                w.configure(bg=C["bg"])
+            lbl.configure(fg=fg_norm)
+            if ic_cv:
+                ic_cv.delete("all")
+                ic_cv.create_image(ic_sz / 2, ic_sz / 2, anchor="center", image=img_norm)
+
+        def _on_click(e=None):
+            self.hide()
+            try:
+                command()
+            except Exception:
+                pass
+
+        for w in widgets:
+            w.bind("<Enter>", on_enter)
+            w.bind("<Leave>", on_leave)
+            w.bind("<Button-1>", _on_click)
 
     def _sep(self):
         tk.Frame(self.body, bg=C["line"], height=1
-                 ).pack(fill="x", padx=_S(4), pady=_S(6))
+                 ).pack(fill="x", padx=_S(4), pady=_S(3))
 
     @staticmethod
     def _cursor_pos() -> "tuple[int, int]":
@@ -622,15 +858,29 @@ class FSTray:
             "start":        self._cb_start,
             "stop":         self._cb_stop,
             "restart":      self._cb_restart,
-            "open_browser": lambda: threading.Thread(target=_start_ui, daemon=True).start(),
+            "open_browser": lambda: threading.Thread(target=_open_ui_in_browser, daemon=True).start(),
             "start_all":    self._cb_start_all,
             "stop_all":     self._cb_stop_all,
             "quit":         self._quit,
         }
 
+    def _refresh_ui_now(self):
+        """Миттєве оновлення станів у відкритому popup та на іконці трею."""
+        if self._icon:
+            try:
+                self._icon.icon = _make_tray_icon(self.states)
+            except Exception:
+                pass
+        try:
+            self.root.after(0, self._popup.refresh)
+        except Exception:
+            pass
+
     def _cb_start(self, i):
         key, *_ = SERVICES[i]
         self._last_start[key] = time.time()   # «wait» одразу, поки все не встане
+        self.states[i] = "wait"
+        self._refresh_ui_now()
         threading.Thread(target=self._spawn_clean, args=(i,), daemon=True).start()
 
     def _spawn_clean(self, i):
@@ -655,11 +905,15 @@ class FSTray:
     def _cb_stop(self, i):
         key, _, port, _, _ = SERVICES[i]
         self._last_start[key] = 0.0
+        self.states[i] = "off"
+        self._refresh_ui_now()
         threading.Thread(target=lambda: _kill_port(port), daemon=True).start()
 
     def _cb_restart(self, i):
         key, _, port, _, _ = SERVICES[i]
         self._last_start[key] = time.time()
+        self.states[i] = "wait"
+        self._refresh_ui_now()
         def _do():
             _kill_port(port)
             self._spawn_clean(i)               # чекає порт/процес сам
@@ -667,11 +921,22 @@ class FSTray:
 
     def _cb_start_all(self):
         for i in range(len(SERVICES)):
-            self._cb_start(i)
+            key, *_ = SERVICES[i]
+            self._last_start[key] = time.time()
+            self.states[i] = "wait"
+        self._refresh_ui_now()
+        for i in range(len(SERVICES)):
+            threading.Thread(target=self._spawn_clean, args=(i,), daemon=True).start()
 
     def _cb_stop_all(self):
         for i in range(len(SERVICES)):
-            self._cb_stop(i)
+            key, *_ = SERVICES[i]
+            self._last_start[key] = 0.0
+            self.states[i] = "off"
+        self._refresh_ui_now()
+        for i in range(len(SERVICES)):
+            key, _, port, _, _ = SERVICES[i]
+            threading.Thread(target=lambda p=port: _kill_port(p), daemon=True).start()
 
     def _quit(self) -> None:
         self._popup.hide()
@@ -692,21 +957,28 @@ class FSTray:
         while self._running:
             changed = self._poll_states()
             if changed:
-                if self._icon:
-                    try:
-                        self._icon.icon = _make_tray_icon(self.states)
-                    except Exception:
-                        pass
-                # popup живе оновлюється (як render() у макеті)
-                try:
-                    self.root.after(0, self._popup.refresh)
-                except Exception:
-                    pass
-            time.sleep(3)
+                self._refresh_ui_now()
+            time.sleep(1.0)
 
     def run(self) -> None:
-        # Автостарт всіх сервісів: стани покажуть «wait» поки порти піднімаються
-        self._cb_start_all()
+        # Адопція сиріт: сервіси, що живуть без трею (запущені з консолі / до
+        # краху попереднього трею), привʼязуються до нашого job — далі «нема
+        # трея — нема проги» діє і для них
+        _adopt_orphans()
+        # Початковий знімок, потім ДОСПАВНИТИ МЕРТВІ: живі (з генераціями)
+        # не чіпаємо — адоптуємо стани; мертві підіймаємо. Контракт «трей =
+        # власник стеку»: після старту трея весь стек живий.
+        self._poll_states()
+        dead = [i for i, st in enumerate(self.states) if st == "off"]
+        if dead:
+            for i, _ in [(i, None) for i in dead]:
+                key, *_ = SERVICES[i]
+                self._last_start[key] = time.time()
+                self.states[i] = "wait"
+            self._refresh_ui_now()
+            for i in dead:
+                threading.Thread(target=self._spawn_clean, args=(i,),
+                                 daemon=True).start()
         # Моніторинг
         threading.Thread(target=self._monitor, daemon=True).start()
 
@@ -721,7 +993,7 @@ class FSTray:
             menu=pystray.Menu(
                 pystray.MenuItem(
                     "Відкрити Filthy Studios",
-                    lambda icon, item: threading.Thread(target=_start_ui, daemon=True).start(),
+                    lambda icon, item: threading.Thread(target=_open_ui_in_browser, daemon=True).start(),
                     default=True),
                 pystray.Menu.SEPARATOR,
                 pystray.MenuItem("Вийти", lambda icon, item: self.root.after(0, self._quit)),
@@ -738,6 +1010,16 @@ class FSTray:
 
 # ── Точка входу ─────────────────────────────────────────────────────────────
 if __name__ == "__main__":
+    # Single-instance: другий трей не стартує (власність стеку не дублюється)
+    if tray_already_running():
+        try:
+            ctypes.windll.user32.MessageBoxW(
+                0, "Filthy Studios: трей вже запущений.", "Filthy Studios", 0x40)
+        except Exception:
+            pass
+        sys.exit(0)
+    _tray_mutex = tray_mutex_acquire()   # тримаємо до смерті процесу
+    _job_create()                        # «нема трея — нема проги» на рівні ОС
     os.makedirs(os.path.join(APP_DIR, "logs"), exist_ok=True)
     if sys.platform == "win32":
         # DPI-aware: без цього tkinter рендерить текст розмитим на скейлі

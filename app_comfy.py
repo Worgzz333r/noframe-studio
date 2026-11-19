@@ -1582,6 +1582,34 @@ def build_ui():
 
 
 if __name__ == "__main__":
+    # ── Гард власності: трей = єдиний легітимний власник стеку. Прямий
+    # запуск UI з консолі без трея = сирота в фоні, яку ніхто не контролює
+    # («нема трея — нема проги»). Якщо трей живий — UI САМОПРИВʼЯЗУЄТЬСЯ до
+    # іменованого job трею (помере разом з ним). Escape-хатч для розробника:
+    # FS_ALLOW_NO_TRAY=1 дозволяє сироту, але самопривʼязка все одно
+    # намагається, якщо job існує.
+    if sys.platform == "win32":
+        import ctypes as _ct
+        _k32 = _ct.WinDLL("kernel32", use_last_error=True)
+        _k32.OpenMutexW.restype = _ct.c_void_p
+        _k32.OpenMutexW.argtypes = (_ct.c_uint32, _ct.c_int, _ct.c_wchar_p)
+        _k32.OpenJobObjectW.restype = _ct.c_void_p
+        _k32.OpenJobObjectW.argtypes = (_ct.c_uint32, _ct.c_int, _ct.c_wchar_p)
+        _k32.AssignProcessToJobObject.restype = _ct.c_int
+        _k32.AssignProcessToJobObject.argtypes = (_ct.c_void_p, _ct.c_void_p)
+        _k32.GetCurrentProcess.restype = _ct.c_void_p
+        _mutex = _k32.OpenMutexW(0x00100000, False, "FilthyStudiosTrayMutex")
+        if not _mutex and os.environ.get("FS_ALLOW_NO_TRAY") != "1":
+            print("[FS] Трей не запущений — UI не стартує. Запусти трей: "
+                  "ярлик filthy_studios.vbs або start_studio.bat "
+                  "(для тестів: FS_ALLOW_NO_TRAY=1).", flush=True)
+            sys.exit(1)
+        _hjob = _k32.OpenJobObjectW(0x0008, False, "FilthyStudiosJob")  # JOB_OBJECT_ASSIGN_PROCESS
+        if _hjob:
+            _k32.AssignProcessToJobObject(_hjob, _k32.GetCurrentProcess())
+            _k32.CloseHandle(_hjob)
+        if _mutex:
+            _k32.CloseHandle(_mutex)
     cleanup_old_files()
     _migrate_history_files()
     _recover_orphans()   # відновити прогони що були в черзі під час рестарту
