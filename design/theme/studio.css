@@ -42,6 +42,10 @@
 }
 
 /* ---------- База ---------- */
+html {
+  overflow-y: scroll;
+  scrollbar-gutter: stable;
+}
 gradio-app, .gradio-container, .dark .gradio-container{
   background:var(--fs-bg) !important; color:var(--fs-text) !important;
   font-family:Inter,system-ui,sans-serif !important;
@@ -98,33 +102,47 @@ footer, .gradio-container footer{ display:none !important; }
   font:500 12px Inter,sans-serif !important; color:var(--fs-mid) !important; border:1px solid var(--fs-line) !important; background:var(--fs-card) !important;
 }
 
-/* ---------- Вкладки ---------- */
-.tabs > .tab-wrapper, .tab-wrapper{ border:0 !important; padding:0 !important; margin:0 0 16px !important; height:auto !important; background:none !important; }
+/* ---------- Вкладки (Modern Underline Strip) ---------- */
+.tabs > .tab-wrapper, .tab-wrapper{ border:0 !important; padding:0 !important; margin:0 0 16px !important; height:auto !important; background:none !important; border-bottom:1px solid var(--fs-line) !important; }
 .tab-wrapper::after{ display:none !important; }
 .tab-container[role=tablist]{
-  display:inline-flex !important; gap:4px; padding:4px; background:var(--fs-card-2) !important;
-  border:1px solid var(--fs-line) !important; border-radius:13px; height:auto !important;
+  display:inline-flex !important; gap:26px !important; padding:0 4px !important; background:transparent !important;
+  border:0 !important; border-radius:0 !important; height:auto !important; box-shadow:none !important;
+  position:relative !important;
 }
 .tab-container[role=tablist]::after{ display:none !important; }
 button[role=tab]{
-  display:inline-flex !important; align-items:center; gap:8px; height:auto !important; padding:9px 16px !important;
-  border:0 !important; border-radius:var(--fs-r-field) !important; background:transparent !important;
+  display:inline-flex !important; align-items:center; gap:8px !important; height:42px !important; padding:0 4px !important;
+  border:0 !important; border-radius:0 !important; background:transparent !important;
   font:500 14px Inter,sans-serif !important; color:var(--fs-mut) !important; cursor:pointer;
+  position:relative !important; box-shadow:none !important; transition:all 0.18s ease !important;
 }
-button[role=tab]:hover{ color:var(--fs-text) !important; }
+button[role=tab]:hover{ color:var(--fs-text-hi) !important; background:transparent !important; }
 button[role=tab].selected, button[role=tab][aria-selected=true]{
-  background:var(--fs-hover) !important; color:var(--fs-text) !important; box-shadow:inset 0 0 0 1px var(--fs-line-2) !important;
+  background:transparent !important; color:var(--fs-text-hi) !important; font-weight:600 !important; box-shadow:none !important;
 }
-button[role=tab]::after, button[role=tab].selected::after{ display:none !important; }
+button[role=tab]::after{ display:none !important; }
+button[role=tab].selected::after, button[role=tab][aria-selected=true]::after{
+  content:"" !important; display:block !important; position:absolute !important; bottom:-1px !important; left:0 !important; right:0 !important;
+  height:2px !important; background:var(--fs-acc) !important; box-shadow:0 0 10px rgba(163,179,80,0.45) !important; border-radius:2px !important;
+}
+.tab-container:has(.fs-tab-slider) button[role=tab]::after{ display:none !important; }
+.fs-tab-slider{
+  position:absolute !important; bottom:-1px !important; height:2px !important;
+  background:var(--fs-acc) !important; box-shadow:0 0 10px rgba(163,179,80,0.55) !important; border-radius:2px !important;
+  transition:left 0.28s cubic-bezier(0.16, 1, 0.3, 1), width 0.28s cubic-bezier(0.16, 1, 0.3, 1) !important;
+  pointer-events:none !important; z-index:2 !important;
+}
 /* Іконки у вкладках (порядок: Qwen Edit, Бібліотека, Студія) */
 button[role=tab]::before{
   content:""; width:16px; height:16px; flex:none; background:currentColor;
   -webkit-mask:var(--ico) center/contain no-repeat; mask:var(--ico) center/contain no-repeat;
+  transition:all 0.18s ease !important;
 }
-button[role=tab].selected::before, button[role=tab][aria-selected=true]::before{ background:var(--fs-acc); }
+button[role=tab].selected::before, button[role=tab][aria-selected=true]::before{ background:var(--fs-acc); filter:drop-shadow(0 0 6px rgba(163,179,80,0.45)); }
 .tab-container[role=tablist] button:nth-child(1){ --ico:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m21.64 3.64-1.28-1.28a1.21 1.21 0 0 0-1.72 0L2.36 18.64a1.21 1.21 0 0 0 0 1.72l1.28 1.28a1.2 1.2 0 0 0 1.72 0L21.64 5.36a1.2 1.2 0 0 0 0-1.72'/%3E%3Cpath d='m14 7 3 3'/%3E%3Cpath d='M5 6v4'/%3E%3Cpath d='M19 14v4'/%3E%3Cpath d='M10 2v2'/%3E%3Cpath d='M7 8H3'/%3E%3Cpath d='M21 16h-4'/%3E%3Cpath d='M11 3H9'/%3E%3C/svg%3E"); }
 .tab-container[role=tablist] button:nth-child(2){ --ico:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d=%22M7 5.667a2.667 2.667 0 0 1 2.667 -2.667h8.666a2.667 2.667 0 0 1 2.667 2.667v8.666a2.667 2.667 0 0 1 -2.667 2.667h-8.666a2.667 2.667 0 0 1 -2.667 -2.667l0 -8.666%22 /%3E%3Cpath d=%22M4.012 7.26a2.005 2.005 0 0 0 -1.012 1.737v10c0 1.1 .9 2 2 2h10c.75 0 1.158 -.385 1.5 -1%22 /%3E%3Cpath d=%22M17 7h.01%22 /%3E%3Cpath d=%22M7 13l3.644 -3.644a1.21 1.21 0 0 1 1.712 0l3.644 3.644%22 /%3E%3Cpath d=%22M15 12l1.644 -1.644a1.21 1.21 0 0 1 1.712 0l2.644 2.644%22 /%3E%3C/svg%3E"); }
-.tab-container[role=tablist] button:nth-child(3){ --ico:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 10a2 2 0 1 0 4 0a2 2 0 0 0 -4 0'/%3E%3Cpath d='M6 4v4'/%3E%3Cpath d='M6 12v8'/%3E%3Cpath d='M10 16a2 2 0 1 0 4 0a2 2 0 0 0 -4 0'/%3E%3Cpath d='M12 4v10'/%3E%3Cpath d='M12 18v2'/%3E%3Cpath d='M16 7a2 2 0 1 0 4 0a2 2 0 0 0 -4 0'/%3E%3Cpath d='M18 4v1'/%3E%3Cpath d='M18 9v11'/%3E%3C/svg%3E"); }
+.tab-container[role=tablist] button:nth-child(3){ --ico:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 2l8 4l-8 4l-8 -4l8 -4'/%3E%3Cpath d='M4 10l8 4l8 -4'/%3E%3Cpath d='M4 14l8 4l8 -4'/%3E%3C/svg%3E"); }
 .tabitem{ padding:0 !important; border:0 !important; background:none !important; }
 
 /* ---------- Розкладка ---------- */
@@ -264,10 +282,11 @@ div.options .item.selected{ color:var(--fs-acc) !important; }
 .fs-ticks{ position:absolute; height:8px; pointer-events:none; z-index:5; }
 .fs-tick{
   position:absolute; top:0;
-  width:2px; height:6px; background:var(--fs-acc); opacity:.8; border-radius:1px;
-  pointer-events:auto; cursor:pointer; transition:background .12s,height .12s,opacity .12s;
+  width:1px; height:3.5px; background:rgba(255,255,255,0.3); border-radius:0.5px;
+  pointer-events:auto; cursor:pointer; transition:all .12s ease;
 }
-.fs-tick:hover{ background:var(--fs-acc); height:8px; opacity:1; }
+.fs-tick.major{ height:5.5px; width:1.5px; background:rgba(255,255,255,0.65); }
+.fs-tick:hover{ background:var(--fs-acc) !important; height:7.5px; width:2px; opacity:1; box-shadow:0 0 6px var(--fs-acc); }
 .fs-checks label{ display:inline-flex !important; align-items:center; gap:8px; width:auto !important; padding:6px 12px !important; margin:0 !important; font:500 12.5px Inter,sans-serif !important; color:var(--fs-mid) !important; background:var(--fs-card) !important; border:1px solid var(--fs-line) !important; border-radius:999px !important; cursor:pointer; transition:background .15s,border-color .15s,color .15s; }
 .fs-checks label:hover{ color:var(--fs-text); border-color:var(--fs-acc-line); }
 .fs-checks label:has(input:checked),
@@ -318,27 +337,60 @@ div.options .item.selected{ color:var(--fs-acc) !important; }
   from{ opacity:0; transform:translateY(-8px); }
   to{ opacity:1; transform:none; }
 }
+@keyframes fsImgFadeIn{
+  from{ opacity:0; transform:scale(0.985); }
+  to{ opacity:1; transform:scale(1); }
+}
+.fs-result img{ animation: fsImgFadeIn .32s cubic-bezier(.16,1,.3,1); }
 
 /* ---------- Кнопки ---------- */
 .gradio-container button.lg, .gradio-container button.primary, .gradio-container button.secondary{
-  height:48px; border-radius:var(--fs-r-box) !important; font:600 15px Inter,sans-serif !important; box-shadow:none !important; transition:filter .15s,transform .15s;
+  height:48px; border-radius:var(--fs-r-box) !important; font:600 15px Inter,sans-serif !important; box-shadow:none !important;
+  transition: transform .22s cubic-bezier(.16,1,.3,1), filter .2s ease, background .2s ease, border-color .2s ease, box-shadow .25s ease !important;
 }
-.gradio-container button.primary{ background:var(--fs-acc) !important; color:var(--fs-acc-ink) !important; border:0 !important; }
-.gradio-container button.primary:hover{ filter:brightness(1.08); }
-.gradio-container button.primary:active{ transform:translateY(1px); }
-.gradio-container button.secondary{ background:transparent !important; color:var(--fs-text) !important; border:1px solid var(--fs-line-3) !important; }
-.gradio-container button.secondary:hover{ background:var(--fs-hover) !important; }
+.gradio-container button.primary{
+  background:var(--fs-acc) !important; color:var(--fs-acc-ink) !important; border:0 !important;
+  box-shadow: 0 2px 10px rgba(163,179,80,.2) !important;
+}
+.gradio-container button.primary:hover{
+  filter:brightness(1.06);
+  transform: translateY(-1.5px) !important;
+  box-shadow: 0 6px 20px -2px rgba(163,179,80,.42), 0 0 0 1px rgba(212,230,110,.25) inset !important;
+}
+.gradio-container button.primary:active{
+  transform: translateY(1px) scale(.985) !important;
+  box-shadow: 0 2px 6px rgba(163,179,80,.2) !important;
+}
+.gradio-container button.secondary{
+  background:transparent !important; color:var(--fs-text) !important; border:1px solid var(--fs-line-3) !important;
+  box-shadow: 0 1px 3px rgba(0,0,0,.4) !important;
+}
+.gradio-container button.secondary:hover{
+  background:var(--fs-hover) !important; border-color:var(--fs-acc) !important; color:var(--fs-text-hi) !important;
+  transform: translateY(-1px) !important;
+  box-shadow: 0 4px 14px -2px rgba(163,179,80,.16) !important;
+}
+.gradio-container button.secondary:active{
+  transform: translateY(1px) scale(.985) !important;
+  box-shadow: none !important;
+}
 
-/* Компактні «пілюлі» (Оновити, У бібліотеку, кнопки дока…) — де б вони не стояли */
+/* Компактні «пілюлі» (Оновити, Результат на канвас, Порівняти…) — де б вони не стояли */
 .gradio-container button.fs-btn-sm{
   height:32px !important; min-height:32px !important; width:auto !important; max-width:none !important; flex:none !important;
   padding:0 14px !important; border-radius:999px !important; white-space:nowrap;
   font:500 12.5px Inter,sans-serif !important;
   background:transparent !important; border:1px solid var(--fs-line-2) !important; color:var(--fs-mid) !important;
-  transition:background .15s, color .15s, border-color .15s;
+  transition: transform .2s cubic-bezier(.16,1,.3,1), background .2s ease, color .15s ease, border-color .2s ease, box-shadow .2s ease !important;
 }
 .gradio-container button.fs-btn-sm:hover{
-  background:var(--fs-hover) !important; color:var(--fs-text-hi) !important; border-color:var(--fs-line-3) !important;
+  background:rgba(163,179,80,.08) !important; color:var(--fs-text-hi) !important; border-color:var(--fs-acc) !important;
+  transform: translateY(-1px) !important;
+  box-shadow: 0 3px 10px -2px rgba(163,179,80,.18) !important;
+}
+.gradio-container button.fs-btn-sm:active{
+  transform: translateY(1px) scale(.98) !important;
+  box-shadow: none !important;
 }
 
 /* Перегенерація/запуск під час прогону: кнопка активна, текст «Генерація йде…»
@@ -354,10 +406,10 @@ div.options .item.selected{ color:var(--fs-acc) !important; }
 .fs-actions > *{ min-width:0 !important; }
 .fs-btn-enh, .fs-btn-run{ width:100% !important; }
 
-/* Вторинний рядок під галереєю бібліотеки (Оновити, Очистити все,
-   Порівняти результати) */
-.gradio-container .fs-exitrow{ display:grid !important; grid-template-columns:repeat(3,1fr); gap:8px !important; padding:0 !important; margin:0 !important; }
-.fs-exitrow > *{ min-width:0 !important; }
+/* Вторинний рядок дій: Результат → канвас + Порівняти (або дії бібліотеки) — на всю ширину */
+.gradio-container .fs-exitrow{ display:flex !important; gap:8px !important; padding:0 !important; margin:0 !important; width:100% !important; }
+.gradio-container .fs-exitrow > *{ flex:1 1 0 !important; min-width:0 !important; width:100% !important; }
+.gradio-container .fs-exitrow button.fs-btn-sm{ width:100% !important; justify-content:center !important; }
 
 /* Режим порівняння двох генерацій (fsCmpPickSync у HEAD): підказка під
    галереєю несе data-picks — на позначених мініатюрах ✓-бейдж (SVG через
@@ -401,11 +453,11 @@ body.fs-cmp-picking .fs-gallery .gallery-item.fs-picked::before{
 .gr-accordion > button.label-wrap.open{ margin-bottom:18px; }
 .gr-accordion > button.label-wrap .icon{ margin-left:auto; color:var(--fs-mut) !important; font-size:0 !important; width:16px; height:16px; transform:none !important; }
 .gr-accordion > button.label-wrap .icon::before{
-  content:""; display:block; width:16px; height:16px; background:currentColor; transition:transform .15s;
+  content:""; display:block; width:16px; height:16px; background:currentColor; transition:transform .28s cubic-bezier(.34,1.56,.64,1), color .2s ease;
   -webkit-mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E") center/contain no-repeat;
           mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E") center/contain no-repeat;
 }
-.gr-accordion > button.label-wrap.open .icon::before{ transform:rotate(180deg); }
+.gr-accordion > button.label-wrap.open .icon::before{ transform:rotate(180deg); color:var(--fs-acc); }
 
 /* ---------- Зображення / результат (рамка-картка — у спільному правилі вище) ---------- */
 .gradio-container label[data-testid=block-label]{
@@ -727,10 +779,16 @@ body.fs-cmp-picking .fs-gallery .gallery-item.fs-picked::before{
 /* ===== Іконки на кнопках: SVG через CSS-mask (currentColor), без емодзі ===== */
 .gradio-container button.fs-ico{ display:inline-flex !important; align-items:center; gap:7px; }
 .gradio-container button.fs-ico::before{ content:""; width:14px; height:14px; flex:none;
-  background:currentColor; -webkit-mask:var(--i) center / contain no-repeat; mask:var(--i) center / contain no-repeat; }
+  background:currentColor; -webkit-mask:var(--i) center / contain no-repeat; mask:var(--i) center / contain no-repeat;
+  transition: transform .25s cubic-bezier(.34,1.56,.64,1), filter .2s ease; }
+.gradio-container button.fs-ico-canvas:hover::before{ transform: translateX(-2px) rotate(-8deg); }
+.gradio-container button.fs-ico-cmp:hover::before{ transform: scale(1.18); filter: drop-shadow(0 0 4px rgba(163,179,80,.5)); }
+.gradio-container button.fs-ico-reload:hover::before{ transform: rotate(180deg); }
+.gradio-container button.fs-ico-play:hover::before{ transform: translateX(2.5px); }
+.gradio-container button.fs-ico-spark:hover::before{ transform: rotate(18deg) scale(1.15); filter: drop-shadow(0 0 5px rgba(163,179,80,.6)); }
 .gradio-container button.fs-ico-reload{ --i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M21 12a9 9 0 1 1-9-9c2.52 0 4.85 1 6.6 2.6L21 8'/%3E%3Cpath d='M21 3v5h-5'/%3E%3C/svg%3E"); }
 .gradio-container button.fs-ico-trash{ --i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 6h18'/%3E%3Cpath d='M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6'/%3E%3Cpath d='M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2'/%3E%3Cpath d='M10 11v6'/%3E%3Cpath d='M14 11v6'/%3E%3C/svg%3E"); }
-.gradio-container button.fs-ico-cmp{ --i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9 7l-5 5 5 5'/%3E%3Cpath d='M15 7l5 5-5 5'/%3E%3C/svg%3E"); }
+.gradio-container button.fs-ico-cmp{ --i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 2v20'/%3E%3Cpath d='M14 20h-8a2 2 0 0 1-2-2v-12a2 2 0 0 1 2-2h8'/%3E%3Cpath d='M20 6a2 2 0 0 0-2-2'/%3E%3Cpath d='M18 20a2 2 0 0 0 2-2'/%3E%3Cpath d='M20 10v4'/%3E%3C/svg%3E"); }
 .gradio-container button.fs-ico-canvas{ --i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='3' y='3' width='18' height='18' rx='2'/%3E%3Ccircle cx='9' cy='9' r='2'/%3E%3Cpath d='M21 15l-3.086-3.086a2 2 0 0 0-2.828 0L6 21'/%3E%3C/svg%3E"); }
 .gradio-container button.fs-ico-play{ --i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='black' stroke='none'%3E%3Cpath d='M6 3l14 9-14 9z'/%3E%3C/svg%3E"); }
 .gradio-container button.fs-ico-spark{ --i:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d=%22M3 21h4l13 -13a1.5 1.5 0 0 0 -4 -4l-13 13v4%22 /%3E%3Cpath d=%22M14.5 5.5l4 4%22 /%3E%3Cpath d=%22M12 8l-5 -5l-4 4l5 5%22 /%3E%3Cpath d=%22M7 8l-1.5 1.5%22 /%3E%3Cpath d=%22M16 12l5 5l-4 4l-5 -5%22 /%3E%3Cpath d=%22M16 17l-1.5 1.5%22 /%3E%3C/svg%3E"); }
@@ -839,9 +897,16 @@ body.fs-studio-tab .fs-queue-dock{ display:none !important; }
    щоб клік по ньому не згортав/розгортав секцію) */
 .fs-pill-toggle-row{ position:relative; }
 .fs-pill-manage-btn{ position:absolute; right:10px; top:50%; transform:translateY(-50%);
-  background:none; border:0; padding:4px 8px; font:500 12px Inter,sans-serif;
-  color:var(--fs-mut,#92929a); cursor:pointer; z-index:2; white-space:nowrap; }
-.fs-pill-manage-btn:hover{ color:var(--fs-acc,#a3b350); }
+  background:none; border:0; padding:3px 8px; font:500 12px Inter,sans-serif;
+  color:var(--fs-mut,#92929a); cursor:pointer; z-index:2; white-space:nowrap; border-radius:4px;
+  text-decoration:underline; text-underline-offset:3px; text-decoration-color:rgba(163,179,80,0.4);
+  transition:all .18s cubic-bezier(.16,1,.3,1); }
+.fs-pill-manage-btn:hover{
+  color:var(--fs-acc,#a3b350);
+  background:rgba(163,179,80,0.1);
+  text-decoration-color:var(--fs-acc,#a3b350);
+  transform:translateY(calc(-50% - 1px)); }
+.fs-pill-manage-btn:active{ transform:translateY(-50%) scale(0.97); }
 
 /* ==== Повзунки (sliders.json, «як пігулки») ==== */
 /* друга пара карток у Студії: відступ від пігулкового workspace */
@@ -857,6 +922,18 @@ body.fs-studio-tab .fs-queue-dock{ display:none !important; }
    #fs-slider-tips), overflow:visible щоб не обрізались по краях секції */
 .fs-slider-group, .fs-slider-group .styler, .fs-slider-group .styler .form,
 .fs-slider-group .fs-slider-options{ overflow:visible !important; }
+
+/* Інфо-тултіпи для слайдерів і налаштувань */
+.fs-info-tip{ position:relative; display:inline-flex; align-items:center; }
+.fs-info-tip::after{
+  content:attr(data-tip); position:absolute; bottom:calc(100% + 6px); left:0;
+  background:#1c1c24; border:1px solid var(--fs-line-3); color:var(--fs-text-hi);
+  font:500 11px Inter,sans-serif; line-height:1.4; padding:6px 10px; border-radius:6px;
+  white-space:normal; width:max-content; max-width:250px; box-shadow:0 4px 16px rgba(0,0,0,.6);
+  pointer-events:none; opacity:0; visibility:hidden; transition:opacity .18s ease, transform .18s ease;
+  transform:translateY(4px); z-index:60;
+}
+.fs-info-tip:hover::after{ opacity:1; visibility:visible; transform:translateY(0); }
 
 /* ==== СТУДІЯ — вирівнювання (прохід по всьому інтерфейсу) ==== */
 /* обидві картки workspace однієї висоти (раніше .row тягнув flex-start →

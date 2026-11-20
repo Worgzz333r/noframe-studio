@@ -1,5 +1,8 @@
 # DESIGN_GUIDE — нотатки для моделі, що реалізує рестайл UI з макетів
 
+> **Швидкий довідник інваріантів:** дивись також [AGENTS.md](file:///d:/AI/imagegen/AGENTS.md).  
+> **Головний макет (Джерело правди):** [design/mockup_all_pages.html](file:///d:/AI/imagegen/design/mockup_all_pages.html).
+
 Контекст: Gradio 6.31 (python-блоки), один спільний stylesheet `design/theme/studio.css`,
 JS-хуки в HEAD-скрипті (`_HEAD_P1` в app_comfy.py — 24к одним рядком, injected через `head=`).
 Макети — джерело правди; цей файл — правила гри, як з них робити CSS/JS.
