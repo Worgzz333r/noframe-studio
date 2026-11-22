@@ -621,13 +621,17 @@
           <button type="button" id="btn-result-compare" data-action="edit-result-compare" disabled class="btn btn-sm btn-secondary btn-cmp w-full flex items-center justify-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed"><svg class="w-3.5 h-3.5 text-[var(--fs-acc)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v20"/><path d="M14 20h-8a2 2 0 0 1-2-2v-12a2 2 0 0 1 2-2h8"/><path d="M20 6a2 2 0 0 0-2-2"/><path d="M18 20a2 2 0 0 0 2-2"/><path d="M20 10v4"/></svg>Compare</button>
         </div>
 
-        <!-- Live Generation Process Status Row -->
+        <!-- Live Generation Process Status Row (elapsed timer + progress bar live in fixed spots so they never jump when phase text changes) -->
         <div id="gen-status-row" class="flex items-center justify-between bg-[var(--fs-field)] border border-[rgba(255,255,255,0.06)] rounded-xl px-3 py-2 text-xs transition-all">
           <div class="flex items-center gap-2 min-w-0">
             <span id="gen-status-dot" class="w-2 h-2 rounded-full bg-[var(--fs-line-3)] flex-none"></span>
             <span id="gen-status-text" class="text-[11.5px] font-medium text-[var(--fs-mut)] truncate">Idle — ready to generate</span>
           </div>
-          <span id="gen-status-badge" class="text-[10px] px-2 py-0.5 rounded-md bg-[var(--fs-card-2)] border border-[var(--fs-line)] font-mono text-[var(--fs-mut)] font-medium shrink-0">idle</span>
+          <div class="flex items-center gap-2 shrink-0">
+            <span id="gen-elapsed" class="font-mono text-[11px] text-[var(--fs-mut)]">0s</span>
+            <span id="gen-status-badge" class="text-[10px] px-2 py-0.5 rounded-md bg-[var(--fs-card-2)] border border-[var(--fs-line)] font-mono text-[var(--fs-mut)] font-medium shrink-0">idle</span>
+          </div>
+          <div id="gen-progress-bar" aria-hidden="true"><i id="gen-progress-fill"></i></div>
         </div>
 
         <!-- Used Seed Meta Row -->

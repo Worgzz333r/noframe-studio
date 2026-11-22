@@ -860,6 +860,31 @@ function ensureGenTimer() {
   }, 1000);
 }
 
+function renderGenProgress(pct, startedAt) {
+  const el = document.getElementById('gen-elapsed');
+  const bar = document.getElementById('gen-progress-bar');
+  const fill = document.getElementById('gen-progress-fill');
+  if (el) {
+    if (startedAt) {
+      el.textContent = formatDuration(Math.max(0, Date.now() / 1000 - startedAt));
+      el.classList.add('is-on');
+    } else {
+      el.classList.remove('is-on');
+    }
+  }
+  if (bar && fill) {
+    bar.classList.add('is-on');
+    fill.style.width = `${Math.max(0, Math.min(100, pct))}%`;
+  }
+}
+
+function hideGenProgress() {
+  const el = document.getElementById('gen-elapsed');
+  const bar = document.getElementById('gen-progress-bar');
+  if (el) el.classList.remove('is-on');
+  if (bar) bar.classList.remove('is-on');
+}
+
 export function onEditQueueState(q) {
   if (enhancing) return;
   if (!q) return;
@@ -867,16 +892,12 @@ export function onEditQueueState(q) {
   if (q.running && q.current_job) {
     const pct = Math.round(q.progress_pct || 0);
     const phase = q.phase || 'Generating';
-    const startedAt = q.current_job.started_at;
-    const elapsedTxt = startedAt ? ` · ${formatDuration(Math.max(0, Date.now() / 1000 - startedAt))}` : '';
-    if (q.finishing_current) {
-      renderStatusRow('running', `Paused · finishing current (${phase})${elapsedTxt}`, `${pct}%`);
-    } else {
-      renderStatusRow('running', `${phase}${elapsedTxt}`, `${pct}%`);
-    }
+    renderStatusRow('running', q.finishing_current ? `Paused · finishing current (${phase})` : phase, `${pct}%`);
+    renderGenProgress(pct, q.current_job.started_at);
     ensureGenTimer();
   } else {
     stopGenTimer();
+    hideGenProgress();
     if (q.items && q.items.length > 0) {
       if (q.paused) {
         renderStatusRow('queued', `Queue paused · ${q.items.length} waiting`, 'paused');

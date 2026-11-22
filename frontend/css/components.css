@@ -779,6 +779,32 @@
       visibility: visible;
     }
 
+    /* Generation status row: fixed elapsed timer spot + bottom progress bar */
+    #gen-status-row { position: relative; overflow: hidden; }
+    #gen-elapsed { display: none; }
+    #gen-elapsed.is-on { display: inline-block; }
+    #gen-progress-bar {
+      position: absolute;
+      left: 12px;
+      right: 12px;
+      bottom: 0;
+      height: 2px;
+      border-radius: 2px;
+      background: var(--fs-line);
+      opacity: 0;
+      transition: opacity 0.2s ease;
+      pointer-events: none;
+    }
+    #gen-progress-bar.is-on { opacity: 1; }
+    #gen-progress-fill {
+      display: block;
+      height: 100%;
+      width: 0%;
+      border-radius: 2px;
+      background: var(--fs-acc);
+      transition: width 0.35s ease;
+    }
+
     /* Collapsed accordion summary badge */
     .fs-acc-summary {
       font-family: var(--fs-font);
