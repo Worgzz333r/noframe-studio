@@ -412,7 +412,7 @@
               <!-- Row 3: Seed -->
               <div class="space-y-1">
                 <label class="text-[11px] text-[var(--fs-text)] font-medium block">Seed (-1 = random)</label>
-                <input id="input-seed" type="text" value="-1" class="w-full bg-[var(--fs-field)] border border-[var(--fs-line-2)] focus:border-[var(--fs-acc)] rounded-lg py-1 px-2.5 text-xs text-[var(--fs-text)] font-mono outline-none">
+                <input id="input-seed" type="text" autocomplete="off" value="-1" class="w-full bg-[var(--fs-field)] border border-[var(--fs-line-2)] focus:border-[var(--fs-acc)] rounded-lg py-1 px-2.5 text-xs text-[var(--fs-text)] font-mono outline-none">
               </div>
 
               <!-- Advanced Sliders -->
@@ -696,7 +696,7 @@
           <div class="flex items-center gap-2">
             <div class="relative flex-1">
               <svg class="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-[var(--fs-mut)] pointer-events-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
-              <input type="text" id="pill-search" placeholder="Search pills or prompt snippets..." class="w-full bg-[var(--fs-field)] border border-[var(--fs-line-2)] rounded-lg pl-8 pr-3 py-1.5 text-xs text-[var(--fs-text)] placeholder-[var(--fs-mut)] focus:border-[var(--fs-acc)] transition-colors outline-none">
+              <input type="text" id="pill-search" autocomplete="off" placeholder="Search pills or prompt snippets..." class="w-full bg-[var(--fs-field)] border border-[var(--fs-line-2)] rounded-lg pl-8 pr-3 py-1.5 text-xs text-[var(--fs-text)] placeholder-[var(--fs-mut)] focus:border-[var(--fs-acc)] transition-colors outline-none">
             </div>
             <button type="button" id="btn-pill-sort" data-action="pill-sort" class="btn btn-sm btn-secondary text-xs !h-[30px] flex items-center gap-1.5 shrink-0">
               <svg class="w-3.5 h-3.5 text-[var(--fs-mut)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h18M6 12h12M10 18h4"/></svg>
@@ -752,14 +752,14 @@
           <!-- Label -->
           <div>
             <label for="pill-edit-name" class="text-[11px] font-medium text-[var(--fs-mut)] uppercase tracking-wider block mb-1">Display Label</label>
-            <input type="text" id="pill-edit-name" class="w-full bg-[var(--fs-field)] border border-[var(--fs-line-2)] rounded-lg px-3 py-2 text-xs text-[var(--fs-text)] focus:border-[var(--fs-acc)] transition-colors outline-none">
+            <input type="text" id="pill-edit-name" autocomplete="off" placeholder="e.g. Cinematic lighting" class="w-full bg-[var(--fs-field)] border border-[var(--fs-line-2)] rounded-lg px-3 py-2 text-xs text-[var(--fs-text)] focus:border-[var(--fs-acc)] transition-colors outline-none">
           </div>
 
           <!-- Category & Exclusive Group -->
           <div class="grid grid-cols-2 gap-3">
             <div>
               <label for="pill-edit-cat" class="text-[11px] font-medium text-[var(--fs-mut)] uppercase tracking-wider block mb-1">Category</label>
-              <input type="text" id="pill-edit-cat" list="studio-cat-suggestions" placeholder="Custom category (optional)" class="w-full bg-[var(--fs-field)] border border-[var(--fs-line-2)] rounded-lg px-3 py-2 text-xs text-[var(--fs-text)] focus:border-[var(--fs-acc)] transition-colors outline-none">
+              <input type="text" id="pill-edit-cat" list="studio-cat-suggestions" autocomplete="off" placeholder="Custom category (optional)" class="w-full bg-[var(--fs-field)] border border-[var(--fs-line-2)] rounded-lg px-3 py-2 text-xs text-[var(--fs-text)] focus:border-[var(--fs-acc)] transition-colors outline-none">
               <datalist id="studio-cat-suggestions"></datalist>
             </div>
             <div>
@@ -769,7 +769,7 @@
                   <svg class="w-3.5 h-3.5 text-[var(--fs-mut)] hover:text-[var(--fs-acc)] transition-colors cursor-help" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
                 </span>
               </div>
-              <input type="text" id="pill-edit-group" placeholder="e.g. lighting_mood" class="w-full bg-[var(--fs-field)] border border-[var(--fs-line-2)] rounded-lg px-3 py-2 text-xs font-mono text-[var(--fs-text)] focus:border-[var(--fs-acc)] transition-colors outline-none">
+              <input type="text" id="pill-edit-group" autocomplete="off" placeholder="e.g. lighting_mood" class="w-full bg-[var(--fs-field)] border border-[var(--fs-line-2)] rounded-lg px-3 py-2 text-xs font-mono text-[var(--fs-text)] focus:border-[var(--fs-acc)] transition-colors outline-none">
             </div>
           </div>
 
@@ -788,7 +788,7 @@
           <!-- Tooltip / Notes -->
           <div>
             <label for="pill-edit-desc" class="text-[11px] font-medium text-[var(--fs-mut)] uppercase tracking-wider block mb-1">Tooltip / Notes (Optional)</label>
-            <input type="text" id="pill-edit-desc" placeholder="Short description shown on hover" class="w-full bg-[var(--fs-field)] border border-[var(--fs-line-2)] rounded-lg px-3 py-2 text-xs text-[var(--fs-text)] focus:border-[var(--fs-acc)] transition-colors outline-none">
+            <input type="text" id="pill-edit-desc" autocomplete="off" placeholder="Short description shown on hover" class="w-full bg-[var(--fs-field)] border border-[var(--fs-line-2)] rounded-lg px-3 py-2 text-xs text-[var(--fs-text)] focus:border-[var(--fs-acc)] transition-colors outline-none">
           </div>
 
           <!-- Visibility Toggle (Custom .fs-check) -->
@@ -833,7 +833,7 @@
         <div class="flex items-center gap-2">
           <div class="relative flex-1">
             <svg class="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-[var(--fs-mut)] pointer-events-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
-            <input type="text" id="slider-search" placeholder="Filter sliders..." class="w-full bg-[var(--fs-field)] border border-[var(--fs-line-2)] rounded-lg pl-8 pr-3 py-1.5 text-xs text-[var(--fs-text)] placeholder-[var(--fs-mut)] focus:border-[var(--fs-acc)] transition-colors outline-none">
+            <input type="text" id="slider-search" autocomplete="off" placeholder="Filter sliders..." class="w-full bg-[var(--fs-field)] border border-[var(--fs-line-2)] rounded-lg pl-8 pr-3 py-1.5 text-xs text-[var(--fs-text)] placeholder-[var(--fs-mut)] focus:border-[var(--fs-acc)] transition-colors outline-none">
           </div>
           <button type="button" id="btn-slider-sort" data-action="slider-sort" class="btn btn-sm btn-secondary text-xs !h-[30px] flex items-center gap-1.5 shrink-0">
             <svg class="w-3.5 h-3.5 text-[var(--fs-mut)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h18M6 12h12M10 18h4"/></svg>
@@ -884,11 +884,11 @@
         <div class="grid grid-cols-3 gap-3">
           <div class="col-span-2">
             <label class="text-[11px] font-medium text-[var(--fs-mut)] uppercase tracking-wider block mb-1">Display Label</label>
-            <input type="text" id="sl-edit-name" class="w-full bg-[var(--fs-field)] border border-[var(--fs-line-2)] rounded-lg px-3 py-2 text-xs text-[var(--fs-text)] focus:border-[var(--fs-acc)] transition-colors outline-none">
+            <input type="text" id="sl-edit-name" autocomplete="off" placeholder="e.g. Smile intensity" class="w-full bg-[var(--fs-field)] border border-[var(--fs-line-2)] rounded-lg px-3 py-2 text-xs text-[var(--fs-text)] focus:border-[var(--fs-acc)] transition-colors outline-none">
           </div>
           <div>
             <label class="text-[11px] font-medium text-[var(--fs-mut)] uppercase tracking-wider block mb-1">Category</label>
-            <input type="text" id="sl-edit-cat" list="studio-sl-cats" placeholder="Custom category (optional)" class="w-full bg-[var(--fs-field)] border border-[var(--fs-line-2)] rounded-lg px-3 py-2 text-xs text-[var(--fs-text)] focus:border-[var(--fs-acc)] transition-colors outline-none">
+            <input type="text" id="sl-edit-cat" list="studio-sl-cats" autocomplete="off" placeholder="Custom category (optional)" class="w-full bg-[var(--fs-field)] border border-[var(--fs-line-2)] rounded-lg px-3 py-2 text-xs text-[var(--fs-text)] focus:border-[var(--fs-acc)] transition-colors outline-none">
             <datalist id="studio-sl-cats"></datalist>
           </div>
         </div>
@@ -896,7 +896,7 @@
         <!-- Tooltip / Notes -->
         <div>
           <label class="text-[11px] font-medium text-[var(--fs-mut)] uppercase tracking-wider block mb-1">Tooltip / Notes (Optional)</label>
-          <input type="text" id="sl-edit-tip" placeholder="Short description of what this slider affects" class="w-full bg-[var(--fs-field)] border border-[var(--fs-line-2)] rounded-lg px-3 py-2 text-xs text-[var(--fs-text)] focus:border-[var(--fs-acc)] transition-colors outline-none">
+          <input type="text" id="sl-edit-tip" autocomplete="off" placeholder="Short description of what this slider affects" class="w-full bg-[var(--fs-field)] border border-[var(--fs-line-2)] rounded-lg px-3 py-2 text-xs text-[var(--fs-text)] focus:border-[var(--fs-acc)] transition-colors outline-none">
         </div>
 
         <!-- Scale Parameters -->
@@ -937,11 +937,11 @@
               <div class="px-3 pb-3 pt-2 space-y-2.5 border-t border-[var(--fs-line-0)]">
                 <div>
                   <label class="text-[10.5px] font-medium text-[var(--fs-mut)] uppercase tracking-wider block mb-1">Lock (keep unchanged)</label>
-                  <input type="text" id="sl-edit-lock" placeholder="e.g. keep her face, waist, hips and skin tone exactly unchanged" class="w-full bg-[var(--fs-field)] border border-[var(--fs-line-2)] rounded-lg px-2.5 py-1.5 text-xs font-mono text-[var(--fs-text)] focus:border-[var(--fs-acc)] transition-colors outline-none">
+                  <input type="text" id="sl-edit-lock" autocomplete="off" placeholder="e.g. keep the face, pose and background exactly unchanged" class="w-full bg-[var(--fs-field)] border border-[var(--fs-line-2)] rounded-lg px-2.5 py-1.5 text-xs font-mono text-[var(--fs-text)] focus:border-[var(--fs-acc)] transition-colors outline-none">
                 </div>
                 <div>
                   <label class="text-[10.5px] font-medium text-[var(--fs-mut)] uppercase tracking-wider block mb-1">Avoid / Negative (UC)</label>
-                  <input type="text" id="sl-edit-uc" placeholder="e.g. different face, altered body proportions, changed skin tone" class="w-full bg-[var(--fs-field)] border border-[var(--fs-line-2)] rounded-lg px-2.5 py-1.5 text-xs font-mono text-[var(--fs-text)] focus:border-[var(--fs-acc)] transition-colors outline-none">
+                  <input type="text" id="sl-edit-uc" autocomplete="off" placeholder="e.g. different face, altered pose, changed lighting" class="w-full bg-[var(--fs-field)] border border-[var(--fs-line-2)] rounded-lg px-2.5 py-1.5 text-xs font-mono text-[var(--fs-text)] focus:border-[var(--fs-acc)] transition-colors outline-none">
                 </div>
               </div>
             </div>
@@ -988,7 +988,7 @@
         <div class="space-y-3">
           <div>
             <label class="text-[11px] font-medium text-[var(--fs-mut)] uppercase tracking-wider block mb-1">File Name</label>
-            <input type="text" id="exp-filename" value="noframe-studio-pack.json" class="w-full bg-[var(--fs-field)] border border-[var(--fs-line-2)] rounded-lg px-3 py-2 text-xs font-mono text-[var(--fs-text)] focus:border-[var(--fs-acc)] transition-colors outline-none">
+            <input type="text" id="exp-filename" autocomplete="off" value="noframe-studio-pack.json" class="w-full bg-[var(--fs-field)] border border-[var(--fs-line-2)] rounded-lg px-3 py-2 text-xs font-mono text-[var(--fs-text)] focus:border-[var(--fs-acc)] transition-colors outline-none">
           </div>
 
           <div class="p-3 bg-[var(--fs-card-2)] border border-[var(--fs-line-0)] rounded-xl space-y-2.5">
