@@ -326,6 +326,39 @@ async function savePillFromForm() {
   }
 }
 
+async function autoSavePillDraft({ keepalive = false } = {}) {
+  const payload = {
+    label: (document.getElementById('pill-edit-name')?.value || '').trim(),
+    cat: (document.getElementById('pill-edit-cat')?.value || '').trim(),
+    group: (document.getElementById('pill-edit-group')?.value || '').trim(),
+    text: (document.getElementById('pill-edit-snippet')?.value || '').trim(),
+    tip: (document.getElementById('pill-edit-desc')?.value || '').trim(),
+    hidden: !(document.getElementById('pill-edit-visible')?.checked ?? true),
+  };
+  // Publish only complete drafts — half-typed pills must not leak into the registry
+  if (!payload.label || !payload.text) return;
+  const url = activePillId ? `/api/pills/${encodeURIComponent(activePillId)}` : '/api/pills';
+  const method = activePillId ? 'PUT' : 'POST';
+  if (keepalive) {
+    // Page is unloading: fire-and-forget keepalive request, no response handling
+    try {
+      fetch(url, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload), keepalive: true }).catch(() => {});
+    } catch (_) {}
+    return;
+  }
+  try {
+    const res = await apiFetch(url, { method, json: payload });
+    pillsData = res.items || pillsData;
+    // Bind a newly created pill so the next flush updates it instead of duplicating
+    if (res.item) activePillId = res.item.id;
+    syncCategoryDatalists();
+    renderPillsList();
+    setState({ studioDirty: false });
+  } catch (err) {
+    console.warn('[studio auto-save pill]', err);
+  }
+}
+
 async function autocompletePillForm() {
   const nameEl = document.getElementById('pill-edit-name');
   const snipEl = document.getElementById('pill-edit-snippet');
@@ -705,6 +738,62 @@ async function saveSliderFromForm() {
   } finally {
     if (saveBtn) saveBtn.disabled = false;
   }
+}
+
+async function autoSaveSliderDraft({ keepalive = false } = {}) {
+  const minVal = Number(document.getElementById('sl-edit-min')?.value);
+  const maxVal = Number(document.getElementById('sl-edit-max')?.value);
+  const stepVal = Number(document.getElementById('sl-edit-step')?.value);
+  const defVal = Number(document.getElementById('sl-edit-default')?.value ?? 0);
+  const vals = computeScaleVals(minVal, maxVal, stepVal);
+  const label = (document.getElementById('sl-edit-name')?.value || '').trim();
+  // Publish only valid complete drafts (label + working scale)
+  if (!label || !vals.length) return;
+  const allSteps = readStepsFromDOM();
+  const validKeys = new Set(vals.map((v) => stepKey(v)));
+  const cleanSteps = {};
+  for (const [k, v] of Object.entries(allSteps)) {
+    if (validKeys.has(k) && v) cleanSteps[k] = v;
+  }
+
+  const payload = {
+    label,
+    cat: (document.getElementById('sl-edit-cat')?.value || '').trim(),
+    tip: (document.getElementById('sl-edit-tip')?.value || '').trim(),
+    min: minVal,
+    max: maxVal,
+    step: stepVal,
+    default: Number.isFinite(defVal) ? defVal : vals[0],
+    steps: cleanSteps,
+    lock: (document.getElementById('sl-edit-lock')?.value || '').trim(),
+    uc: (document.getElementById('sl-edit-uc')?.value || '').trim(),
+    hidden: !(document.getElementById('sl-edit-visible')?.checked ?? true),
+  };
+  const url = activeSliderId ? `/api/sliders/${encodeURIComponent(activeSliderId)}` : '/api/sliders';
+  const method = activeSliderId ? 'PUT' : 'POST';
+  if (keepalive) {
+    try {
+      fetch(url, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload), keepalive: true }).catch(() => {});
+    } catch (_) {}
+    return;
+  }
+  try {
+    const res = await apiFetch(url, { method, json: payload });
+    slidersData = res.items || slidersData;
+    if (res.item) activeSliderId = res.item.id;
+    renderSlidersList();
+    setState({ studioDirty: false });
+  } catch (err) {
+    console.warn('[studio auto-save slider]', err);
+  }
+}
+
+export function flushStudioDrafts({ keepalive = false } = {}) {
+  // Called when leaving the Studio tab / hiding the page: publish valid drafts so
+  // Qwen Edit chips (which read from the server) reflect the latest edits immediately.
+  if (!state.studioDirty) return;
+  autoSavePillDraft({ keepalive });
+  autoSaveSliderDraft({ keepalive });
 }
 
 async function autocompleteSliderForm() {
@@ -1322,6 +1411,11 @@ export function initStudio() {
     document.getElementById(id)?.addEventListener('change', refreshExportPreview);
   }
   document.getElementById('imp-json-input')?.addEventListener('input', parseImportTextarea);
+
+  window.addEventListener('pagehide', () => flushStudioDrafts({ keepalive: true }));
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') flushStudioDrafts({ keepalive: true });
+  });
 
   const dz = document.getElementById('imp-dropzone');
   const fi = document.getElementById('imp-file-input');

@@ -12,7 +12,7 @@ import {
 } from './dom.js';
 import { connectSSE } from './api.js';
 import { initSettings, loadSettingsData, renderSystemStats, handleSettingsAction } from './settings.js';
-import { initStudio, loadStudioData, handleStudioAction, switchStudioSubtab, syncStudioSubtabSlider } from './studio.js';
+import { initStudio, loadStudioData, handleStudioAction, switchStudioSubtab, syncStudioSubtabSlider, flushStudioDrafts } from './studio.js';
 import { initLibrary, loadLibraryData, handleLibraryAction, handleLibraryKey, isDeleteModalOpen } from './library.js';
 import { initViewer, handleViewerAction, handleViewerKey, isViewerOpen } from './viewer.js';
 import { initCanvas, handleCanvasAction, handleCanvasKey, isCanvasFullscreen } from './canvas.js';
@@ -50,6 +50,9 @@ export function switchTab(tabKey) {
   const prevTab = state.activeTab;
   if (prevTab === 'qwen' && tabKey !== 'qwen') {
     flushEditSettingsIfNeeded();
+  }
+  if (prevTab === 'studio' && tabKey !== 'studio') {
+    flushStudioDrafts();
   }
 
   for (const [key, cfg] of Object.entries(TAB_PAGES)) {
