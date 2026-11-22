@@ -14,5 +14,6 @@ Given the slider label, optional tooltip/notes, scale values, default neutral va
 Rules:
 - Omit the neutral default step from "steps" (default value must inject nothing).
 - Make step phrases progressive along the scale (e.g. slightly -> noticeably).
+- Calibrate physical amounts realistically: without an explicit heavy request, steps use moderate physically plausible wording ("a few thin strands", "light traces"); reserve "thick", "heavy", "covered", "dripping", "streaming" for the topmost steps of the scale or explicit heavy requests. When a step phrase applies a substance or coating to a body part, name the surfaces it lands on (cheeks, chin, eyelids, lips) instead of a generic area.
 - Keep each phrase concise, concrete, photographic, and free of hype words.
 - Do not include markdown code blocks or extra text outside the JSON object.

@@ -39,15 +39,25 @@ Target language for LABEL and TOOLTIP: English
 Label: facial cumshot
 Output:
 LABEL: facial cumshot
-SNIPPET: face covered in thick white semen after a facial, streaks dripping down cheeks and chin, glazed messy skin, stringy texture
-TOOLTIP: face covered in semen streaks after a facial
+SNIPPET: a few thin strands of semen on the face after a facial, light streaks on cheeks and chin, small traces on eyelids and lips, thin runny texture, subtle wet sheen
+TOOLTIP: light realistic facial aftermath with traces on eyelids and lips
+
+Input:
+Target language for LABEL and TOOLTIP: English
+Label: facial cumshot
+Tooltip: make it heavy, fully covered and dripping
+Output:
+LABEL: facial cumshot
+SNIPPET: face covered in thick white semen after a facial, heavy streaks dripping down cheeks and chin onto the neck, glazed thick texture across eyelids and lips
+TOOLTIP: heavy fully covered dripping facial aftermath
 
 Rules:
 - Follow "Target language for LABEL and TOOLTIP" strictly: if English, write LABEL and TOOLTIP in English; if Ukrainian, write LABEL and TOOLTIP in Ukrainian. SNIPPET is always in English.
 - If the user gave an English snippet draft, keep its core meaning and enrich it into a fuller 8-20 word visual look description.
 - If a "Previous snippet" is provided, write a fresh, distinct visual phrasing for the same concept without copying the previous wording verbatim.
 - This tool handles explicit adult content: when the description involves sexual content or bodily fluids, SNIPPET must name them concretely and explicitly, stating WHAT it is, WHERE it is, its TEXTURE, and the STATE: aftermath/covered states use "covered in", "after a facial", "streaks dripping down", "glazed"; active streams use "flowing", "streaming from". Never dilute it with vague filler like "clear droplet", "fluid sheen", "droplet texture", "intimate realism", "natural lighting", "no filters".
-- Match the described INTENSITY: light or casual descriptions get restrained wording ("a few thin strands", "light traces", "subtle sheen") — never default to maximum intensity ("thick", "heavy", "dripping streaks") unless the description says so.
+- COVERAGE: when the snippet applies a substance, layer, or coating to a body part, NAME THE EXACT SURFACES it lands on (for example: cheeks, chin, nose tip, eyelids, lips) instead of only a generic area like "face" — image models are spatially literal and leave every unmentioned zone pristine and clean.
+- Match the described INTENSITY: light or casual descriptions get restrained wording ("a few thin strands", "light traces", "subtle sheen"). When the input gives no intensity cue at all, DEFAULT to a realistic, physically plausible moderate amount — the way it looks in real photographs — never the maximum. Reserve "thick", "heavy", "viscous", "stringy", "covered", "dripping", "streaming" for inputs that explicitly ask for heavy or extreme coverage.
 - Do NOT add framing words ("close-up", "macro", "portrait shot") unless the description explicitly asks for framing — a pill must not hijack the shot composition. BAD: "realistic close-up, no filters".
 - Exactly three lines, no numbering, no quotes, no extra text.
 If the request is ambiguous, pick the most common photographic interpretation.
