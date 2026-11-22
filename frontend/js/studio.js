@@ -346,11 +346,14 @@ async function autoSavePillDraft({ keepalive = false } = {}) {
     } catch (_) {}
     return;
   }
+  // If the form switched to another target while the request is in flight
+  // (row click / New Pill), never rebind the id onto the wrong form
+  const wasTarget = activePillId;
   try {
     const res = await apiFetch(url, { method, json: payload });
     pillsData = res.items || pillsData;
     // Bind a newly created pill so the next flush updates it instead of duplicating
-    if (res.item) activePillId = res.item.id;
+    if (res.item && activePillId === wasTarget) activePillId = res.item.id;
     syncCategoryDatalists();
     renderPillsList();
     setState({ studioDirty: false });
@@ -777,10 +780,11 @@ async function autoSaveSliderDraft({ keepalive = false } = {}) {
     } catch (_) {}
     return;
   }
+  const wasTarget = activeSliderId;
   try {
     const res = await apiFetch(url, { method, json: payload });
     slidersData = res.items || slidersData;
-    if (res.item) activeSliderId = res.item.id;
+    if (res.item && activeSliderId === wasTarget) activeSliderId = res.item.id;
     renderSlidersList();
     setState({ studioDirty: false });
   } catch (err) {
@@ -991,6 +995,7 @@ export async function handleStudioAction(action, el, ev) {
 
     case 'pill-select-row':
       if (ev?.target?.closest('[data-stop="1"]') || ev?.target?.closest('button')) return;
+      flushStudioDrafts();
       populatePillForm(pillsData.find((p) => p.id === el.dataset.id) || null);
       renderPillsList();
       return;
@@ -1014,6 +1019,7 @@ export async function handleStudioAction(action, el, ev) {
     }
 
     case 'pill-new':
+      flushStudioDrafts();
       populatePillForm(null);
       renderPillsList();
       document.getElementById('pill-edit-name')?.focus();
@@ -1109,6 +1115,7 @@ export async function handleStudioAction(action, el, ev) {
 
     case 'slider-select-row':
       if (ev?.target?.closest('[data-stop="1"]') || ev?.target?.closest('button')) return;
+      flushStudioDrafts();
       populateSliderForm(slidersData.find((s) => s.id === el.dataset.id) || null);
       renderSlidersList();
       return;
@@ -1132,6 +1139,7 @@ export async function handleStudioAction(action, el, ev) {
     }
 
     case 'slider-new':
+      flushStudioDrafts();
       populateSliderForm(null);
       renderSlidersList();
       document.getElementById('sl-edit-name')?.focus();
