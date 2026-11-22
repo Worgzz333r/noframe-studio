@@ -1,0 +1,764 @@
+/* NoFrame Studio — Page Layouts, Library, Studio & Queue */
+
+    /* Library Cards System */
+    .lib-card {
+      border: 1px solid var(--fs-line);
+      border-radius: 8px;
+      overflow: hidden;
+      transition: border-color 0.14s ease, opacity 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+    }
+    .lib-card:hover:not(.active) {
+      border-color: var(--fs-line-3);
+    }
+    .lib-card.active {
+      outline: 2px solid var(--fs-acc);
+      outline-offset: -2px;
+      border-color: transparent;
+      box-shadow: none;
+    }
+    .lib-card .lib-check {
+      display: none;
+    }
+    .lib-card.cmp-pick-a .lib-check,
+    .lib-card.cmp-pick-b .lib-check {
+      display: flex;
+    }
+    /* While Compare Pick Mode is active, dim unselected cards & hide preview outline */
+    #lib-gallery-grid.cmp-pick-active .lib-card.active {
+      outline: none;
+      border-color: var(--fs-line);
+    }
+    #lib-gallery-grid.cmp-pick-active .lib-card:not(.cmp-pick-a):not(.cmp-pick-b) {
+      opacity: 0.55;
+    }
+    #lib-gallery-grid.cmp-pick-active .lib-card:not(.cmp-pick-a):not(.cmp-pick-b):hover {
+      opacity: 0.9;
+    }
+
+    /* Comparison Pick Mode States (Clean badges only — Pick A = Lime, Pick B = Cyan, no outline frame) */
+    #lib-gallery-grid .lib-card.cmp-pick-a,
+    #lib-gallery-grid .lib-card.cmp-pick-b {
+      opacity: 1;
+    }
+    .lib-card.cmp-pick-a .lib-check {
+      background: var(--fs-acc);
+      color: var(--fs-acc-ink);
+      font-weight: 800;
+    }
+    .lib-card.cmp-pick-b .lib-check {
+      background: #38bdf8;
+      color: #0c1524;
+      font-weight: 800;
+    }
+
+    /* Delete Confirmation Modal — smooth Studio scale+fade */
+    #delete-confirm-modal {
+      position: fixed;
+      inset: 0;
+      z-index: 100000;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+      background: rgba(7, 7, 10, 0.78);
+      backdrop-filter: blur(10px);
+      -webkit-backdrop-filter: blur(10px);
+      opacity: 0;
+      visibility: hidden;
+      pointer-events: none;
+      transition: opacity 0.18s ease, visibility 0.18s ease;
+    }
+    #delete-confirm-modal.is-open {
+      opacity: 1;
+      visibility: visible;
+      pointer-events: auto;
+    }
+    #delete-confirm-card {
+      width: 100%;
+      max-width: 380px;
+      background: var(--fs-card);
+      border: 1px solid var(--fs-line);
+      border-radius: 18px;
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04), 0 24px 64px rgba(0, 0, 0, 0.85);
+      transform: translateY(8px) scale(0.96);
+      transition: transform 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+      overflow: hidden;
+    }
+    #delete-confirm-modal.is-open #delete-confirm-card {
+      transform: translateY(0) scale(1);
+    }
+
+    /* Contextual Reset Filters Button (glides in smoothly when any filter is active) */
+    #btn-lib-reset-filters {
+      width: 28px;
+      height: 28px;
+      margin-left: 0;
+      opacity: 1;
+      transform: scale(1);
+      overflow: hidden;
+      transition: width 0.18s cubic-bezier(0.16, 1, 0.3, 1),
+                  opacity 0.16s ease,
+                  transform 0.18s cubic-bezier(0.16, 1, 0.3, 1),
+                  border-color 0.15s ease,
+                  color 0.15s ease,
+                  margin 0.18s ease;
+    }
+    #btn-lib-reset-filters.is-hidden {
+      width: 0;
+      margin-left: -6px;
+      padding: 0;
+      border-width: 0;
+      opacity: 0;
+      transform: scale(0.75);
+      pointer-events: none;
+    }
+
+    /* Floating Compare Pick Hint Pill — smooth slide-up + fade without layout shift */
+    #lib-cmp-hint-bar {
+      display: flex;
+      opacity: 0;
+      visibility: hidden;
+      pointer-events: none;
+      transform: translate(-50%, 8px) scale(0.96);
+      transition: opacity 0.2s cubic-bezier(0.16, 1, 0.3, 1),
+                  transform 0.22s cubic-bezier(0.16, 1, 0.3, 1),
+                  visibility 0.2s;
+    }
+    #lib-cmp-hint-bar.is-visible {
+      opacity: 1;
+      visibility: visible;
+      pointer-events: auto;
+      transform: translate(-50%, 0) scale(1);
+    }
+
+    /* Batch Multi-Select Mode States (check badge only — no outline frame) */
+    #lib-gallery-grid.batch-mode .lib-card.active {
+      outline: none;
+      border-color: var(--fs-line);
+    }
+    .lib-card.batch-selected {
+      opacity: 1;
+    }
+    .lib-card.batch-selected .lib-check {
+      display: flex;
+      background: var(--fs-acc);
+      color: var(--fs-acc-ink);
+    }
+    #lib-gallery-grid.batch-mode .lib-card:not(.batch-selected) {
+      opacity: 0.55;
+    }
+    #lib-gallery-grid.batch-mode .lib-card:not(.batch-selected):hover {
+      opacity: 0.9;
+    }
+
+    /* Hero Stage Switcher Thumbs */
+    .hist-stage-thumb {
+      border: 1px solid var(--fs-line);
+      background: #0c0c10;
+      transition: border-color 0.15s ease, box-shadow 0.15s ease, opacity 0.15s ease;
+      opacity: 0.72;
+    }
+    .hist-stage-thumb:hover {
+      opacity: 1;
+      border-color: var(--fs-line-3);
+    }
+    .hist-stage-thumb.active {
+      opacity: 1;
+      border-color: var(--fs-acc);
+      box-shadow: 0 0 0 1px rgba(163, 179, 80, 0.35);
+    }
+
+    /* Bookmark / Favorite star on cards */
+    .lib-fav-btn {
+      position: absolute;
+      top: 6px;
+      left: 6px;
+      width: 22px;
+      height: 22px;
+      border-radius: 5px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: rgba(10, 10, 14, 0.72);
+      backdrop-filter: blur(4px);
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      color: rgba(255, 255, 255, 0.45);
+      font-size: 11px;
+      line-height: 1;
+      cursor: pointer;
+      opacity: 0;
+      transform: scale(0.9);
+      transition: opacity 0.15s ease, transform 0.15s ease, color 0.15s ease, border-color 0.15s ease, background 0.15s ease;
+      z-index: 5;
+    }
+    .lib-card:hover .lib-fav-btn {
+      opacity: 1;
+      transform: scale(1);
+    }
+    .lib-fav-btn:hover {
+      color: #fbbf24;
+      border-color: rgba(251, 191, 36, 0.5);
+      background: rgba(10, 10, 14, 0.9);
+    }
+    .lib-card.is-fav .lib-fav-btn {
+      opacity: 1;
+      transform: scale(1);
+      color: #fbbf24;
+      border-color: rgba(251, 191, 36, 0.55);
+      background: rgba(18, 16, 10, 0.9);
+      box-shadow: 0 1px 4px rgba(0, 0, 0, 0.5);
+    }
+    .lib-fav-btn .ico-bm-outline {
+      display: block;
+    }
+    .lib-fav-btn .ico-bm-filled {
+      display: none;
+    }
+    .lib-card.is-fav .lib-fav-btn .ico-bm-outline {
+      display: none;
+    }
+    .lib-card.is-fav .lib-fav-btn .ico-bm-filled {
+      display: block;
+    }
+
+    /* Clean, Tactile Studio Bookmark Micro-feedback */
+    @keyframes bm-pop {
+      0% { transform: scale(0.88); }
+      55% { transform: scale(1.18); }
+      100% { transform: scale(1); }
+    }
+
+    .lib-fav-btn:active,
+    #hist-fav-toggle-btn:active {
+      transform: scale(0.92) !important;
+      transition: transform 0.06s ease;
+    }
+    .lib-fav-btn.pop-anim .ico-bm-filled,
+    #hist-fav-toggle-btn.pop-anim .fav-icon svg {
+      animation: bm-pop 0.18s cubic-bezier(0.2, 0.9, 0.3, 1) both;
+    }
+    #hist-fav-toggle-btn {
+      transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+    }
+
+
+    /* Fullscreen Comparison Modal Frosted Glass Backdrop */
+    @keyframes cmpBackdropIn {
+      from { opacity: 0; }
+      to { opacity: 1; }
+    }
+    @keyframes cmpContentIn {
+      from { opacity: 0; transform: scale(0.985); }
+      to { opacity: 1; transform: scale(1); }
+    }
+    #cmp-modal {
+      background: rgba(7, 7, 10, 0.84);
+      backdrop-filter: blur(12px) saturate(130%);
+      -webkit-backdrop-filter: blur(12px) saturate(130%);
+    }
+    #cmp-modal:not(.hidden) {
+      animation: cmpBackdropIn 0.16s ease-out both;
+    }
+    #cmp-modal:not(.hidden) > * {
+      animation: cmpContentIn 0.2s cubic-bezier(0.16, 1, 0.3, 1) both;
+    }
+    @keyframes heroImgSwap {
+      from { opacity: 0.45; }
+      to { opacity: 1; }
+    }
+    .hero-swap-anim {
+      animation: heroImgSwap 0.18s ease-out both;
+    }
+    .mc-t:active, .chip:active, .hist-stage-btn:active, .sub-tab:active {
+      transform: scale(0.96);
+    }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after {
+        animation-duration: 0.01ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 0.01ms !important;
+        scroll-behavior: auto !important;
+      }
+      #cmp-modal {
+        backdrop-filter: none;
+        -webkit-backdrop-filter: none;
+        background: rgba(7, 7, 10, 0.95);
+      }
+    }
+
+    /* Library Responsive Grid Densities (4x to 8x) & List Mode */
+    #lib-gallery-grid.grid-cols-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+    #lib-gallery-grid.grid-cols-5 { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+    #lib-gallery-grid.grid-cols-6 { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+    #lib-gallery-grid.grid-cols-7 { grid-template-columns: repeat(7, minmax(0, 1fr)); }
+    #lib-gallery-grid.grid-cols-8 { grid-template-columns: repeat(8, minmax(0, 1fr)); }
+
+    #lib-gallery-grid.grid-cols-5 .lib-card .lib-card-footer,
+    #lib-gallery-grid.grid-cols-6 .lib-card .lib-card-footer,
+    #lib-gallery-grid.grid-cols-7 .lib-card .lib-card-footer,
+    #lib-gallery-grid.grid-cols-8 .lib-card .lib-card-footer {
+      display: none;
+    }
+
+    /* Adaptive desktop gallery grid & sleek scrollbar (stable gutter prevents horizontal jump) */
+    #lib-gallery-grid {
+      height: 480px;
+      align-content: start;
+      grid-auto-rows: max-content;
+      scrollbar-gutter: stable;
+    }
+    @keyframes libGridFadeIn {
+      from { opacity: 0; transform: translateY(4px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+    #lib-gallery-grid.lib-fade-in .lib-card {
+      animation: libGridFadeIn 0.2s cubic-bezier(0.16, 1, 0.3, 1) both;
+    }
+    @media (min-width: 1024px) {
+      #lib-gallery-grid {
+        height: auto;
+        flex: 1 1 0;
+        min-height: 260px;
+        align-content: start;
+        grid-auto-rows: max-content;
+      }
+    }
+/* Studio Sub-tabs */
+    .fs-subtab-bar {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      padding: 3px;
+      background: var(--fs-card-2);
+      border: 1px solid var(--fs-line);
+      border-radius: 10px;
+    }
+    .fs-subtab-slider {
+      position: absolute;
+      top: 3px;
+      bottom: 3px;
+      left: 3px;
+      width: 0;
+      background: #1c1c24;
+      border: 1px solid rgba(163, 179, 80, 0.45);
+      border-radius: 7px;
+      box-shadow: 0 2px 8px rgba(0,0,0,0.4), inset 0 1px 0 rgba(255,255,255,0.08);
+      transition: left 0.28s cubic-bezier(0.16, 1, 0.3, 1), width 0.28s cubic-bezier(0.16, 1, 0.3, 1);
+      pointer-events: none;
+      z-index: 0;
+    }
+    .sub-tab {
+      position: relative;
+      z-index: 1;
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      height: 32px;
+      padding: 0 14px;
+      font-size: 12.5px;
+      font-weight: 500;
+      color: var(--fs-mut);
+      background: transparent;
+      border: 1px solid transparent;
+      border-radius: 7px;
+      cursor: pointer;
+      user-select: none;
+      transition: color 0.18s ease, background 0.18s ease;
+    }
+    .sub-tab svg {
+      color: var(--fs-mut);
+      transition: color 0.18s ease, filter 0.18s ease;
+    }
+    .sub-tab:hover:not(.active) {
+      color: var(--fs-text);
+      background: rgba(255, 255, 255, 0.04);
+    }
+    .sub-tab.active {
+      color: #ffffff;
+    }
+    .sub-tab.active svg {
+      color: var(--fs-acc);
+      filter: drop-shadow(0 0 5px rgba(163, 179, 80, 0.4));
+    }
+
+
+    /* Smooth Tab Page Entrance (opacity-only so child position:sticky never breaks) */
+    @keyframes fsTabFade {
+      from { opacity: 0; }
+      to { opacity: 1; }
+    }
+    .fs-tab-fade {
+      animation: fsTabFade 0.16s cubic-bezier(0.16, 1, 0.3, 1);
+    }
+
+    /* Sticky Right Column on Qwen Edit + Viewport-safe Result Box */
+    @media (min-width: 1024px) {
+      #qwen-right-col {
+        position: sticky;
+        top: 16px;
+        align-self: start;
+      }
+      #result-box {
+        max-height: calc(100vh - 285px);
+      }
+    }
+
+
+    /* Tables (Studio Pills & Sliders) */
+    .fs-pill-th {
+      display: grid; grid-template-columns: 28px 1.6fr 0.85fr 32px; gap: 10px; align-items: center;
+      padding: 8px 12px; font: 600 10.5px Inter, sans-serif; letter-spacing: .08em; text-transform: uppercase;
+      background: #101013; color: var(--fs-mut); border-bottom: 1px solid var(--fs-line);
+    }
+    .fs-pill-tr {
+      display: grid; grid-template-columns: 28px 1.6fr 0.85fr 32px; gap: 10px; align-items: center;
+      padding: 9px 12px; font-size: 12.5px; color: var(--fs-text); border-bottom: 1px solid var(--fs-line-0);
+      cursor: pointer; transition: background 0.18s ease, box-shadow 0.2s ease, opacity 0.2s ease, color 0.18s ease;
+    }
+    .fs-pill-tr:last-child { border-bottom: none; }
+    .fs-pill-tr:hover { background: rgba(255,255,255,0.03); }
+    .fs-pill-tr.selected { background: rgba(163,179,80,0.08); box-shadow: inset 2px 0 0 var(--fs-acc); }
+    .fs-pill-tr.is-hidden { opacity: 0.48; }
+    .fs-pill-tr.is-hidden:hover { opacity: 0.78; }
+    .fs-sl-grid { grid-template-columns: 28px 1.5fr 0.85fr 68px 32px !important; }
+    @keyframes studioFadeIn {
+      from { opacity: 0; transform: translateY(3px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+    .studio-anim-in {
+      animation: studioFadeIn 0.2s cubic-bezier(0.16, 1, 0.3, 1) both;
+    }
+    @keyframes studioFieldFlash {
+      0% { border-color: var(--fs-acc); box-shadow: 0 0 0 2px rgba(163,179,80,0.22); }
+      100% { border-color: var(--fs-line-2); box-shadow: 0 0 0 0 rgba(163,179,80,0); }
+    }
+    .studio-flash {
+      animation: studioFieldFlash 0.65s ease-out;
+    }
+    .studio-acc-wrap {
+      display: grid;
+      grid-template-rows: 0fr;
+      opacity: 0;
+      transition: grid-template-rows 0.26s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.22s ease;
+    }
+    .studio-acc-wrap.open {
+      grid-template-rows: 1fr;
+      opacity: 1;
+    }
+    .studio-acc-inner {
+      overflow: hidden;
+    }
+    .studio-step-badge {
+      width: 38px; height: 28px; display: inline-flex; align-items: center; justify-content: center;
+      border-radius: 7px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; font-weight: 600;
+      border: 1px solid var(--fs-line); background: var(--fs-card-2); color: var(--fs-mut); flex: none;
+      transition: border-color 0.18s ease, background 0.18s ease, color 0.18s ease;
+    }
+    .studio-step-badge.pos {
+      border-color: rgba(163,179,80,0.38); background: rgba(163,179,80,0.12); color: var(--fs-acc);
+    }
+    .studio-step-badge.neg {
+      border-color: var(--fs-line-2); background: rgba(255,255,255,0.03); color: var(--fs-text);
+    }
+
+
+    /* ========================================================
+       QUEUE REDESIGN - 3 EXPERIMENTAL VARIANTS
+       ======================================================== */
+
+    /* ========================================================
+       PERMANENT GENERATION QUEUE (FILTHY STUDIOS)
+       2 SIMPLE STATES: COMPACT PILL <--> EXPANDED DRAWER
+       ======================================================== */
+    #qv3-stack-wrapper {
+      position: fixed;
+      bottom: 24px;
+      right: 28px;
+      z-index: 850;
+      width: 228px;
+      font-family: Inter, sans-serif;
+      user-select: none;
+      transition: width 0.26s cubic-bezier(0.16, 1, 0.3, 1),
+                  transform 0.26s cubic-bezier(0.16, 1, 0.3, 1),
+                  box-shadow 0.26s ease;
+    }
+    #qv3-stack-wrapper.is-idle {
+      width: 175px;
+    }
+    #qv3-stack-wrapper.expanded {
+      width: 380px !important;
+    }
+
+    /* 1. Collapsed State: Single Compact Pill Button */
+    .queue-pill-btn {
+      width: 100%;
+      height: 38px;
+      border-radius: 999px;
+      padding: 0 11px;
+      display: flex;
+      align-items: center;
+      background: #141418;
+      border: 1px solid rgba(163, 179, 80, 0.35);
+      box-shadow: 0 4px 18px rgba(0, 0, 0, 0.5), 0 0 12px rgba(163, 179, 80, 0.15);
+      cursor: pointer;
+      transition: border-color 0.2s, box-shadow 0.2s, transform 0.15s;
+    }
+    .queue-pill-btn:hover {
+      border-color: var(--fs-acc);
+      box-shadow: 0 6px 22px rgba(0, 0, 0, 0.65), 0 0 16px rgba(163, 179, 80, 0.25);
+      transform: translateY(-1px);
+    }
+    .queue-pill-btn:active {
+      transform: translateY(0);
+    }
+    .queue-pill-btn.is-paused {
+      border-color: rgba(234, 179, 8, 0.45);
+      box-shadow: 0 4px 18px rgba(0, 0, 0, 0.5), 0 0 12px rgba(234, 179, 8, 0.15);
+    }
+
+    #qv3-stack-wrapper.is-idle .queue-pill-btn {
+      border-color: var(--fs-line);
+      box-shadow: 0 4px 16px rgba(0, 0, 0, 0.45);
+    }
+    #qv3-stack-wrapper.is-idle .queue-pill-btn:hover {
+      border-color: var(--fs-line-3);
+      box-shadow: 0 6px 20px rgba(0, 0, 0, 0.6);
+    }
+
+    #qv3-card-idle-content { display: none; }
+    #qv3-card-active-pill { display: none; }
+
+    #qv3-stack-wrapper.is-idle #qv3-card-idle-content { display: flex !important; }
+    #qv3-stack-wrapper:not(.is-idle) #qv3-card-active-pill { display: flex !important; }
+
+    /* Switch between Pill and Drawer */
+    #qv3-stack-wrapper.expanded .queue-pill-btn {
+      display: none !important;
+    }
+    #qv3-stack-wrapper:not(.expanded) .film-reel-container {
+      display: none !important;
+    }
+    #qv3-stack-wrapper.expanded .film-reel-container {
+      display: flex !important;
+    }
+
+    /* Mini scanline thumbnail inside card */
+    .film-thumb {
+      width: 44px;
+      height: 44px;
+      border-radius: 8px;
+      background: #15151c;
+      border: 1px solid var(--fs-line);
+      position: relative;
+      overflow: hidden;
+      flex-shrink: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .film-thumb-scan {
+      position: absolute;
+      left: 0;
+      right: 0;
+      height: 2px;
+      background: var(--fs-acc);
+      box-shadow: 0 0 8px var(--fs-acc);
+      animation: film-scan 1.6s infinite ease-in-out;
+    }
+    .film-card.card-1.is-paused .film-thumb-scan {
+      animation-play-state: paused;
+      background: #eab308;
+      box-shadow: 0 0 8px #eab308;
+      opacity: 0.7;
+    }
+    @keyframes film-scan {
+      0% { top: 0%; opacity: 0; }
+      20% { opacity: 1; }
+      80% { opacity: 1; }
+      100% { top: 100%; opacity: 0; }
+    }
+
+    /* Expanded View */
+    .film-reel-container {
+      display: none;
+      flex-direction: column;
+      gap: 10px;
+      width: 100%;
+      background: #141418;
+      border: 1px solid var(--fs-line-2);
+      border-radius: 16px;
+      box-shadow: 0 18px 45px rgba(0, 0, 0, 0.8), 0 0 0 1px rgba(255, 255, 255, 0.05);
+      padding: 14px;
+    }
+    .film-reel-card {
+      background: rgba(22, 22, 28, 0.75);
+      border: 1px solid var(--fs-line);
+      border-radius: 10px;
+      padding: 10px 12px;
+      transition: border-color 0.2s;
+    }
+    .film-reel-card.active-reel {
+      border-color: rgba(163, 179, 80, 0.35);
+      background: rgba(24, 25, 30, 0.95);
+    }
+    .film-reel-card.active-reel.is-paused {
+      border-color: rgba(234, 179, 8, 0.4);
+    }
+    #qv3-stack-wrapper.expanded .film-stack-deck {
+      display: none;
+    }
+    #qv3-stack-wrapper.expanded .film-reel-container {
+      display: flex;
+    }
+  
+
+    /* Fast, snappy queue reordering & removal animations */
+    .queue-swap-up {
+      animation: queueSlideUp 0.22s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+      z-index: 2;
+    }
+    .queue-swap-down {
+      animation: queueSlideDown 0.22s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+      z-index: 2;
+    }
+    @keyframes queueSlideUp {
+      0% {
+        transform: translateY(44px);
+        border-color: var(--fs-acc);
+        background: rgba(163, 179, 80, 0.16);
+        box-shadow: 0 0 14px rgba(163, 179, 80, 0.25);
+      }
+      100% {
+        transform: translateY(0);
+        border-color: var(--fs-line);
+        background: rgba(22, 22, 28, 0.75);
+        box-shadow: none;
+      }
+    }
+    @keyframes queueSlideDown {
+      0% {
+        transform: translateY(-44px);
+        border-color: var(--fs-acc);
+        background: rgba(163, 179, 80, 0.16);
+        box-shadow: 0 0 14px rgba(163, 179, 80, 0.25);
+      }
+      100% {
+        transform: translateY(0);
+        border-color: var(--fs-line);
+        background: rgba(22, 22, 28, 0.75);
+        box-shadow: none;
+      }
+    }
+    .queue-item-removing {
+      opacity: 0 !important;
+      transform: scale(0.92) !important;
+      max-height: 0 !important;
+      padding-top: 0 !important;
+      padding-bottom: 0 !important;
+      margin-top: 0 !important;
+      margin-bottom: 0 !important;
+      overflow: hidden !important;
+      transition: all 0.18s cubic-bezier(0.16, 1, 0.3, 1) !important;
+    }
+
+
+    /* Smooth HUD Drawer Accordion without page jumping */
+    #hud-drawer {
+      border-top: 1px solid var(--fs-line-0, #20202a);
+      background: #09090d;
+      transition: max-height 0.22s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.18s ease, padding 0.22s ease;
+      overflow-y: auto;
+    }
+    #hud-drawer.is-collapsed {
+      max-height: 0 !important;
+      opacity: 0 !important;
+      padding-top: 0 !important;
+      padding-bottom: 0 !important;
+      border-top-width: 0 !important;
+      pointer-events: none;
+      overflow: hidden !important;
+    }
+
+    /* Ensure action rows stick firmly to the bottom of equal-height cards */
+    .fs-hist-actions,
+    #page-library .fs-card > div:last-child {
+      margin-top: auto !important;
+    }
+
+    /* Adaptive equal-height studio panels on desktop to fit 768p–4K without cutting off actions */
+    @media (min-width: 1024px) {
+      #page-library .fs-card {
+        height: clamp(540px, calc(100vh - 180px), 820px);
+        max-height: calc(100vh - 180px);
+      }
+    }
+    .fs-det-imgs figure > div,
+    .lib-card {
+      aspect-ratio: 1 / 1;
+    }
+    /* Studio HUD Spec Strip */
+    /* Studio HUD Unified Accordion Box (Zero Gap) */
+    .hud-box {
+      background: var(--fs-field, #0e0e13);
+      border: 1px solid var(--fs-line, #262632);
+      border-radius: 10px;
+      overflow: hidden;
+      transition: border-color 0.15s ease;
+    }
+    .hud-box:hover {
+      border-color: var(--fs-line-2, #3e3e4e);
+    }
+    .hud-strip {
+      background: transparent;
+      display: flex;
+      align-items: center;
+      padding: 6px 10px;
+      gap: 7px;
+      font-family: var(--fs-font, monospace);
+      font-size: 11px;
+      cursor: pointer;
+      user-select: none;
+      transition: background-color 0.15s ease;
+    }
+    .hud-strip:hover {
+      background-color: rgba(255, 255, 255, 0.025);
+    }
+    .hud-sep {
+      width: 1px;
+      height: 12px;
+      background: var(--fs-line-2, #343444);
+      flex-shrink: 0;
+    }
+    .hud-box .hud-chevron {
+      transition: transform 0.24s cubic-bezier(0.16, 1, 0.3, 1), color 0.15s ease;
+      color: var(--fs-mut, #8e8e96);
+    }
+    .hud-box.open .hud-chevron {
+      transform: rotate(180deg);
+      color: var(--fs-acc, #a3b350);
+    }
+    .hud-strip:hover .hud-chevron {
+      color: var(--fs-text-hi, #ffffff);
+    }
+
+/* Stage 0 UX Fix: Queue Pill bottom-center so it never overlaps left or right column buttons */
+#qv3-stack-wrapper {
+  right: auto !important;
+  left: 50% !important;
+  transform: translateX(-50%) !important;
+  bottom: 16px !important;
+}
+
+/* Hide empty placeholder img tags until populated by Stage 3/4 JS */
+img[src=""] {
+  visibility: hidden;
+}
+
+/* Global bottom safe padding on all tab pages so floating Queue Pill never obscures controls */
+#page-qwen,
+#page-library,
+#page-studio,
+#page-settings {
+  padding-bottom: 76px !important;
+}

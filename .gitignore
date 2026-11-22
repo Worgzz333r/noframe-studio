@@ -20,6 +20,8 @@ ui_log.txt
 # персист налаштувань UI (створюється app)
 ui_settings.json
 ui_settings.json.tmp
+ui_settings_v2.json
+ui_settings_v2.json.tmp
 
 # пігулки користувача (створюється при першій пігулці, набір у кожного свій)
 pills.json
@@ -33,6 +35,8 @@ logo_256_rejected.png
 
 # трей-менеджер: рантайм-стейт черги
 fs_pending.json
+fs_jobs.json
+fs_jobs.json.tmp
 sliders.json
 sliders.json.tmp
 sliders.json.bak

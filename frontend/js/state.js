@@ -1,0 +1,48 @@
+/**
+ * Centralized reactive client store for NoFrame Studio.
+ */
+
+const listeners = new Set();
+
+export const state = {
+  activeTab: 'qwen',
+  buildId: null,
+  isDirty: false,
+  sseConnected: false,
+  editStatus: 'idle', // idle | enhancing | queued | running | done | error
+  queueExpanded: false,
+  queue: {
+    running: false,
+    paused: false,
+    finishing_current: false,
+    current_job: null,
+    progress_pct: 0,
+    phase: '',
+    items: [],
+  },
+  system: {
+    comfy_online: null,
+    llm_online: null,
+    gpu_name: '',
+    vram_used_gb: null,
+    vram_total_gb: null,
+  },
+  guideOpen: false,
+  guideTab: 'workflow',
+};
+
+export function setState(patch) {
+  Object.assign(state, patch);
+  for (const fn of listeners) {
+    try {
+      fn(state, patch);
+    } catch (err) {
+      console.error('[state listener]', err);
+    }
+  }
+}
+
+export function subscribe(fn) {
+  listeners.add(fn);
+  return () => listeners.delete(fn);
+}

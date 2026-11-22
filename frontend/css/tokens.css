@@ -1,0 +1,114 @@
+/* NoFrame Studio — Design Tokens & Base Styles */
+
+:root {
+      --fs-bg: #09090a;
+      --fs-card: #141417;
+      --fs-card-2: #0e0e11;
+      --fs-line-0: #1e1e23;
+      --fs-line: #28282f;
+      --fs-line-2: #34343d;
+      --fs-line-3: #464650;
+      --fs-field: #141418;
+      --fs-hover: #1e1e24;
+      --fs-text: #ececee;
+      --fs-text-hi: #f4f4f6;
+      --fs-mid: #b4b4bb;
+      --fs-mut: #8e8e96;
+      --fs-acc: #a3b350;
+      --fs-acc-hover: #b5c759;
+      --fs-acc-ink: #12130a;
+      --fs-acc-line: rgba(163,179,80,.45);
+      --fs-danger: #e05252;
+      --fs-danger-line: rgba(224,82,82,.55);
+      --fs-danger-bg: rgba(224,82,82,.10);
+
+      --btn-sec-bg: #101012;
+      --btn-sec-border: #2c2c34;
+      --btn-sec-hover-bg: #1a1a20;
+      --btn-sec-hover-border: #a3b350;
+      --fs-btn-ghost: rgba(255, 255, 255, 0.04);
+      --fs-font: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', monospace;
+    }
+
+    html {
+      overflow-y: scroll;
+      scrollbar-gutter: stable;
+    }
+
+    body {
+      background-color: var(--fs-bg);
+      color: var(--fs-text);
+      font-family: 'Inter', -apple-system, sans-serif;
+      margin: 0;
+      padding: 16px;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    /* ========================================================================= */
+    /* GHOST / AUTO-FADE MINIMALIST SCROLLBARS (Active on area hover & scroll)   */
+    /* ========================================================================= */
+    ::-webkit-scrollbar {
+      width: 5px;
+      height: 5px;
+    }
+    ::-webkit-scrollbar-track {
+      background: transparent;
+      margin: 6px 0;
+    }
+    ::-webkit-scrollbar-corner {
+      background: transparent;
+    }
+    
+    /* Idle state: completely transparent / ghost */
+    ::-webkit-scrollbar-thumb {
+      background: transparent;
+      border-radius: 9999px;
+      border-right: 2px solid transparent;
+      background-clip: padding-box;
+    }
+
+    /* Active on specific scrollable container hover or scroll via .sb-active */
+    html:hover::-webkit-scrollbar-thumb,
+    #hud-drawer.sb-active::-webkit-scrollbar-thumb,
+    #hud-drawer:hover::-webkit-scrollbar-thumb,
+    textarea.sb-active::-webkit-scrollbar-thumb,
+    textarea:hover::-webkit-scrollbar-thumb,
+    #hist-prompt-text.sb-active::-webkit-scrollbar-thumb,
+    #hist-prompt-text:hover::-webkit-scrollbar-thumb,
+    #lib-gallery-grid.sb-active::-webkit-scrollbar-thumb,
+    #lib-gallery-grid:hover::-webkit-scrollbar-thumb {
+      background: rgba(255, 255, 255, 0.28);
+      background-clip: padding-box;
+    }
+
+    /* When hovering directly over thumb or dragging */
+    ::-webkit-scrollbar-thumb:hover {
+      background: rgba(255, 255, 255, 0.48);
+      background-clip: padding-box;
+    }
+    ::-webkit-scrollbar-thumb:active {
+      background: var(--fs-acc, #a3b350);
+      background-clip: padding-box;
+    }
+
+    /* Inset track margins so thumb stays strictly inside rounded borders */
+    #hud-drawer::-webkit-scrollbar-track,
+    textarea::-webkit-scrollbar-track,
+    #hist-prompt-text::-webkit-scrollbar-track,
+    #lib-gallery-grid::-webkit-scrollbar-track {
+      margin: 8px 0;
+    }
+
+    /* Firefox fallback only (where ::-webkit-scrollbar is unsupported) */
+    @supports not selector(::-webkit-scrollbar) {
+      html,
+      #hud-drawer,
+      textarea,
+      #hist-prompt-text,
+      #lib-gallery-grid {
+        scrollbar-width: thin;
+        scrollbar-color: rgba(255, 255, 255, 0.2) transparent;
+      }
+    }
+    .font-brand { font-family: 'Space Grotesk', sans-serif; }
+

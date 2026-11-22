@@ -1,0 +1,81 @@
+/**
+ * DOM utilities, XSS escaping, toast notifications, and delegated data-action router.
+ */
+
+export function esc(val) {
+  return String(val ?? '')
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;');
+}
+
+export function $(selector, root = document) {
+  return root.querySelector(selector);
+}
+
+export function $$(selector, root = document) {
+  return Array.from(root.querySelectorAll(selector));
+}
+
+export function showToast(message, kind = 'info', durationMs = 3500) {
+  const stack = document.getElementById('fs-toast-stack');
+  if (!stack) return null;
+
+  const el = document.createElement('div');
+  el.className = `fs-toast ${kind === 'ok' ? 'is-ok' : kind === 'err' ? 'is-err' : kind === 'warn' ? 'is-warn' : ''}`;
+  el.innerHTML = `<span class="flex-1">${esc(message)}</span>`;
+  stack.appendChild(el);
+
+  if (durationMs > 0) {
+    setTimeout(() => {
+      el.style.opacity = '0';
+      el.style.transform = 'translateY(-4px)';
+      el.style.transition = 'opacity 0.2s, transform 0.2s';
+      setTimeout(() => el.remove(), 220);
+    }, durationMs);
+  }
+  return el;
+}
+
+export function showReloadBanner(message, buttonLabel) {
+  const stack = document.getElementById('fs-toast-stack');
+  if (!stack || document.getElementById('fs-reload-banner')) return;
+
+  const el = document.createElement('div');
+  el.id = 'fs-reload-banner';
+  el.className = 'fs-toast is-warn';
+  el.innerHTML = `
+    <span class="flex-1">${esc(message)}</span>
+    <button type="button" class="btn btn-sm btn-primary text-xs !h-6 !px-2.5" data-action="reload-page">${esc(buttonLabel)}</button>
+  `;
+  stack.appendChild(el);
+}
+
+export function closeAllDropdowns(exceptId = null) {
+  document.querySelectorAll('.select-menu.show, .select-menu.open').forEach((menu) => {
+    if (menu.id !== exceptId) {
+      menu.classList.remove('show', 'open');
+    }
+  });
+}
+
+export function toggleDropdown(menuId) {
+  const menu = document.getElementById(menuId);
+  if (!menu) return;
+  const wasOpen = menu.classList.contains('show') || menu.classList.contains('open');
+  closeAllDropdowns(menuId);
+  if (!wasOpen) {
+    menu.classList.add('show', 'open');
+  }
+}
+
+export function toggleSection(targetId, headerEl) {
+  const wrapper = document.getElementById(targetId);
+  if (!wrapper) return;
+  const isOpen = wrapper.classList.toggle('open');
+  if (headerEl) {
+    headerEl.classList.toggle('open', isOpen);
+  }
+}

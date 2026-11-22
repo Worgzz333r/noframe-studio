@@ -1,0 +1,159 @@
+# -*- coding: utf-8 -*-
+"""NoFrame Studio — FastAPI application, CSRF middleware, static mount, and SSE."""
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import secrets
+import time
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any
+
+from fastapi import FastAPI, Request
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+
+ROOT_DIR = Path(__file__).resolve().parent.parent.parent
+FRONTEND_DIR = ROOT_DIR / "frontend"
+
+# Unique per server boot so browser clients detect restarts via SSE hello
+BUILD_ID = f"{int(time.time())}-{secrets.token_hex(4)}"
+
+ALLOWED_HOSTS = {"127.0.0.1:7860", "localhost:7860"}
+ALLOWED_ORIGINS = {"http://127.0.0.1:7860", "http://localhost:7860"}
+MUTATING_METHODS = {"POST", "PUT", "DELETE", "PATCH"}
+
+_shutdown_event: asyncio.Event | None = None
+_sse_subscribers: set[asyncio.Queue[tuple[str, dict[str, Any]]]] = set()
+
+
+def get_shutdown_event() -> asyncio.Event:
+    global _shutdown_event
+    if _shutdown_event is None:
+        _shutdown_event = asyncio.Event()
+    return _shutdown_event
+
+
+def broadcast_event(event_type: str, payload: dict[str, Any]) -> None:
+    """Push an SSE event to all connected clients without blocking."""
+    dead: list[asyncio.Queue[tuple[str, dict[str, Any]]]] = []
+    for q in list(_sse_subscribers):
+        try:
+            q.put_nowait((event_type, payload))
+        except asyncio.QueueFull:
+            dead.append(q)
+    for q in dead:
+        _sse_subscribers.discard(q)
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    """Lightweight startup (<50ms) so startup.html and fs_tray.py get HTTP 200 immediately."""
+    ev = get_shutdown_event()
+    ev.clear()
+    try:
+        yield
+    finally:
+        ev.set()
+
+
+app = FastAPI(title="NoFrame Studio", docs_url=None, redoc_url=None, lifespan=lifespan)
+
+
+@app.middleware("http")
+async def host_and_csrf_guard(request: Request, call_next):
+    """Protect localhost API and media against DNS-rebinding and cross-origin CSRF."""
+    host = (request.headers.get("host") or "").strip().lower()
+    if host not in ALLOWED_HOSTS:
+        return JSONResponse({"error": "invalid_host"}, status_code=403)
+
+    if request.method.upper() in MUTATING_METHODS:
+        origin = (request.headers.get("origin") or "").strip().lower()
+        if origin not in ALLOWED_ORIGINS:
+            return JSONResponse({"error": "invalid_origin"}, status_code=403)
+
+    return await call_next(request)
+
+
+@app.get("/", include_in_schema=False)
+def serve_index():
+    return FileResponse(FRONTEND_DIR / "index.html", media_type="text/html; charset=utf-8")
+
+
+@app.get("/favicon.ico", include_in_schema=False)
+def serve_favicon():
+    return FileResponse(FRONTEND_DIR / "assets" / "favicon.png", media_type="image/png")
+
+
+@app.get("/api/health")
+def api_health():
+    return {"status": "ok", "build_id": BUILD_ID}
+
+
+@app.get("/api/events")
+async def api_events(request: Request):
+    """Server-Sent Events stream with hello(build_id), queue_state, and 15s heartbeat."""
+    q: asyncio.Queue[tuple[str, dict[str, Any]]] = asyncio.Queue(maxsize=64)
+    _sse_subscribers.add(q)
+    shutdown_ev = get_shutdown_event()
+
+    def _fmt(event: str, data: dict[str, Any]) -> str:
+        return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+
+    async def event_stream():
+        try:
+            yield _fmt("hello", {"build_id": BUILD_ID})
+            yield _fmt(
+                "queue_state",
+                {
+                    "running": False,
+                    "paused": False,
+                    "finishing_current": False,
+                    "current_job": None,
+                    "progress_pct": 0,
+                    "phase": "",
+                    "items": [],
+                },
+            )
+            while not shutdown_ev.is_set():
+                if await request.is_disconnected():
+                    break
+                get_task = asyncio.create_task(q.get())
+                stop_task = asyncio.create_task(shutdown_ev.wait())
+                done, pending = await asyncio.wait(
+                    {get_task, stop_task},
+                    timeout=15.0,
+                    return_when=asyncio.FIRST_COMPLETED,
+                )
+                for p in pending:
+                    p.cancel()
+                if stop_task in done or shutdown_ev.is_set():
+                    break
+                if get_task in done:
+                    ev_type, payload = get_task.result()
+                    yield _fmt(ev_type, payload)
+                else:
+                    yield ": ping\n\n"
+        finally:
+            _sse_subscribers.discard(q)
+
+    return StreamingResponse(
+        event_stream(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+# Mount static frontend bundles (offline-only, zero external CDNs)
+if (FRONTEND_DIR / "assets").is_dir():
+    app.mount("/assets", StaticFiles(directory=str(FRONTEND_DIR / "assets")), name="assets")
+if (FRONTEND_DIR / "css").is_dir():
+    app.mount("/css", StaticFiles(directory=str(FRONTEND_DIR / "css")), name="css")
+if (FRONTEND_DIR / "js").is_dir():
+    app.mount("/js", StaticFiles(directory=str(FRONTEND_DIR / "js")), name="js")

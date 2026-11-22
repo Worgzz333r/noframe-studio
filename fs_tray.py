@@ -296,8 +296,8 @@ def _focus_ui_window(exact_only: bool = False) -> bool:
             if n > 0:
                 buf = ctypes.create_unicode_buffer(n + 1)
                 user32.GetWindowTextW(hwnd, buf, n + 1)
-                if "filthy studios" in buf.value.lower():
-                    t = buf.value.lower()
+                t = buf.value.lower()
+                if "noframe studio" in t or "filthy studios" in t:
                     hits.append((0 if "qwen edit" in t else 1, hwnd))
             return True
 

@@ -1,0 +1,190 @@
+/* NoFrame Studio — Mask Canvas Editor */
+
+    /* Mask Canvas Editor — Unified Top-Toolbar Studio Frame (Variant 2) */
+    .mc {
+      display: flex;
+      flex-direction: column;
+      width: 100%;
+      box-sizing: border-box;
+      border: 1px solid var(--fs-line);
+      border-radius: 14px;
+      background: var(--fs-bg);
+      overflow: hidden;
+      transition: border-color 0.18s ease;
+    }
+    .mc:hover {
+      border-color: var(--fs-line-2);
+    }
+    .mc-topbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 6px 10px;
+      background: #101014;
+      border-bottom: 1px solid var(--fs-line-0);
+      flex-wrap: wrap;
+    }
+    .mc-group {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+    }
+    .mc-t {
+      width: 30px;
+      height: 30px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      border-radius: 8px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--fs-mid);
+      cursor: pointer;
+      padding: 0;
+      transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+    }
+    .mc-t:hover {
+      background: rgba(255, 255, 255, 0.06);
+      color: var(--fs-text-hi);
+    }
+    .mc-t.on {
+      background: rgba(163, 179, 80, 0.14);
+      border-color: rgba(163, 179, 80, 0.4);
+      color: var(--fs-acc);
+    }
+    .mc-t.sm {
+      width: 24px;
+      height: 24px;
+      border-radius: 6px;
+    }
+    .mc-vsep {
+      width: 1px;
+      height: 16px;
+      background: var(--fs-line);
+      margin: 0 4px;
+      flex: none;
+    }
+    .mc-mut {
+      font-size: 11px;
+      color: var(--fs-mut);
+      font-weight: 500;
+    }
+    .mc-size-inline {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      padding: 0 4px;
+    }
+    .mc-size {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 78px;
+      height: 4px;
+      margin: 0;
+      padding: 0;
+      border: 0;
+      border-radius: 9999px;
+      background: var(--fs-line-2);
+      cursor: pointer;
+      outline: none;
+    }
+    .mc-size::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 13px;
+      height: 13px;
+      border-radius: 50%;
+      background: var(--fs-acc);
+      border: 2px solid #101014;
+      box-shadow: 0 1px 4px rgba(0, 0, 0, 0.65);
+      cursor: pointer;
+      transition: transform 0.14s ease, background-color 0.14s ease;
+    }
+    .mc-size:hover::-webkit-slider-thumb {
+      background: var(--fs-acc-hover);
+      transform: scale(1.15);
+    }
+    .mc-stage {
+      position: relative;
+      width: 100%;
+      aspect-ratio: 1 / 1;
+      max-height: calc(100vh - 340px);
+      min-height: 280px;
+      overflow: hidden;
+      background: #08080a;
+      outline: none;
+      touch-action: none;
+      cursor: pointer;
+    }
+    .mc-empty {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      color: var(--fs-mut);
+      pointer-events: none;
+      z-index: 5;
+      text-align: center;
+      padding: 16px;
+    }
+    .mc-stage.has .mc-empty {
+      display: none;
+    }
+    .mc-footer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      height: 34px;
+      padding: 0 10px;
+      background: #101014;
+      border-top: 1px solid var(--fs-line-0);
+    }
+
+    /* Mask Canvas Fullscreen Mode (keeps unified topbar + full stage + footer) */
+    .mc.mc-fs, .mc:fullscreen {
+      position: fixed !important;
+      inset: 0 !important;
+      z-index: 99999 !important;
+      width: 100vw !important;
+      height: 100vh !important;
+      margin: 0 !important;
+      border: none !important;
+      border-radius: 0 !important;
+      background: #070709 !important;
+      display: flex !important;
+      flex-direction: column !important;
+    }
+    .mc.mc-fs .mc-stage, .mc:fullscreen .mc-stage {
+      flex: 1 !important;
+      height: auto !important;
+      max-height: none !important;
+      aspect-ratio: auto !important;
+      background: #050507 !important;
+    }
+
+    #live-canvas {
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      transform: translate(-50%, -50%) scale(var(--canvas-scale, 1));
+      max-width: 100%;
+      max-height: 100%;
+      width: auto;
+      height: auto;
+      aspect-ratio: var(--canvas-ar, 1 / 1);
+      cursor: crosshair;
+      box-shadow: 0 0 32px rgba(0, 0, 0, 0.7);
+    }
+
+
+/* Stage 0 compact canvas/result height on Qwen Edit (1440x900 fit) */
+#page-qwen .mc-stage,
+#page-qwen #result-preview-box {
+  height: clamp(380px, 50vh, 580px);
+  max-height: clamp(380px, 50vh, 580px);
+}

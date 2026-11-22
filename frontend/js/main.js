@@ -1,0 +1,204 @@
+/**
+ * NoFrame Studio — main entry point (Stage 0 shell: tabs, guide modal, queue pill, SSE).
+ */
+import { state, setState } from './state.js';
+import { closeAllDropdowns, toggleDropdown, toggleSection } from './dom.js';
+import { connectSSE } from './api.js';
+import { t } from './i18n.js';
+
+const TAB_PAGES = {
+  qwen: { pageId: 'page-qwen', btnId: 'tab-btn-qwen', display: 'grid' },
+  library: { pageId: 'page-library', btnId: 'tab-btn-library', display: 'grid' },
+  studio: { pageId: 'page-studio', btnId: 'tab-btn-studio', display: 'block' },
+  settings: { pageId: 'page-settings', btnId: 'tab-btn-settings', display: 'grid' },
+};
+
+function updateTabSlider(btnEl) {
+  const slider = document.getElementById('fs-tab-slider');
+  if (!slider || !btnEl) return;
+  slider.style.left = `${btnEl.offsetLeft}px`;
+  slider.style.width = `${btnEl.offsetWidth}px`;
+}
+
+export function switchTab(tabKey) {
+  if (!TAB_PAGES[tabKey]) return;
+  closeAllDropdowns();
+
+  for (const [key, cfg] of Object.entries(TAB_PAGES)) {
+    const page = document.getElementById(cfg.pageId);
+    const btn = document.getElementById(cfg.btnId);
+    const active = key === tabKey;
+    if (page) {
+      page.style.display = active ? cfg.display : 'none';
+      page.classList.toggle('tab-active', active);
+    }
+    if (btn) {
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-selected', active ? 'true' : 'false');
+      if (active) updateTabSlider(btn);
+    }
+  }
+  setState({ activeTab: tabKey });
+}
+
+function openGuideModal() {
+  const modal = document.getElementById('guide-modal');
+  if (!modal) return;
+  modal.classList.add('is-open');
+  setState({ guideOpen: true });
+}
+
+function closeGuideModal() {
+  const modal = document.getElementById('guide-modal');
+  if (!modal) return;
+  modal.classList.remove('is-open');
+  setState({ guideOpen: false });
+}
+
+function switchGuideTab(tabName) {
+  const tabs = ['workflow', 'recipes', 'shortcuts'];
+  for (const name of tabs) {
+    const btn = document.getElementById(`guide-tab-${name}`);
+    const sec = document.getElementById(`guide-sec-${name}`);
+    const active = name === tabName;
+    if (sec) sec.style.display = active ? (name === 'workflow' ? 'block' : 'grid') : 'none';
+    if (btn) {
+      btn.className = active
+        ? 'flex-1 py-1.5 px-2.5 rounded-md text-xs font-medium transition-colors flex items-center justify-center gap-1.5 bg-[var(--fs-card-2)] text-[var(--fs-acc)] shadow-sm border border-[rgba(163,179,80,0.3)]'
+        : 'flex-1 py-1.5 px-2.5 rounded-md text-xs font-medium transition-colors flex items-center justify-center gap-1.5 text-[var(--fs-mut)] hover:text-[var(--fs-text)] border border-transparent';
+    }
+  }
+  setState({ guideTab: tabName });
+}
+
+function setQueueExpanded(expanded) {
+  const wrap = document.getElementById('qv3-stack-wrapper');
+  if (!wrap) return;
+  wrap.classList.toggle('expanded', expanded);
+  setState({ queueExpanded: expanded });
+}
+
+function renderQueueShell(q) {
+  const wrap = document.getElementById('qv3-stack-wrapper');
+  if (!wrap) return;
+  const active = Boolean(q && (q.running || (q.items && q.items.length > 0)));
+  wrap.classList.toggle('is-idle', !active);
+
+  const emptyState = document.getElementById('qv3-reel-empty-state');
+  const activeCard = document.getElementById('qv3-reel-active-card');
+  const controlRow = document.getElementById('qv3-reel-control-row');
+  const badge = document.getElementById('film-reel-badge');
+
+  const count = (q?.items?.length || 0) + (q?.current_job ? 1 : 0);
+  if (badge) badge.textContent = `${count} in queue`;
+  if (emptyState) emptyState.style.display = active ? 'none' : 'block';
+  if (activeCard) activeCard.style.display = q?.current_job ? 'block' : 'none';
+  if (controlRow) controlRow.style.display = active ? 'grid' : 'none';
+
+  const pillCount = document.getElementById('qv3-pill-count');
+  const pillPct = document.getElementById('qv3-pill-pct');
+  const pillTitle = document.getElementById('qv3-pill-title');
+  if (pillCount) pillCount.textContent = String(count);
+  if (pillPct) pillPct.textContent = `${Math.round(q?.progress_pct || 0)}%`;
+  if (pillTitle) {
+    pillTitle.textContent = q?.finishing_current
+      ? t('queue.finishing')
+      : q?.paused
+        ? t('queue.paused')
+        : t('queue.in_process');
+  }
+}
+
+function bindDelegatedActions() {
+  document.addEventListener('click', (ev) => {
+    const actionEl = ev.target.closest('[data-action]');
+    if (!actionEl) {
+      if (!ev.target.closest('.custom-select')) {
+        closeAllDropdowns();
+      }
+      return;
+    }
+
+    const action = actionEl.dataset.action;
+    switch (action) {
+      case 'switch-tab':
+        switchTab(actionEl.dataset.tab);
+        break;
+      case 'open-guide':
+        openGuideModal();
+        break;
+      case 'close-guide':
+        closeGuideModal();
+        break;
+      case 'close-guide-backdrop':
+        if (ev.target === actionEl) closeGuideModal();
+        break;
+      case 'switch-guide-tab':
+        switchGuideTab(actionEl.dataset.guideTab);
+        break;
+      case 'guide-goto-studio-pills':
+        closeGuideModal();
+        switchTab('studio');
+        break;
+      case 'toggle-section':
+        toggleSection(actionEl.dataset.target, actionEl);
+        break;
+      case 'toggle-dropdown':
+        ev.stopPropagation();
+        toggleDropdown(actionEl.dataset.menu);
+        break;
+      case 'queue-expand':
+        setQueueExpanded(true);
+        break;
+      case 'queue-collapse':
+        setQueueExpanded(false);
+        break;
+      case 'reload-page':
+        window.location.reload();
+        break;
+      default:
+        break;
+    }
+  });
+
+  document.addEventListener('keydown', (ev) => {
+    const tag = (ev.target?.tagName || '').toLowerCase();
+    const inInput = tag === 'input' || tag === 'textarea' || ev.target?.isContentEditable;
+
+    if (ev.key === 'Escape') {
+      closeAllDropdowns();
+      if (state.guideOpen) {
+        closeGuideModal();
+      } else if (state.queueExpanded) {
+        setQueueExpanded(false);
+      }
+      return;
+    }
+
+    if (!inInput && ev.key === '?') {
+      ev.preventDefault();
+      if (state.guideOpen) closeGuideModal();
+      else openGuideModal();
+    }
+  });
+
+  window.addEventListener('resize', () => {
+    const activeBtn = document.getElementById(TAB_PAGES[state.activeTab]?.btnId);
+    if (activeBtn) updateTabSlider(activeBtn);
+  });
+}
+
+function init() {
+  bindDelegatedActions();
+  switchTab('qwen');
+  renderQueueShell(state.queue);
+  connectSSE({
+    onQueueState: renderQueueShell,
+  });
+}
+
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', init);
+} else {
+  init();
+}

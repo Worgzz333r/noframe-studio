@@ -1,0 +1,1 @@
+# NoFrame Studio core modules
