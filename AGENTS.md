@@ -1,80 +1,76 @@
-# Filthy Studios — Пам'ять та інструкції для AI Агентів
+# AGENTS.md — інструкція для AI-агентів у проєкті NoFrame Studio
 
-## Розташування та посилання
-- **Корінь проекту:** `d:\AI\imagegen\`
-- **Головний інтерактивний макет (Джерело правди для UI):** `d:\AI\imagegen\design\mockup_all_pages.html`
-- **Гайд по стилях та архітектурі:** `d:\AI\imagegen\DESIGN_GUIDE.md`
-- **Єдиний робочий CSS:** `d:\AI\imagegen\design\theme\studio.css` (UTF-8 БЕЗ BOM)
-- **Головний бекенд:** `d:\AI\imagegen\app_comfy.py` (порт 7860)
+Локальний генератор і редактор зображень (**NoFrame Studio**) на базі **FastAPI + Vanilla HTML/CSS/JS** (`:7860`), **ComfyUI** (`:8188`) та **Qwen3-VL 4B sidecar** (`:8081`).
+Старий Gradio-білд архівовано в гілці `legacy/gradio`; у `main` Gradio відсутній повністю.
 
 ---
 
-## Ключові домовленості та дизайн-система (узгоджено 19.11)
+## 1. Карта проєкту
 
-### 1. Верстка та мова
-- **Уся верстка, лейбли кнопок, бейджі та інтерфейс — СТРОГО англійською мовою** (жодного кириличного символу в DOM-розмітці чи HTML-атрибутах).
-- Кирилізація залишається тільки для службових внутрішніх ключів логіки (`status == "Генерується"`, `== "авто"`).
-
-### 2. Вікно результату (Result Box)
-- Порожній стан містить **виключно мінімалістичну SVG-іконку зображення** та лаконічний напис `Result will appear here` по центру.
-- **Жодних логотипів, аватарів, зелених рамок чи штучних карток у плейсхолдері.**
-- **Текстовий індикатор статусу процесу:** розміщується прямо над рядком використаного сіду:
-  - `Enhancing prompt...` — під час підсилення промпта через LLM Sidecar (пульсуюча бурштинова крапка + бейдж `LLM sidecar`).
-  - `Generating image... <%>` — під час генерації (пульсуюча оливкова крапка + бейдж `rendering`).
-  - `Ready · N.Ns` — після завершення генерації із фіксацією точного часу в секундах (оливкова крапка + бейдж `done`).
-  - `Paused · <%>` / `Generation stopped` — при паузі або зупинці з панелі черги.
-- **Рядок використаного сіду (Used seed):** під індикатором статусу розміщується компактний мета-рядок `Used seed: <число>` з кнопками швидкої дії:
-  - `Copy` — копіює значення сіду в буфер обміну з миттєвим фідбеком (`Copied!`).
-  - `Reuse` — автоматично підставляє це значення в поле `Seed` у блоці Advanced Settings і відкриває акордеон, якщо він був згорнутий.
-
-### 3. Контекстні дії очищення та скидання (Reset / Clear Actions)
-- **Кнопки Clear у промптах:**
-  - Кнопка `Clear` біля поля вводу промпту (`prompt-input`) та `Final Prompt` відображається **лише тоді, коли поле містить текст**. Коли текст порожній — кнопка прихована (`display: none`).
-- **Мікро-дії Reset у секціях:**
-  - Секція пігулок (`Prompt Addons`): посилання `Reset` у шапці акордеона поруч із `Manage Pills` з'являється **лише тоді, коли вибрано хоча б 1 пігулку**. В 1 клік скидає всі активні пігулки та ховає себе.
-  - Секція слайдерів (`Modifier Sliders`): посилання `Reset` у шапці акордеона поруч із `Manage Sliders` з'являється **лише тоді, коли хоча б 1 слайдер не на дефолті**. В 1 клік повертає всі слайдери в нейтраль та ховає себе.
-
-### 4. Модальне вікно довідки («How it works»)
-- Відкривається кнопкою `How it works` над Result Preview.
-- Розділене на **3 структуровані вкладки**:
-  1. `Canvas & Mask`: робота з канвасом, нанесення маски (гарячі клавіші B/E, розмір, Ctrl+Z), згладжування краю (Mask Feathering) та референси (Ref 2/3).
-  2. `Prompts & Modifiers`: введення змін, розумні кнопки Clear, набори пігулок (Pills) і повзунки (Sliders) з миттєвим скиданням Reset, збагачення через LLM Sidecar (Enhance Prompt).
-  3. `Queue & Output`: 2-рівневий док черги (Pill/Drawer, пауза, зупинка), копіювання та повторне використання Used Seed (Copy/Reuse), повернення результату в роботу (Result to Canvas) та режим порівняння (Compare).
-
-### 5. Плаваючий док черги (Generation Queue Stack — Variant 3)
-- **Строго 2 стани — без проміжних карток чи 3D-колод:**
-  1. **Компактний піл (Pill, згорнутий стан):**
-     - В стані спокою (Idle): `[•] Queue Idle  0 ▴` шириною ~175px (кнопки дій приховані).
-     - В стані генерації (Active): `[• 68%] In Process` (або `Paused` на паузі) акуратною шириною ~228px + швидкі кнопки прямо на пілі:
-       - **Міні Pause / Resume** (бурштинова іконка `❚❚` / `▶`) — пауза/відновлення в 1 клік без розгортання ящика (`event.stopPropagation()`).
-       - **Міні Stop** (рожева іконка `■`) — скасування поточного завдання без розгортання ящика (`event.stopPropagation()`).
-       - Поруч лічильник та шеврон `3 ▴`: клік по будь-якій іншій частині пілу розгортає ящик черги (`Drawer`).
-  2. **Розгорнутий ящик (Drawer):**
-     - Ширина 380px, кнопка `Collapse ⌄` (або клік поза доком) миттєво повертає в компактний піл.
-     - Кнопки керування в один ряд: `Pause / Resume`, `Stop`, `Stop All`.
-     - Картка активного завдання (прев'ю, прогрес-бар, промпт) + список очікуючих завдань з перестановкою вгору/вниз та видаленням.
-
-### 6. Редактор маски (Mask Canvas Editor)
-- **Інструменти малювання та виділення:**
-  - `Brush (B)` — нанесення маски пензлем.
-  - `Eraser (E)` — стирання маски.
-  - `Lasso (L)` — довільне контурне виділення.
-  - `Magic Wand (W)` — розумний вибір колірної зони в 1 клік (flood-fill за подібністю кольору).
-- **Керування маскою:**
-  - `Invert (I)` — інверсія маски (кнопка в бічному тулбарі та у верхній плашці полотна).
-  - `Clear` — швидке очищення маски.
-- **Гарячі клавіші (Shortcuts):** винесено в кнопку `Shortcuts` у шапці картки редактора маски (поповер із матового темного скла з `<kbd>` тегами для `B`, `E`, `L`, `W`, `I`, `[ ]`, `Ctrl+Z/Y`, `Esc`). Клавіші працюють прямо з клавіатури. Простір під канвасом вільний.
-
-### 4. Вкладки (Tabs Navigation)
-- **Порядок і стиль вкладок (узгоджено 20.11):** 1. `Qwen Edit`, 2. `Library`, 3. `Studio`. Стиль Modern Underline Strip (без важкої темної рамки-капсули). Чисті текстові кнопки з іконками над єдиною горизонтальною базовою лінією розділювача (`border-b`). Активна вкладка підкреслюється динамічною плаваючою оливковою лінією 2px (`--fs-acc`), що плавно слайдиться (`cubic-bezier(0.16, 1, 0.3, 1)`) між вкладками при перемиканні, зі світловим неоновим сяйвом (`--fs-acc-glow`) та підсвіченою іконкою. Жодних зайвих бейджів/лічильників.
-- **Qwen Edit (`page-qwen`):** НЕ ЗМІНЮВАТИ без прямого запиту користувача.
-- **Library (`page-library`):** уніфікована 4-колонкова сітка з фільтрами, мульти-вибором та 3-компонентним інспектором деталей генерації.
-- **Studio (`page-studio`):** уніфікований темний дизайн під макет (таблиця Prompt Pills з категоріями та редактором + Sliders Registry з мапінгом дискретних кроків).
+| Шлях | Призначення |
+|---|---|
+| `app_comfy.py` | Entrypoint Uvicorn на `127.0.0.1:7860`, UTF-8 stdout/stderr, tray mutex/Windows Job guard (`FS_ALLOW_NO_TRAY=1` для dev/тестів) |
+| `fs_tray.py` | Системний трей (власник Windows Job `FilthyStudiosJob` + локальний IPC `FS_TRAY_PORT`/`FS_TRAY_TOKEN` для керування сервісами й діалогу Browse) |
+| `fs/core/config.py` | `ROOT_DIR`, `app_config.json` (`reload_config` + атомарний запис), `ui_settings_v2.json` |
+| `fs/core/comfy.py` | ComfyUI HTTP/WS клієнт (`submit_prompt`, `get_history`, `get_comfy_queue`, `comfy_ws_url`, `NODE_PHASES`), VRAM без `torch`, `free_vram()`, `list_loras()`, `build_qwen_workflow()` |
+| `fs/core/enhancer.py` | Qwen3-VL 4B sidecar клієнт (`-c 8192`), `enhance_prompt`, `complete_pill`, `complete_slider`, `apply_pills`, `apply_sliders`, `slider_uc` |
+| `fs/core/pipeline.py` | `validate_mask_dimensions`, `mask_to_binary`, `resolve_inputs`, `prepare_masked_qwen_crop`, `apply_crop_stitch`, `enhance_edit_prompt`, `prepare_and_submit`, `check_and_finish`, `build_regenerate_spec` |
+| `fs/core/queue.py` | Двошарова персистентна черга `JobQueue` (`fs_jobs.json`, depth=1 у ComfyUI, WS-прогрес + HTTP fallback, чесна пауза, `stop_all` скидає `paused`, crash recovery) |
+| `fs/core/history.py` | `history.jsonl` (міграція `id`/`bookmarked`/`source_gen_id`), `Keep last N` із захистом закладок і спільних файлів, ліниві WebP-мініатюри, `scan_orphans`/`import_orphans`, `cleanup_temp_and_logs` |
+| `fs/core/pills.py` | CRUD `pills.json` (без ліміту кількості, `RLock` + атомарний запис) |
+| `fs/core/sliders.py` | CRUD `sliders.json` (словникова адресація `{id: val}`, `RLock` + атомарний запис) |
+| `fs/prompts/*.txt` | Системні промпти Qwen3-VL 4B (`qwen_enhancer_prompt.txt`, `qwen_pill_prompt.txt`, `qwen_pill_complete_prompt.txt`, `qwen_slider_complete_prompt.txt`) |
+| `fs/api/app.py` | FastAPI app, Host/Origin CSRF middleware, thread-safe `broadcast_event()` (`call_soon_threadsafe`), SSE `/api/events`, легкий `lifespan` (<50 мс) |
+| `fs/api/routes_*.py` | `routes_edit.py`, `routes_library.py`, `routes_studio.py`, `routes_system.py` |
+| `frontend/index.html` | Чиста розмітка 4 вкладок + модалки + Queue Pill/Drawer (0 inline `onclick`, 0 зовнішніх CDN) |
+| `frontend/css/*.css` | `tokens.css`, `components.css`, `canvas.css`, `pages.css`, `fonts.css`, `tailwind.min.css` |
+| `frontend/js/*.js` | Нативні ES-модулі: `main.js`, `state.js`, `api.js`, `dom.js`, `i18n.js`, `canvas.js`, `edit.js`, `queue.js`, `library.js`, `viewer.js`, `studio.js`, `settings.js` |
 
 ---
 
-## Технічні правила коду
-- **CSS без BOM:** `studio.css` зберігати строго як UTF-8 without BOM.
-- **JS в app_comfy.py:** HEAD-скрипт живе в `_HEAD_P1` одним рядком. Будь-які правки обов'язково верифікувати через `node --check`.
-- **Gradio обмеження:** `gr.Timer` та `gr.State` — тільки на верхньому рівні `build_ui`. Для невидимих компонентів використовувати `display:none` замість `visible=False`.
-- **Scrollbar Layout Shift & Double Scrollbar:** `html` має `overflow-y: scroll; scrollbar-gutter: stable;`, а `body` залишається зі стандартним `overflow: visible` (без `overflow-x: hidden`). Акордеони `.fs-expand-wrapper` та `.fs-expand-inner` завжди мають `overflow: hidden` (зокрема при `.open`), що блокує витік контенту в DOM під час 300мс CSS Grid анімації та запобігає тимчасовому переповненню `body` і спавну другого скролбара на десктопі. Доскрол вниз (`window.scrollBy`) працює у 2 фази (швидкий старт на 90мс + фінальне доведення на 280мс із запасом 32px), що гарантує 100% видимість усіх нижніх повзунків (Denoise, Steps, CFG).
+## 2. Критичні інваріанти (НЕ ламати)
+
+1. **Кодування UTF-8 без BOM** для всіх `.py`, `.js`, `.css`, `.html`, `.json`, `.bat` файлів.
+2. **100% offline фронтенд:** жодних зовнішніх CDN (шрифтів, Tailwind, іконок); усе живе локально в `frontend/assets/` і `frontend/css/`.
+3. **Безпека localhost (`fs/api/app.py`):**
+   - `Host ∈ {"127.0.0.1:7860", "localhost:7860"}` для всіх запитів.
+   - `Origin ∈ {"http://127.0.0.1:7860", "http://localhost:7860"}` для всіх `POST`/`PUT`/`DELETE`/`PATCH`.
+   - Увесь динамічний HTML у JS екранувати через `esc()` з `frontend/js/dom.js`; обробники кліків — тільки через делегування `data-action` у `main.js` (0 inline `onclick`).
+4. **Не блокувати asyncio event loop FastAPI:**
+   - Блокуючі HTTP/файлові виклики в `async def` роутах (наприклад `/api/enhance`, `/api/generate`) запускати через `await asyncio.to_thread(...)`.
+   - `lifespan` при старті має віддавати керування за <50 мс (`recover_async=True`, очищення логів у фоні, мініатюри генеруються ліниво).
+   - Пуш SSE з фонового потоку `JobQueue` іде тільки через thread-safe `broadcast_event()`.
+5. **Не імпортувати `torch` у процесі UI:** VRAM читається через ComfyUI `/system_stats` із фолбеком на `nvidia-smi`.
+6. **Інваріанти пайплайна і черги:**
+   - `canvas.js` експортує **lossless PNG `Blob`** (`exportCanvasBlobs()`); сервер перевіряє `mask.size == image.size` (інакше `400`).
+   - `check_and_finish()` перевіряє `entry["status"]["status_str"] == "error"` **до** `outputs` (інакше перервані задачі зависають назавжди).
+   - `work_image` для `mask_crop` зберігається в `history/queue_staging/{job_id}/`, а не в `%TEMP%`, щоб пережити рестарт.
+   - У ComfyUI одночасно подається не більше **1** задачі; `stop_all()` скидає `paused = False`.
+   - `build_qwen_workflow()` і `NODE_PHASES` синхронізовані та покриті golden-тестом `tests/test_workflow.py`.
+7. **Три правила пріоритету промптів і референсів:**
+   - Порожній канвас + `Ref 2` → `Ref 2` стає базовим кадром, `Ref 3` — першим референсом, маска скидається.
+   - `Enhance Prompt` бере `Final Prompt` (якщо непорожній), інакше `Prompt`, передає маску в Qwen VL та ідемпотентно додає пігулки й слайдери.
+   - `Generate`: при непорожньому `Final Prompt` або коли обидва поля порожні — `auto_enhance` пропускається.
+8. **Захист даних користувача:**
+   - `history/` і `history.jsonl` — ніколи не видаляти записи без явного запиту користувача; `bookmarked: true` захищені від ротації `Keep last N`; спільні файли перевіряються перед видаленням; `Regenerate` не підмінює `out` замість відсутнього `ref` (`t2i` з `ref=None` лишається `t2i`, видалений `ref` повертає `409 source_missing`).
+   - `state.isDirty` (активна маска або штрих) блокує сліпий `location.reload()` при зміні `build_id` по SSE, показуючи банер-тост.
+
+---
+
+## 3. Верифікація після змін
+
+Перед комітом обов'язково прогнати:
+
+```powershell
+# 1. Компіляція Python
+.venv\Scripts\python.exe -m py_compile app_comfy.py fs_tray.py fs/api/*.py fs/core/*.py
+
+# 2. Юніт- та інтеграційні тести
+.venv\Scripts\python.exe -m unittest discover -s tests -p "test_*.py"
+
+# 3. Матриця сніпетів (160 комбінацій)
+.venv\Scripts\python.exe tests/snippet_matrix.py
+
+# 4. Синтаксис усіх JS-модулів
+Get-ChildItem frontend/js/*.js | ForEach-Object { node --check $_.FullName }
+```

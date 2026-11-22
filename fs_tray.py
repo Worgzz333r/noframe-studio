@@ -439,7 +439,7 @@ def _wait_open_ui() -> None:
 
 
 # ── Іконка трею (логотип + 3 крапки статусу) ────────────────────────────────
-_LOGO_PATH  = os.path.join(APP_DIR, "static", "logo_256.png")
+_LOGO_PATH  = os.path.join(APP_DIR, "frontend", "assets", "logo_256.png")
 _logo_cache: "Image.Image | None" = None
 
 _DOT_RGB = {"on": (52, 199, 89, 255),     # #34c759
@@ -829,7 +829,7 @@ class TrayPopup:
 SERVICES = [  # (ключ, назва, порт, health-path, запуск)
     ("comfy", "ComfyUI",     COMFY_PORT, "/queue",  _start_comfy),
     ("llm",   "LLM Sidecar", LLM_PORT,   "/health", _start_llm),
-    ("ui",    "Gradio UI",   UI_PORT,    "",        _start_ui),
+    ("ui",    "NoFrame UI",  UI_PORT,    "",        _start_ui),
 ]
 _WAIT_SECS = 60   # скільки після кліку «Запустити» горить бурштинова крапка
                   # (холодний старт ComfyUI — 30-60с, 25 було замало)

@@ -15,10 +15,11 @@ from typing import Any
 
 from fs.core import comfy, config, sliders as sl_mod
 
-QWEN_SYS_PROMPT = str(config.ROOT_DIR / "qwen_enhancer_prompt.txt")
-PILL_SYS_PROMPT = str(config.ROOT_DIR / "qwen_pill_prompt.txt")
-PILL_COMPLETE_SYS_PROMPT = str(config.ROOT_DIR / "qwen_pill_complete_prompt.txt")
-SLIDER_COMPLETE_SYS_PROMPT = str(config.ROOT_DIR / "qwen_slider_complete_prompt.txt")
+_PROMPTS_DIR = config.ROOT_DIR / "fs" / "prompts"
+QWEN_SYS_PROMPT = str(_PROMPTS_DIR / "qwen_enhancer_prompt.txt")
+PILL_SYS_PROMPT = str(_PROMPTS_DIR / "qwen_pill_prompt.txt")
+PILL_COMPLETE_SYS_PROMPT = str(_PROMPTS_DIR / "qwen_pill_complete_prompt.txt")
+SLIDER_COMPLETE_SYS_PROMPT = str(_PROMPTS_DIR / "qwen_slider_complete_prompt.txt")
 
 
 def apply_pills(prompt: str, texts: list[str] | None) -> str:

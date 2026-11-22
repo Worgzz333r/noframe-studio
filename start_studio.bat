@@ -6,7 +6,7 @@ cd /d D:\AI\imagegen
 set "FS_STARTUP_BROWSER=1"
 set /a WAIT_COUNT=0
 
-rem Стартова сторінка відкриється миттєво й сама перейде в Gradio.
+rem Стартова сторінка відкриється миттєво й сама перейде в NoFrame Studio.
 start "" "%~dp0startup.html"
 
 rem Трей приховано (mutex не дасть дубля; job привʼяже сервіси до трею).

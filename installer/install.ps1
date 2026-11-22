@@ -158,7 +158,7 @@ $form.FormBorderStyle = "FixedDialog"
 $form.StartPosition = "CenterScreen"
 
 $lblTitle = New-Object System.Windows.Forms.Label
-$lblTitle.Text = "Встановлення Filthy Studios (Gradio + ComfyUI + sidecar-LLM)"
+$lblTitle.Text = "Встановлення NoFrame Studio (FastAPI UI + ComfyUI + sidecar-LLM)"
 $lblTitle.Font = New-Object System.Drawing.Font("Segoe UI", 12, [System.Drawing.FontStyle]::Bold)
 $lblTitle.Location = New-Object System.Drawing.Point(20, 15)
 $lblTitle.Size = New-Object System.Drawing.Size(660, 30)

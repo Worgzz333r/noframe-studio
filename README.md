@@ -1,124 +1,111 @@
-# Filthy Studios
+# NoFrame Studio
 
-Локальний генератор/редактор зображень: Gradio UI (порт **7860**) → ComfyUI (**8188**) → LLM-sidecar для покращення промптів (**8081**). Модель: Qwen Image 2.1 UC int8 (8 ГБ VRAM).
+Локальний генератор і редактор зображень на базі **Qwen Image 2.1 UC int8** (8 ГБ VRAM):
+**FastAPI + Vanilla HTML/CSS/JS** (`:7860`, 100% offline) → **ComfyUI** (`:8188`) → **Qwen3-VL 4B sidecar** (`:8081`).
+
+---
+
+## Архітектура
+
+```mermaid
+flowchart LR
+    Tray["fs_tray.py (Windows Job + Tk IPC)"] -->|spawns| App["app_comfy.py (Uvicorn :7860)"]
+    Tray -->|spawns| Comfy["ComfyUI (:8188)"]
+    Tray -->|spawns| LLM["Qwen3-VL 4B (:8081)"]
+
+    Browser["Browser UI (frontend/)"] -->|REST JSON / Multipart PNG| API["FastAPI (fs/api/)"]
+    Browser <-->|SSE /api/events| API
+
+    API --> Queue["fs/core/queue.py (fs_jobs.json, depth=1)"]
+    Queue --> Pipeline["fs/core/pipeline.py (crop/stitch/enhance)"]
+    Pipeline -->|HTTP| LLM
+    Pipeline -->|HTTP client_id| Comfy
+    Queue <-->|WS /ws?clientId=...| Comfy
+    Queue --> History["fs/core/history.py"]
+    API --> History
+    API --> Studio["fs/core/pills.py & sliders.py"]
+    API --> Config["fs/core/config.py"]
+```
+
+### Структура проєкту
+
+```text
+d:\AI\imagegen\
+├── app_comfy.py                 # Тонкий Uvicorn entrypoint (127.0.0.1:7860, tray mutex/job guard)
+├── fs_tray.py                   # Системний трей (власник Windows Job + локальний IPC для Services і Browse)
+├── start_studio.bat             # Основний запуск (startup.html + fs_tray.py)
+├── start.bat                    # Запасний прямий запуск UI (FS_ALLOW_NO_TRAY=1)
+├── startup.html                 # Екран завантаження з авто-переходом на :7860
+├── fs/
+│   ├── core/
+│   │   ├── config.py            # ROOT_DIR, app_config.json (reload + atomic write), ui_settings_v2.json
+│   │   ├── comfy.py             # ComfyUI HTTP/WS хелпери, VRAM без torch, list_loras, build_qwen_workflow, NODE_PHASES
+│   │   ├── enhancer.py          # Qwen3-VL 4B клієнт, apply_pills / apply_sliders / slider_uc, autocomplete
+│   │   ├── pipeline.py          # Пайплайн: mask_to_binary, crop/stitch, enhance, prepare_and_submit, check_and_finish
+│   │   ├── queue.py             # Двошарова черга (fs_jobs.json, depth=1 у ComfyUI, WS + HTTP fallback, recovery)
+│   │   ├── history.py           # history.jsonl (міграція id/bookmarked/source_gen_id), Keep last N, lazy WebP thumbs, orphans
+│   │   ├── pills.py             # CRUD pills.json (необмежена кількість, RLock + atomic write)
+│   │   └── sliders.py           # CRUD sliders.json (словникова адресація {id: val}, RLock + atomic write)
+│   ├── api/
+│   │   ├── app.py               # FastAPI, Host/Origin CSRF middleware, thread-safe SSE /api/events, static mount
+│   │   ├── routes_edit.py       # /api/enhance, /api/generate, /api/models, /api/queue/*, /media/queue/*
+│   │   ├── routes_library.py    # /api/library/*, /api/library/{id}/regenerate, /media/history/*, /api/system/orphans/*
+│   │   ├── routes_studio.py     # /api/pills/*, /api/sliders/*, /api/pack/export|import
+│   │   └── routes_system.py     # /api/system/*, /api/config, /api/ui-settings
+│   └── prompts/                 # Системні промпти для Qwen3-VL 4B (enhancer, pills, sliders)
+├── frontend/                    # 100% offline UI (0 CDN, 0 build step)
+│   ├── index.html               # 4 вкладки + Queue Pill/Drawer + Help/Lightbox/Delete модалки
+│   ├── assets/                  # Локальні woff2 шрифти (Inter, Space Grotesk) + лого/іконка
+│   ├── css/                     # tokens.css, components.css, canvas.css, pages.css, fonts.css, tailwind.min.css
+│   └── js/                      # Нативні ES-модулі: main, state, api, dom, i18n, canvas, edit, queue, library, viewer, studio, settings
+├── tests/                       # Автотести: queue, edit API, workflow golden, history v2, studio v2, pills, sliders, snippet_matrix
+├── history/                     # Локальна бібліотека генерацій (history.jsonl, out/, raw/, refs/, masks/, thumbs/, queue_staging/)
+└── design/                      # Макети та план рефактору (refactor-plan.md)
+```
+
+---
+
+## Основні можливості
+
+- **Qwen Edit + Mask Canvas Editor (`frontend/js/canvas.js`):**
+  - Brush (`B`), Eraser (`E`), полігональне Lasso (`L`, `Alt+drag` стирає), Magic Wand (`W`, `Alt+click` віднімає, толерантність `1..128`), Invert (`I`).
+  - Зум у точку курсора (`wheel`, `1:1`, `+`/`−`, `0`/`Fit`), `Space`/СКМ pan, `MAXSIDE=2560`, Undo/Redo (30 кроків, 1-байтні альфа-зліпки), фулскрін (`Esc`), drag&drop і `Ctrl+V`.
+  - Авто-сесія в `IndexedDB` (`noframe_studio_db`): кадр і маска відновлюються після `F5` або рестарту UI.
+  - Передача зображення й маски на сервер як **бінарні lossless PNG `Blob`** через `multipart/form-data` — при масковому кропі зовнішні пікселі збігаються **біт-у-біт** (diff = `0`).
+- **Двошарова черга (`fs/core/queue.py`):**
+  - Очікуючі задачі зберігаються у `fs_jobs.json`, вхідні файли — у `history/queue_staging/{job_id}/`, у ComfyUI одночасно подається не більше **1** задачі.
+  - Живий прогрес через WebSocket `/ws?clientId=...` (`NODE_PHASES` + `Sampling step/total`) із прозорим фолбеком на HTTP-полінг.
+  - Чесна пауза (`Paused · finishing current`), двоклік-підтвердження `Stop` / `Stop All`, перевпорядкування (`↑`/`↓`), клік по активній або очікуючій задачі завантажує її параметри та картинки в редактор.
+  - Відновлення після крашу/рестарту UI разом зі стичем маски (`work_image` у `queue_staging/`).
+- **Library & Unified Viewer:** фільтри (`All`, `Bookmarked`, `Model`, `LoRA`), сітка `8x/6x/4x`, infinite scroll, ліниві WebP-мініатюри, `Keep last N` із захистом закладок і спільних файлів, Fullscreen Lightbox + Split Compare (`Pick 2` і `Ref vs Result`), `Load in Editor`, `Regenerate (new seed)`.
+- **Studio:** необмежені Prompt Pills (із взаємовиключними групами `group`) і Modifier Sliders (адресація `{id: val}`, drift-lock і negative `uc`), неруйнівне автодоповнення `Complete with Qwen 4B`, Export/Import пакетів (`Merge`/`Replace`).
+- **Settings & Tray IPC:** живі статус-піли в хедері, VRAM без `torch`, керування сервісами (`Start`/`Restart`/`Stop`) і нативний `Browse` через локальний IPC трею, `Free VRAM`, `Scan/Import Orphans`, `Save Format (PNG/WebP)`.
+
+---
 
 ## Запуск
 
-- **Ярлик на робочому столі** → `filthy_studios.vbs` → `start_studio.bat` — піднімає все приховано, повторний запуск не дублює процеси.
-- `start.bat` — те саме з видимою консоллю (запасний варіант).
-- Логи: `logs/comfy_log.txt` (ComfyUI + прогрес генерації), `logs/ui_log.txt` (UI).
+- **Рекомендовано:** подвійний клік по `start_studio.bat` або `filthy_studios.vbs` (піднімає `fs_tray.py` → `app_comfy.py`, `ComfyUI`, `Qwen3-VL 4B` під єдиним Windows Job).
+- **Dev / без трею:**
+  ```powershell
+  $env:FS_ALLOW_NO_TRAY="1"
+  .venv\Scripts\python.exe app_comfy.py
+  ```
+  Відкрити `http://127.0.0.1:7860/`.
 
-## Карта файлів
+---
 
-| Файл | Що це |
-|---|---|
-| `app_comfy.py` | ГЛАВНИЙ: UI-каркас (шапка, вкладки Qwen/Студія/Бібліотека, доця черги), хендлери запуску/черги/полінгу, HEAD-скрипт (тултіпи чіпів `fsChipTips` — читає data-tips з `#fs-pill-tips`, риски слайдерів `fsTicks`, автопрокрутка `fsScrollBy`, оверлеї Порівняти/Фулскрін, детектор застарілої сторінки FS_BUILD) |
-| `qwen_tab.py` | Розкладка вкладки Qwen: поле запиту, пул 32 слотів пігулок (рендер з pills.json), повзунки, слайдер «Розмір грудей», референси. Тексти/лейбли міняти тут |
-| `pills.py` | Пігулки промпта: дата-шар pills.json (load/save/CRUD/валідація/`slots_view`). Дефолт ПОРОЖНІЙ — набір кожен збирає сам у Студії; файл в .gitignore (юзерські дані) |
-| `studio_tab.py` | Вкладка «Студія»: CRUD пігулок (Dataset-список + форма), «Розгорнути» (укр → англ сніпет), імпорт/експорт JSON. Після кожної операції оновлює пул на вкладці Qwen |
-| `comfy_api.py` | Збірка workflow для ComfyUI (ноди, UC-негатив), API-виклики |
-| `enhancer.py` | Sidecar-LLM (8081): розгортання запиту (`enhance_prompt`), `expand_snippet` (сніпети пігулок), `apply_pills` (вживлення текстів пігулок + повзунок грудей `BSIZE_*`, замок, `BSIZE_UC`) — логіка промпта міняється тут |
-| `qwen_enhancer_prompt.txt` / `qwen_pill_prompt.txt` | Системні промпти 4B-моделі: покращувач запиту / генератор сніптів пігулок |
-| `fs_common.py` | Спільні UI-хелпери: статус генерації, `cmp_trigger_html` (Порівняти), підтвердження |
-| `mask_canvas.py` | Канвас-редактор масок (пензель/гумка/ласо) |
-| `history.py` | Історія: запис, ротейція (30 днів), мініатюри |
-| `design/theme/studio.css` | **ЄДИНИЙ живий CSS** — вся тема: кольори (змінні `--fs-*` у `:root` зверху), чіпи, тултіпи, риски, анімації, доця черги |
-| `static/` | Лого, favicon |
-| `installer/` | Майстер установки (на фініш розробки) |
+## Тести
 
-## Де міняти що
+```powershell
+# Юніт- та інтеграційні тести (70 кейсів)
+.venv\Scripts\python.exe -m unittest discover -s tests -p "test_*.py"
 
-- **Кольори/відступи/розміри** → `design/theme/studio.css` (змінні у `:root`), рестарт app
-- **Текст кнопок/чекбоксів, порядок компонентів** → `qwen_tab.py`
-- **Пігулки (назва/сніпет/тултіп/категорія/група)** → вкладка «Студія» в UI (дані в `pills.json`, редагувати руками теж можна — формат у `pills.py`)
-- **Що дописується в промпт** (тексти пігулок, повзунок грудей, якорь-замок, UC) → `pills.json` через Студію + механіка в `enhancer.apply_pills`
-- **Розміри рендера/ліміт VRAM** → `AUTO_MAX_SIDE` у `qwen_tab.py`, ліміт у `fit_size`
-- **Дні ротейції історії/темпів** → константи `FS_*_DAYS` у `app_comfy.py`
+# Матриця сніпетів пігулок і слайдерів (160 комбінацій)
+.venv\Scripts\python.exe tests/snippet_matrix.py
 
-## Рестарт після правок
+# Перевірка синтаксису JS-модулів
+Get-ChildItem frontend/js/*.js | ForEach-Object { node --check $_.FullName }
+```
 
-- CSS / `app_comfy.py` / `qwen_tab.py` / `enhancer.py` → перезапуск UI через трей (правий клік по іконці → «Перезапустити» в рядку Інтерфейс). ComfyUI перезапускати НЕ треба (це окремий процес на 8188).
-- **Завжди Ctrl+Shift+R у браузері** після рестарту — Gradio не ставить cache-заголовки, без жорсткого reload стара сторінка мовчки ламає все. Якщо забув — червоний банер «Сторінка застаріла» сам нагадає.
-
-## Як це влаштовано
-
-### Потік генерації (від кліку до картинки)
-
-1. **Клік «Запустити Qwen»** → `qwen_submit_canvas` (app_comfy): канвас розпаковується (`decode_canvas` → PIL img + маска), якщо намальована маска — робиться **кроп зони** (`_prepare_masked_qwen_crop`), щоб рендер тільки в ній.
-2. **Промпт-пайплайн** (в `qwen_generate`): якщо ввімкнено «Автопокращення» — sidecar-LLM (Qwen3-VL 4B на 8081, temp 0.55, анти-вигадування правила в `qwen_enhancer_prompt.txt`) розгортає запит. Якщо поле «Фінальний промпт» заповнене — береться РІВНО воно, enhancer пропускається.
-3. **Пігулки** домальовуються В КІНЕЦЬ промпта ПІСЛЯ enhancer'а (`apply_pills` у enhancer.py) — тому їх неможливо «розчинити» перезаписом. Тексти — з pills.json (активні id пігулок приходять з пулу слотів як `pill_ids`), + повзунок грудей (дескриптор + замок «keep ... exactly unchanged» + UC-негатив). Дедуп по substring — повторний прогон не задвоює текст.
-4. **Workflow** збирається в `comfy_api.build_qwen_workflow` (ноди: UNET/CLIP/VAE → EditPlus-encoding → KSampler → SaveImage; апскейл усередині: нода 23 = фінал, нода 24 = до-апскейлу «raw») і POST-ится в ComfyUI `/prompt`.
-5. **Черга**: `qwen_generate(..., submit_only=True)` повертає ctx (prompt_id, промпт, лог-параметри), він кладеться в модульний список `_PENDING` (+lock). Кнопка показує «Генерація йде…».
-6. **Полінг**: `gr.Timer(2).tick(_poll_tick)` — НА ВЕРХНЬОМУ РІВНІ build_ui (поза вкладками! Gradio ліниво рендерить вкладки — таймер всередині вкладки не тікає до її відкриття). Раз на 2с читає ComfyUI `/history/<prompt_id>`: готово → `_grab_image` → стич кропу назад у фото (`_qwen_finish`) → `_log_and_return` в історію → оновлення UI (картинка, seed, бібліотека). Останній результат доставляється **ідемпотентно** (пересилається кожен тік) — загублена відповідь фронтенда не губить результат.
-7. **Апскейл** (якщо ввімкнений): рендер тягнеться до розміру оригіналу (Lanczos або 4x-UltraSharp), «сира» версія зберігається в `history/raw/` і показується в Бібліотеці як «До апскейлу».
-
-### Ручний ланцюжок (без черги)
-
-`qwen_run_canvas` → `qwen_generate(...)` з `resume=None` — блокуючий виклик, юзається в демо-режимі. Черга — основний шлях.
-
-### Перегенерація (Бібліотека)
-
-Запис історії зберігає `params` (усі налаштування прогону) + фінали промптів + файли (ref/mask/refs_files). `_reroll_start` будує новий workflow з ТОГО САМОГО запису (seed новий, enhancer не чіпається — промпт уже фінальний). Тому **нові параметри (напр. повзунок грудей) мусять потрапити в `log`-дикт** у `qwen_generate` — інакше перегенерація їх загубить.
-
-### HEAD-скрипт (рядки ~620-810 у app_comfy.py)
-
-Один `<script>` в `<head>` — уся «жива» поведінка без перезавантажень. Через MutationObserver на body (childList/subtree/characterData) ловить:
-
-- `.fs-cmp-go:not(.fs-done)` → оверлей «До/Після» (`fsShowCompare`, ручка перетягування). Тригер кладуть кнопки через `cmp_trigger_html` (fs_common) з **унікальним data-seq** — Gradio не оновлює DOM при однаковому значенні, без seq кнопка «мертва» з другого кліку.
-- Текст кнопок → клас `fs-reroll-busy` (стрілка/стан «Генерація йде…»).
-- `fsChipSync` — клас `fs-chip-on` чіпам по `input.checked` (change-делегування, бо CSS `:has()` в частині двигунів не працює).
-- `fsChipTips` — `data-tip` чіпам з мапи текст→опис (+ side-aware якір `fs-tip-r`, resize перерахунок).
-- `fsTicks` — риски слайдерів під thumb 14px, клік = `input.value` + dispatch input/change. КРІМ `.mc` (маск-редактор). Шкали >16 кроків розріджуються до ~12.
-- `fsScrollBy` — smooth з фолбеком на instant через 180мс (окремі двигуни ігнорують smooth і мають мертвий rAF). Автопрокрутка при відкритті акордеонів/чіпів/help.
-- `FS_BUILD` (час старту app) — вкладка fetch'ить `/` no-store і порівнює білди; розбіжність = вкладка сама перезавантажується (fsCheck).
-- Черга: клік по доку → toggle `fs-collapsed` (анімація `fsQueueAnim`: WAAPI висота+фейд); при вікні <1360px док стартує згорнутим (без анімації). Клік по рядку черги → `load_queue_item` (app_comfy): фото+референси+промпт+налаштування прогону на вкладку.
-- Акордеони: дзеркальна анімація висоти на відкриття/закриття (перехоплення кліку до svelte, WAAPI/CSS-transition, rAF-ретраї для першого монтування). Згорталки «Додатки до промпта»/«Параметри повзунків» — те саме через WAAPI (fill: forwards, фінал на onfinish).
-- `fsAnimBusy` — прапорець під час анімацій: MutationObserver мовчить (менше jank від форс-лейаутів fsChipTips).
-
-### Персист налаштувань
-
-Подвійний: `gr.BrowserState` (localStorage, ключ `fs_settings`) + файл `ui_settings.json` в корені (атомарно tmp+replace, приоритет при читанні — переживає очистку localStorage). Список `TRACK` — 13 пар (ключ → компонент → подія): слайдери, core-чіпи, повзунок грудей + `q_pills` (список id активних пігулок; слоти пулу відновлюються поруч, поза TRACK). `_load_settings` має **валідатори-гварди** (невідомий res → «авто», стара LoRA/model → скидання, некоректний bsize → pop, видалені id пігулок → пропустити) — при додаванні нового компонента додай пару у `TRACK` і, якщо значення може бути некоректним з минулих версій, гвард у `_load_settings`.
-
-### Історія/Бібліотека
-
-`history/history.jsonl` (атомарний запис tmp+replace, биті рядки викидаються) + файли: `out/` (результати), `raw/` (до апскейлу), `refs/`, `masks/`, `thumbs/`. Ротейція: `cleanup_old_files` при старті (30 днів історія, 7 днів temp-файли ComfyUI/input). Деталі запису рендерить `_details_html`.
-
-## Граблі (не наступати)
-
-- **BOM убиває тему**: `studio.css`/JSON писати БЕЗ BOM (utf-8 без sig). CSS з BOM = гола сторінка.
-- **CSS вбудовується в сторінку inline при старті app** — правка `studio.css` без рестарту UI нічого не міняє (перезавантаження сторінки бере старий inline-аркуш, а не файл з диска).
-- Редагування через sed/heredoc скриптами — перевіряти вміст файлу після (патч міг застосуватись наполовину).
-- Невидимі Gradio-компоненти НЕ рендеряться в DOM: ховати через CSS `display:none`, не через `visible=False`.
-- «Нема нової кнопки» = стара сторінка в браузері (кеш), не баг — див. вище.
-- Зміна сигнатур хендлерів = синхронно `_RUN_INPUTS` у `qwen_tab.py` (позиційний звʼязок!). Новий параметр краще додавати В КІНЕЦЬ списку і сигнатур.
-- gr.Timer/gr.State всередині вкладок рендеряться ліниво — глобальні полери тільки на верхньому рівні.
-- Gradio не перезаписує DOM при однаковому значенні (тригери/HTML-компоненти — унікалізуй, як `cmp_trigger_html`).
-- `window.scrollBy({behavior:'smooth'})` і rAF в частині двигунів мертві — юзай `fsScrollBy` з HEAD. rAF у НЕактивній вкладці не тікає взагалі (троттлинг) — покадрові тести тільки на передньому плані.
-- **Однорядковий HEAD-рядок**: JS живе одним гігантським рядком-конкатенацією — після правок дужки перевіряти `node --check` на дампі (пропущена `} ` = SyntaxError = ВЕСЬ HEAD мертвий мовчки: сторінка виглядає майже нормально, але тултіпи/анімації/кліки не працюють).
-- **TaskStop фонового bash не добиває дочірній python**: сирота тримає порт 7860, новий інстанс падає «Cannot find empty port» (здається, що UI працює — це СТАРА версія). Перед стартом: `netstat -ano | grep 7860` + `taskkill //PID X //F`. Exit 0 фонового UI = штатний самоперезапуск кнопкою, не падіння.
-- Каскад: інлайн-стиль БЕЗ `!important` програє stylesheet-правилу з `!important` (локальні фікси overflow/display — тільки `setProperty(...,'important')`). `display:contents` на обгортці робить дітей елементами СУСІДЬОГО flex — перевіряти flex-direction (Gradio styler = column).
-- `repr()` обманює на фінальних лапках рядків — звіряти codepoints, не очима.
-- Відновлення втраченого коду: свіжий `__pycache__/*.pyc` містить усі константи і dis функцій (marshal.loads(data[16:]) + dis) — див. `_recover/`.
-
-## Плани (roadmap інтеграцій)
-
-### Керування ComfyUI з UI + синхронізація історії (ПРІОРИТЕТ 1, запит юзера 2026-11-17)
-
-Вкладка/панель «Сервер»: статус (порт 8188 + наш процес через `_owned_server_processes`), кнопки Старт (`launch_comfy_hidden.vbs`) / Стоп / Перезапуск, автостарт разом з UI. **Синхронізація історії: ЗРОБЛЕНО 2026-11-17** — прогони persisted у `fs_pending.json` (`_save_pending`/`_recover_orphans` при старті: завершені забираються в бібліотеку, незавершені повертаються в чергу), стич кропу переживає рестарт (work_image на диску). Керування сервісами переїхало в **трей** (`fs_tray.py`) — статуси/старт/стоп/рестарт без вкладки; доля вкладки «Сервер» вирішується після наживи з треєм.
-
-### Незакриті дрібниці
-- **«Змазана маслом» слабо працює** — посилити `OILED_SNIPPET` (прибрати «thin layer», тестувати «generously coated... wet-look... strong specular highlights»)
-- **«Зберегти кадр»** — охоронний сніпет проти дрейфу композиції (`preserve the original framing, composition and field of view exactly; do not crop, zoom, or extend the image`) — узгоджено, не впроваджено
-
-### Маркерне калібрування анатомії (базовий режим)
-Крапки/лінії прямо на фото → композит у conditioning-зображення (НЕ в маску!) → промпт-хук «place nipples at the marked red dots, inframammary fold along the red line, remove all markers». Маска по зоні — щоб модель мала право малювати. Текстові координати НЕ працюють, тільки візуальні маркери. Ризики: привид маркерів (дрібні крапки 2-3px + «remove markers» + маска), точність імовірнісна (3-4 спроби).
-
-### Розширення маркерної системи (пріоритет по спадній)
-1. **Картка персонажа** — набір маркерів (анатомічні орієнтири/згин/тату/родимки) зберігається як пресет, застосовується одним кліком до будь-якого фото персонажа
-2. **Маркери-охоронці** — зелений = «НЕ ЧІПАЙ» (родимка/тату/шрам: `keep ... exactly at the marked spot`), червоний = «малюй тут»
-3. **Референс-патч** — маркер + ref2 разом: `transfer the shape from the reference image to the marked area` (форма грудей/сосків з приклад-фото; рефери вже підтримані, нове — промпт-хук)
-4. **Дзеркальна крапка** — UI-хелпер: крапка на одному боці → дзеркальна автоматично від осі кадру (чистий код канваса)
-5. **Пензель-заморозка** — lock-зона: не міняється навіть всередині маски (віднімання масок)
-
-### Заміна персонажа (рецепт, не фіча)
-Канвас = цільове фото, ref2 = персонаж у зріст, ref3 = крупний план татуювань, запит `replace the person with <character>, keep pose/framing/lighting` + dn 1.0. Відомі IP-персонажі Qwen знає з тренування — референс лише закріплює. Максимум 3 зображення (канвас + 2 рефи). Відомі дрейфи: стилізований персонаж → «фотореалістичний косплей» (тримати `photorealistic` в промпті), нетипові ракурси → дрейф ідентичності (один seed для ітерацій).
+> Старий Gradio-білд збережено в окремій гілці `legacy/gradio` для аварійного відкату.
