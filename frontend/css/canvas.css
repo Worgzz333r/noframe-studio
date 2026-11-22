@@ -256,7 +256,7 @@
 
 /* Stage 0 compact canvas/result height on Qwen Edit (1440x900 fit) */
 #page-qwen .mc-stage,
-#page-qwen #result-preview-box {
+#page-qwen #result-box {
   height: clamp(380px, 50vh, 580px);
   max-height: clamp(380px, 50vh, 580px);
 }

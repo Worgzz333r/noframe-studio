@@ -4,6 +4,7 @@
 import { apiFetch } from './api.js';
 import { closeAllDropdowns, esc, showToast } from './dom.js';
 import { openLightbox, openPairCompare, isViewerOpen } from './viewer.js';
+import { sendImageToCanvas, loadRecordInEditor } from './edit.js';
 
 let items = [];
 let totalFiltered = 0;
@@ -713,11 +714,57 @@ export async function handleLibraryAction(action, el, ev) {
     }
 
     case 'lib-send-ref':
-    case 'lib-send-out':
-    case 'lib-load-editor':
-    case 'lib-regenerate':
-      showToast('Qwen Edit pipeline & queue will be wired in Stage 4', 'info', 2600);
+      if (!activeDetail?.urls?.ref) {
+        showToast('This record has no reference image', 'warn', 2200);
+        return;
+      }
+      await sendImageToCanvas(activeDetail.urls.ref, {
+        sourceId: activeDetail.id,
+        toastMsg: 'Reference sent to canvas',
+      });
       return;
+
+    case 'lib-send-out':
+      if (!activeDetail?.urls?.out) {
+        showToast('No result image available', 'warn', 2200);
+        return;
+      }
+      await sendImageToCanvas(activeDetail.urls.out, {
+        sourceId: activeDetail.id,
+        toastMsg: 'Result sent to canvas',
+      });
+      return;
+
+    case 'lib-load-editor':
+      if (!activeDetail) return;
+      await loadRecordInEditor(activeDetail);
+      return;
+
+    case 'lib-regenerate': {
+      if (!activeDetail?.id) return;
+      const btn = el;
+      if (btn) btn.disabled = true;
+      try {
+        const res = await apiFetch(`/api/library/${encodeURIComponent(activeDetail.id)}/regenerate`, {
+          method: 'POST',
+        });
+        const pos = res?.position ?? 1;
+        showToast(
+          pos > 1 ? `Regeneration queued (#${pos}, new seed)` : 'Regeneration started (new seed)',
+          'ok',
+          2600
+        );
+      } catch (err) {
+        if (err.status === 409) {
+          showToast('Cannot regenerate: original reference file was deleted from disk', 'err', 4200);
+        } else {
+          showToast(`Regenerate failed: ${err.message}`, 'err', 3500);
+        }
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+      return;
+    }
 
     default:
       return;

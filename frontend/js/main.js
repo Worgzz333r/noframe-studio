@@ -1,15 +1,25 @@
 /**
- * NoFrame Studio — main entry point (Stage 0 shell: tabs, guide modal, queue pill, SSE).
+ * NoFrame Studio — main entry point (tabs, guide modal, SSE, delegated actions & shortcuts).
  */
 import { state, setState } from './state.js';
 import { closeAllDropdowns, toggleDropdown, toggleSection } from './dom.js';
 import { connectSSE } from './api.js';
-import { t } from './i18n.js';
 import { initSettings, loadSettingsData, renderSystemStats, handleSettingsAction } from './settings.js';
 import { initStudio, loadStudioData, handleStudioAction, switchStudioSubtab } from './studio.js';
 import { initLibrary, loadLibraryData, handleLibraryAction, handleLibraryKey } from './library.js';
 import { initViewer, handleViewerAction, handleViewerKey, isViewerOpen } from './viewer.js';
 import { initCanvas, handleCanvasAction, handleCanvasKey, isCanvasFullscreen } from './canvas.js';
+import {
+  initEdit,
+  refreshEditCatalogs,
+  handleEditAction,
+  handleEditKey,
+  onEditQueueState,
+  onEditJobDone,
+  onEditJobError,
+  registerEditNavCallbacks,
+} from './edit.js';
+import { initQueue, renderQueue, setQueueExpanded, handleQueueAction } from './queue.js';
 
 const TAB_PAGES = {
   qwen: { pageId: 'page-qwen', btnId: 'tab-btn-qwen', display: 'grid' },
@@ -29,6 +39,8 @@ export function switchTab(tabKey) {
   if (!TAB_PAGES[tabKey]) return;
   closeAllDropdowns();
 
+  const prevTab = state.activeTab;
+
   for (const [key, cfg] of Object.entries(TAB_PAGES)) {
     const page = document.getElementById(cfg.pageId);
     const btn = document.getElementById(cfg.btnId);
@@ -44,7 +56,9 @@ export function switchTab(tabKey) {
     }
   }
   setState({ activeTab: tabKey });
-  if (tabKey === 'settings') {
+  if (tabKey === 'qwen' && prevTab !== 'qwen') {
+    refreshEditCatalogs({ reloadSettings: prevTab === 'settings' });
+  } else if (tabKey === 'settings') {
     loadSettingsData();
   } else if (tabKey === 'studio') {
     loadStudioData();
@@ -81,44 +95,6 @@ function switchGuideTab(tabName) {
     }
   }
   setState({ guideTab: tabName });
-}
-
-function setQueueExpanded(expanded) {
-  const wrap = document.getElementById('qv3-stack-wrapper');
-  if (!wrap) return;
-  wrap.classList.toggle('expanded', expanded);
-  setState({ queueExpanded: expanded });
-}
-
-function renderQueueShell(q) {
-  const wrap = document.getElementById('qv3-stack-wrapper');
-  if (!wrap) return;
-  const active = Boolean(q && (q.running || (q.items && q.items.length > 0)));
-  wrap.classList.toggle('is-idle', !active);
-
-  const emptyState = document.getElementById('qv3-reel-empty-state');
-  const activeCard = document.getElementById('qv3-reel-active-card');
-  const controlRow = document.getElementById('qv3-reel-control-row');
-  const badge = document.getElementById('film-reel-badge');
-
-  const count = (q?.items?.length || 0) + (q?.current_job ? 1 : 0);
-  if (badge) badge.textContent = `${count} in queue`;
-  if (emptyState) emptyState.style.display = active ? 'none' : 'block';
-  if (activeCard) activeCard.style.display = q?.current_job ? 'block' : 'none';
-  if (controlRow) controlRow.style.display = active ? 'grid' : 'none';
-
-  const pillCount = document.getElementById('qv3-pill-count');
-  const pillPct = document.getElementById('qv3-pill-pct');
-  const pillTitle = document.getElementById('qv3-pill-title');
-  if (pillCount) pillCount.textContent = String(count);
-  if (pillPct) pillPct.textContent = `${Math.round(q?.progress_pct || 0)}%`;
-  if (pillTitle) {
-    pillTitle.textContent = q?.finishing_current
-      ? t('queue.finishing')
-      : q?.paused
-        ? t('queue.paused')
-        : t('queue.in_process');
-  }
 }
 
 function bindDelegatedActions() {
@@ -160,15 +136,45 @@ function bindDelegatedActions() {
         ev.stopPropagation();
         toggleDropdown(actionEl.dataset.menu);
         break;
-      case 'queue-expand':
-        setQueueExpanded(true);
-        break;
-      case 'queue-collapse':
-        setQueueExpanded(false);
-        break;
       case 'reload-page':
         window.location.reload();
         break;
+
+      // Queue Pill & Drawer
+      case 'queue-expand':
+      case 'queue-collapse':
+      case 'queue-pause':
+      case 'queue-stop-current':
+      case 'queue-stop-all':
+      case 'queue-move':
+      case 'queue-cancel':
+      case 'queue-load-job':
+        handleQueueAction(action, actionEl, ev);
+        break;
+
+      // Qwen Edit tab
+      case 'edit-clear-prompt':
+      case 'edit-clear-final-prompt':
+      case 'edit-toggle-pill':
+      case 'edit-reset-pills':
+      case 'edit-goto-pills':
+      case 'edit-reset-sliders':
+      case 'edit-goto-sliders':
+      case 'edit-select-opt':
+      case 'ref-upload':
+      case 'ref-clear':
+      case 'ref-paste':
+      case 'edit-enhance':
+      case 'edit-generate':
+      case 'edit-result-to-canvas':
+      case 'edit-result-compare':
+      case 'edit-result-view':
+      case 'edit-copy-seed':
+      case 'edit-reuse-seed':
+        handleEditAction(action, actionEl, ev);
+        break;
+
+      // Settings tab
       case 'svc-action':
       case 'svc-toggle':
       case 'free-vram':
@@ -183,6 +189,8 @@ function bindDelegatedActions() {
       case 'orphans-import':
         handleSettingsAction(action, actionEl);
         break;
+
+      // Studio tab
       case 'studio-subtab':
       case 'pill-sort':
       case 'pill-cat-filter':
@@ -211,6 +219,8 @@ function bindDelegatedActions() {
       case 'pack-import-apply':
         handleStudioAction(action, actionEl, ev);
         break;
+
+      // Library tab
       case 'lib-refresh':
       case 'lib-density':
       case 'lib-filter-all':
@@ -241,6 +251,8 @@ function bindDelegatedActions() {
       case 'lib-regenerate':
         handleLibraryAction(action, actionEl, ev);
         break;
+
+      // Viewer / Lightbox
       case 'viewer-close':
       case 'viewer-backdrop':
       case 'viewer-mode':
@@ -249,6 +261,8 @@ function bindDelegatedActions() {
       case 'viewer-next':
         handleViewerAction(action, actionEl, ev);
         break;
+
+      // Mask Canvas Editor
       case 'mc-open':
       case 'mc-tool':
       case 'mc-invert':
@@ -262,6 +276,7 @@ function bindDelegatedActions() {
       case 'mc-fullscreen':
         handleCanvasAction(action, actionEl, ev);
         break;
+
       default:
         break;
     }
@@ -298,8 +313,9 @@ function bindDelegatedActions() {
       return;
     }
 
-    if (!state.guideOpen && state.activeTab === 'qwen' && handleCanvasKey(ev)) {
-      return;
+    if (!state.guideOpen && state.activeTab === 'qwen') {
+      if (handleEditKey(ev)) return;
+      if (handleCanvasKey(ev)) return;
     }
 
     if (!inInput && state.activeTab === 'library') {
@@ -314,16 +330,34 @@ function bindDelegatedActions() {
 }
 
 function init() {
+  registerEditNavCallbacks({
+    onSwitchTab: switchTab,
+    onStudioSubtab: switchStudioSubtab,
+  });
   bindDelegatedActions();
   switchTab('qwen');
-  renderQueueShell(state.queue);
   initSettings();
   initStudio();
   initLibrary();
   initViewer();
   initCanvas();
+  initEdit();
+  initQueue();
+
   connectSSE({
-    onQueueState: renderQueueShell,
+    onQueueState: (q) => {
+      renderQueue(q);
+      onEditQueueState(q);
+    },
+    onJobDone: (ev) => {
+      onEditJobDone(ev);
+      if (state.activeTab === 'library') {
+        loadLibraryData();
+      }
+    },
+    onJobError: (ev) => {
+      onEditJobError(ev);
+    },
     onSystemStats: renderSystemStats,
   });
 }

@@ -25,7 +25,7 @@ ALLOWED_HOSTS = {"127.0.0.1:7860", "localhost:7860"}
 ALLOWED_ORIGINS = {"http://127.0.0.1:7860", "http://localhost:7860"}
 MUTATING_METHODS = {"POST", "PUT", "DELETE", "PATCH"}
 
-from fs.api import routes_library, routes_studio, routes_system
+from fs.api import routes_edit, routes_library, routes_studio, routes_system
 from fs.core import history as history_core, queue as queue_core
 
 _shutdown_event: asyncio.Event | None = None
@@ -115,6 +115,7 @@ app = FastAPI(title="NoFrame Studio", docs_url=None, redoc_url=None, lifespan=li
 app.include_router(routes_system.router)
 app.include_router(routes_studio.router)
 app.include_router(routes_library.router)
+app.include_router(routes_edit.router)
 
 
 @app.middleware("http")

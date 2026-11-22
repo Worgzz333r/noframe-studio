@@ -1,0 +1,217 @@
+# -*- coding: utf-8 -*-
+"""Integration tests for fs/api/routes_edit.py and /api/library/{id}/regenerate via FastAPI TestClient."""
+from __future__ import annotations
+
+import io
+import json
+import os
+import shutil
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from fastapi.testclient import TestClient
+from PIL import Image
+
+from fs.api import app as app_mod
+from fs.core import comfy, config, history as history_core, queue as queue_mod
+
+HEADERS = {
+    "Host": "127.0.0.1:7860",
+    "Origin": "http://127.0.0.1:7860",
+}
+
+
+def _png_bytes(size: tuple[int, int], color: tuple[int, int, int], mode: str = "RGB") -> bytes:
+    buf = io.BytesIO()
+    Image.new(mode, size, color).save(buf, format="PNG")
+    return buf.getvalue()
+
+
+class TestEditAndQueueAPI(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = Path(tempfile.mkdtemp(prefix="fs_edit_api_"))
+        self._hist_dir = self._tmp / "history"
+        self._hist_dir.mkdir(parents=True, exist_ok=True)
+        self._jobs_file = self._tmp / "fs_jobs.json"
+        self._staging = self._tmp / "staging"
+
+        self._q = queue_mod.JobQueue(
+            jobs_file=self._jobs_file,
+            staging_root=self._staging,
+            ws_factory=lambda _u, _t: None,
+            poll_interval=0.1,
+        )
+        self._q.pause()  # Keep jobs queued during API contract tests
+
+        self._patches = [
+            mock.patch.object(config, "history_dir", return_value=str(self._hist_dir)),
+            mock.patch.object(config, "save_format", return_value="png"),
+            mock.patch.object(config, "history_limit", return_value=0),
+            mock.patch.object(queue_mod, "get_queue", return_value=self._q),
+        ]
+        for p in self._patches:
+            p.start()
+        history_core._MIGRATED_PATH = None
+        history_core._invalidate_cache()
+        self.client = TestClient(app_mod.app)
+
+    def tearDown(self) -> None:
+        self._q.stop(timeout=2.0)
+        for p in self._patches:
+            p.stop()
+        history_core._MIGRATED_PATH = None
+        history_core._invalidate_cache()
+        shutil.rmtree(self._tmp, ignore_errors=True)
+
+    def test_get_models_and_loras(self) -> None:
+        with mock.patch.object(comfy, "list_loras", return_value=["detail_v1.safetensors"]):
+            r = self.client.get("/api/models", headers={"Host": "127.0.0.1:7860"})
+        self.assertEqual(r.status_code, 200)
+        body = r.json()
+        self.assertEqual(body["models"][0]["id"], "uc_int8")
+        self.assertEqual(body["loras"], ["detail_v1.safetensors"])
+
+    def test_csrf_blocks_missing_origin_on_generate(self) -> None:
+        r = self.client.post(
+            "/api/generate",
+            headers={"Host": "127.0.0.1:7860"},
+            data={"params": json.dumps({"prompt": "hi"})},
+        )
+        self.assertEqual(r.status_code, 403)
+
+    def test_enhance_multipart_with_mask_and_mismatch_400(self) -> None:
+        img = _png_bytes((128, 128), (40, 60, 80))
+        mask_ok = _png_bytes((128, 128), (255, 255, 255))
+        mask_bad = _png_bytes((64, 64), (255, 255, 255))
+
+        with mock.patch("fs.core.enhancer.enhance_prompt", return_value="detailed portrait") as m_enh, \
+             mock.patch("fs.core.pills.load", return_value=[{"id": "p1", "label": "Film", "text": "35mm grain", "hidden": False}]), \
+             mock.patch("fs.core.sliders.load", return_value=[]):
+            r = self.client.post(
+                "/api/enhance",
+                headers=HEADERS,
+                data={"params": json.dumps({"prompt": "make dramatic", "keep_style": True, "pills": ["p1"]})},
+                files={
+                    "image": ("image.png", img, "image/png"),
+                    "mask": ("mask.png", mask_ok, "image/png"),
+                },
+            )
+            self.assertEqual(r.status_code, 200)
+            self.assertEqual(r.json()["final_prompt"], "detailed portrait, 35mm grain")
+            # Mask path was passed through to enhance_prompt
+            self.assertIsNotNone(m_enh.call_args.kwargs.get("mask_path"))
+
+            # Mismatched mask -> 400
+            r_bad = self.client.post(
+                "/api/enhance",
+                headers=HEADERS,
+                data={"params": json.dumps({"prompt": "hi"})},
+                files={
+                    "image": ("image.png", img, "image/png"),
+                    "mask": ("mask.png", mask_bad, "image/png"),
+                },
+            )
+            self.assertEqual(r_bad.status_code, 400)
+
+    def test_generate_queue_lifecycle_and_staged_media(self) -> None:
+        img = _png_bytes((100, 80), (20, 40, 200))
+        mask = _png_bytes((100, 80), (255, 255, 255))
+        ref2 = _png_bytes((64, 64), (200, 180, 40))
+
+        r1 = self.client.post(
+            "/api/generate",
+            headers=HEADERS,
+            data={"params": json.dumps({"prompt": "first edit", "steps": 16, "seed": 123})},
+            files={
+                "image": ("image.png", img, "image/png"),
+                "mask": ("mask.png", mask, "image/png"),
+                "ref2": ("ref2.png", ref2, "image/png"),
+            },
+        )
+        self.assertEqual(r1.status_code, 200)
+        j1 = r1.json()["job_id"]
+
+        r2 = self.client.post(
+            "/api/generate",
+            headers=HEADERS,
+            data={"params": json.dumps({"prompt": "second edit", "steps": 20})},
+        )
+        self.assertEqual(r2.status_code, 200)
+        j2 = r2.json()["job_id"]
+
+        # Queue snapshot & detail + staged media URLs
+        q_snap = self.client.get("/api/queue", headers={"Host": "127.0.0.1:7860"}).json()
+        self.assertTrue(q_snap["paused"])
+        self.assertEqual([it["job_id"] for it in q_snap["items"]], [j1, j2])
+
+        det = self.client.get(f"/api/queue/{j1}", headers={"Host": "127.0.0.1:7860"})
+        self.assertEqual(det.status_code, 200)
+        dj = det.json()
+        self.assertEqual(dj["params"]["steps"], 16)
+        self.assertEqual(dj["urls"]["image"], f"/media/queue/{j1}/image")
+        self.assertEqual(dj["urls"]["mask"], f"/media/queue/{j1}/mask")
+        self.assertEqual(dj["urls"]["ref2"], f"/media/queue/{j1}/ref2")
+        self.assertIsNone(dj["urls"]["ref3"])
+
+        # Fetch staged PNG bytes directly
+        m_res = self.client.get(dj["urls"]["image"], headers={"Host": "127.0.0.1:7860"})
+        self.assertEqual(m_res.status_code, 200)
+        self.assertEqual(m_res.headers["content-type"], "image/png")
+        with Image.open(io.BytesIO(m_res.content)) as loaded:
+            self.assertEqual(loaded.size, (100, 80))
+
+        # Reorder j2 before j1
+        ro = self.client.post("/api/queue/reorder", headers=HEADERS, json={"order": [j2, j1]})
+        self.assertEqual(ro.status_code, 200)
+        self.assertEqual([it["job_id"] for it in ro.json()["items"]], [j2, j1])
+
+        # Cancel j1 -> 404 on subsequent detail request
+        cn = self.client.post(f"/api/queue/{j1}/cancel", headers=HEADERS)
+        self.assertEqual(cn.status_code, 200)
+        self.assertEqual(self.client.get(f"/api/queue/{j1}", headers={"Host": "127.0.0.1:7860"}).status_code, 404)
+
+        # Stop all clears remaining waiting j2
+        sa = self.client.post("/api/queue/stop-all", headers=HEADERS)
+        self.assertEqual(sa.status_code, 200)
+        self.assertEqual(sa.json()["items"], [])
+
+    def test_library_regenerate_t2i_and_409_missing_ref(self) -> None:
+        out_p = self._tmp / "out.png"
+        out_p.write_bytes(_png_bytes((64, 64), (10, 20, 30)))
+
+        # Pure t2i record -> 200 queued with image=None
+        rec_t2i = history_core.log_generation(
+            tab="qwen",
+            prompt="sunset mountains",
+            params={"steps": 18, "seed": 55, "model": "uc_int8"},
+            ref_path=None,
+            out_path=str(out_p),
+        )
+        r_ok = self.client.post(f"/api/library/{rec_t2i['id']}/regenerate", headers=HEADERS)
+        self.assertEqual(r_ok.status_code, 200)
+        jid = r_ok.json()["job_id"]
+        det = self._q.get_job_detail(jid)
+        self.assertIsNone(det["files"]["image"])
+        self.assertEqual(det["params"]["seed"], -1)
+        self.assertEqual(det["params"]["source_gen_id"], rec_t2i["id"])
+
+        # Missing ref record -> 409 source_missing
+        ref_p = self._tmp / "ref.png"
+        ref_p.write_bytes(_png_bytes((64, 64), (90, 90, 90)))
+        rec_ref = history_core.log_generation(
+            tab="qwen",
+            prompt="edit photo",
+            params={"steps": 18, "seed": 66, "model": "uc_int8"},
+            ref_path=str(ref_p),
+            out_path=str(out_p),
+        )
+        os.remove(rec_ref["ref"])
+        r_409 = self.client.post(f"/api/library/{rec_ref['id']}/regenerate", headers=HEADERS)
+        self.assertEqual(r_409.status_code, 409)
+        self.assertEqual(r_409.json()["error"], "source_missing")
+
+
+if __name__ == "__main__":
+    unittest.main()

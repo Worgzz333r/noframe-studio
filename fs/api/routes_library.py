@@ -7,7 +7,7 @@ from fastapi import APIRouter, Query
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel
 
-from fs.core import history
+from fs.core import history, pipeline, queue as queue_core
 
 router = APIRouter(tags=["library"])
 
@@ -47,6 +47,26 @@ def post_library_bookmark(gen_id: str):
     if not res:
         return JSONResponse({"error": "not_found"}, status_code=404)
     return res
+
+
+@router.post("/api/library/{gen_id}/regenerate")
+def post_library_regenerate(gen_id: str):
+    try:
+        params, files = pipeline.build_regenerate_spec(gen_id)
+    except KeyError:
+        return JSONResponse({"error": "not_found"}, status_code=404)
+    except FileNotFoundError as exc:
+        return JSONResponse(
+            {"error": str(exc) or "source_missing", "message": "Original reference image was deleted from disk"},
+            status_code=409,
+        )
+    try:
+        res = queue_core.get_queue().enqueue(params, file_paths=files)
+        return {"ok": True, **res}
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=500)
 
 
 @router.post("/api/library/delete")
