@@ -7,6 +7,7 @@ import io
 import json
 import mimetypes
 import os
+import random
 import re
 import subprocess
 import sys
@@ -269,6 +270,9 @@ def complete_pill(
         ],
         "temperature": 0.65 if (regenerate or prev_in) else 0.4,
         "max_tokens": 300,
+        # Random seed per request: llama-server's fixed default seed would replay
+        # the identical token stream word-for-word on identical input
+        "seed": random.randint(1, 2**31 - 1),
         "stream": False,
     }
     out = comfy.api(f"{config.llm_url()}/v1/chat/completions", body, timeout=120)
@@ -351,6 +355,8 @@ def complete_slider(
         ],
         "temperature": 0.35,
         "max_tokens": 500,
+        # Random seed per request (see complete_pill) — avoids identical replays
+        "seed": random.randint(1, 2**31 - 1),
         "stream": False,
     }
     out = comfy.api(f"{config.llm_url()}/v1/chat/completions", body, timeout=120)
@@ -493,6 +499,9 @@ def enhance_prompt(
         ],
         "temperature": 0.35,
         "max_tokens": 450,
+        # Random seed per request (see complete_pill) — same instruction no longer
+        # replays the exact same enhanced prompt word-for-word
+        "seed": random.randint(1, 2**31 - 1),
         "stream": False,
     }
     out = comfy.api(f"{config.llm_url()}/v1/chat/completions", body, timeout=300)

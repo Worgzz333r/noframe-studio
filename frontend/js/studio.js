@@ -41,6 +41,16 @@ function flashStudioStatus(msg) {
   }, 2400);
 }
 
+function setEditorBusy(cardId, textId, busy, message) {
+  const card = document.getElementById(cardId);
+  if (!card) return;
+  if (message) {
+    const t = document.getElementById(textId);
+    if (t) t.textContent = message;
+  }
+  card.classList.toggle('is-busy', Boolean(busy));
+}
+
 function stepKey(v) {
   const n = Math.round(Number(v) * 1e6) / 1e6;
   return Number.isInteger(n) ? String(n) : String(n);
@@ -387,6 +397,7 @@ async function autocompletePillForm() {
   if (updateText) snipEl?.classList.add('fs-ai-generating');
   if (updateTip) descEl?.classList.add('fs-ai-generating');
   showToast(contextMsg, 'info', 2500);
+  setEditorBusy('pill-editor-card', 'pill-loader-text', true, contextMsg);
 
   try {
     const res = await apiFetch('/api/pills/autocomplete', {
@@ -421,6 +432,7 @@ async function autocompletePillForm() {
     nameEl?.classList.remove('fs-ai-generating');
     snipEl?.classList.remove('fs-ai-generating');
     descEl?.classList.remove('fs-ai-generating');
+    setEditorBusy('pill-editor-card', 'pill-loader-text', false);
   }
 }
 
@@ -698,6 +710,7 @@ async function autocompleteSliderForm() {
   const btn = document.getElementById('btn-slider-complete');
   if (btn) btn.disabled = true;
   showToast('Completing slider steps with Qwen 4B…', 'info', 2500);
+  setEditorBusy('slider-editor-card', 'slider-loader-text', true, 'Completing slider steps with Qwen 4B…');
   try {
     const res = await apiFetch('/api/sliders/autocomplete', { method: 'POST', json: payload });
     if (res.unchanged) {
@@ -714,6 +727,7 @@ async function autocompleteSliderForm() {
     showToast(`Qwen 4B autocomplete failed: ${err.message}`, 'err', 4000);
   } finally {
     if (btn) btn.disabled = false;
+    setEditorBusy('slider-editor-card', 'slider-loader-text', false);
   }
 }
 

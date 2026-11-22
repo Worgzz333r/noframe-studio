@@ -742,6 +742,42 @@
       pointer-events: none;
     }
 
+    /* Studio editor busy overlay — same process effect as Final Prompt enhance */
+    .fs-studio-loader {
+      position: absolute;
+      inset: 0;
+      z-index: 30;
+      border-radius: inherit;
+      overflow: hidden;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      pointer-events: none;
+      opacity: 0;
+      visibility: hidden;
+      backdrop-filter: blur(1.5px);
+      -webkit-backdrop-filter: blur(1.5px);
+      background: rgba(12, 12, 16, 0.38);
+      transition: opacity 0.18s ease, visibility 0.18s ease;
+    }
+    .fs-studio-loader::before {
+      content: "";
+      position: absolute;
+      inset: 0;
+      background: linear-gradient(
+        110deg,
+        transparent 20%,
+        rgba(163, 179, 80, 0.12) 50%,
+        transparent 80%
+      );
+      background-size: 200% 100%;
+      animation: fsPromptShimmer 1.6s linear infinite;
+    }
+    .fs-card.is-busy .fs-studio-loader {
+      opacity: 1;
+      visibility: visible;
+    }
+
     /* Collapsed accordion summary badge */
     .fs-acc-summary {
       font-family: var(--fs-font);
