@@ -344,7 +344,7 @@ async function autoSavePillDraft({ keepalive = false } = {}) {
     try {
       fetch(url, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload), keepalive: true }).catch(() => {});
     } catch (_) {}
-    return;
+    return false;
   }
   // If the form switched to another target while the request is in flight
   // (row click / New Pill), never rebind the id onto the wrong form
@@ -357,8 +357,10 @@ async function autoSavePillDraft({ keepalive = false } = {}) {
     syncCategoryDatalists();
     renderPillsList();
     setState({ studioDirty: false });
+    return true;
   } catch (err) {
     console.warn('[studio auto-save pill]', err);
+    return false;
   }
 }
 
@@ -778,7 +780,7 @@ async function autoSaveSliderDraft({ keepalive = false } = {}) {
     try {
       fetch(url, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload), keepalive: true }).catch(() => {});
     } catch (_) {}
-    return;
+    return false;
   }
   const wasTarget = activeSliderId;
   try {
@@ -787,17 +789,33 @@ async function autoSaveSliderDraft({ keepalive = false } = {}) {
     if (res.item && activeSliderId === wasTarget) activeSliderId = res.item.id;
     renderSlidersList();
     setState({ studioDirty: false });
+    return true;
   } catch (err) {
     console.warn('[studio auto-save slider]', err);
+    return false;
   }
 }
 
-export function flushStudioDrafts({ keepalive = false } = {}) {
+let pendingAutoSaveNotice = false;
+
+export async function flushStudioDrafts({ keepalive = false, notify = false } = {}) {
   // Called when leaving the Studio tab / hiding the page: publish valid drafts so
   // Qwen Edit chips (which read from the server) reflect the latest edits immediately.
   if (!state.studioDirty) return;
-  autoSavePillDraft({ keepalive });
-  autoSaveSliderDraft({ keepalive });
+  if (keepalive) {
+    autoSavePillDraft({ keepalive: true });
+    autoSaveSliderDraft({ keepalive: true });
+    return;
+  }
+  const [pillSaved, sliderSaved] = await Promise.all([autoSavePillDraft(), autoSaveSliderDraft()]);
+  if (pillSaved || sliderSaved) {
+    if (notify) {
+      flashStudioStatus('Auto-saved');
+    } else {
+      // The user already left the tab — show the notice when they come back
+      pendingAutoSaveNotice = true;
+    }
+  }
 }
 
 async function autocompleteSliderForm() {
@@ -968,6 +986,10 @@ export async function loadStudioData() {
     renderPillsList();
     renderSlidersList();
     if (activeSubtab === 'export') refreshExportPreview();
+    if (pendingAutoSaveNotice) {
+      pendingAutoSaveNotice = false;
+      flashStudioStatus('Drafts auto-saved');
+    }
   } catch (err) {
     console.error('[studio load]', err);
   }
@@ -995,7 +1017,7 @@ export async function handleStudioAction(action, el, ev) {
 
     case 'pill-select-row':
       if (ev?.target?.closest('[data-stop="1"]') || ev?.target?.closest('button')) return;
-      flushStudioDrafts();
+      flushStudioDrafts({ notify: true });
       populatePillForm(pillsData.find((p) => p.id === el.dataset.id) || null);
       renderPillsList();
       return;
@@ -1019,7 +1041,7 @@ export async function handleStudioAction(action, el, ev) {
     }
 
     case 'pill-new':
-      flushStudioDrafts();
+      flushStudioDrafts({ notify: true });
       populatePillForm(null);
       renderPillsList();
       document.getElementById('pill-edit-name')?.focus();
@@ -1115,7 +1137,7 @@ export async function handleStudioAction(action, el, ev) {
 
     case 'slider-select-row':
       if (ev?.target?.closest('[data-stop="1"]') || ev?.target?.closest('button')) return;
-      flushStudioDrafts();
+      flushStudioDrafts({ notify: true });
       populateSliderForm(slidersData.find((s) => s.id === el.dataset.id) || null);
       renderSlidersList();
       return;
@@ -1139,7 +1161,7 @@ export async function handleStudioAction(action, el, ev) {
     }
 
     case 'slider-new':
-      flushStudioDrafts();
+      flushStudioDrafts({ notify: true });
       populateSliderForm(null);
       renderSlidersList();
       document.getElementById('sl-edit-name')?.focus();
