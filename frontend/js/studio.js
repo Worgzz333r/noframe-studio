@@ -95,7 +95,8 @@ export function switchStudioSubtab(subtab) {
 // ── Datalist dynamic category suggestions ────────────────────────────────────
 
 function syncCategoryDatalists() {
-  const pillCats = new Set(['Skin', 'Film', 'Lighting', 'Body', 'Pose', 'Hair']);
+  // Suggestions come only from categories that actually exist in pills/sliders data
+  const pillCats = new Set();
   for (const p of pillsData) {
     if (p.cat) pillCats.add(p.cat);
   }
@@ -107,7 +108,7 @@ function syncCategoryDatalists() {
       .join('');
   }
 
-  const slCats = new Set(['Anatomy', 'Skin', 'Expression', 'Lighting']);
+  const slCats = new Set();
   for (const s of slidersData) {
     if (s.cat) slCats.add(s.cat);
   }
