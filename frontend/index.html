@@ -682,15 +682,15 @@
     <div class="flex items-center justify-between border-b border-[var(--fs-line)] pb-3">
       <div class="fs-subtab-bar">
         <div id="fs-subtab-slider" class="fs-subtab-slider"></div>
-        <button type="button" id="subtab-pills" class="sub-tab active">
+        <button type="button" id="subtab-pills" data-action="studio-subtab" data-subtab="pills" class="sub-tab active">
           <svg class="w-4 h-4 flex-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h3a1 1 0 0 0 1-1v-1a2 2 0 0 1 4 0v1a1 1 0 0 0 1 1h3a1 1 0 0 1 1 1v3a1 1 0 0 0 1 1h1a2 2 0 0 1 0 4h-1a1 1 0 0 0-1 1v3a1 1 0 0 1-1 1h-3a1 1 0 0 1-1-1v-1a2 2 0 0 0-4 0v1a1 1 0 0 1-1 1h-3a1 1 0 0 1-1-1v-3a1 1 0 0 1 1-1h1a2 2 0 0 0 0-4h-1a1 1 0 0 1-1-1v-3a1 1 0 0 1 1-1"/></svg>
           <span>Prompt Pills</span>
         </button>
-        <button type="button" id="subtab-sliders" class="sub-tab">
+        <button type="button" id="subtab-sliders" data-action="studio-subtab" data-subtab="sliders" class="sub-tab">
           <svg class="w-4 h-4 flex-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 10a2 2 0 1 0 4 0a2 2 0 0 0 -4 0"/><path d="M6 4v4"/><path d="M6 12v8"/><path d="M10 16a2 2 0 1 0 4 0a2 2 0 0 0 -4 0"/><path d="M12 4v10"/><path d="M12 18v2"/><path d="M16 7a2 2 0 1 0 4 0a2 2 0 0 0 -4 0"/><path d="M18 4v1"/><path d="M18 9v11"/></svg>
           <span>Sliders Registry</span>
         </button>
-        <button type="button" id="subtab-export" class="sub-tab">
+        <button type="button" id="subtab-export" data-action="studio-subtab" data-subtab="export" class="sub-tab">
           <svg class="w-4 h-4 flex-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
           <span>Export / Import</span>
         </button>
@@ -720,9 +720,9 @@
               <svg class="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-[var(--fs-mut)] pointer-events-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
               <input type="text" id="pill-search" placeholder="Search pills or prompt snippets..." class="w-full bg-[var(--fs-field)] border border-[var(--fs-line-2)] rounded-lg pl-8 pr-3 py-1.5 text-xs text-[var(--fs-text)] placeholder-[var(--fs-mut)] focus:border-[var(--fs-acc)] transition-colors outline-none">
             </div>
-            <button type="button" id="btn-pill-sort" class="btn btn-sm btn-secondary text-xs !h-[30px] flex items-center gap-1.5 shrink-0">
+            <button type="button" id="btn-pill-sort" data-action="pill-sort" class="btn btn-sm btn-secondary text-xs !h-[30px] flex items-center gap-1.5 shrink-0">
               <svg class="w-3.5 h-3.5 text-[var(--fs-mut)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h18M6 12h12M10 18h4"/></svg>
-              <span id="pill-sort-label">Sort: Date</span>
+              <span id="pill-sort-label">Sort: Order</span>
             </button>
           </div>
 
@@ -745,15 +745,15 @@
 
         <!-- Action Row -->
         <div class="flex items-center gap-2 pt-0.5">
-          <button type="button" class="btn btn-sm btn-secondary flex-1 flex items-center justify-center gap-1.5 !border-[rgba(163,179,80,0.45)] !text-[var(--fs-acc)] hover:!border-[var(--fs-acc)]">
+          <button type="button" data-action="pill-new" class="btn btn-sm btn-secondary flex-1 flex items-center justify-center gap-1.5 !border-[rgba(163,179,80,0.45)] !text-[var(--fs-acc)] hover:!border-[var(--fs-acc)]">
             <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M12 5v14M5 12h14"/></svg>
             <span>New Pill</span>
           </button>
-          <button type="button" id="btn-pills-vis" class="btn btn-sm btn-secondary flex-1 flex items-center justify-center gap-1.5 text-xs text-[var(--fs-mut)] hover:text-[var(--fs-text)]">
+          <button type="button" id="btn-pills-vis" data-action="pills-bulk-vis" disabled class="btn btn-sm btn-secondary flex-1 flex items-center justify-center gap-1.5 text-xs text-[var(--fs-mut)] hover:text-[var(--fs-text)] disabled:opacity-40 disabled:cursor-not-allowed">
             <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 12a2 2 0 1 0 4 0a2 2 0 0 0 -4 0"/><path d="M21 12c-2.4 4 -5.4 6 -9 6c-3.6 0 -6.6 -2 -9 -6c2.4 -4 5.4 -6 9 -6c3.6 0 6.6 2 9 6"/></svg>
             <span>Hide / Show</span>
           </button>
-          <button type="button" id="btn-pills-del" class="btn btn-sm btn-danger flex items-center justify-center gap-1.5 text-xs !pl-3 !pr-3.5" title="Delete selected pills">
+          <button type="button" id="btn-pills-del" data-action="pills-bulk-del" disabled class="btn btn-sm btn-danger flex items-center justify-center gap-1.5 text-xs !pl-3 !pr-3.5 disabled:opacity-40 disabled:cursor-not-allowed" title="Delete selected pills">
             <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 7h16M10 11v6M14 11v6M5 7l1 12a2 2 0 0 0 2 2h8a2 2 0 0 0 2 -2l1 -12M9 7V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v3"/></svg>
             <span>Delete</span>
           </button>
@@ -806,7 +806,7 @@
           <div>
             <div class="flex items-center justify-between mb-1">
               <label class="text-[11px] font-medium text-[var(--fs-mut)] uppercase tracking-wider">Prompt Trigger Snippet</label>
-              <button type="button" class="btn btn-sm btn-secondary text-[11px] text-[var(--fs-acc)] !h-6 !pl-2.5 !pr-3 flex items-center gap-1.5 hover:border-[var(--fs-acc)] transition-all" title="Let Qwen 4B enhancer expand or fill missing fields">
+              <button type="button" id="btn-pill-complete" data-action="pill-autocomplete" class="btn btn-sm btn-secondary text-[11px] text-[var(--fs-acc)] !h-6 !pl-2.5 !pr-3 flex items-center gap-1.5 hover:border-[var(--fs-acc)] transition-all" title="Let Qwen 4B enhancer expand or fill missing fields">
                 <svg class="w-3 h-3 text-[var(--fs-acc)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M5.6 18.4l2.1-2.1M16.3 7.7l2.1-2.1"/></svg>
                 <span>Complete with Qwen 4B</span>
               </button>
@@ -831,11 +831,11 @@
 
         <!-- Form Actions -->
         <div class="flex items-center gap-2 pt-2 border-t border-[var(--fs-line-0)]">
-          <button type="button" class="btn btn-sm btn-secondary flex-1 flex items-center justify-center gap-1.5">
+          <button type="button" data-action="pill-reset" class="btn btn-sm btn-secondary flex-1 flex items-center justify-center gap-1.5">
             <svg class="w-3.5 h-3.5 text-[var(--fs-mut)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>
             <span>Reset Changes</span>
           </button>
-          <button type="button" class="btn btn-sm btn-primary flex-1 flex items-center justify-center gap-1.5">
+          <button type="button" data-action="pill-save" class="btn btn-sm btn-primary flex-1 flex items-center justify-center gap-1.5">
             <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg>
             <span id="btn-save-pill-label">Save Pill</span>
           </button>
@@ -861,9 +861,9 @@
             <svg class="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-[var(--fs-mut)] pointer-events-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
             <input type="text" id="slider-search" placeholder="Filter sliders..." class="w-full bg-[var(--fs-field)] border border-[var(--fs-line-2)] rounded-lg pl-8 pr-3 py-1.5 text-xs text-[var(--fs-text)] placeholder-[var(--fs-mut)] focus:border-[var(--fs-acc)] transition-colors outline-none">
           </div>
-          <button type="button" class="btn btn-sm btn-secondary text-xs !h-[30px] flex items-center gap-1.5 shrink-0">
+          <button type="button" id="btn-slider-sort" data-action="slider-sort" class="btn btn-sm btn-secondary text-xs !h-[30px] flex items-center gap-1.5 shrink-0">
             <svg class="w-3.5 h-3.5 text-[var(--fs-mut)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h18M6 12h12M10 18h4"/></svg>
-            <span id="slider-sort-label">Sort: Date</span>
+            <span id="slider-sort-label">Sort: Order</span>
           </button>
         </div>
 
@@ -881,15 +881,15 @@
         </div>
 
         <div class="flex items-center gap-2 pt-0.5">
-          <button type="button" class="btn btn-sm btn-secondary flex-1 flex items-center justify-center gap-1.5 !border-[rgba(163,179,80,0.45)] !text-[var(--fs-acc)] hover:!border-[var(--fs-acc)]">
+          <button type="button" data-action="slider-new" class="btn btn-sm btn-secondary flex-1 flex items-center justify-center gap-1.5 !border-[rgba(163,179,80,0.45)] !text-[var(--fs-acc)] hover:!border-[var(--fs-acc)]">
             <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M12 5v14M5 12h14"/></svg>
             <span>New Slider</span>
           </button>
-          <button type="button" class="btn btn-sm btn-secondary flex-1 flex items-center justify-center gap-1.5 text-xs text-[var(--fs-mut)] hover:text-[var(--fs-text)]">
+          <button type="button" id="btn-sliders-vis" data-action="sliders-bulk-vis" disabled class="btn btn-sm btn-secondary flex-1 flex items-center justify-center gap-1.5 text-xs text-[var(--fs-mut)] hover:text-[var(--fs-text)] disabled:opacity-40 disabled:cursor-not-allowed">
             <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 12a2 2 0 1 0 4 0a2 2 0 0 0 -4 0"/><path d="M21 12c-2.4 4 -5.4 6 -9 6c-3.6 0 -6.6 -2 -9 -6c2.4 -4 5.4 -6 9 -6c3.6 0 6.6 2 9 6"/></svg>
             <span>Hide / Show</span>
           </button>
-          <button type="button" class="btn btn-sm btn-danger flex items-center justify-center gap-1.5 text-xs !pl-3 !pr-3.5" title="Delete selected sliders">
+          <button type="button" id="btn-sliders-del" data-action="sliders-bulk-del" disabled class="btn btn-sm btn-danger flex items-center justify-center gap-1.5 text-xs !pl-3 !pr-3.5 disabled:opacity-40 disabled:cursor-not-allowed" title="Delete selected sliders">
             <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 7h16M10 11v6M14 11v6M5 7l1 12a2 2 0 0 0 2 2h8a2 2 0 0 0 2 -2l1 -12M9 7V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v3"/></svg>
             <span>Delete</span>
           </button>
@@ -945,7 +945,7 @@
         <div class="space-y-2 bg-[var(--fs-field)] p-3 rounded-xl border border-[var(--fs-line-0)]">
           <div class="flex items-center justify-between mb-1">
             <span class="text-[10.5px] font-mono uppercase tracking-wider text-[var(--fs-mut)]">Discrete Value Prompt Steps</span>
-            <button type="button" class="btn btn-sm btn-secondary text-[11px] text-[var(--fs-acc)] !h-6 !pl-2.5 !pr-3 flex items-center gap-1.5 hover:border-[var(--fs-acc)] transition-all" title="Let Qwen 4B generate phrases for all empty steps and drift lock">
+            <button type="button" id="btn-slider-complete" data-action="slider-autocomplete" class="btn btn-sm btn-secondary text-[11px] text-[var(--fs-acc)] !h-6 !pl-2.5 !pr-3 flex items-center gap-1.5 hover:border-[var(--fs-acc)] transition-all" title="Let Qwen 4B generate phrases for all empty steps and drift lock">
               <svg class="w-3 h-3 text-[var(--fs-acc)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M5.6 18.4l2.1-2.1M16.3 7.7l2.1-2.1"/></svg>
               <span>Complete with Qwen 4B</span>
             </button>
@@ -955,7 +955,7 @@
 
         <!-- Collapsible Drift Protection (lock & uc from sliders.json) -->
         <div class="border border-[var(--fs-line-0)] rounded-xl bg-[var(--fs-card-2)] overflow-hidden">
-          <button type="button" class="w-full flex items-center justify-between px-3 py-2.5 text-xs text-[var(--fs-text)] hover:bg-white/[0.02] transition-colors">
+          <button type="button" data-action="slider-toggle-drift" class="w-full flex items-center justify-between px-3 py-2.5 text-xs text-[var(--fs-text)] hover:bg-white/[0.02] transition-colors">
             <span class="flex items-center gap-2 font-medium">
               <svg class="w-3.5 h-3.5 text-[var(--fs-acc)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
               <span>Drift Protection (Lock &amp; Avoid)</span>
@@ -987,12 +987,12 @@
           </label>
         </div>
 
-        <div class="flex items-center gap-2 pt-1 border-t border-[var(--fs-line-0)]">
-          <button type="button" class="btn btn-sm btn-secondary flex-1 flex items-center justify-center gap-1.5">
+        <div class="sticky bottom-0 z-10 -mx-4 -mb-4 px-4 py-3 bg-[var(--fs-card)]/95 backdrop-blur-sm flex items-center gap-2 border-t border-[var(--fs-line-0)] rounded-b-2xl">
+          <button type="button" data-action="slider-reset" class="btn btn-sm btn-secondary flex-1 flex items-center justify-center gap-1.5">
             <svg class="w-3.5 h-3.5 text-[var(--fs-mut)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>
             <span>Reset Changes</span>
           </button>
-          <button type="button" class="btn btn-sm btn-primary flex-1 flex items-center justify-center gap-1.5">
+          <button type="button" data-action="slider-save" class="btn btn-sm btn-primary flex-1 flex items-center justify-center gap-1.5">
             <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg>
             <span id="btn-save-slider-label">Save Slider</span>
           </button>
@@ -1053,11 +1053,11 @@
         </div>
 
         <div class="flex items-center gap-2 pt-2 border-t border-[var(--fs-line-0)]">
-          <button type="button" id="btn-exp-copy" class="btn btn-sm btn-secondary flex-1 flex items-center justify-center gap-1.5">
+          <button type="button" id="btn-exp-copy" data-action="pack-copy" class="btn btn-sm btn-secondary flex-1 flex items-center justify-center gap-1.5">
             <svg class="w-3.5 h-3.5 text-[var(--fs-mut)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>
             <span id="btn-exp-copy-lbl">Copy JSON</span>
           </button>
-          <button type="button" class="btn btn-sm btn-primary flex-1 flex items-center justify-center gap-1.5">
+          <button type="button" data-action="pack-download" class="btn btn-sm btn-primary flex-1 flex items-center justify-center gap-1.5">
             <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
             <span>Download .json</span>
           </button>
@@ -1093,11 +1093,11 @@
           <div class="p-3 bg-[var(--fs-card-2)] border border-[var(--fs-line-0)] rounded-xl space-y-2">
             <div class="text-[10.5px] font-semibold uppercase tracking-wider text-[var(--fs-mut)]">Conflict Strategy</div>
             <div class="grid grid-cols-2 gap-2">
-              <button type="button" id="imp-mode-merge" class="px-3 py-2 rounded-lg text-left border border-[rgba(163,179,80,0.45)] bg-[rgba(163,179,80,0.08)] transition-colors">
+              <button type="button" id="imp-mode-merge" data-action="pack-import-mode" data-mode="merge" class="px-3 py-2 rounded-lg text-left border border-[rgba(163,179,80,0.45)] bg-[rgba(163,179,80,0.08)] transition-colors">
                 <div class="text-xs font-medium text-[var(--fs-text-hi)]">Merge (Safe)</div>
                 <div class="text-[10.5px] text-[var(--fs-mut)]">Add new &amp; update matching IDs</div>
               </button>
-              <button type="button" id="imp-mode-replace" class="px-3 py-2 rounded-lg text-left border border-[var(--fs-line)] bg-[var(--fs-field)] hover:border-[var(--fs-line-2)] transition-colors">
+              <button type="button" id="imp-mode-replace" data-action="pack-import-mode" data-mode="replace" class="px-3 py-2 rounded-lg text-left border border-[var(--fs-line)] bg-[var(--fs-field)] hover:border-[var(--fs-line-2)] transition-colors">
                 <div class="text-xs font-medium text-[var(--fs-text)]">Replace All</div>
                 <div class="text-[10.5px] text-[var(--fs-mut)]">Overwrite existing collections</div>
               </button>
@@ -1111,11 +1111,11 @@
         </div>
 
         <div class="flex items-center gap-2 pt-2 border-t border-[var(--fs-line-0)]">
-          <button type="button" class="btn btn-sm btn-secondary flex-1 flex items-center justify-center gap-1.5">
+          <button type="button" data-action="pack-import-clear" class="btn btn-sm btn-secondary flex-1 flex items-center justify-center gap-1.5">
             <svg class="w-3.5 h-3.5 text-[var(--fs-mut)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
             <span>Clear</span>
           </button>
-          <button type="button" id="btn-imp-apply" disabled class="btn btn-sm btn-primary flex-1 flex items-center justify-center gap-1.5 disabled:opacity-45 disabled:cursor-not-allowed">
+          <button type="button" id="btn-imp-apply" data-action="pack-import-apply" disabled class="btn btn-sm btn-primary flex-1 flex items-center justify-center gap-1.5 disabled:opacity-45 disabled:cursor-not-allowed">
             <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
             <span>Import Pack</span>
           </button>

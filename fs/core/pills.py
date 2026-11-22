@@ -1,0 +1,178 @@
+# -*- coding: utf-8 -*-
+"""NoFrame Studio — Prompt Pills CRUD (pills.json), thread-safe, unlimited count."""
+from __future__ import annotations
+
+import json
+import os
+import threading
+import uuid
+from pathlib import Path
+from typing import Any
+
+from fs.core.config import ROOT_DIR
+
+PILLS_FILE = str(ROOT_DIR / "pills.json")
+_LOCK = threading.RLock()
+_FIELDS = ("label", "text", "tip", "cat", "group", "hidden")
+
+
+def new_id() -> str:
+    return "p" + uuid.uuid4().hex[:8]
+
+
+def load() -> list[dict[str, Any]]:
+    """Read pills.json; missing or corrupted -> [] (corrupted backed up to .bak)."""
+    with _LOCK:
+        if not os.path.isfile(PILLS_FILE):
+            return []
+        try:
+            with open(PILLS_FILE, "r", encoding="utf-8-sig") as f:
+                data = json.load(f)
+        except (json.JSONDecodeError, OSError) as e:
+            print(f"[PILLS] pills.json unreadable ({e}) — backing up to .bak", flush=True)
+            try:
+                os.replace(PILLS_FILE, PILLS_FILE + ".bak")
+            except OSError:
+                pass
+            return []
+        if not isinstance(data, list):
+            return []
+        return sanitize(data)
+
+
+def save(pills_list: list[dict[str, Any]]) -> None:
+    """Atomic write (tmp + os.replace) protected by RLock."""
+    with _LOCK:
+        Path(PILLS_FILE).parent.mkdir(parents=True, exist_ok=True)
+        tmp = PILLS_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+            json.dump(pills_list, f, ensure_ascii=False, indent=1)
+        os.replace(tmp, PILLS_FILE)
+
+
+def sanitize(raw: Any) -> list[dict[str, Any]]:
+    """Normalize raw pill entries: trim strings, ensure unique ids, drop invalid."""
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for row in raw if isinstance(raw, list) else []:
+        if not isinstance(row, dict):
+            continue
+        label = str(row.get("label") or "").strip()
+        text = str(row.get("text") or "").strip()
+        if not label or not text:
+            continue
+        pid = str(row.get("id") or "").strip()
+        if not pid or pid in seen:
+            pid = new_id()
+            while pid in seen:
+                pid = new_id()
+        seen.add(pid)
+        out.append(
+            {
+                "id": pid,
+                "label": label,
+                "text": text,
+                "tip": str(row.get("tip") or "").strip(),
+                "cat": str(row.get("cat") or "").strip(),
+                "group": str(row.get("group") or "").strip(),
+                "hidden": bool(row.get("hidden")),
+            }
+        )
+    return out
+
+
+def _trimmed(**fields: Any) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for key in _FIELDS:
+        if key not in fields:
+            continue
+        val = fields[key]
+        if key == "hidden":
+            out[key] = bool(val)
+        else:
+            s = str(val or "").strip()
+            if key in ("label", "text") and not s:
+                raise ValueError(f"«{key}» не може бути порожнім")
+            out[key] = s
+    return out
+
+
+def add(
+    pills_list: list[dict[str, Any]],
+    label: str,
+    text: str,
+    tip: str = "",
+    cat: str = "",
+    group: str = "",
+    hidden: bool = False,
+) -> list[dict[str, Any]]:
+    fields = _trimmed(label=label, text=text, tip=tip, cat=cat, group=group, hidden=hidden)
+    pill = {"id": new_id(), **fields}
+    return list(pills_list) + [pill]
+
+
+def update(pills_list: list[dict[str, Any]], pid: str, **fields: Any) -> list[dict[str, Any]]:
+    trimmed = _trimmed(**fields)
+    out: list[dict[str, Any]] = []
+    hit = False
+    for pill in pills_list:
+        if pill["id"] == pid:
+            pill = {**pill, **trimmed}
+            hit = True
+        out.append(pill)
+    if not hit:
+        raise ValueError(f"нема пігулки {pid}")
+    return out
+
+
+def delete(pills_list: list[dict[str, Any]], pid: str) -> list[dict[str, Any]]:
+    out = [p for p in pills_list if p["id"] != pid]
+    if len(out) == len(pills_list):
+        raise ValueError(f"нема пігулки {pid}")
+    return out
+
+
+def bulk_delete(pills_list: list[dict[str, Any]], ids: list[str]) -> list[dict[str, Any]]:
+    id_set = set(ids)
+    return [p for p in pills_list if p["id"] not in id_set]
+
+
+def bulk_set_hidden(
+    pills_list: list[dict[str, Any]], ids: list[str], hidden: bool
+) -> list[dict[str, Any]]:
+    id_set = set(ids)
+    return [{**p, "hidden": bool(hidden)} if p["id"] in id_set else p for p in pills_list]
+
+
+def move(pills_list: list[dict[str, Any]], pid: str, delta: int) -> list[dict[str, Any]]:
+    index = next((i for i, p in enumerate(pills_list) if p["id"] == pid), None)
+    if index is None:
+        raise ValueError(f"нема пігулки {pid}")
+    target = max(0, min(len(pills_list) - 1, index + int(delta)))
+    if target == index:
+        return list(pills_list)
+    res = list(pills_list)
+    res[index], res[target] = res[target], res[index]
+    return res
+
+
+def set_hidden(pills_list: list[dict[str, Any]], pid: str, hidden: bool) -> list[dict[str, Any]]:
+    return update(pills_list, pid, hidden=bool(hidden))
+
+
+def visible(pills_list: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [p for p in pills_list if not p.get("hidden")]
+
+
+def active_texts(pills_list: list[dict[str, Any]], checked_ids: list[str] | set[str]) -> list[str]:
+    checked = set(checked_ids or [])
+    return [p["text"] for p in visible(pills_list) if p["id"] in checked]
+
+
+def groups(pills_list: list[dict[str, Any]]) -> dict[str, list[str]]:
+    out: dict[str, list[str]] = {}
+    for pill in visible(pills_list):
+        grp = pill.get("group", "")
+        if grp:
+            out.setdefault(grp, []).append(pill["id"])
+    return out

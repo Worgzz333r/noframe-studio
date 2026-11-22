@@ -6,6 +6,7 @@ import { closeAllDropdowns, toggleDropdown, toggleSection } from './dom.js';
 import { connectSSE } from './api.js';
 import { t } from './i18n.js';
 import { initSettings, loadSettingsData, renderSystemStats, handleSettingsAction } from './settings.js';
+import { initStudio, loadStudioData, handleStudioAction, switchStudioSubtab } from './studio.js';
 
 const TAB_PAGES = {
   qwen: { pageId: 'page-qwen', btnId: 'tab-btn-qwen', display: 'grid' },
@@ -42,6 +43,8 @@ export function switchTab(tabKey) {
   setState({ activeTab: tabKey });
   if (tabKey === 'settings') {
     loadSettingsData();
+  } else if (tabKey === 'studio') {
+    loadStudioData();
   }
 }
 
@@ -143,6 +146,7 @@ function bindDelegatedActions() {
       case 'guide-goto-studio-pills':
         closeGuideModal();
         switchTab('studio');
+        switchStudioSubtab('pills');
         break;
       case 'toggle-section':
         toggleSection(actionEl.dataset.target, actionEl);
@@ -171,6 +175,34 @@ function bindDelegatedActions() {
       case 'select-format':
       case 'reset-ui-defaults':
         handleSettingsAction(action, actionEl);
+        break;
+      case 'studio-subtab':
+      case 'pill-sort':
+      case 'pill-cat-filter':
+      case 'pill-select-row':
+      case 'pill-toggle-vis':
+      case 'pill-new':
+      case 'pill-reset':
+      case 'pill-save':
+      case 'pill-autocomplete':
+      case 'pills-bulk-vis':
+      case 'pills-bulk-del':
+      case 'slider-sort':
+      case 'slider-select-row':
+      case 'slider-toggle-vis':
+      case 'slider-new':
+      case 'slider-reset':
+      case 'slider-save':
+      case 'slider-autocomplete':
+      case 'slider-toggle-drift':
+      case 'sliders-bulk-vis':
+      case 'sliders-bulk-del':
+      case 'pack-copy':
+      case 'pack-download':
+      case 'pack-import-mode':
+      case 'pack-import-clear':
+      case 'pack-import-apply':
+        handleStudioAction(action, actionEl, ev);
         break;
       default:
         break;
@@ -209,6 +241,7 @@ function init() {
   switchTab('qwen');
   renderQueueShell(state.queue);
   initSettings();
+  initStudio();
   connectSSE({
     onQueueState: renderQueueShell,
     onSystemStats: renderSystemStats,
