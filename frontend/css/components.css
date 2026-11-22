@@ -779,30 +779,31 @@
       visibility: visible;
     }
 
-    /* Generation status row: fixed elapsed timer spot + bottom progress bar */
-    #gen-status-row { position: relative; overflow: hidden; }
+    /* Generation status row: fixed elapsed timer spot + progress-colored border
+       (rounded gradient border via border-box/padding-box double background) */
+    @property --gen-p {
+      syntax: '<percentage>';
+      inherits: false;
+      initial-value: 0%;
+    }
+    #gen-status-row {
+      position: relative;
+      --gen-p: 0%;
+    }
     #gen-elapsed { display: none; }
     #gen-elapsed.is-on { display: inline-block; }
-    #gen-progress-bar {
-      position: absolute;
-      left: 12px;
-      right: 12px;
-      bottom: 0;
-      height: 2px;
-      border-radius: 2px;
-      background: var(--fs-line);
-      opacity: 0;
-      transition: opacity 0.2s ease;
-      pointer-events: none;
-    }
-    #gen-progress-bar.is-on { opacity: 1; }
-    #gen-progress-fill {
-      display: block;
-      height: 100%;
-      width: 0%;
-      border-radius: 2px;
-      background: var(--fs-acc);
-      transition: width 0.35s ease;
+    #gen-status-row.is-progressing {
+      border-color: transparent;
+      background:
+        linear-gradient(
+          90deg,
+          var(--fs-acc) 0%,
+          var(--fs-acc) var(--gen-p),
+          rgba(255, 255, 255, 0.06) var(--gen-p),
+          rgba(255, 255, 255, 0.06) 100%
+        ) border-box,
+        var(--fs-field) padding-box;
+      transition: --gen-p 0.4s ease;
     }
 
     /* Collapsed accordion summary badge */

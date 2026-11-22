@@ -862,8 +862,7 @@ function ensureGenTimer() {
 
 function renderGenProgress(pct, startedAt) {
   const el = document.getElementById('gen-elapsed');
-  const bar = document.getElementById('gen-progress-bar');
-  const fill = document.getElementById('gen-progress-fill');
+  const row = document.getElementById('gen-status-row');
   if (el) {
     if (startedAt) {
       el.textContent = formatDuration(Math.max(0, Date.now() / 1000 - startedAt));
@@ -872,17 +871,17 @@ function renderGenProgress(pct, startedAt) {
       el.classList.remove('is-on');
     }
   }
-  if (bar && fill) {
-    bar.classList.add('is-on');
-    fill.style.width = `${Math.max(0, Math.min(100, pct))}%`;
+  if (row) {
+    row.style.setProperty('--gen-p', `${Math.max(0, Math.min(100, pct))}%`);
+    row.classList.add('is-progressing');
   }
 }
 
 function hideGenProgress() {
   const el = document.getElementById('gen-elapsed');
-  const bar = document.getElementById('gen-progress-bar');
+  const row = document.getElementById('gen-status-row');
   if (el) el.classList.remove('is-on');
-  if (bar) bar.classList.remove('is-on');
+  if (row) row.classList.remove('is-progressing');
 }
 
 export function onEditQueueState(q) {
