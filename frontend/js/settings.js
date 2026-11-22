@@ -340,6 +340,51 @@ export async function handleSettingsAction(action, el) {
       return;
     }
 
+    case 'orphans-scan': {
+      const statusEl = document.getElementById('set-orphan-status');
+      const resBox = document.getElementById('set-orphan-result');
+      const foundTxt = document.getElementById('set-orphan-found-txt');
+      if (statusEl) statusEl.textContent = 'Scanning ComfyUI output folder…';
+      try {
+        const res = await apiFetch('/api/system/orphans/scan');
+        const cnt = res.count || 0;
+        if (cnt === 0) {
+          if (statusEl) statusEl.textContent = 'All ComfyUI outputs are already synced in Library.';
+          resBox?.classList.add('hidden');
+          showToast('No unimported renders found', 'ok', 2200);
+        } else {
+          if (statusEl) statusEl.textContent = `Found ${cnt} unimported render(s) in ComfyUI output.`;
+          if (foundTxt) foundTxt.textContent = `${cnt} unimported render${cnt === 1 ? '' : 's'} found`;
+          resBox?.classList.remove('hidden');
+          showToast(`Found ${cnt} unimported render(s)`, 'info', 2500);
+        }
+      } catch (err) {
+        if (statusEl) statusEl.textContent = `Scan failed: ${err.message}`;
+        showToast(`Orphan scan failed: ${err.message}`, 'err', 3500);
+      }
+      return;
+    }
+
+    case 'orphans-import': {
+      const btn = document.getElementById('btn-import-orphans');
+      const resBox = document.getElementById('set-orphan-result');
+      const statusEl = document.getElementById('set-orphan-status');
+      if (btn) btn.disabled = true;
+      try {
+        const res = await apiFetch('/api/system/orphans/import', { method: 'POST' });
+        const cnt = res.imported_count || 0;
+        resBox?.classList.add('hidden');
+        if (statusEl) statusEl.textContent = `Imported ${cnt} render(s) into Library.`;
+        showToast(`Imported ${cnt} orphan render(s) into Library`, 'ok', 3000);
+        loadSettingsData();
+      } catch (err) {
+        showToast(`Orphan import failed: ${err.message}`, 'err', 3500);
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+      return;
+    }
+
     default:
       return;
   }

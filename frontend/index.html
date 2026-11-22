@@ -1135,28 +1135,28 @@
         <div class="min-w-0">
           <div class="flex items-center gap-1.5">
             <p class="fs-sec !m-0">Generation History</p>
-            <button type="button" class="w-5 h-5 rounded-md text-[var(--fs-mut)] hover:text-[var(--fs-acc)] hover:bg-white/[0.06] transition-all flex items-center justify-center cursor-pointer" title="Refresh Gallery">
+            <button type="button" data-action="lib-refresh" class="w-5 h-5 rounded-md text-[var(--fs-mut)] hover:text-[var(--fs-acc)] hover:bg-white/[0.06] transition-all flex items-center justify-center cursor-pointer" title="Refresh Gallery">
               <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8.1 8.1 0 0 0 -15.5 -2m-.5 -4v4h4"/><path d="M4 13a8.1 8.1 0 0 0 15.5 2m.5 4v-4h-4"/></svg>
             </button>
           </div>
-          <p class="text-[11px] text-[var(--fs-mut)] m-0 mt-0.5 truncate" title="Shortcuts: Arrows navigate, B bookmark, Space view, C compare">Recent renders & revisions</p>
+          <p class="text-[11px] text-[var(--fs-mut)] m-0 mt-0.5 truncate" title="Shortcuts: Arrows navigate, B bookmark, Space view, C compare">Recent renders &amp; revisions</p>
         </div>
         <div class="flex items-center shrink-0">
           <!-- Grid Density Segmented Toggle (8x / 6x / 4x) -->
           <div id="lib-density-bar" class="flex items-center bg-[var(--fs-field)] rounded-lg border border-[var(--fs-line)] p-0.5 text-[10.5px] font-mono">
-            <button type="button" id="grid-btn-8" class="px-2 py-0.5 rounded text-[var(--fs-mut)] hover:text-white transition-all" title="8 columns (Compact)">8x</button>
-            <button type="button" id="grid-btn-6" class="px-2 py-0.5 rounded text-[var(--fs-mut)] hover:text-white transition-all" title="6 columns (Medium)">6x</button>
-            <button type="button" id="grid-btn-4" class="px-2 py-0.5 rounded bg-[var(--fs-card-2)] text-[var(--fs-acc)] font-bold transition-all shadow-sm" title="4 columns (Large)">4x</button>
+            <button type="button" id="grid-btn-8" data-action="lib-density" data-cols="8" class="px-2 py-0.5 rounded text-[var(--fs-mut)] hover:text-white transition-all" title="8 columns (Compact)">8x</button>
+            <button type="button" id="grid-btn-6" data-action="lib-density" data-cols="6" class="px-2 py-0.5 rounded text-[var(--fs-mut)] hover:text-white transition-all" title="6 columns (Medium)">6x</button>
+            <button type="button" id="grid-btn-4" data-action="lib-density" data-cols="4" class="px-2 py-0.5 rounded bg-[var(--fs-card-2)] text-[var(--fs-acc)] font-bold transition-all shadow-sm" title="4 columns (Large)">4x</button>
           </div>
         </div>
       </div>
 
       <!-- Filter Row (Clean single row: All + compact Bookmark icon + equal-flex Model & LoRA) -->
       <div class="flex items-center gap-1.5 text-xs flex-nowrap">
-        <button type="button" id="lib-filter-all" class="shrink-0 px-2.5 h-[28px] rounded-full text-xs font-medium bg-[var(--fs-card-2)] border border-[var(--fs-acc)] text-[var(--fs-acc)] shadow-sm transition-all flex items-center">All (<span id="lib-count-all">36</span>)</button>
-        <button type="button" id="lib-filter-fav" title="Show bookmarked only" class="shrink-0 px-2.5 h-[28px] rounded-full text-xs font-medium bg-[var(--fs-field)] border border-[var(--fs-line)] text-[var(--fs-mut)] hover:text-[var(--fs-text)] hover:border-[var(--fs-line-2)] transition-all flex items-center gap-1">
+        <button type="button" id="lib-filter-all" data-action="lib-filter-all" class="shrink-0 px-2.5 h-[28px] rounded-full text-xs font-medium bg-[var(--fs-card-2)] border border-[var(--fs-acc)] text-[var(--fs-acc)] shadow-sm transition-all flex items-center">All (<span id="lib-count-all">0</span>)</button>
+        <button type="button" id="lib-filter-fav" data-action="lib-filter-fav" title="Show bookmarked only" class="shrink-0 px-2.5 h-[28px] rounded-full text-xs font-medium bg-[var(--fs-field)] border border-[var(--fs-line)] text-[var(--fs-mut)] hover:text-[var(--fs-text)] hover:border-[var(--fs-line-2)] transition-all flex items-center gap-1">
           <svg class="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="currentColor"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path></svg>
-          <span id="lib-count-fav" class="font-mono text-[11px]">3</span>
+          <span id="lib-count-fav" class="font-mono text-[11px]">0</span>
         </button>
         <div class="custom-select flex-1 min-w-0" id="lib-filter-model-wrap">
           <button type="button" class="select-btn !h-[28px] !py-0 !px-2.5 !rounded-full !text-[11px] font-mono gap-1.5 w-full min-w-0" data-action="toggle-dropdown" data-menu="select-lib-model-menu" title="Filter by diffusion model">
@@ -1164,7 +1164,7 @@
             <svg class="w-3 h-3 text-[var(--fs-mut)] shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M19 9l-7 7-7-7"/></svg>
           </button>
           <div class="select-menu min-w-[210px]" style="left: 0; right: auto; max-width: min(260px, calc(100vw - 48px));" id="select-lib-model-menu">
-            <div class="select-opt selected">All models</div>
+            <div class="select-opt selected" data-action="lib-filter-model" data-value="all">All models</div>
           </div>
         </div>
         <div class="custom-select flex-1 min-w-0" id="lib-filter-lora-wrap">
@@ -1173,10 +1173,10 @@
             <svg class="w-3 h-3 text-[var(--fs-mut)] shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M19 9l-7 7-7-7"/></svg>
           </button>
           <div class="select-menu min-w-[210px]" style="right: 0; left: auto; max-width: min(260px, calc(100vw - 48px));" id="select-lib-lora-menu">
-            <div class="select-opt selected">All LoRAs</div>
+            <div class="select-opt selected" data-action="lib-filter-lora" data-value="all">All LoRAs</div>
           </div>
         </div>
-        <button type="button" id="btn-lib-reset-filters" class="is-hidden shrink-0 rounded-full bg-[var(--fs-field)] border border-[var(--fs-acc)]/50 text-[var(--fs-acc)] hover:bg-[var(--fs-acc)]/15 hover:border-[var(--fs-acc)] flex items-center justify-center cursor-pointer" title="Reset all filters">
+        <button type="button" id="btn-lib-reset-filters" data-action="lib-reset-filters" class="is-hidden shrink-0 rounded-full bg-[var(--fs-field)] border border-[var(--fs-acc)]/50 text-[var(--fs-acc)] hover:bg-[var(--fs-acc)]/15 hover:border-[var(--fs-acc)] flex items-center justify-center cursor-pointer" title="Reset all filters">
           <svg class="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
         </button>
       </div>
@@ -1185,252 +1185,14 @@
       <div class="relative flex-1 min-h-0 flex flex-col">
       <!-- Gallery Grid (Adaptive desktop height with custom scroll) -->
       <div id="lib-gallery-grid" class="grid grid-cols-4 content-start gap-2.5 p-2 bg-[var(--fs-field)] rounded-xl border border-[var(--fs-line)] h-[480px] lg:h-auto lg:flex-1 min-h-[260px] overflow-y-auto">
-        <!-- Card 36 -->
-        <div class="lib-card active is-fav group relative aspect-square rounded-lg overflow-hidden cursor-pointer transition-all bg-[var(--fs-card-2)]" data-id="36">
-          <button type="button" class="lib-fav-btn" title="Toggle bookmark">
-            <svg class="ico-bm-outline w-3 h-3 pointer-events-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path></svg>
-            <svg class="ico-bm-filled w-3 h-3 pointer-events-none" viewBox="0 0 24 24" fill="currentColor"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path></svg>
-          </button>
-          <img src="data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='200' height='200' viewBox='0 0 200 200'><rect width='200' height='200' fill='%230f172a'/><circle cx='100' cy='90' r='45' fill='%2338bdf8' opacity='0.4'/><rect x='40' y='140' width='120' height='40' rx='8' fill='%2338bdf8' opacity='0.25'/></svg>" class="w-full h-full object-cover">
-          <span class="lib-check absolute top-1.5 right-1.5 w-4 h-4 rounded bg-[var(--fs-acc)] text-[var(--fs-acc-ink)] flex items-center justify-center font-bold text-[10px] shadow">✓</span>
-        </div>
-
-        <!-- Card 35 -->
-        <div class="lib-card group relative aspect-square rounded-lg overflow-hidden cursor-pointer transition-all bg-[var(--fs-card-2)]" data-id="35">
-          <button type="button" class="lib-fav-btn" title="Toggle bookmark">
-            <svg class="ico-bm-outline w-3 h-3 pointer-events-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path></svg>
-            <svg class="ico-bm-filled w-3 h-3 pointer-events-none" viewBox="0 0 24 24" fill="currentColor"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path></svg>
-          </button>
-          <img src="data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='200' height='200' viewBox='0 0 200 200'><rect width='200' height='200' fill='%23161c28'/><circle cx='100' cy='90' r='45' fill='%23f59e0b' opacity='0.4'/><rect x='40' y='140' width='120' height='40' rx='8' fill='%23f59e0b' opacity='0.25'/></svg>" class="w-full h-full object-cover">
-          <span class="lib-check absolute top-1.5 right-1.5 w-4 h-4 rounded bg-[var(--fs-acc)] text-[var(--fs-acc-ink)] flex items-center justify-center font-bold text-[10px] shadow">✓</span>
-        </div>
-
-        <!-- Card 34 -->
-        <div class="lib-card group relative aspect-square rounded-lg overflow-hidden cursor-pointer transition-all bg-[var(--fs-card-2)]" data-id="34">
-          <button type="button" class="lib-fav-btn" title="Toggle bookmark">
-            <svg class="ico-bm-outline w-3 h-3 pointer-events-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path></svg>
-            <svg class="ico-bm-filled w-3 h-3 pointer-events-none" viewBox="0 0 24 24" fill="currentColor"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path></svg>
-          </button>
-          <img src="data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='200' height='200' viewBox='0 0 200 200'><rect width='200' height='200' fill='%230f1712'/><circle cx='100' cy='90' r='45' fill='%2322c55e' opacity='0.4'/><rect x='40' y='140' width='120' height='40' rx='8' fill='%2322c55e' opacity='0.25'/></svg>" class="w-full h-full object-cover">
-          <span class="lib-check absolute top-1.5 right-1.5 w-4 h-4 rounded bg-[var(--fs-acc)] text-[var(--fs-acc-ink)] flex items-center justify-center font-bold text-[10px] shadow">✓</span>
-        </div>
-
-        <!-- Card 33 -->
-        <div class="lib-card group relative aspect-square rounded-lg overflow-hidden cursor-pointer transition-all bg-[var(--fs-card-2)]" data-id="33">
-          <button type="button" class="lib-fav-btn" title="Toggle bookmark">
-            <svg class="ico-bm-outline w-3 h-3 pointer-events-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path></svg>
-            <svg class="ico-bm-filled w-3 h-3 pointer-events-none" viewBox="0 0 24 24" fill="currentColor"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path></svg>
-          </button>
-          <img src="data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='200' height='200' viewBox='0 0 200 200'><rect width='200' height='200' fill='%23201812'/><circle cx='100' cy='90' r='45' fill='%23ea580c' opacity='0.4'/><rect x='40' y='140' width='120' height='40' rx='8' fill='%23ea580c' opacity='0.25'/></svg>" class="w-full h-full object-cover">
-          <span class="lib-check absolute top-1.5 right-1.5 w-4 h-4 rounded bg-[var(--fs-acc)] text-[var(--fs-acc-ink)] flex items-center justify-center font-bold text-[10px] shadow">✓</span>
-        </div>
-
-        <!-- Card 32 -->
-        <div class="lib-card is-fav group relative aspect-square rounded-lg overflow-hidden cursor-pointer transition-all bg-[var(--fs-card-2)]" data-id="32">
-          <button type="button" class="lib-fav-btn" title="Toggle bookmark">
-            <svg class="ico-bm-outline w-3 h-3 pointer-events-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path></svg>
-            <svg class="ico-bm-filled w-3 h-3 pointer-events-none" viewBox="0 0 24 24" fill="currentColor"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path></svg>
-          </button>
-          <img src="data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='200' height='200' viewBox='0 0 200 200'><rect width='200' height='200' fill='%23141416'/><circle cx='100' cy='90' r='45' fill='%23a3b350' opacity='0.4'/><rect x='40' y='140' width='120' height='40' rx='8' fill='%23a3b350' opacity='0.25'/></svg>" class="w-full h-full object-cover">
-          <span class="lib-check absolute top-1.5 right-1.5 w-4 h-4 rounded bg-[var(--fs-acc)] text-[var(--fs-acc-ink)] flex items-center justify-center font-bold text-[10px] shadow">✓</span>
-        </div>
-
-        <!-- Card 31 -->
-        <div class="lib-card group relative aspect-square rounded-lg overflow-hidden cursor-pointer transition-all bg-[var(--fs-card-2)]" data-id="31">
-          <button type="button" class="lib-fav-btn" title="Toggle bookmark">
-            <svg class="ico-bm-outline w-3 h-3 pointer-events-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path></svg>
-            <svg class="ico-bm-filled w-3 h-3 pointer-events-none" viewBox="0 0 24 24" fill="currentColor"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path></svg>
-          </button>
-          <img src="data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='200' height='200' viewBox='0 0 200 200'><rect width='200' height='200' fill='%231c1810'/><circle cx='100' cy='90' r='45' fill='%23eab308' opacity='0.4'/><rect x='40' y='140' width='120' height='40' rx='8' fill='%23eab308' opacity='0.25'/></svg>" class="w-full h-full object-cover">
-          <span class="lib-check absolute top-1.5 right-1.5 w-4 h-4 rounded bg-[var(--fs-acc)] text-[var(--fs-acc-ink)] flex items-center justify-center font-bold text-[10px] shadow">✓</span>
-        </div>
-
-        <!-- Card 30 -->
-        <div class="lib-card group relative aspect-square rounded-lg overflow-hidden cursor-pointer transition-all bg-[var(--fs-card-2)]" data-id="30">
-          <button type="button" class="lib-fav-btn" title="Toggle bookmark">
-            <svg class="ico-bm-outline w-3 h-3 pointer-events-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path></svg>
-            <svg class="ico-bm-filled w-3 h-3 pointer-events-none" viewBox="0 0 24 24" fill="currentColor"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path></svg>
-          </button>
-          <img src="data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='200' height='200' viewBox='0 0 200 200'><rect width='200' height='200' fill='%231a1a20'/><circle cx='100' cy='90' r='45' fill='%23525264' opacity='0.4'/><rect x='40' y='140' width='120' height='40' rx='8' fill='%23525264' opacity='0.25'/></svg>" class="w-full h-full object-cover">
-          <span class="lib-check absolute top-1.5 right-1.5 w-4 h-4 rounded bg-[var(--fs-acc)] text-[var(--fs-acc-ink)] flex items-center justify-center font-bold text-[10px] shadow">✓</span>
-        </div>
-
-        <!-- Card 29 -->
-        <div class="lib-card group relative aspect-square rounded-lg overflow-hidden cursor-pointer transition-all bg-[var(--fs-card-2)]" data-id="29">
-          <button type="button" class="lib-fav-btn" title="Toggle bookmark">
-            <svg class="ico-bm-outline w-3 h-3 pointer-events-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path></svg>
-            <svg class="ico-bm-filled w-3 h-3 pointer-events-none" viewBox="0 0 24 24" fill="currentColor"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path></svg>
-          </button>
-          <img src="data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='200' height='200' viewBox='0 0 200 200'><rect width='200' height='200' fill='%231e1624'/><circle cx='100' cy='90' r='45' fill='%23c084fc' opacity='0.4'/><rect x='40' y='140' width='120' height='40' rx='8' fill='%23c084fc' opacity='0.25'/></svg>" class="w-full h-full object-cover">
-          <span class="lib-check absolute top-1.5 right-1.5 w-4 h-4 rounded bg-[var(--fs-acc)] text-[var(--fs-acc-ink)] flex items-center justify-center font-bold text-[10px] shadow">✓</span>
-        </div>
-
-        <!-- Card 28 -->
-        <div class="lib-card group relative aspect-square rounded-lg overflow-hidden cursor-pointer transition-all bg-[var(--fs-card-2)]" data-id="28">
-          <button type="button" class="lib-fav-btn" title="Toggle bookmark">
-            <svg class="ico-bm-outline w-3 h-3 pointer-events-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path></svg>
-            <svg class="ico-bm-filled w-3 h-3 pointer-events-none" viewBox="0 0 24 24" fill="currentColor"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path></svg>
-          </button>
-          <img src="data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='200' height='200' viewBox='0 0 200 200'><rect width='200' height='200' fill='%2318181e'/><circle cx='100' cy='90' r='45' fill='%23f59e0b' opacity='0.4'/><rect x='40' y='140' width='120' height='40' rx='8' fill='%23f59e0b' opacity='0.25'/></svg>" class="w-full h-full object-cover">
-          <span class="lib-check absolute top-1.5 right-1.5 w-4 h-4 rounded bg-[var(--fs-acc)] text-[var(--fs-acc-ink)] flex items-center justify-center font-bold text-[10px] shadow">✓</span>
-        </div>
-
-        <!-- Card 27 -->
-        <div class="lib-card group relative aspect-square rounded-lg overflow-hidden cursor-pointer transition-all bg-[var(--fs-card-2)]" data-id="27">
-          <button type="button" class="lib-fav-btn" title="Toggle bookmark">
-            <svg class="ico-bm-outline w-3 h-3 pointer-events-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path></svg>
-            <svg class="ico-bm-filled w-3 h-3 pointer-events-none" viewBox="0 0 24 24" fill="currentColor"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path></svg>
-          </button>
-          <img src="data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='200' height='200' viewBox='0 0 200 200'><rect width='200' height='200' fill='%23182026'/><circle cx='100' cy='90' r='45' fill='%23e0f2fe' opacity='0.4'/><rect x='40' y='140' width='120' height='40' rx='8' fill='%23e0f2fe' opacity='0.25'/></svg>" class="w-full h-full object-cover">
-          <span class="lib-check absolute top-1.5 right-1.5 w-4 h-4 rounded bg-[var(--fs-acc)] text-[var(--fs-acc-ink)] flex items-center justify-center font-bold text-[10px] shadow">✓</span>
-        </div>
-
-        <!-- Card 26 -->
-        <div class="lib-card group relative aspect-square rounded-lg overflow-hidden cursor-pointer transition-all bg-[var(--fs-card-2)]" data-id="26">
-          <button type="button" class="lib-fav-btn" title="Toggle bookmark">
-            <svg class="ico-bm-outline w-3 h-3 pointer-events-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path></svg>
-            <svg class="ico-bm-filled w-3 h-3 pointer-events-none" viewBox="0 0 24 24" fill="currentColor"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path></svg>
-          </button>
-          <img src="data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='200' height='200' viewBox='0 0 200 200'><rect width='200' height='200' fill='%231c1220'/><circle cx='100' cy='90' r='45' fill='%23ec4899' opacity='0.4'/><rect x='40' y='140' width='120' height='40' rx='8' fill='%23ec4899' opacity='0.25'/></svg>" class="w-full h-full object-cover">
-          <span class="lib-check absolute top-1.5 right-1.5 w-4 h-4 rounded bg-[var(--fs-acc)] text-[var(--fs-acc-ink)] flex items-center justify-center font-bold text-[10px] shadow">✓</span>
-        </div>
-
-        <!-- Card 25 -->
-        <div class="lib-card group relative aspect-square rounded-lg overflow-hidden cursor-pointer transition-all bg-[var(--fs-card-2)]" data-id="25">
-          <button type="button" class="lib-fav-btn" title="Toggle bookmark">
-            <svg class="ico-bm-outline w-3 h-3 pointer-events-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path></svg>
-            <svg class="ico-bm-filled w-3 h-3 pointer-events-none" viewBox="0 0 24 24" fill="currentColor"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path></svg>
-          </button>
-          <img src="data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='200' height='200' viewBox='0 0 200 200'><rect width='200' height='200' fill='%231c1420'/><circle cx='100' cy='90' r='45' fill='%23a855f7' opacity='0.4'/><rect x='40' y='140' width='120' height='40' rx='8' fill='%23a855f7' opacity='0.25'/></svg>" class="w-full h-full object-cover">
-          <span class="lib-check absolute top-1.5 right-1.5 w-4 h-4 rounded bg-[var(--fs-acc)] text-[var(--fs-acc-ink)] flex items-center justify-center font-bold text-[10px] shadow">✓</span>
-        </div>
-
-        <!-- Card 24 -->
-        <div class="lib-card group relative aspect-square rounded-lg overflow-hidden cursor-pointer transition-all bg-[var(--fs-card-2)]" data-id="24">
-          <button type="button" class="lib-fav-btn" title="Toggle bookmark">
-            <svg class="ico-bm-outline w-3 h-3 pointer-events-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path></svg>
-            <svg class="ico-bm-filled w-3 h-3 pointer-events-none" viewBox="0 0 24 24" fill="currentColor"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path></svg>
-          </button>
-          <img src="data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='200' height='200' viewBox='0 0 200 200'><rect width='200' height='200' fill='%2308141e'/><circle cx='100' cy='90' r='45' fill='%2306b6d4' opacity='0.4'/><rect x='40' y='140' width='120' height='40' rx='8' fill='%2306b6d4' opacity='0.25'/></svg>" class="w-full h-full object-cover">
-          <span class="lib-check absolute top-1.5 right-1.5 w-4 h-4 rounded bg-[var(--fs-acc)] text-[var(--fs-acc-ink)] flex items-center justify-center font-bold text-[10px] shadow">✓</span>
-        </div>
-
-        <!-- Card 23 -->
-        <div class="lib-card group relative aspect-square rounded-lg overflow-hidden cursor-pointer transition-all bg-[var(--fs-card-2)]" data-id="23">
-          <button type="button" class="lib-fav-btn" title="Toggle bookmark">
-            <svg class="ico-bm-outline w-3 h-3 pointer-events-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path></svg>
-            <svg class="ico-bm-filled w-3 h-3 pointer-events-none" viewBox="0 0 24 24" fill="currentColor"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path></svg>
-          </button>
-          <img src="data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='200' height='200' viewBox='0 0 200 200'><rect width='200' height='200' fill='%231a1612'/><circle cx='100' cy='90' r='45' fill='%23d97706' opacity='0.4'/><rect x='40' y='140' width='120' height='40' rx='8' fill='%23d97706' opacity='0.25'/></svg>" class="w-full h-full object-cover">
-          <span class="lib-check absolute top-1.5 right-1.5 w-4 h-4 rounded bg-[var(--fs-acc)] text-[var(--fs-acc-ink)] flex items-center justify-center font-bold text-[10px] shadow">✓</span>
-        </div>
-
-        <!-- Card 22 -->
-        <div class="lib-card group relative aspect-square rounded-lg overflow-hidden cursor-pointer transition-all bg-[var(--fs-card-2)]" data-id="22">
-          <button type="button" class="lib-fav-btn" title="Toggle bookmark">
-            <svg class="ico-bm-outline w-3 h-3 pointer-events-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path></svg>
-            <svg class="ico-bm-filled w-3 h-3 pointer-events-none" viewBox="0 0 24 24" fill="currentColor"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path></svg>
-          </button>
-          <img src="data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='200' height='200' viewBox='0 0 200 200'><rect width='200' height='200' fill='%231a1414'/><circle cx='100' cy='90' r='45' fill='%23ef4444' opacity='0.4'/><rect x='40' y='140' width='120' height='40' rx='8' fill='%23ef4444' opacity='0.25'/></svg>" class="w-full h-full object-cover">
-          <span class="lib-check absolute top-1.5 right-1.5 w-4 h-4 rounded bg-[var(--fs-acc)] text-[var(--fs-acc-ink)] flex items-center justify-center font-bold text-[10px] shadow">✓</span>
-        </div>
-
-        <!-- Card 21 -->
-        <div class="lib-card group relative aspect-square rounded-lg overflow-hidden cursor-pointer transition-all bg-[var(--fs-card-2)]" data-id="21">
-          <button type="button" class="lib-fav-btn" title="Toggle bookmark">
-            <svg class="ico-bm-outline w-3 h-3 pointer-events-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path></svg>
-            <svg class="ico-bm-filled w-3 h-3 pointer-events-none" viewBox="0 0 24 24" fill="currentColor"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path></svg>
-          </button>
-          <img src="data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='200' height='200' viewBox='0 0 200 200'><rect width='200' height='200' fill='%23141414'/><circle cx='100' cy='90' r='45' fill='%23707070' opacity='0.4'/><rect x='40' y='140' width='120' height='40' rx='8' fill='%23707070' opacity='0.25'/></svg>" class="w-full h-full object-cover">
-          <span class="lib-check absolute top-1.5 right-1.5 w-4 h-4 rounded bg-[var(--fs-acc)] text-[var(--fs-acc-ink)] flex items-center justify-center font-bold text-[10px] shadow">✓</span>
-        </div>
-
-        <!-- Card 20 -->
-        <div class="lib-card group relative aspect-square rounded-lg overflow-hidden cursor-pointer transition-all bg-[var(--fs-card-2)]" data-id="20">
-          <button type="button" class="lib-fav-btn" title="Toggle bookmark">
-            <svg class="ico-bm-outline w-3 h-3 pointer-events-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path></svg>
-            <svg class="ico-bm-filled w-3 h-3 pointer-events-none" viewBox="0 0 24 24" fill="currentColor"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path></svg>
-          </button>
-          <img src="data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='200' height='200' viewBox='0 0 200 200'><rect width='200' height='200' fill='%231e1210'/><circle cx='100' cy='90' r='45' fill='%23f97316' opacity='0.4'/><rect x='40' y='140' width='120' height='40' rx='8' fill='%23f97316' opacity='0.25'/></svg>" class="w-full h-full object-cover">
-          <span class="lib-check absolute top-1.5 right-1.5 w-4 h-4 rounded bg-[var(--fs-acc)] text-[var(--fs-acc-ink)] flex items-center justify-center font-bold text-[10px] shadow">✓</span>
-        </div>
-
-        <!-- Card 19 -->
-        <div class="lib-card group relative aspect-square rounded-lg overflow-hidden cursor-pointer transition-all bg-[var(--fs-card-2)]" data-id="19">
-          <button type="button" class="lib-fav-btn" title="Toggle bookmark">
-            <svg class="ico-bm-outline w-3 h-3 pointer-events-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path></svg>
-            <svg class="ico-bm-filled w-3 h-3 pointer-events-none" viewBox="0 0 24 24" fill="currentColor"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path></svg>
-          </button>
-          <img src="data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='200' height='200' viewBox='0 0 200 200'><rect width='200' height='200' fill='%2314161a'/><circle cx='100' cy='90' r='45' fill='%23f59e0b' opacity='0.4'/><rect x='40' y='140' width='120' height='40' rx='8' fill='%23f59e0b' opacity='0.25'/></svg>" class="w-full h-full object-cover">
-          <span class="lib-check absolute top-1.5 right-1.5 w-4 h-4 rounded bg-[var(--fs-acc)] text-[var(--fs-acc-ink)] flex items-center justify-center font-bold text-[10px] shadow">✓</span>
-        </div>
-
-        <!-- Card 18 -->
-        <div class="lib-card is-fav group relative aspect-square rounded-lg overflow-hidden cursor-pointer transition-all bg-[var(--fs-card-2)]" data-id="18">
-          <button type="button" class="lib-fav-btn" title="Toggle bookmark">
-            <svg class="ico-bm-outline w-3 h-3 pointer-events-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path></svg>
-            <svg class="ico-bm-filled w-3 h-3 pointer-events-none" viewBox="0 0 24 24" fill="currentColor"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path></svg>
-          </button>
-          <img src="data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='200' height='200' viewBox='0 0 200 200'><rect width='200' height='200' fill='%23191715'/><circle cx='100' cy='90' r='45' fill='%23f59e0b' opacity='0.4'/><rect x='40' y='140' width='120' height='40' rx='8' fill='%23f59e0b' opacity='0.25'/></svg>" class="w-full h-full object-cover">
-          <span class="lib-check absolute top-1.5 right-1.5 w-4 h-4 rounded bg-[var(--fs-acc)] text-[var(--fs-acc-ink)] flex items-center justify-center font-bold text-[10px] shadow">✓</span>
-        </div>
-
-        <!-- Card 17 -->
-        <div class="lib-card group relative aspect-square rounded-lg overflow-hidden cursor-pointer transition-all bg-[var(--fs-card-2)]" data-id="17">
-          <button type="button" class="lib-fav-btn" title="Toggle bookmark">
-            <svg class="ico-bm-outline w-3 h-3 pointer-events-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path></svg>
-            <svg class="ico-bm-filled w-3 h-3 pointer-events-none" viewBox="0 0 24 24" fill="currentColor"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path></svg>
-          </button>
-          <img src="data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='200' height='200' viewBox='0 0 200 200'><rect width='200' height='200' fill='%2316161e'/><circle cx='100' cy='90' r='45' fill='%23f59e0b' opacity='0.4'/><rect x='40' y='140' width='120' height='40' rx='8' fill='%23f59e0b' opacity='0.25'/></svg>" class="w-full h-full object-cover">
-          <span class="lib-check absolute top-1.5 right-1.5 w-4 h-4 rounded bg-[var(--fs-acc)] text-[var(--fs-acc-ink)] flex items-center justify-center font-bold text-[10px] shadow">✓</span>
-        </div>
-
-        <!-- Card 16 -->
-        <div class="lib-card group relative aspect-square rounded-lg overflow-hidden cursor-pointer transition-all bg-[var(--fs-card-2)]" data-id="16">
-          <button type="button" class="lib-fav-btn" title="Toggle bookmark">
-            <svg class="ico-bm-outline w-3 h-3 pointer-events-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path></svg>
-            <svg class="ico-bm-filled w-3 h-3 pointer-events-none" viewBox="0 0 24 24" fill="currentColor"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path></svg>
-          </button>
-          <img src="data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='200' height='200' viewBox='0 0 200 200'><rect width='200' height='200' fill='%23121218'/><circle cx='100' cy='90' r='45' fill='%2338bdf8' opacity='0.4'/><rect x='40' y='140' width='120' height='40' rx='8' fill='%2338bdf8' opacity='0.25'/></svg>" class="w-full h-full object-cover">
-          <span class="lib-check absolute top-1.5 right-1.5 w-4 h-4 rounded bg-[var(--fs-acc)] text-[var(--fs-acc-ink)] flex items-center justify-center font-bold text-[10px] shadow">✓</span>
-        </div>
-
-        <!-- Card 15 -->
-        <div class="lib-card group relative aspect-square rounded-lg overflow-hidden cursor-pointer transition-all bg-[var(--fs-card-2)]" data-id="15">
-          <button type="button" class="lib-fav-btn" title="Toggle bookmark">
-            <svg class="ico-bm-outline w-3 h-3 pointer-events-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path></svg>
-            <svg class="ico-bm-filled w-3 h-3 pointer-events-none" viewBox="0 0 24 24" fill="currentColor"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path></svg>
-          </button>
-          <img src="data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='200' height='200' viewBox='0 0 200 200'><rect width='200' height='200' fill='%23181822'/><circle cx='100' cy='90' r='45' fill='%23ec4899' opacity='0.4'/><rect x='40' y='140' width='120' height='40' rx='8' fill='%23ec4899' opacity='0.25'/></svg>" class="w-full h-full object-cover">
-          <span class="lib-check absolute top-1.5 right-1.5 w-4 h-4 rounded bg-[var(--fs-acc)] text-[var(--fs-acc-ink)] flex items-center justify-center font-bold text-[10px] shadow">✓</span>
-        </div>
-
-        <!-- Card 14 -->
-        <div class="lib-card group relative aspect-square rounded-lg overflow-hidden cursor-pointer transition-all bg-[var(--fs-card-2)]" data-id="14">
-          <button type="button" class="lib-fav-btn" title="Toggle bookmark">
-            <svg class="ico-bm-outline w-3 h-3 pointer-events-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path></svg>
-            <svg class="ico-bm-filled w-3 h-3 pointer-events-none" viewBox="0 0 24 24" fill="currentColor"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path></svg>
-          </button>
-          <img src="data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='200' height='200' viewBox='0 0 200 200'><rect width='200' height='200' fill='%2315151c'/><circle cx='100' cy='90' r='45' fill='%23222230' opacity='0.4'/><rect x='40' y='140' width='120' height='40' rx='8' fill='%23222230' opacity='0.25'/></svg>" class="w-full h-full object-cover">
-          <span class="lib-check absolute top-1.5 right-1.5 w-4 h-4 rounded bg-[var(--fs-acc)] text-[var(--fs-acc-ink)] flex items-center justify-center font-bold text-[10px] shadow">✓</span>
-        </div>
-
-        <!-- Card 13 -->
-        <div class="lib-card group relative aspect-square rounded-lg overflow-hidden cursor-pointer transition-all bg-[var(--fs-card-2)]" data-id="13">
-          <button type="button" class="lib-fav-btn" title="Toggle bookmark">
-            <svg class="ico-bm-outline w-3 h-3 pointer-events-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path></svg>
-            <svg class="ico-bm-filled w-3 h-3 pointer-events-none" viewBox="0 0 24 24" fill="currentColor"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path></svg>
-          </button>
-          <img src="data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='200' height='200' viewBox='0 0 200 200'><rect width='200' height='200' fill='%231b1b24'/><circle cx='100' cy='90' r='45' fill='%23252535' opacity='0.4'/><rect x='40' y='140' width='120' height='40' rx='8' fill='%23252535' opacity='0.25'/></svg>" class="w-full h-full object-cover">
-          <span class="lib-check absolute top-1.5 right-1.5 w-4 h-4 rounded bg-[var(--fs-acc)] text-[var(--fs-acc-ink)] flex items-center justify-center font-bold text-[10px] shadow">✓</span>
-        </div>
+        <!-- Cards rendered dynamically by library.js -->
 
         <!-- Empty state for filtered / empty Library -->
         <div id="lib-empty-favs" class="hidden col-span-full flex-col items-center justify-center py-16 text-center gap-2 text-[var(--fs-mut)]">
           <svg class="w-8 h-8 opacity-40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
           <p id="lib-empty-title" class="text-xs font-medium text-[var(--fs-text)] m-0">No matching generations</p>
           <p id="lib-empty-desc" class="text-[11px] text-[var(--fs-mut)] m-0">Try adjusting or resetting your active filters</p>
-          <button type="button" id="lib-empty-reset-btn" class="btn btn-sm btn-secondary !h-7 !pl-3 !pr-3.5 mt-1 text-[11px] text-[var(--fs-acc)] border-[var(--fs-acc)]/40 hover:border-[var(--fs-acc)] inline-flex items-center gap-1.5">
+          <button type="button" id="lib-empty-reset-btn" data-action="lib-reset-filters" class="btn btn-sm btn-secondary !h-7 !pl-3 !pr-3.5 mt-1 text-[11px] text-[var(--fs-acc)] border-[var(--fs-acc)]/40 hover:border-[var(--fs-acc)] inline-flex items-center gap-1.5">
             <svg class="w-3 h-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>
             <span>Reset filters</span>
           </button>
@@ -1452,24 +1214,24 @@
       <div id="lib-cmp-hint-bar" class="absolute bottom-3 left-1/2 z-20 items-center gap-2 px-3 py-1.5 bg-[#121216]/95 backdrop-blur-md border border-[var(--fs-acc)]/50 rounded-full text-[11px] font-mono shadow-[0_8px_28px_rgba(0,0,0,0.75)] whitespace-nowrap">
         <span class="w-2 h-2 rounded-full bg-[var(--fs-acc)] animate-pulse shrink-0"></span>
         <span id="lib-cmp-hint-text" class="text-[var(--fs-text-hi)] font-medium">Pick 2 to compare (0/2)</span>
-        <button type="button" class="text-[10.5px] text-[var(--fs-mut)] hover:text-white underline ml-1 cursor-pointer">Cancel</button>
+        <button type="button" data-action="lib-cancel-cmp2" class="text-[10.5px] text-[var(--fs-mut)] hover:text-white underline ml-1 cursor-pointer">Cancel</button>
       </div>
       </div>
 
       <!-- Action Row (Select / Stop Selection + Compare + Unified Delete) -->
       <div class="pt-2 border-t border-[var(--fs-line-0)] !mt-auto" style="margin-top: auto !important;">
         <div class="flex items-center gap-2">
-          <button type="button" id="btn-lib-select" class="btn btn-sm btn-secondary flex-1 flex items-center justify-center gap-1.5 text-xs hover:border-[var(--fs-acc)] transition-colors" title="Select multiple cards for batch delete (or Shift+Click)">
+          <button type="button" id="btn-lib-select" data-action="lib-toggle-select" class="btn btn-sm btn-secondary flex-1 flex items-center justify-center gap-1.5 text-xs hover:border-[var(--fs-acc)] transition-colors" title="Select multiple cards for batch delete (or Shift+Click)">
             <svg id="icon-lib-select" class="w-3.5 h-3.5 text-[var(--fs-acc)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="m9 12 2 2 4-4"/></svg>
             <span id="btn-lib-select-text">Select</span>
           </button>
 
-          <button type="button" id="btn-lib-cmp2" class="btn btn-sm btn-secondary flex-1 flex items-center justify-center gap-1.5 text-xs text-[var(--fs-text)] hover:border-[var(--fs-acc)] transition-colors" title="Pick 2 thumbnails to compare (Tip: Ctrl+Click any card for instant compare)">
+          <button type="button" id="btn-lib-cmp2" data-action="lib-toggle-cmp2" class="btn btn-sm btn-secondary flex-1 flex items-center justify-center gap-1.5 text-xs text-[var(--fs-text)] hover:border-[var(--fs-acc)] transition-colors" title="Pick 2 thumbnails to compare (Tip: Ctrl+Click any card for instant compare)">
             <svg class="w-3.5 h-3.5 text-[var(--fs-acc)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v20"/><path d="M14 20h-8a2 2 0 0 1-2-2v-12a2 2 0 0 1 2-2h8"/><path d="M20 6a2 2 0 0 0-2-2"/><path d="M18 20a2 2 0 0 0 2-2"/><path d="M20 10v4"/></svg>
             <span id="btn-lib-cmp2-text">Compare (Pick 2)</span>
           </button>
 
-          <button type="button" id="btn-batch-delete" class="btn btn-sm btn-danger flex items-center justify-center gap-1.5 text-xs px-3.5 text-rose-400 border border-rose-500/30 hover:bg-rose-500/15 transition-colors" title="Delete current or selected generations (Del)">
+          <button type="button" id="btn-batch-delete" data-action="lib-delete-open" class="btn btn-sm btn-danger flex items-center justify-center gap-1.5 text-xs px-3.5 text-rose-400 border border-rose-500/30 hover:bg-rose-500/15 transition-colors" title="Delete current or selected generations (Del)">
             <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M10 11v6M14 11v6M5 7l1 12a2 2 0 0 0 2 2h8a2 2 0 0 0 2 -2l1 -12M9 7V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v3"/></svg>
             <span id="btn-batch-delete-text">Delete</span>
           </button>
@@ -1490,10 +1252,10 @@
           </div>
         </div>
         <div class="flex items-center shrink-0">
-          <button type="button" id="hist-fav-toggle-btn" class="w-7 h-7 rounded-md border border-amber-400/50 bg-amber-400/10 text-amber-400 hover:text-[#fbbf24] hover:border-[#fbbf24]/70 transition-all flex items-center justify-center cursor-pointer shadow-sm" title="Bookmark (B)">
+          <button type="button" id="hist-fav-toggle-btn" data-action="lib-toggle-current-fav" class="w-7 h-7 rounded-md border border-[var(--fs-line)] bg-[var(--fs-field)] text-[var(--fs-mut)] hover:text-[#fbbf24] hover:border-[#fbbf24]/70 transition-all flex items-center justify-center cursor-pointer shadow-sm" title="Bookmark (B)">
             <span class="fav-icon flex items-center justify-center pointer-events-none">
-              <svg class="ico-bm-outline w-3.5 h-3.5 hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path></svg>
-              <svg class="ico-bm-filled w-3.5 h-3.5" viewBox="0 0 24 24" fill="currentColor"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path></svg>
+              <svg class="ico-bm-outline w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path></svg>
+              <svg class="ico-bm-filled w-3.5 h-3.5 hidden" viewBox="0 0 24 24" fill="currentColor"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path></svg>
             </span>
           </button>
         </div>
@@ -1502,7 +1264,7 @@
       <!-- HERO PREVIEW + COMPACT STAGE SWITCHER STRIP -->
       <div id="hist-side-container" class="flex-1 min-h-[210px] flex gap-2.5 items-stretch min-w-0">
         <!-- Main Large Hero Preview (Zero text badges overlaid on photo) -->
-        <div class="flex-1 min-w-0 h-full rounded-xl overflow-hidden border border-[var(--fs-line)] bg-[#0c0c10] flex items-center justify-center cursor-zoom-in group relative" title="Click for fullscreen view (Space)">
+        <div data-action="lib-open-viewer" class="flex-1 min-w-0 h-full rounded-xl overflow-hidden border border-[var(--fs-line)] bg-[#0c0c10] flex items-center justify-center cursor-zoom-in group relative" title="Click for fullscreen view (Space)">
           <img id="hist-hero-img" class="w-full h-full object-contain" src="" alt="Active stage preview">
           <span class="absolute bottom-2.5 right-2.5 px-2.5 py-1 rounded-md bg-black/75 backdrop-blur-md border border-white/15 opacity-0 group-hover:opacity-100 text-[10.5px] font-mono text-white/90 transition-opacity pointer-events-none flex items-center gap-1.5">
             <svg class="w-3 h-3 text-[var(--fs-acc)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M15 3h6v6"/><path d="m21 3-7 7"/><path d="m3 21 7-7"/><path d="M9 21H3v-6"/></svg>
@@ -1512,15 +1274,15 @@
 
         <!-- Compact Stage Switcher Column (Result / Pre-upscale / Reference) -->
         <div class="w-[74px] shrink-0 flex flex-col gap-2">
-          <button type="button" id="hist-fig-out" class="hist-stage-thumb active w-full aspect-square rounded-lg overflow-hidden relative cursor-pointer p-0" title="Show Result">
+          <button type="button" id="hist-fig-out" data-action="lib-stage" data-stage="out" class="hist-stage-thumb active w-full aspect-square rounded-lg overflow-hidden relative cursor-pointer p-0" title="Show Result">
             <img id="hist-thumb-out" class="w-full h-full object-contain" src="" alt="Result">
             <span class="absolute inset-x-0 bottom-0 bg-black/75 text-[9.5px] font-mono text-[var(--fs-acc)] py-0.5 text-center leading-tight">Result</span>
           </button>
-          <button type="button" id="hist-fig-raw" class="hist-stage-thumb w-full aspect-square rounded-lg overflow-hidden relative cursor-pointer p-0" title="Show Pre-upscale">
+          <button type="button" id="hist-fig-raw" data-action="lib-stage" data-stage="raw" class="hist-stage-thumb w-full aspect-square rounded-lg overflow-hidden relative cursor-pointer p-0" title="Show Pre-upscale">
             <img id="hist-thumb-raw" class="w-full h-full object-contain" src="" alt="Pre-upscale">
             <span class="absolute inset-x-0 bottom-0 bg-black/75 text-[9.5px] font-mono text-[var(--fs-mid)] py-0.5 text-center leading-tight">Pre-up</span>
           </button>
-          <button type="button" id="hist-fig-ref" class="hist-stage-thumb w-full aspect-square rounded-lg overflow-hidden relative cursor-pointer p-0" title="Show Reference">
+          <button type="button" id="hist-fig-ref" data-action="lib-stage" data-stage="ref" class="hist-stage-thumb w-full aspect-square rounded-lg overflow-hidden relative cursor-pointer p-0" title="Show Reference">
             <img id="hist-thumb-ref" class="w-full h-full object-contain" src="" alt="Reference">
             <span class="absolute inset-x-0 bottom-0 bg-black/75 text-[9.5px] font-mono text-[var(--fs-mid)] py-0.5 text-center leading-tight">Ref</span>
           </button>
@@ -1628,38 +1390,38 @@
           <div class="flex items-center gap-2 min-w-0">
             <label class="text-[12px] font-bold text-[var(--fs-text-hi)] shrink-0">Prompt</label>
             <div id="hist-prompt-tabs" class="inline-flex p-0.5 rounded-lg bg-[var(--fs-field)] border border-[var(--fs-line)] text-[10px] font-medium shrink-0">
-              <button type="button" id="tab-prompt-final" class="px-2 py-0.5 rounded-md bg-[var(--fs-card-2)] text-[var(--fs-acc)] font-semibold shadow-xs transition-all cursor-pointer">Final</button>
-              <button type="button" id="tab-prompt-raw" class="px-2 py-0.5 rounded-md text-[var(--fs-mut)] hover:text-white transition-all cursor-pointer">Raw Input</button>
+              <button type="button" id="tab-prompt-final" data-action="lib-prompt-mode" data-mode="final" class="px-2 py-0.5 rounded-md bg-[var(--fs-card-2)] text-[var(--fs-acc)] font-semibold shadow-xs transition-all cursor-pointer">Final</button>
+              <button type="button" id="tab-prompt-raw" data-action="lib-prompt-mode" data-mode="raw" class="px-2 py-0.5 rounded-md text-[var(--fs-mut)] hover:text-white transition-all cursor-pointer">Raw Input</button>
             </div>
           </div>
-          <button type="button" class="btn btn-sm btn-ghost !h-6 !px-2 text-[10.5px] text-[var(--fs-acc)] flex items-center gap-1 hover:underline shrink-0" title="Copy active prompt text">
+          <button type="button" data-action="lib-copy-prompt" class="btn btn-sm btn-ghost !h-6 !px-2 text-[10.5px] text-[var(--fs-acc)] flex items-center gap-1 hover:underline shrink-0" title="Copy active prompt text">
             <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
             <span id="copy-prompt-label">Copy</span>
           </button>
         </div>
-        <textarea id="hist-prompt-text" readonly class="w-full h-[66px] bg-[var(--fs-field)] border border-[var(--fs-line)] rounded-xl px-3 py-2 text-[11.5px] text-[var(--fs-mid)] font-mono leading-relaxed focus:border-[var(--fs-line-2)] outline-none select-text resize-none cursor-default">Cinematic editorial portrait of an elegant cyberpunk cyborg woman in rainy Neo-Tokyo, wearing an intricate high-collared iridescent techwear trenchcoat with glowing fiber-optic embroidery, translucent holographic visor reflecting vibrant cyan and magenta neon signage, wet neon reflections on rain-slicked asphalt street, volumetric mist, dramatic cinematic rim lighting, 85mm f/1.2 shallow depth of field, photorealistic 8k octane render</textarea>
+        <textarea id="hist-prompt-text" readonly class="w-full h-[66px] bg-[var(--fs-field)] border border-[var(--fs-line)] rounded-xl px-3 py-2 text-[11.5px] text-[var(--fs-mid)] font-mono leading-relaxed focus:border-[var(--fs-line-2)] outline-none select-text resize-none cursor-default"></textarea>
       </div>
 
       <!-- ACTION BUTTONS GRID (Clean 2x2) -->
       <div class="fs-hist-actions grid grid-cols-2 gap-2 pt-2 border-t border-[var(--fs-line-0)] shrink-0">
-        <button type="button" class="btn btn-sm btn-secondary flex items-center justify-center gap-2 text-xs py-2 hover:border-[var(--fs-acc)] transition-colors" title="Send reference to canvas">
+        <button type="button" data-action="lib-send-ref" class="btn btn-sm btn-secondary flex items-center justify-center gap-2 text-xs py-2 hover:border-[var(--fs-acc)] transition-colors" title="Send reference to canvas">
           <svg class="w-3.5 h-3.5 text-[var(--fs-acc)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 8h.01"/><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M3 16l5-5c.928-.893 2.072-.893 3 0l5 5"/><path d="M14 14l1-1c.928-.893 2.072-.893 3 0l3 3"/></svg>
           <span>Reference → Canvas</span>
         </button>
-        <button type="button" class="btn btn-sm btn-secondary flex items-center justify-center gap-2 text-xs py-2 hover:border-[var(--fs-acc)] transition-colors" title="Send result to canvas">
+        <button type="button" data-action="lib-send-out" class="btn btn-sm btn-secondary flex items-center justify-center gap-2 text-xs py-2 hover:border-[var(--fs-acc)] transition-colors" title="Send result to canvas">
           <svg class="w-3.5 h-3.5 text-[var(--fs-acc)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 8h.01"/><path d="M10 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v8"/><path d="M3 16l5-5c.928-.893 2.072-.893 3 0l3 3"/><path d="M14 14l1-1c.67-.644 1.45-.822 2.18-.536"/><path d="M19 22.5a4.75 4.75 0 0 1 3.5-3.5a4.75 4.75 0 0 1-3.5-3.5a4.75 4.75 0 0 1-3.5 3.5a4.75 4.75 0 0 1 3.5 3.5"/></svg>
           <span>Result → Canvas</span>
         </button>
-        <button type="button" class="btn btn-sm btn-secondary flex items-center justify-center gap-2 text-xs py-2" title="Open comparison slider (C)">
+        <button type="button" data-action="lib-open-compare" class="btn btn-sm btn-secondary flex items-center justify-center gap-2 text-xs py-2" title="Open comparison slider (C)">
           <svg class="w-3.5 h-3.5 text-[var(--fs-acc)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v20"/><path d="M14 20h-8a2 2 0 0 1-2-2v-12a2 2 0 0 1 2-2h8"/><path d="M20 6a2 2 0 0 0-2-2"/><path d="M18 20a2 2 0 0 0 2-2"/><path d="M20 10v4"/></svg>
           <span>Compare</span>
         </button>
         <div class="flex items-center gap-1.5 min-w-0">
-          <button type="button" class="btn btn-sm btn-primary flex-1 min-w-0 flex items-center justify-center gap-1.5 text-xs py-2" title="Load reference, prompt, pills, sliders & settings into Qwen Edit">
+          <button type="button" data-action="lib-load-editor" class="btn btn-sm btn-primary flex-1 min-w-0 flex items-center justify-center gap-1.5 text-xs py-2" title="Load reference, prompt, pills, sliders &amp; settings into Qwen Edit">
             <svg class="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h4l10.5 -10.5a2.828 2.828 0 1 0 -4 -4l-10.5 10.5v4"/><path d="M13.5 6.5l4 4"/></svg>
             <span class="truncate">Load in Editor</span>
           </button>
-          <button type="button" id="btn-lib-regen" class="btn btn-sm btn-secondary !px-0 w-[32px] shrink-0 flex items-center justify-center hover:border-[var(--fs-acc)] hover:text-[var(--fs-acc)] transition-colors" title="Queue instant regenerate with new seed (stays in Library)">
+          <button type="button" id="btn-lib-regen" data-action="lib-regenerate" class="btn btn-sm btn-secondary !px-0 w-[32px] shrink-0 flex items-center justify-center hover:border-[var(--fs-acc)] hover:text-[var(--fs-acc)] transition-colors" title="Queue instant regenerate with new seed (stays in Library)">
             <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4.067 13.041a8 8 0 1 0 9.925 -8.788c-3.899 -1 -7.935 1.007 -9.425 4.747"/><path d="M4 4v5h5"/></svg>
           </button>
         </div>
@@ -1761,15 +1523,15 @@
               <div class="text-xs font-medium text-[var(--fs-text-hi)]">ComfyUI Output Recovery</div>
               <div id="set-orphan-status" class="text-[11px] text-[var(--fs-mut)] mt-0.5">Scan output folder for unimported generations</div>
             </div>
-            <button type="button" id="btn-scan-orphans" class="btn btn-sm btn-secondary text-xs !h-7 !pl-3 !pr-3.5 flex items-center gap-1.5 shrink-0">
+            <button type="button" id="btn-scan-orphans" data-action="orphans-scan" class="btn btn-sm btn-secondary text-xs !h-7 !pl-3 !pr-3.5 flex items-center gap-1.5 shrink-0">
               <svg class="w-3.5 h-3.5 text-[var(--fs-acc)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
               <span>Scan Output</span>
             </button>
           </div>
 
           <div id="set-orphan-result" class="hidden pt-2.5 border-t border-[var(--fs-line-0)] flex items-center justify-between gap-3 studio-anim-in">
-            <span id="set-orphan-found-txt" class="text-[11px] font-mono text-[var(--fs-acc)]">2 unimported renders found</span>
-            <button type="button" class="btn btn-sm btn-primary text-xs !h-7 !pl-3 !pr-3.5 flex items-center gap-1.5">
+            <span id="set-orphan-found-txt" class="text-[11px] font-mono text-[var(--fs-acc)]">0 unimported renders found</span>
+            <button type="button" id="btn-import-orphans" data-action="orphans-import" class="btn btn-sm btn-primary text-xs !h-7 !pl-3 !pr-3.5 flex items-center gap-1.5">
               <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
               <span>Import to Library</span>
             </button>
@@ -2214,26 +1976,26 @@
   <!-- UNIFIED FULLSCREEN VIEWER (CLEAN LIGHTBOX + COMPARE SLIDER)       -->
   <!-- Zero overlays on photo pixels — all labels live in the top bar    -->
   <!-- ================================================================= -->
-  <div id="cmp-modal" class="fixed inset-0 w-screen h-screen z-[9999] hidden select-none overflow-hidden touch-none flex-col items-center justify-start pt-2.5 pb-2.5 px-3 gap-2 cursor-default transition-all duration-200">
+  <div id="cmp-modal" data-action="viewer-backdrop" class="fixed inset-0 w-screen h-screen z-[9999] hidden select-none overflow-hidden touch-none flex-col items-center justify-start pt-2.5 pb-2.5 px-3 gap-2 cursor-default transition-all duration-200">
     
     <!-- Top Bar Pinned at Top Edge OUTSIDE Photo Stage -->
     <div class="w-full max-w-[calc(100vw-24px)] grid grid-cols-[1fr_auto_1fr] items-center gap-3 z-20 shrink-0">
       <!-- Left: View / Compare Mode Switch (hidden in Pick-2 pair compare) -->
       <div class="flex items-center gap-2 justify-self-start">
         <div id="viewer-mode-switch" class="inline-flex p-0.5 rounded-lg bg-black/60 backdrop-blur-md border border-white/15 text-[11px] font-mono shadow-lg">
-          <button type="button" id="viewer-mode-view" class="px-2.5 py-1 rounded-md bg-white/15 text-white font-semibold transition-all cursor-pointer" title="Clean fullscreen view">View</button>
-          <button type="button" id="viewer-mode-compare" class="px-2.5 py-1 rounded-md text-white/60 hover:text-white transition-all cursor-pointer" title="Split before/after comparison (C)">Compare</button>
+          <button type="button" id="viewer-mode-view" data-action="viewer-mode" data-mode="view" class="px-2.5 py-1 rounded-md bg-white/15 text-white font-semibold transition-all cursor-pointer" title="Clean fullscreen view">View</button>
+          <button type="button" id="viewer-mode-compare" data-action="viewer-mode" data-mode="compare" class="px-2.5 py-1 rounded-md text-white/60 hover:text-white transition-all cursor-pointer" title="Split before/after comparison (C)">Compare</button>
         </div>
-        <span id="viewer-gen-label" class="text-[11px] font-mono text-white/50 hidden sm:inline">GEN #36</span>
+        <span id="viewer-gen-label" class="text-[11px] font-mono text-white/50 hidden sm:inline">GEN #—</span>
       </div>
 
       <!-- Center: Stage Pills (View mode) OR Side Labels (Compare mode) — OUTSIDE photo -->
       <div class="justify-self-center flex items-center">
         <!-- View mode stage switcher -->
         <div id="viewer-bar-view" class="inline-flex items-center gap-1 p-0.5 rounded-lg bg-black/60 backdrop-blur-md border border-white/15 text-[11px] font-mono shadow-lg">
-          <button type="button" id="viewer-stage-out" class="px-2.5 py-1 rounded-md bg-[var(--fs-acc)]/20 text-[var(--fs-acc)] font-semibold transition-all cursor-pointer" title="Result (1)">Result</button>
-          <button type="button" id="viewer-stage-raw" class="px-2.5 py-1 rounded-md text-white/60 hover:text-white transition-all cursor-pointer" title="Pre-upscale (2)">Pre-upscale</button>
-          <button type="button" id="viewer-stage-ref" class="px-2.5 py-1 rounded-md text-white/60 hover:text-white transition-all cursor-pointer" title="Reference (3)">Reference</button>
+          <button type="button" id="viewer-stage-out" data-action="viewer-stage" data-stage="out" class="px-2.5 py-1 rounded-md bg-[var(--fs-acc)]/20 text-[var(--fs-acc)] font-semibold transition-all cursor-pointer" title="Result (1)">Result</button>
+          <button type="button" id="viewer-stage-raw" data-action="viewer-stage" data-stage="raw" class="px-2.5 py-1 rounded-md text-white/60 hover:text-white transition-all cursor-pointer" title="Pre-upscale (2)">Pre-upscale</button>
+          <button type="button" id="viewer-stage-ref" data-action="viewer-stage" data-stage="ref" class="px-2.5 py-1 rounded-md text-white/60 hover:text-white transition-all cursor-pointer" title="Reference (3)">Reference</button>
         </div>
 
         <!-- Compare mode clean labels (outside image, zero pixel obstruction) -->
@@ -2246,7 +2008,7 @@
 
       <!-- Right: Close Button -->
       <div class="justify-self-end flex items-center gap-2">
-        <button type="button" class="px-3 py-1.5 rounded-md bg-black/60 hover:bg-black/85 backdrop-blur-md border border-white/20 text-xs font-mono text-white/90 hover:text-white flex items-center gap-1.5 shadow-xl transition-all cursor-pointer group" title="Close (Esc)">
+        <button type="button" data-action="viewer-close" class="px-3 py-1.5 rounded-md bg-black/60 hover:bg-black/85 backdrop-blur-md border border-white/20 text-xs font-mono text-white/90 hover:text-white flex items-center gap-1.5 shadow-xl transition-all cursor-pointer group" title="Close (Esc)">
           <svg class="w-3.5 h-3.5 text-white/70 group-hover:text-white transition-colors" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M18 6 6 18M6 6l12 12"/></svg>
           <span>Close</span>
           <span class="text-[10px] text-white/40 font-mono">ESC</span>
@@ -2254,8 +2016,16 @@
       </div>
     </div>
 
+    <!-- Prev / Next Mouse Arrows (Lightbox mode) -->
+    <button type="button" id="viewer-nav-prev" data-action="viewer-prev" class="fixed left-4 top-1/2 -translate-y-1/2 z-30 w-10 h-10 rounded-full bg-black/60 hover:bg-black/85 border border-white/20 text-white/85 hover:text-white flex items-center justify-center shadow-xl transition-all cursor-pointer" title="Previous (←)">
+      <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="m15 18-6-6 6-6"/></svg>
+    </button>
+    <button type="button" id="viewer-nav-next" data-action="viewer-next" class="fixed right-4 top-1/2 -translate-y-1/2 z-30 w-10 h-10 rounded-full bg-black/60 hover:bg-black/85 border border-white/20 text-white/85 hover:text-white flex items-center justify-center shadow-xl transition-all cursor-pointer" title="Next (→)">
+      <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="m9 18 6-6-6-6"/></svg>
+    </button>
+
     <!-- Pure Unobstructed Photo Stage (Maximized in remaining viewport) -->
-    <div class="relative my-auto touch-none cursor-ew-resize select-none overflow-hidden rounded-none border border-white/10 shadow-[0_25px_60px_-15px_rgba(0,0,0,0.85)]" id="cmp-stage-slider">
+    <div class="relative my-auto w-[min(92vw,1320px)] h-[calc(100vh-76px)] touch-none select-none overflow-hidden rounded-none border border-white/10 shadow-[0_25px_60px_-15px_rgba(0,0,0,0.85)] bg-[#070709]" id="cmp-stage-slider">
       <!-- Layer 2: Right/After Image (or Single Image in View mode) -->
       <img id="cmp-img-right" src="" class="w-full h-full object-contain pointer-events-none block select-none">
       
@@ -2275,7 +2045,7 @@
   <!-- ================================================================= -->
   <!-- DELETE CONFIRMATION MODAL (NoFrame Studio Style)                  -->
   <!-- ================================================================= -->
-  <div id="delete-confirm-modal">
+  <div id="delete-confirm-modal" data-action="lib-delete-backdrop">
     <div id="delete-confirm-card">
       <!-- Studio Header Strip -->
       <div class="flex items-center justify-between px-5 py-3.5 border-b border-[var(--fs-line-0)]">
@@ -2284,8 +2054,8 @@
           <span class="text-[11px] font-semibold uppercase tracking-[0.08em] text-[var(--fs-danger)]">Confirm Deletion</span>
         </div>
         <div class="flex items-center gap-2">
-          <span id="del-modal-badge" class="text-[10.5px] font-mono px-2 py-0.5 rounded-md bg-[var(--fs-card-2)] border border-[var(--fs-line)] text-[var(--fs-mid)]">GEN #36</span>
-          <button type="button" class="text-[var(--fs-mut)] hover:text-[var(--fs-text-hi)] transition-colors cursor-pointer p-0.5" title="Close (Esc)">
+          <span id="del-modal-badge" class="text-[10.5px] font-mono px-2 py-0.5 rounded-md bg-[var(--fs-card-2)] border border-[var(--fs-line)] text-[var(--fs-mid)]">GEN #—</span>
+          <button type="button" data-action="lib-delete-cancel" class="text-[var(--fs-mut)] hover:text-[var(--fs-text-hi)] transition-colors cursor-pointer p-0.5" title="Close (Esc)">
             <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6 6 18M6 6l12 12"/></svg>
           </button>
         </div>
@@ -2305,8 +2075,8 @@
 
         <!-- Symmetric Studio Action Row -->
         <div class="grid grid-cols-2 gap-2.5 pt-0.5">
-          <button type="button" class="btn btn-md btn-secondary w-full text-xs">Cancel</button>
-          <button type="button" id="del-modal-confirm-btn" class="btn btn-md btn-danger w-full text-xs font-semibold">Delete Record</button>
+          <button type="button" data-action="lib-delete-cancel" class="btn btn-md btn-secondary w-full text-xs">Cancel</button>
+          <button type="button" id="del-modal-confirm-btn" data-action="lib-delete-confirm" class="btn btn-md btn-danger w-full text-xs font-semibold">Delete Record</button>
         </div>
       </div>
     </div>

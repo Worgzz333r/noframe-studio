@@ -14,7 +14,7 @@ from fastapi import APIRouter
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
-from fs.core import comfy, config
+from fs.core import comfy, config, history
 
 router = APIRouter(prefix="/api", tags=["system"])
 
@@ -211,7 +211,10 @@ def put_config(body: ConfigUpdateBody):
                 "new_limit": new_lim,
             }
     updated = config.save_app_config(patch)
-    return {"ok": True, "config": updated}
+    trimmed = 0
+    if "history_limit" in patch and int(patch["history_limit"]) > 0:
+        trimmed = history.apply_retention(int(patch["history_limit"]))
+    return {"ok": True, "config": updated, "trimmed": trimmed}
 
 
 class ConfigTestBody(BaseModel):

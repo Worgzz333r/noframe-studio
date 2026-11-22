@@ -7,6 +7,8 @@ import { connectSSE } from './api.js';
 import { t } from './i18n.js';
 import { initSettings, loadSettingsData, renderSystemStats, handleSettingsAction } from './settings.js';
 import { initStudio, loadStudioData, handleStudioAction, switchStudioSubtab } from './studio.js';
+import { initLibrary, loadLibraryData, handleLibraryAction, handleLibraryKey } from './library.js';
+import { initViewer, handleViewerAction, handleViewerKey, isViewerOpen } from './viewer.js';
 
 const TAB_PAGES = {
   qwen: { pageId: 'page-qwen', btnId: 'tab-btn-qwen', display: 'grid' },
@@ -45,6 +47,8 @@ export function switchTab(tabKey) {
     loadSettingsData();
   } else if (tabKey === 'studio') {
     loadStudioData();
+  } else if (tabKey === 'library') {
+    loadLibraryData();
   }
 }
 
@@ -174,6 +178,8 @@ function bindDelegatedActions() {
       case 'select-retention':
       case 'select-format':
       case 'reset-ui-defaults':
+      case 'orphans-scan':
+      case 'orphans-import':
         handleSettingsAction(action, actionEl);
         break;
       case 'studio-subtab':
@@ -204,6 +210,44 @@ function bindDelegatedActions() {
       case 'pack-import-apply':
         handleStudioAction(action, actionEl, ev);
         break;
+      case 'lib-refresh':
+      case 'lib-density':
+      case 'lib-filter-all':
+      case 'lib-filter-fav':
+      case 'lib-filter-model':
+      case 'lib-filter-lora':
+      case 'lib-reset-filters':
+      case 'lib-card-fav':
+      case 'lib-card-click':
+      case 'lib-toggle-select':
+      case 'lib-toggle-cmp2':
+      case 'lib-cancel-cmp2':
+      case 'lib-delete-open':
+      case 'lib-delete-backdrop':
+      case 'lib-delete-cancel':
+      case 'lib-delete-confirm':
+      case 'lib-toggle-current-fav':
+      case 'lib-stage':
+      case 'lib-open-viewer':
+      case 'lib-open-compare':
+      case 'lib-toggle-hud':
+      case 'lib-copy-seed':
+      case 'lib-prompt-mode':
+      case 'lib-copy-prompt':
+      case 'lib-send-ref':
+      case 'lib-send-out':
+      case 'lib-load-editor':
+      case 'lib-regenerate':
+        handleLibraryAction(action, actionEl, ev);
+        break;
+      case 'viewer-close':
+      case 'viewer-backdrop':
+      case 'viewer-mode':
+      case 'viewer-stage':
+      case 'viewer-prev':
+      case 'viewer-next':
+        handleViewerAction(action, actionEl, ev);
+        break;
       default:
         break;
     }
@@ -213,12 +257,18 @@ function bindDelegatedActions() {
     const tag = (ev.target?.tagName || '').toLowerCase();
     const inInput = tag === 'input' || tag === 'textarea' || ev.target?.isContentEditable;
 
+    if (isViewerOpen() && handleViewerKey(ev)) {
+      return;
+    }
+
     if (ev.key === 'Escape') {
       closeAllDropdowns();
       if (state.guideOpen) {
         closeGuideModal();
       } else if (state.queueExpanded) {
         setQueueExpanded(false);
+      } else if (state.activeTab === 'library') {
+        handleLibraryKey(ev);
       }
       return;
     }
@@ -227,6 +277,11 @@ function bindDelegatedActions() {
       ev.preventDefault();
       if (state.guideOpen) closeGuideModal();
       else openGuideModal();
+      return;
+    }
+
+    if (!inInput && state.activeTab === 'library') {
+      handleLibraryKey(ev);
     }
   });
 
@@ -242,6 +297,8 @@ function init() {
   renderQueueShell(state.queue);
   initSettings();
   initStudio();
+  initLibrary();
+  initViewer();
   connectSSE({
     onQueueState: renderQueueShell,
     onSystemStats: renderSystemStats,

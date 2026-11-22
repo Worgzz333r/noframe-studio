@@ -1,0 +1,82 @@
+# -*- coding: utf-8 -*-
+"""NoFrame Studio — Library, Media serving (lazy WebP thumbs), and Orphan Recovery routes."""
+from __future__ import annotations
+
+import mimetypes
+from fastapi import APIRouter, Query
+from fastapi.responses import FileResponse, JSONResponse
+from pydantic import BaseModel
+
+from fs.core import history
+
+router = APIRouter(tags=["library"])
+
+
+class LibraryDeleteBody(BaseModel):
+    ids: list[str]
+
+
+@router.get("/api/library")
+def get_library(
+    offset: int = Query(0, ge=0),
+    limit: int = Query(40, ge=1, le=200),
+    bookmarked: int = Query(0),
+    model: str = Query("all"),
+    lora: str = Query("all"),
+):
+    return history.list_records(
+        offset=offset,
+        limit=limit,
+        bookmarked_only=bool(bookmarked),
+        model_filter=model,
+        lora_filter=lora,
+    )
+
+
+@router.get("/api/library/{gen_id}")
+def get_library_detail(gen_id: str):
+    detail = history.get_record_detail(gen_id)
+    if not detail:
+        return JSONResponse({"error": "not_found"}, status_code=404)
+    return detail
+
+
+@router.post("/api/library/{gen_id}/bookmark")
+def post_library_bookmark(gen_id: str):
+    res = history.toggle_bookmark(gen_id)
+    if not res:
+        return JSONResponse({"error": "not_found"}, status_code=404)
+    return res
+
+
+@router.post("/api/library/delete")
+def post_library_delete(body: LibraryDeleteBody):
+    deleted = history.delete_records(body.ids)
+    return {"ok": True, "deleted": deleted}
+
+
+@router.get("/media/history/{gen_id}/{kind}")
+def get_history_media(gen_id: str, kind: str):
+    if kind not in ("out", "raw", "ref", "mask", "ref2", "ref3", "thumb"):
+        return JSONResponse({"error": "invalid_kind"}, status_code=400)
+    path = history.resolve_media_path(gen_id, kind)
+    if not path:
+        return JSONResponse({"error": "not_found"}, status_code=404)
+    mime = mimetypes.guess_type(path)[0] or "application/octet-stream"
+    return FileResponse(
+        path,
+        media_type=mime,
+        headers={"Cache-Control": "public, max-age=3600"},
+    )
+
+
+@router.get("/api/system/orphans/scan")
+def get_orphans_scan():
+    files = history.scan_orphans()
+    return {"count": len(files), "files": files}
+
+
+@router.post("/api/system/orphans/import")
+def post_orphans_import():
+    imported = history.import_orphans()
+    return {"ok": True, "imported_count": imported}
