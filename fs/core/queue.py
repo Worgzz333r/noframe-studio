@@ -461,7 +461,9 @@ class JobQueue:
         with self._cond:
             dropped = list(self._items)
             self._items = []
+            self._paused = False
             self._save_unlocked()
+            self._cond.notify_all()
         for job in dropped:
             self._cleanup_staging(job)
         self.stop_current()

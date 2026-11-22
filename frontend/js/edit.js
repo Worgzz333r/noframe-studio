@@ -64,6 +64,7 @@ let sourceGenId = null;
 let lastResult = null; // { genId, outUrl, rawUrl, refUrl, seed, elapsedS }
 let enhancing = false;
 let settingsSaveTimer = null;
+let settingsDirty = false;
 let hydrated = false;
 let tabSwitchFn = null;
 let studioSubtabFn = null;
@@ -98,18 +99,42 @@ function formatNum(v, decimals = 2) {
   return Number(v).toFixed(decimals);
 }
 
+function buildSettingsPayload() {
+  return {
+    ...currentSettings,
+    pills: Array.from(activePillIds),
+    sliders: { ...sliderValues },
+  };
+}
+
+function flushSettingsNow({ keepalive = false } = {}) {
+  if (!hydrated || !settingsDirty) return;
+  clearTimeout(settingsSaveTimer);
+  settingsSaveTimer = null;
+  settingsDirty = false;
+  const payload = buildSettingsPayload();
+  if (keepalive) {
+    try {
+      fetch('/api/ui-settings', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        keepalive: true,
+      }).catch(() => {});
+    } catch (_) {}
+    return;
+  }
+  apiFetch('/api/ui-settings', { method: 'PUT', json: payload }).catch((err) => {
+    console.warn('[edit save settings]', err);
+  });
+}
+
 function scheduleSettingsSave() {
   if (!hydrated) return;
+  settingsDirty = true;
   clearTimeout(settingsSaveTimer);
   settingsSaveTimer = setTimeout(() => {
-    const payload = {
-      ...currentSettings,
-      pills: Array.from(activePillIds),
-      sliders: { ...sliderValues },
-    };
-    apiFetch('/api/ui-settings', { method: 'PUT', json: payload }).catch((err) => {
-      console.warn('[edit save settings]', err);
-    });
+    flushSettingsNow({ keepalive: false });
   }, 400);
 }
 
@@ -1149,6 +1174,13 @@ function bindStaticInputs() {
 
   onCanvasChange(() => {
     updateResolutionPreview();
+  });
+
+  window.addEventListener('pagehide', () => flushSettingsNow({ keepalive: true }));
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') {
+      flushSettingsNow({ keepalive: true });
+    }
   });
 }
 

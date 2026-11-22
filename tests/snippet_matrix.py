@@ -10,8 +10,8 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from enhancer import apply_pills, apply_sliders, slider_uc
-from sliders import BSIZE_LOCK, BSIZE_SNIPPETS, BSIZE_UC, _key
+from fs.core.enhancer import apply_pills, apply_sliders, slider_uc
+from fs.core.sliders import BSIZE_LOCK, BSIZE_SNIPPETS, BSIZE_UC, _key
 
 # синтетичні тексти пігулок (як зробив би юзер у Студії)
 TEXTS = ["soft window light", "35mm film grain", "candid street photo look",

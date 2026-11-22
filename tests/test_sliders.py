@@ -10,7 +10,7 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-import sliders  # noqa: E402
+from fs.core import sliders  # noqa: E402
 
 
 def _preset_only(data):
@@ -96,10 +96,10 @@ class SlidersTest(unittest.TestCase):
         self.assertEqual(out[0]["steps"], {"1": "текст"})
         self.assertEqual(out[0]["default"], 2)  # прилип до найближчої сходинки
 
-    def test_sanitize_cap(self):
+    def test_sanitize_unlimited(self):
         raw = [{"label": f"С{i}", "min": 0, "max": 2, "step": 1}
                for i in range(40)]
-        self.assertEqual(len(sliders.sanitize(raw)), sliders.SLIDER_POOL_SIZE)
+        self.assertEqual(len(sliders.sanitize(raw)), 40)
 
     # --- add ---
     def test_add_and_fields(self):
@@ -134,12 +134,11 @@ class SlidersTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             sliders.add([], "  ", min=0, max=2, step=1)
 
-    def test_add_cap(self):
+    def test_add_unlimited(self):
         out = []
-        for i in range(sliders.SLIDER_POOL_SIZE):
+        for i in range(20):
             out = sliders.add(out, f"С{i}", min=0, max=2, step=1)
-        with self.assertRaises(ValueError):
-            sliders.add(out, "Зайвий", min=0, max=2, step=1)
+        self.assertEqual(len(out), 20)
 
     # --- update / delete / hidden ---
     def test_update_partial(self):
@@ -195,21 +194,9 @@ class SlidersTest(unittest.TestCase):
         # валідне ≠ дефолту → пара
         act = sliders.active_sliders([sl], [2.0])
         self.assertEqual([(s["id"], v) for s, v in act], [(sl["id"], 2.0)])
-
-    # --- slots_view ---
-    def test_slots_view_full_pool(self):
-        cur = sliders.load()  # 1 пресет
-        plan = sliders.slots_view(cur)
-        self.assertEqual(len(plan), sliders.SLIDER_POOL_SIZE)
-        self.assertTrue(plan[0]["visible"])
-        self.assertEqual(plan[0]["label"], "Розмір грудей")
-        self.assertFalse(plan[1]["visible"])
-        self.assertEqual(plan[1]["min"], -2)  # безпечні дефолти порожніх слотів
-
-    def test_slots_view_respects_hidden(self):
-        base = sliders.add([], "Схований", min=0, max=2, step=1, hidden=True)
-        plan = sliders.slots_view(base)
-        self.assertFalse(plan[0]["visible"])
+        # словникова адресація {id: val}
+        act_dict = sliders.active_sliders([sl], {sl["id"]: 1.0})
+        self.assertEqual([(s["id"], v) for s, v in act_dict], [(sl["id"], 1.0)])
 
 
 if __name__ == "__main__":

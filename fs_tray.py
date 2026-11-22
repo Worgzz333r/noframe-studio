@@ -41,14 +41,9 @@ try:
     COMFY_DIR = _cfg.comfy_dir()
     LLM_DIR   = _cfg.llm_dir()
 except Exception:
-    try:
-        import fs_config as _cfg
-        COMFY_DIR = _cfg.comfy_dir()
-        LLM_DIR   = _cfg.llm_dir()
-    except Exception:
-        _cfg = None
-        COMFY_DIR = r"D:\AI\ComfyUI"
-        LLM_DIR   = r"D:\AI\llm"
+    _cfg = None
+    COMFY_DIR = r"D:\AI\ComfyUI"
+    LLM_DIR   = r"D:\AI\llm"
 
 _IPC_PORT = 0
 _IPC_TOKEN = ""

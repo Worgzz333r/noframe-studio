@@ -624,8 +624,11 @@ class TestJobQueue(_SandboxMixin, unittest.TestCase):
             r2 = q.enqueue({"final_prompt": "waiting", "auto_enhance": False, "seed": 2})
 
             self.assertTrue(self._wait_until(lambda: q.get_job_detail(r1["job_id"]) and q.get_job_detail(r1["job_id"])["ctx"] is not None))
+            q.pause()
+            self.assertTrue(q.snapshot()["paused"])
             q.stop_all()
             self.assertTrue(self._wait_until(lambda: not q.snapshot()["running"]))
+            self.assertFalse(q.snapshot()["paused"])
             self.assertEqual(q.snapshot()["items"], [])
             self.assertFalse((self._staging / r2["job_id"]).exists())
 
