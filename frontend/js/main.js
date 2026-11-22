@@ -5,6 +5,7 @@ import { state, setState } from './state.js';
 import { closeAllDropdowns, toggleDropdown, toggleSection } from './dom.js';
 import { connectSSE } from './api.js';
 import { t } from './i18n.js';
+import { initSettings, loadSettingsData, renderSystemStats, handleSettingsAction } from './settings.js';
 
 const TAB_PAGES = {
   qwen: { pageId: 'page-qwen', btnId: 'tab-btn-qwen', display: 'grid' },
@@ -39,6 +40,9 @@ export function switchTab(tabKey) {
     }
   }
   setState({ activeTab: tabKey });
+  if (tabKey === 'settings') {
+    loadSettingsData();
+  }
 }
 
 function openGuideModal() {
@@ -156,6 +160,18 @@ function bindDelegatedActions() {
       case 'reload-page':
         window.location.reload();
         break;
+      case 'svc-action':
+      case 'svc-toggle':
+      case 'free-vram':
+      case 'open-folder':
+      case 'browse-output-dir':
+      case 'config-test':
+      case 'config-save':
+      case 'select-retention':
+      case 'select-format':
+      case 'reset-ui-defaults':
+        handleSettingsAction(action, actionEl);
+        break;
       default:
         break;
     }
@@ -192,8 +208,10 @@ function init() {
   bindDelegatedActions();
   switchTab('qwen');
   renderQueueShell(state.queue);
+  initSettings();
   connectSSE({
     onQueueState: renderQueueShell,
+    onSystemStats: renderSystemStats,
   });
 }
 

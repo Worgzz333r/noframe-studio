@@ -7,8 +7,10 @@ Filthy Studios — системний трей-менеджер сервісів
 """
 
 from __future__ import annotations
-import os, sys, time, threading, webbrowser, subprocess, ctypes, ctypes.wintypes
+import os, sys, time, json, secrets, threading, webbrowser, subprocess, ctypes, ctypes.wintypes
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import tkinter as tk
+from tkinter import filedialog
 from urllib.request import urlopen
 import pystray
 from PIL import Image, ImageDraw, ImageTk
@@ -35,12 +37,21 @@ VENV_PYC = os.path.join(APP_DIR, ".venv", "Scripts", "python.exe")
 
 try:
     sys.path.insert(0, APP_DIR)
-    import fs_config as _cfg
+    from fs.core import config as _cfg
     COMFY_DIR = _cfg.comfy_dir()
     LLM_DIR   = _cfg.llm_dir()
 except Exception:
-    COMFY_DIR = r"D:\AI\ComfyUI"
-    LLM_DIR   = r"D:\AI\llm"
+    try:
+        import fs_config as _cfg
+        COMFY_DIR = _cfg.comfy_dir()
+        LLM_DIR   = _cfg.llm_dir()
+    except Exception:
+        _cfg = None
+        COMFY_DIR = r"D:\AI\ComfyUI"
+        LLM_DIR   = r"D:\AI\llm"
+
+_IPC_PORT = 0
+_IPC_TOKEN = ""
 
 COMFY_PORT = 8188
 LLM_PORT   = 8081
@@ -406,6 +417,9 @@ def _start_ui() -> None:
     # FS_STARTUP_BROWSER=1 — app_comfy НЕ відкриває свою вкладку (інакше
     # виходило дві: його inbrowser + наш _wait_open_ui)
     env = dict(os.environ, FS_STARTUP_BROWSER="1")
+    if _IPC_PORT and _IPC_TOKEN:
+        env["FS_TRAY_PORT"] = str(_IPC_PORT)
+        env["FS_TRAY_TOKEN"] = _IPC_TOKEN
     proc = subprocess.Popen(UI_CMD, cwd=APP_DIR, env=env,
         stdout=open(os.path.join(_logs(), "ui_log.txt"), "a"),
         stderr=subprocess.STDOUT, creationflags=NO_WINDOW)
@@ -983,16 +997,104 @@ class FSTray:
                 self._refresh_ui_now()
             time.sleep(1.0)
 
+    def _start_ipc_server(self) -> None:
+        """Localhost HTTP IPC for FastAPI Settings tab (service control + native Tk browse-dir)."""
+        global _IPC_PORT, _IPC_TOKEN
+        token = secrets.token_hex(16)
+        tray = self
+
+        class _Handler(BaseHTTPRequestHandler):
+            def log_message(self, format, *args):
+                pass
+
+            def _send(self, code: int, obj: dict):
+                raw = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def do_POST(self):
+                if self.headers.get("X-FS-Token") != token:
+                    self._send(403, {"error": "forbidden"})
+                    return
+                length = int(self.headers.get("Content-Length") or 0)
+                body = {}
+                if length > 0:
+                    try:
+                        body = json.loads(self.rfile.read(length).decode("utf-8"))
+                    except Exception:
+                        body = {}
+
+                if self.path == "/browse-dir":
+                    initial = str(body.get("initial_dir") or APP_DIR)
+                    ev = threading.Event()
+                    box = {"path": ""}
+
+                    def _ask():
+                        try:
+                            box["path"] = filedialog.askdirectory(
+                                parent=tray.root, initialdir=initial
+                            ) or ""
+                        except Exception:
+                            box["path"] = ""
+                        finally:
+                            ev.set()
+
+                    tray.root.after(0, _ask)
+                    ev.wait(timeout=115.0)
+                    self._send(200, {"ok": True, "path": box["path"]})
+                    return
+
+                parts = [p for p in self.path.split("/") if p]
+                if len(parts) == 3 and parts[0] == "service":
+                    svc_key, act = parts[1], parts[2]
+                    idx = next((i for i, s in enumerate(SERVICES) if s[0] == svc_key), None)
+                    if idx is None or act not in ("start", "stop", "restart"):
+                        self._send(400, {"error": "invalid_request"})
+                        return
+                    fn = {"start": tray._cb_start, "stop": tray._cb_stop, "restart": tray._cb_restart}[act]
+                    tray.root.after(0, fn, idx)
+                    self._send(200, {"ok": True, "service": svc_key, "action": act})
+                    return
+
+                self._send(404, {"error": "not_found"})
+
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+        srv.daemon_threads = True
+        _IPC_PORT = srv.server_address[1]
+        _IPC_TOKEN = token
+        self._ipc_server = srv
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+
     def run(self) -> None:
+        self._start_ipc_server()
         # Адопція сиріт: сервіси, що живуть без трею (запущені з консолі / до
         # краху попереднього трею), привʼязуються до нашого job — далі «нема
         # трея — нема проги» діє і для них
         _adopt_orphans()
-        # Початковий знімок, потім ДОСПАВНИТИ МЕРТВІ: живі (з генераціями)
-        # не чіпаємо — адоптуємо стани; мертві підіймаємо. Контракт «трей =
-        # власник стеку»: після старту трея весь стек живий.
+        # Початковий знімок, потім ДОСПАВНИТИ МЕРТВІ з урахуванням auto_start_*
         self._poll_states()
-        dead = [i for i, st in enumerate(self.states) if st == "off"]
+        auto_comfy = True
+        auto_llm = True
+        if _cfg and hasattr(_cfg, "auto_start_comfy"):
+            try:
+                _cfg.reload_config()
+                auto_comfy = _cfg.auto_start_comfy()
+                auto_llm = _cfg.auto_start_llm()
+            except Exception:
+                pass
+        dead = []
+        for i, st in enumerate(self.states):
+            if st != "off":
+                continue
+            key = SERVICES[i][0]
+            if key == "comfy" and not auto_comfy:
+                continue
+            if key == "llm" and not auto_llm:
+                continue
+            dead.append(i)
         if dead:
             for i, _ in [(i, None) for i in dead]:
                 key, *_ = SERVICES[i]

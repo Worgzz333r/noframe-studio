@@ -1,0 +1,209 @@
+# -*- coding: utf-8 -*-
+"""NoFrame Studio — unified configuration (app_config.json) and UI settings (ui_settings_v2.json).
+
+Thread-safe with RLock, atomic writes, and live reload_config().
+Does NOT touch legacy ui_settings.json so legacy/gradio branch stays 100% compatible.
+"""
+from __future__ import annotations
+
+import json
+import os
+import threading
+from pathlib import Path
+from typing import Any
+
+ROOT_DIR = Path(__file__).resolve().parent.parent.parent
+APP_CONFIG_PATH = ROOT_DIR / "app_config.json"
+UI_SETTINGS_V2_PATH = ROOT_DIR / "ui_settings_v2.json"
+
+_LOCK = threading.RLock()
+_CONFIG_CACHE: dict[str, Any] | None = None
+
+DEFAULT_APP_CONFIG: dict[str, Any] = {
+    "comfy_dir": r"D:\AI\ComfyUI",
+    "comfy_url": "http://127.0.0.1:8188",
+    "llm_dir": r"D:\AI\llm",
+    "llm_url": "http://127.0.0.1:8081",
+    "output_dir": str(ROOT_DIR / "history"),
+    "auto_start_comfy": True,
+    "auto_start_llm": True,
+    "history_limit": 0,  # 0 = Unlimited until user picks a cap
+    "save_format": "png",  # "png" | "webp"
+}
+
+DEFAULT_UI_SETTINGS: dict[str, Any] = {
+    "auto_enhance": True,
+    "keep_style": True,
+    "upscale": False,
+    "upscale_method": "lanczos",
+    "model": "uc_int8",
+    "lora": "",
+    "lora_strength": 0.7,
+    "resolution": "auto",
+    "seed": -1,
+    "steps": 25,
+    "denoise": 0.90,
+    "feathering": 4.0,
+    "pills": [],
+    "sliders": {},
+    "locale": "en",
+}
+
+
+def _atomic_write_json(path: Path, data: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, path)
+
+
+def _read_json(path: Path) -> dict[str, Any]:
+    try:
+        with open(path, "r", encoding="utf-8-sig") as f:
+            data = json.load(f)
+            return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def reload_config() -> dict[str, Any]:
+    """Force-reload app_config.json from disk."""
+    global _CONFIG_CACHE
+    with _LOCK:
+        _CONFIG_CACHE = _read_json(APP_CONFIG_PATH)
+        return dict(_CONFIG_CACHE)
+
+
+def _load() -> dict[str, Any]:
+    global _CONFIG_CACHE
+    with _LOCK:
+        if _CONFIG_CACHE is None:
+            _CONFIG_CACHE = _read_json(APP_CONFIG_PATH)
+        return _CONFIG_CACHE
+
+
+def cfg(key: str, default: Any = None) -> Any:
+    """Priority: FS_<KEY> env var -> app_config.json -> default."""
+    env = os.environ.get("FS_" + key.upper())
+    if env is not None and env != "":
+        if isinstance(default, bool):
+            return env.strip().lower() in ("1", "true", "yes", "on")
+        if isinstance(default, int):
+            try:
+                return int(env)
+            except ValueError:
+                return default
+        return env
+    val = _load().get(key)
+    return default if val is None else val
+
+
+def get_app_config() -> dict[str, Any]:
+    """Return full resolved app config merged with defaults."""
+    with _LOCK:
+        merged = dict(DEFAULT_APP_CONFIG)
+        merged.update(_load())
+        for k, d in DEFAULT_APP_CONFIG.items():
+            merged[k] = cfg(k, d)
+        return merged
+
+
+def save_app_config(patch: dict[str, Any]) -> dict[str, Any]:
+    """Validate, atomically save app_config.json, and refresh in-memory cache."""
+    global _CONFIG_CACHE
+    with _LOCK:
+        cur = _read_json(APP_CONFIG_PATH)
+        allowed = set(DEFAULT_APP_CONFIG.keys())
+        for k, v in patch.items():
+            if k not in allowed:
+                continue
+            if k in ("comfy_url", "llm_url") and isinstance(v, str):
+                cur[k] = v.strip().rstrip("/")
+            elif k in ("comfy_dir", "llm_dir", "output_dir") and isinstance(v, str):
+                cur[k] = v.strip()
+            elif k in ("auto_start_comfy", "auto_start_llm"):
+                cur[k] = bool(v)
+            elif k == "history_limit":
+                cur[k] = max(0, int(v))
+            elif k == "save_format":
+                cur[k] = "webp" if str(v).lower() == "webp" else "png"
+        _atomic_write_json(APP_CONFIG_PATH, cur)
+        _CONFIG_CACHE = cur
+        return get_app_config()
+
+
+# ── Dynamic path & URL getters ───────────────────────────────────────────────
+
+def comfy_dir() -> str:
+    return str(cfg("comfy_dir", DEFAULT_APP_CONFIG["comfy_dir"]))
+
+
+def comfy_url() -> str:
+    return str(cfg("comfy_url", DEFAULT_APP_CONFIG["comfy_url"])).rstrip("/")
+
+
+def comfy_output() -> str:
+    return os.path.join(comfy_dir(), "output")
+
+
+def comfy_input() -> str:
+    return os.path.join(comfy_dir(), "input")
+
+
+def llm_dir() -> str:
+    return str(cfg("llm_dir", DEFAULT_APP_CONFIG["llm_dir"]))
+
+
+def llm_url() -> str:
+    return str(cfg("llm_url", DEFAULT_APP_CONFIG["llm_url"])).rstrip("/")
+
+
+def history_dir() -> str:
+    return str(cfg("output_dir", DEFAULT_APP_CONFIG["output_dir"]))
+
+
+def auto_start_comfy() -> bool:
+    return bool(cfg("auto_start_comfy", True))
+
+
+def auto_start_llm() -> bool:
+    return bool(cfg("auto_start_llm", True))
+
+
+def history_limit() -> int:
+    return int(cfg("history_limit", 0))
+
+
+def save_format() -> str:
+    fmt = str(cfg("save_format", "png")).lower()
+    return "webp" if fmt == "webp" else "png"
+
+
+# ── UI settings v2 (ui_settings_v2.json) ─────────────────────────────────────
+
+def load_ui_settings() -> dict[str, Any]:
+    with _LOCK:
+        merged = dict(DEFAULT_UI_SETTINGS)
+        raw = _read_json(UI_SETTINGS_V2_PATH)
+        for k, v in raw.items():
+            if k in DEFAULT_UI_SETTINGS:
+                merged[k] = v
+        return merged
+
+
+def save_ui_settings(patch: dict[str, Any]) -> dict[str, Any]:
+    with _LOCK:
+        cur = load_ui_settings()
+        for k, v in patch.items():
+            if k in DEFAULT_UI_SETTINGS:
+                cur[k] = v
+        _atomic_write_json(UI_SETTINGS_V2_PATH, cur)
+        return cur
+
+
+def reset_ui_settings() -> dict[str, Any]:
+    with _LOCK:
+        cur = dict(DEFAULT_UI_SETTINGS)
+        _atomic_write_json(UI_SETTINGS_V2_PATH, cur)
+        return cur

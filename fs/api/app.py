@@ -25,8 +25,27 @@ ALLOWED_HOSTS = {"127.0.0.1:7860", "localhost:7860"}
 ALLOWED_ORIGINS = {"http://127.0.0.1:7860", "http://localhost:7860"}
 MUTATING_METHODS = {"POST", "PUT", "DELETE", "PATCH"}
 
+from fs.api import routes_system
+
 _shutdown_event: asyncio.Event | None = None
 _sse_subscribers: set[asyncio.Queue[tuple[str, dict[str, Any]]]] = set()
+_stats_task: asyncio.Task[None] | None = None
+
+
+async def _system_stats_loop() -> None:
+    """Broadcast system_stats over SSE every 4s while at least one client is connected."""
+    shutdown_ev = get_shutdown_event()
+    while not shutdown_ev.is_set():
+        if _sse_subscribers:
+            try:
+                stats = await asyncio.to_thread(routes_system.collect_system_stats)
+                broadcast_event("system_stats", stats)
+            except Exception:
+                pass
+        try:
+            await asyncio.wait_for(shutdown_ev.wait(), timeout=4.0)
+        except asyncio.TimeoutError:
+            pass
 
 
 def get_shutdown_event() -> asyncio.Event:
@@ -51,15 +70,25 @@ def broadcast_event(event_type: str, payload: dict[str, Any]) -> None:
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     """Lightweight startup (<50ms) so startup.html and fs_tray.py get HTTP 200 immediately."""
+    global _stats_task
     ev = get_shutdown_event()
     ev.clear()
+    _stats_task = asyncio.create_task(_system_stats_loop())
     try:
         yield
     finally:
         ev.set()
+        if _stats_task:
+            _stats_task.cancel()
+            try:
+                await _stats_task
+            except BaseException:
+                pass
+            _stats_task = None
 
 
 app = FastAPI(title="NoFrame Studio", docs_url=None, redoc_url=None, lifespan=lifespan)
+app.include_router(routes_system.router)
 
 
 @app.middleware("http")

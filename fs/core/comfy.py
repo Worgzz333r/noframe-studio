@@ -1,0 +1,449 @@
+# -*- coding: utf-8 -*-
+"""NoFrame Studio — ComfyUI HTTP client, GPU/VRAM stats (zero torch), and Qwen workflow builder."""
+from __future__ import annotations
+
+import json
+import mimetypes
+import os
+import subprocess
+import sys
+import urllib.parse
+import urllib.request
+import uuid
+from typing import Any
+
+from fs.core import config as cfg
+
+QWEN_UNET_UC_INT8 = "qwen-image-2.1-UC-Q6_K-int8.safetensors"
+QWEN_CLIP = "qwen3vl_8b_w4a8.safetensors"
+QWEN_VAE = "qwen_image_2.1_vae_bf16.safetensors"
+
+# Explicit map of every node ID emitted by build_qwen_workflow() -> human phase for WS progress.
+# Covered by golden test in tests/test_workflow.py.
+NODE_PHASES: dict[str, str] = {
+    "1": "Loading model",
+    "2": "Loading model",
+    "3": "Loading model",
+    "3b": "Loading model",
+    "4": "Loading model",
+    "10": "Encoding prompt & refs",
+    "11": "Encoding prompt & refs",
+    "12": "Encoding prompt & refs",
+    "15": "Encoding prompt & refs",
+    "16": "Encoding prompt & refs",
+    "17": "Encoding prompt & refs",
+    "20": "Encoding prompt & refs",
+    "25": "Encoding prompt & refs",
+    "26": "Encoding prompt & refs",
+    "30": "Encoding prompt & refs",
+    "31": "Encoding prompt & refs",
+    "32": "Encoding prompt & refs",
+    "33": "Encoding prompt & refs",
+    "34": "Encoding prompt & refs",
+    "35": "Encoding prompt & refs",
+    "36": "Encoding prompt & refs",
+    "21": "Sampling",
+    "22": "Decoding latent",
+    "40": "Decoding latent",
+    "41": "Upscaling",
+    "42": "Upscaling",
+    "43": "Upscaling",
+    "23": "Saving result",
+    "24": "Saving result",
+}
+
+
+def api(url: str, data: dict[str, Any] | None = None, timeout: float = 30.0) -> Any:
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(data).encode("utf-8") if data is not None else None,
+        headers={"Content-Type": "application/json"} if data is not None else {},
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        raw = r.read()
+        if not raw:
+            return {}
+        return json.loads(raw.decode("utf-8"))
+
+
+def check_comfy_online(base_url: str | None = None, timeout: float = 1.5) -> bool:
+    url = (base_url or cfg.comfy_url()).rstrip("/")
+    try:
+        with urllib.request.urlopen(f"{url}/queue", timeout=timeout) as r:
+            return r.status == 200
+    except Exception:
+        return False
+
+
+def check_llm_online(base_url: str | None = None, timeout: float = 1.5) -> bool:
+    url = (base_url or cfg.llm_url()).rstrip("/")
+    try:
+        with urllib.request.urlopen(f"{url}/health", timeout=timeout) as r:
+            return r.status == 200
+    except Exception:
+        return False
+
+
+def _vram_from_comfy(base_url: str | None = None, timeout: float = 1.5) -> dict[str, Any] | None:
+    url = (base_url or cfg.comfy_url()).rstrip("/")
+    try:
+        stats = api(f"{url}/system_stats", timeout=timeout)
+        devices = stats.get("devices") or []
+        if not devices:
+            return None
+        dev = devices[0]
+        total_b = float(dev.get("vram_total") or 0)
+        free_b = float(dev.get("vram_free") or 0)
+        if total_b <= 0:
+            return None
+        used_b = max(0.0, total_b - free_b)
+        raw_name = str(dev.get("name") or "GPU")
+        # ComfyUI often formats as "cuda:0 NVIDIA GeForce RTX 4060 : cudaMallocAsync"
+        clean_name = raw_name.split(":", 1)[-1].strip() if raw_name.startswith("cuda:") else raw_name
+        if " : " in clean_name:
+            clean_name = clean_name.split(" : ", 1)[0].strip()
+        if clean_name.startswith("0 "):
+            clean_name = clean_name[2:].strip()
+        total_gb = round(total_b / (1024 ** 3), 2)
+        used_gb = round(used_b / (1024 ** 3), 2)
+        pct = round((used_b / total_b) * 100) if total_b > 0 else 0
+        return {
+            "gpu_name": clean_name or "GPU",
+            "vram_used_gb": used_gb,
+            "vram_total_gb": total_gb,
+            "vram_pct": pct,
+        }
+    except Exception:
+        return None
+
+
+def _vram_from_nvidia_smi(timeout: float = 2.0) -> dict[str, Any] | None:
+    try:
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
+        out = subprocess.check_output(
+            [
+                "nvidia-smi",
+                "--query-gpu=name,memory.used,memory.total",
+                "--format=csv,noheader,nounits",
+            ],
+            timeout=timeout,
+            creationflags=flags,
+            text=True,
+        ).strip()
+        if not out:
+            return None
+        first_line = out.splitlines()[0]
+        parts = [p.strip() for p in first_line.split(",")]
+        if len(parts) < 3:
+            return None
+        name = parts[0]
+        used_mb = float(parts[1])
+        total_mb = float(parts[2])
+        if total_mb <= 0:
+            return None
+        used_gb = round(used_mb / 1024.0, 2)
+        total_gb = round(total_mb / 1024.0, 2)
+        pct = round((used_mb / total_mb) * 100)
+        return {
+            "gpu_name": name,
+            "vram_used_gb": used_gb,
+            "vram_total_gb": total_gb,
+            "vram_pct": pct,
+        }
+    except Exception:
+        return None
+
+
+def get_gpu_vram_stats(comfy_online: bool | None = None) -> dict[str, Any]:
+    """Read GPU name & VRAM without importing torch in the UI process."""
+    if comfy_online is not False:
+        res = _vram_from_comfy()
+        if res:
+            return res
+    res = _vram_from_nvidia_smi()
+    if res:
+        return res
+    return {
+        "gpu_name": "GPU unavailable",
+        "vram_used_gb": None,
+        "vram_total_gb": None,
+        "vram_pct": 0,
+    }
+
+
+def free_vram(timeout: float = 10.0) -> bool:
+    """Ask ComfyUI to unload models and free VRAM."""
+    url = cfg.comfy_url()
+    req = urllib.request.Request(
+        f"{url}/free",
+        data=json.dumps({"unload_models": True, "free_memory": True}).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return r.status == 200
+
+
+def interrupt(timeout: float = 5.0) -> bool:
+    """Interrupt current ComfyUI execution."""
+    url = cfg.comfy_url()
+    req = urllib.request.Request(f"{url}/interrupt", data=b"", method="POST")
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return r.status == 200
+
+
+def list_loras() -> list[str]:
+    """Scan ComfyUI/models/loras dynamically and return sorted filenames (without fake placeholder)."""
+    folder = os.path.join(cfg.comfy_dir(), "models", "loras")
+    if not os.path.isdir(folder):
+        return []
+    files = [
+        f
+        for f in os.listdir(folder)
+        if f.endswith((".safetensors", ".ckpt", ".pt"))
+    ]
+    return sorted(files)
+
+
+def upload_image(path: str) -> str:
+    """Upload a local image file to ComfyUI and return the filename for LoadImage."""
+    name = f"edit_{uuid.uuid4().hex[:8]}{os.path.splitext(path)[1] or '.png'}"
+    mime = mimetypes.guess_type(path)[0] or "image/png"
+    boundary = uuid.uuid4().hex
+    with open(path, "rb") as f:
+        content = f.read()
+    body = (
+        f"--{boundary}\r\n"
+        f'Content-Disposition: form-data; name="image"; filename="{name}"\r\n'
+        f"Content-Type: {mime}\r\n\r\n"
+    ).encode("utf-8") + content + f"\r\n--{boundary}--\r\n".encode("utf-8")
+    req = urllib.request.Request(
+        f"{cfg.comfy_url()}/upload/image",
+        data=body,
+        method="POST",
+        headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
+    )
+    with urllib.request.urlopen(req, timeout=120) as r:
+        json.loads(r.read().decode("utf-8"))
+    return name
+
+
+def fit_size(image_path: str, max_side: int = 1024, multiple: int = 16, min_side: int = 256) -> tuple[int, int]:
+    """Compute target render dimensions keeping aspect ratio, <= max_side, multiple of 16."""
+    from PIL import Image
+
+    with Image.open(image_path) as im:
+        w, h = im.size
+    scale = min(1.0, max_side / max(w, h))
+    w = max(min_side, round(w * scale / multiple) * multiple)
+    h = max(min_side, round(h * scale / multiple) * multiple)
+    return w, h
+
+
+def build_qwen_workflow(
+    image_names: list[str] | None,
+    prompt: str,
+    seed: int,
+    steps: int = 25,
+    cfg_scale: float = 1.0,
+    width: int = 1024,
+    height: int = 1024,
+    lora: str | None = None,
+    lora_strength: float = 1.0,
+    denoise: float = 1.0,
+    mask_name: str | None = None,
+    upscale: tuple[int, int] | None = None,
+    mask_feather_pct: float = 4.0,
+    upscale_method: str = "lanczos",
+    model: str = "uc_int8",
+    negative_prompt: str = "",
+) -> dict[str, Any]:
+    """Build Qwen Image 2.1 ComfyUI workflow graph (edit / t2i, optional LoRA, mask, upscale)."""
+    _ = model  # Single active model: uc_int8
+    model_src = ["3", 0]
+    wf: dict[str, Any] = {
+        "1": {"class_type": "CLIPLoader", "inputs": {"clip_name": QWEN_CLIP, "type": "qwen_image"}},
+        "2": {"class_type": "VAELoader", "inputs": {"vae_name": QWEN_VAE}},
+        "3": {"class_type": "UNETLoader", "inputs": {"unet_name": QWEN_UNET_UC_INT8, "weight_dtype": "default"}},
+    }
+    if lora:
+        wf["3b"] = {
+            "class_type": "LoraLoaderModelOnly",
+            "inputs": {
+                "model": model_src,
+                "lora_name": lora,
+                "strength_model": float(lora_strength),
+            },
+        }
+        model_src = ["3b", 0]
+    wf["4"] = {
+        "class_type": "ModelSamplingAuraFlow",
+        "inputs": {"model": model_src, "shift": 3.1},
+    }
+
+    imgs = list(image_names or [])[:3]
+    if imgs:
+        for i, name in enumerate(imgs):
+            wf[str(10 + i)] = {"class_type": "LoadImage", "inputs": {"image": name}}
+            wf[str(15 + i)] = {
+                "class_type": "ImageScale",
+                "inputs": {
+                    "image": [str(10 + i), 0],
+                    "upscale_method": "lanczos",
+                    "width": int(width),
+                    "height": int(height),
+                    "crop": "disabled",
+                },
+            }
+        wf["20"] = {
+            "class_type": "TextEncodeQwenImageEditPlus",
+            "inputs": {
+                "clip": ["1", 0],
+                "prompt": prompt,
+                "vae": ["2", 0],
+                "image1": ["15", 0],
+            },
+        }
+        for i in range(1, len(imgs)):
+            wf["20"]["inputs"][f"image{i + 1}"] = [str(15 + i), 0]
+        wf["25"] = {
+            "class_type": "VAEEncode",
+            "inputs": {"pixels": ["15", 0], "vae": ["2", 0]},
+        }
+        latent = ["25", 0]
+        positive, negative = ["20", 0], ["26", 0]
+        wf["26"] = {
+            "class_type": "TextEncodeQwenImageEditPlus",
+            "inputs": {
+                "clip": ["1", 0],
+                "prompt": negative_prompt or "",
+                "vae": ["2", 0],
+                "image1": ["15", 0],
+            },
+        }
+    else:
+        wf["20"] = {
+            "class_type": "TextEncodeQwenImage21",
+            "inputs": {
+                "clip": ["1", 0],
+                "prompt": prompt,
+                "negative_prompt": negative_prompt or "",
+                "resolution": int(max(width, height)),
+            },
+        }
+        latent, positive, negative = ["20", 2], ["20", 0], ["20", 1]
+
+    wf["21"] = {
+        "class_type": "KSampler",
+        "inputs": {
+            "seed": int(seed),
+            "steps": int(steps),
+            "cfg": float(cfg_scale),
+            "sampler_name": "euler",
+            "scheduler": "simple",
+            "denoise": float(denoise),
+            "model": ["4", 0],
+            "positive": positive,
+            "negative": negative,
+            "latent_image": latent,
+        },
+    }
+    wf["22"] = {
+        "class_type": "VAEDecode",
+        "inputs": {"samples": ["21", 0], "vae": ["2", 0]},
+    }
+
+    if mask_name:
+        blur_radius = max(
+            1,
+            min(31, round(max(width, height) * max(1.0, min(6.0, float(mask_feather_pct))) / 200)),
+        )
+        grow_px = max(4, round(blur_radius * 0.5))
+        wf["30"] = {"class_type": "LoadImage", "inputs": {"image": mask_name}}
+        wf["31"] = {
+            "class_type": "ImageScale",
+            "inputs": {
+                "image": ["30", 0],
+                "upscale_method": "lanczos",
+                "width": int(width),
+                "height": int(height),
+                "crop": "disabled",
+            },
+        }
+        wf["32"] = {"class_type": "ImageToMask", "inputs": {"image": ["31", 0], "channel": "red"}}
+        wf["33"] = {
+            "class_type": "GrowMask",
+            "inputs": {"mask": ["32", 0], "expand": grow_px, "tapered_corners": True},
+        }
+        wf["34"] = {"class_type": "MaskToImage", "inputs": {"mask": ["33", 0]}}
+        wf["35"] = {
+            "class_type": "ImageBlur",
+            "inputs": {
+                "image": ["34", 0],
+                "blur_radius": blur_radius,
+                "sigma": max(0.5, round(blur_radius * 0.4, 1)),
+            },
+        }
+        wf["36"] = {"class_type": "ImageToMask", "inputs": {"image": ["35", 0], "channel": "red"}}
+        wf["40"] = {
+            "class_type": "ImageCompositeMasked",
+            "inputs": {
+                "destination": ["15", 0],
+                "source": ["22", 0],
+                "x": 0,
+                "y": 0,
+                "resize_source": False,
+                "mask": ["36", 0],
+            },
+        }
+        out_img = ["40", 0]
+    else:
+        out_img = ["22", 0]
+
+    raw_img = out_img
+    if upscale:
+        ref_w, ref_h = int(upscale[0]), int(upscale[1])
+        if str(upscale_method).lower() == "ultrasharp":
+            wf["41"] = {"class_type": "UpscaleModelLoader", "inputs": {"model_name": "4x-UltraSharp.pth"}}
+            wf["42"] = {
+                "class_type": "ImageUpscaleWithModel",
+                "inputs": {"upscale_model": ["41", 0], "image": out_img},
+            }
+            image_to_scale = ["42", 0]
+        else:
+            image_to_scale = out_img
+        wf["43"] = {
+            "class_type": "ImageScale",
+            "inputs": {
+                "image": image_to_scale,
+                "upscale_method": "lanczos",
+                "width": ref_w,
+                "height": ref_h,
+                "crop": "disabled",
+            },
+        }
+        out_img = ["43", 0]
+
+    wf["23"] = {"class_type": "SaveImage", "inputs": {"filename_prefix": "qwen", "images": out_img}}
+    if upscale:
+        wf["24"] = {"class_type": "SaveImage", "inputs": {"filename_prefix": "qwen_raw", "images": raw_img}}
+    return wf
+
+
+def grab_image(entry: dict[str, Any], node_id: str) -> str | None:
+    """Download completed image from a /history/{prompt_id} entry for node_id."""
+    outputs = entry.get("outputs", {})
+    if node_id not in outputs:
+        return None
+    for img in outputs[node_id].get("images", []):
+        q = urllib.parse.urlencode(
+            {
+                "filename": img["filename"],
+                "subfolder": img["subfolder"],
+                "type": img["type"],
+            }
+        )
+        url = f"{cfg.comfy_url()}/view?{q}"
+        path, _ = urllib.request.urlretrieve(url)
+        return path
+    return None
