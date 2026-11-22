@@ -447,3 +447,48 @@ def grab_image(entry: dict[str, Any], node_id: str) -> str | None:
         path, _ = urllib.request.urlretrieve(url)
         return path
     return None
+
+
+def phase_for_node(node_id: str | None) -> str:
+    """Map a ComfyUI workflow node ID to a human-readable execution phase."""
+    if not node_id:
+        return ""
+    return NODE_PHASES.get(str(node_id), "")
+
+
+def comfy_ws_url(client_id: str, base_url: str | None = None) -> str:
+    """Build ws://.../ws?clientId=... URL from configured ComfyUI HTTP base URL."""
+    base = (base_url or cfg.comfy_url()).rstrip("/")
+    if base.startswith("https://"):
+        ws_base = "wss://" + base[len("https://") :]
+    elif base.startswith("http://"):
+        ws_base = "ws://" + base[len("http://") :]
+    else:
+        ws_base = "ws://" + base
+    return f"{ws_base}/ws?clientId={urllib.parse.quote(client_id)}"
+
+
+def submit_prompt(
+    workflow: dict[str, Any],
+    client_id: str | None = None,
+    timeout: float = 60.0,
+) -> dict[str, Any]:
+    """POST a workflow graph to ComfyUI /prompt with optional client_id for WS progress."""
+    payload: dict[str, Any] = {"prompt": workflow}
+    if client_id:
+        payload["client_id"] = client_id
+    return api(f"{cfg.comfy_url()}/prompt", payload, timeout=timeout)
+
+
+def get_history(prompt_id: str | None = None, timeout: float = 15.0) -> dict[str, Any]:
+    """Fetch /history or /history/{prompt_id} from ComfyUI."""
+    url = f"{cfg.comfy_url()}/history/{prompt_id}" if prompt_id else f"{cfg.comfy_url()}/history"
+    res = api(url, timeout=timeout)
+    return res if isinstance(res, dict) else {}
+
+
+def get_comfy_queue(timeout: float = 5.0) -> dict[str, Any]:
+    """Fetch /queue from ComfyUI (queue_running and queue_pending)."""
+    res = api(f"{cfg.comfy_url()}/queue", timeout=timeout)
+    return res if isinstance(res, dict) else {}
+

@@ -26,9 +26,10 @@ ALLOWED_ORIGINS = {"http://127.0.0.1:7860", "http://localhost:7860"}
 MUTATING_METHODS = {"POST", "PUT", "DELETE", "PATCH"}
 
 from fs.api import routes_library, routes_studio, routes_system
-from fs.core import history as history_core
+from fs.core import history as history_core, queue as queue_core
 
 _shutdown_event: asyncio.Event | None = None
+_event_loop: asyncio.AbstractEventLoop | None = None
 _sse_subscribers: set[asyncio.Queue[tuple[str, dict[str, Any]]]] = set()
 _stats_task: asyncio.Task[None] | None = None
 
@@ -56,8 +57,7 @@ def get_shutdown_event() -> asyncio.Event:
     return _shutdown_event
 
 
-def broadcast_event(event_type: str, payload: dict[str, Any]) -> None:
-    """Push an SSE event to all connected clients without blocking."""
+def _broadcast_on_loop(event_type: str, payload: dict[str, Any]) -> None:
     dead: list[asyncio.Queue[tuple[str, dict[str, Any]]]] = []
     for q in list(_sse_subscribers):
         try:
@@ -68,18 +68,39 @@ def broadcast_event(event_type: str, payload: dict[str, Any]) -> None:
         _sse_subscribers.discard(q)
 
 
+def broadcast_event(event_type: str, payload: dict[str, Any]) -> None:
+    """Thread-safe SSE broadcast to all connected clients without blocking."""
+    loop = _event_loop
+    if loop is not None and loop.is_running():
+        try:
+            running = asyncio.get_running_loop()
+        except RuntimeError:
+            running = None
+        if running is loop:
+            _broadcast_on_loop(event_type, payload)
+        else:
+            loop.call_soon_threadsafe(_broadcast_on_loop, event_type, payload)
+        return
+    _broadcast_on_loop(event_type, payload)
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     """Lightweight startup (<50ms) so startup.html and fs_tray.py get HTTP 200 immediately."""
-    global _stats_task
+    global _stats_task, _event_loop
+    _event_loop = asyncio.get_running_loop()
     ev = get_shutdown_event()
     ev.clear()
+    jq = queue_core.get_queue()
+    jq.set_emitter(broadcast_event)
+    jq.start(recover_async=True)
     _stats_task = asyncio.create_task(_system_stats_loop())
     asyncio.create_task(asyncio.to_thread(history_core.cleanup_temp_and_logs))
     try:
         yield
     finally:
         ev.set()
+        jq.stop(timeout=2.0)
         if _stats_task:
             _stats_task.cancel()
             try:
@@ -87,6 +108,7 @@ async def lifespan(_app: FastAPI):
             except BaseException:
                 pass
             _stats_task = None
+        _event_loop = None
 
 
 app = FastAPI(title="NoFrame Studio", docs_url=None, redoc_url=None, lifespan=lifespan)
@@ -138,18 +160,7 @@ async def api_events(request: Request):
     async def event_stream():
         try:
             yield _fmt("hello", {"build_id": BUILD_ID})
-            yield _fmt(
-                "queue_state",
-                {
-                    "running": False,
-                    "paused": False,
-                    "finishing_current": False,
-                    "current_job": None,
-                    "progress_pct": 0,
-                    "phase": "",
-                    "items": [],
-                },
-            )
+            yield _fmt("queue_state", queue_core.get_queue().snapshot())
             while not shutdown_ev.is_set():
                 if await request.is_disconnected():
                     break
