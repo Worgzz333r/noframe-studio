@@ -403,7 +403,7 @@ export async function handleSettingsAction(action, el) {
     case 'reset-ui-defaults': {
       const ok = await showConfirmModal({
         title: 'Restore Qwen Edit defaults?',
-        message: 'All Qwen Edit parameters (steps, denoise, seed, active pills, and sliders) will be reset to factory defaults.',
+        message: 'All Qwen Edit parameters (steps, denoise, seed, active prompt pills, and sliders) will be reset to factory defaults.',
         confirmLabel: 'Reset Defaults',
         kicker: 'Workspace Defaults',
         danger: true,

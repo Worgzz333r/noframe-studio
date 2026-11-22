@@ -190,7 +190,7 @@
           <div role="button" tabindex="0" class="fs-toggle-bar" data-action="toggle-section" data-target="wrap-pills">
             <span class="fs-toggle-title">
               <svg class="w-4 h-4 fs-toggle-ico flex-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h3a1 1 0 0 0 1-1v-1a2 2 0 0 1 4 0v1a1 1 0 0 0 1 1h3a1 1 0 0 1 1 1v3a1 1 0 0 0 1 1h1a2 2 0 0 1 0 4h-1a1 1 0 0 0-1 1v3a1 1 0 0 1-1 1h-3a1 1 0 0 1-1-1v-1a2 2 0 0 0-4 0v1a1 1 0 0 1-1 1h-3a1 1 0 0 1-1-1v-3a1 1 0 0 1 1-1h1a2 2 0 0 0 0-4h-1a1 1 0 0 1-1-1v-3a1 1 0 0 1 1-1"/></svg>
-              <span>Prompt Addons</span>
+              <span>Prompt Pills</span>
               <span id="badge-pills-count" class="fs-count-badge" title="Active prompt pills" style="display:none;">0</span>
             </span>
             <div class="flex items-center gap-2.5">
@@ -685,10 +685,10 @@
       <div class="lg:col-span-6 fs-card space-y-3.5">
         <div class="flex items-center justify-between pb-2 border-b border-[var(--fs-line-0)]">
           <div>
-            <p class="fs-sec !m-0">Pill Presets</p>
+            <p class="fs-sec !m-0">Prompt Pills</p>
             <p class="text-[11px] text-[var(--fs-mut)] m-0 mt-0.5">Reusable prompt snippets for Qwen Edit</p>
           </div>
-          <span id="studio-pills-count" class="text-[11px] font-mono text-[var(--fs-acc)] bg-[rgba(163,179,80,0.12)] px-2.5 py-0.5 rounded-full border border-[rgba(163,179,80,0.25)]">6 pills</span>
+          <span id="studio-pills-count" class="text-[11px] font-mono text-[var(--fs-acc)] bg-[rgba(163,179,80,0.12)] px-2.5 py-0.5 rounded-full border border-[rgba(163,179,80,0.25)]">0 prompt pills</span>
         </div>
 
         <!-- Search & Sort -->
@@ -742,7 +742,7 @@
       <div class="lg:col-span-6 fs-card space-y-4 lg:sticky lg:top-4">
         <div class="flex items-center justify-between pb-2 border-b border-[var(--fs-line-0)]">
           <div>
-            <p class="fs-sec !m-0">Pill Definition</p>
+            <p class="fs-sec !m-0">Prompt Pill</p>
             <p class="text-[11px] text-[var(--fs-mut)] m-0 mt-0.5">Edit prompt tokens, category, and exclusive group</p>
           </div>
           <span id="pill-editor-badge" class="chip text-[11px] font-mono text-[var(--fs-acc)]"><span class="w-1.5 h-1.5 rounded-full bg-[var(--fs-acc)]"></span>Loading…</span>
@@ -795,7 +795,7 @@
           <div class="p-3 bg-[var(--fs-card-2)] border border-[var(--fs-line-0)] rounded-xl">
             <label class="fs-check-label text-xs text-[var(--fs-text)]">
               <input type="checkbox" id="pill-edit-visible" checked class="fs-check">
-              <span>Show in <strong>Prompt Addons</strong> on Qwen Edit tab</span>
+              <span>Show in <strong>Prompt Pills</strong> on Qwen Edit tab</span>
             </label>
           </div>
         </div>
@@ -1554,7 +1554,7 @@
         </div>
 
         <div class="pt-2 border-t border-[var(--fs-line-0)] flex items-center justify-between gap-3">
-          <span class="text-[11px] text-[var(--fs-mut)]">Restore Qwen Edit parameters to factory defaults</span>
+            <span class="text-[11px] text-[var(--fs-mut)]">Restore Qwen Edit parameters (steps, denoise, seed, active prompt pills, and sliders) to factory defaults</span>
           <button type="button" data-action="reset-ui-defaults" class="btn btn-sm btn-danger text-xs !h-7 !pl-3 !pr-3.5 flex items-center gap-1.5 shrink-0">
             <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>
             <span>Reset UI Defaults</span>
@@ -1759,7 +1759,7 @@
             <div class="text-[11px] font-semibold uppercase tracking-wider text-[var(--fs-acc)]">2. Prompts, Enhancer &amp; References</div>
             <ul class="space-y-1.5 text-[var(--fs-mut)] list-none p-0 m-0">
               <li><span class="text-[var(--fs-text-hi)] font-medium">Enhance Prompt</span> expands your instruction into <span class="text-[var(--fs-text-hi)] font-medium">Final Prompt</span> so you can review or trim it before generating. <span class="text-[var(--fs-text-hi)] font-medium">Auto-enhance</span> runs the same step automatically on Generate.</li>
-              <li><span class="text-[var(--fs-text-hi)] font-medium">Prompt Addons</span> and <span class="text-[var(--fs-text-hi)] font-medium">Modifier Sliders</span> inject curated tokens; customize or add your own in <button type="button" data-action="guide-goto-studio-pills" class="text-[var(--fs-acc)] hover:underline font-medium">Studio</button>.</li>
+              <li><span class="text-[var(--fs-text-hi)] font-medium">Prompt Pills</span> and <span class="text-[var(--fs-text-hi)] font-medium">Modifier Sliders</span> inject curated tokens; customize or add your own in <button type="button" data-action="guide-goto-studio-pills" class="text-[var(--fs-acc)] hover:underline font-medium">Studio</button>.</li>
               <li>Drop images into <span class="text-[var(--fs-text-hi)] font-medium">Ref 2 / Ref 3</span> to transfer identity, clothing, or lighting style and reference them in your prompt.</li>
             </ul>
           </div>

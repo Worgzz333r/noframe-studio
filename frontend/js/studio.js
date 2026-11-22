@@ -203,7 +203,7 @@ function renderPillCategoryChips() {
 function renderPillsList() {
   const listEl = document.getElementById('studio-pills-list');
   const countEl = document.getElementById('studio-pills-count');
-  if (countEl) countEl.textContent = `${pillsData.length} pills`;
+  if (countEl) countEl.textContent = `${pillsData.length} prompt pills`;
 
   renderPillCategoryChips();
 
@@ -216,7 +216,7 @@ function renderPillsList() {
 
   if (!listEl) return;
   if (!items.length) {
-    listEl.innerHTML = `<div class="py-8 px-4 text-center text-xs text-[var(--fs-mut)]">No pills yet. Click <strong>New Pill</strong> to create one.</div>`;
+    listEl.innerHTML = `<div class="py-8 px-4 text-center text-xs text-[var(--fs-mut)]">No prompt pills yet. Click <strong>New Pill</strong> to create one.</div>`;
     return;
   }
 
@@ -242,7 +242,7 @@ function renderPillsList() {
             <div class="text-[11px] font-mono text-[var(--fs-mut)] truncate">${esc(p.text)}</div>
           </div>
           <span class="text-[11px] text-[var(--fs-mid)] truncate">${esc(p.cat || '—')}</span>
-          <button type="button" data-action="pill-toggle-vis" data-id="${esc(p.id)}" class="p-1 rounded hover:bg-[var(--fs-hover)] ml-auto flex items-center justify-center" title="${p.hidden ? 'Show pill' : 'Hide pill'}">
+          <button type="button" data-action="pill-toggle-vis" data-id="${esc(p.id)}" class="p-1 rounded hover:bg-[var(--fs-hover)] ml-auto flex items-center justify-center" title="${p.hidden ? 'Show prompt pill' : 'Hide prompt pill'}">
             ${eyeIcon}
           </button>
         </div>
@@ -318,7 +318,7 @@ async function savePillFromForm() {
     syncCategoryDatalists();
     renderPillsList();
     populatePillForm(pillsData.find((p) => p.id === activePillId) || null);
-    showToast(wasUpdate ? 'Pill saved' : 'Pill created', 'ok', 2000);
+    showToast(`Prompt pill "${shortSaveName(payload.label)}" ${wasUpdate ? 'saved' : 'created'}`, 'ok', 2000);
   } catch (err) {
     showToast(`Save failed: ${err.message}`, 'err', 3500);
   } finally {
@@ -336,7 +336,7 @@ async function autoSavePillDraft({ keepalive = false } = {}) {
     hidden: !(document.getElementById('pill-edit-visible')?.checked ?? true),
   };
   // Publish only complete drafts — half-typed pills must not leak into the registry
-  if (!payload.label || !payload.text) return;
+  if (!payload.label || !payload.text) return null;
   const url = activePillId ? `/api/pills/${encodeURIComponent(activePillId)}` : '/api/pills';
   const method = activePillId ? 'PUT' : 'POST';
   if (keepalive) {
@@ -344,7 +344,7 @@ async function autoSavePillDraft({ keepalive = false } = {}) {
     try {
       fetch(url, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload), keepalive: true }).catch(() => {});
     } catch (_) {}
-    return false;
+    return null;
   }
   // If the form switched to another target while the request is in flight
   // (row click / New Pill), never rebind the id onto the wrong form
@@ -357,10 +357,10 @@ async function autoSavePillDraft({ keepalive = false } = {}) {
     syncCategoryDatalists();
     renderPillsList();
     setState({ studioDirty: false });
-    return true;
+    return payload.label;
   } catch (err) {
     console.warn('[studio auto-save pill]', err);
-    return false;
+    return null;
   }
 }
 
@@ -780,7 +780,7 @@ async function autoSaveSliderDraft({ keepalive = false } = {}) {
     try {
       fetch(url, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload), keepalive: true }).catch(() => {});
     } catch (_) {}
-    return false;
+    return null;
   }
   const wasTarget = activeSliderId;
   try {
@@ -789,14 +789,19 @@ async function autoSaveSliderDraft({ keepalive = false } = {}) {
     if (res.item && activeSliderId === wasTarget) activeSliderId = res.item.id;
     renderSlidersList();
     setState({ studioDirty: false });
-    return true;
+    return payload.label;
   } catch (err) {
     console.warn('[studio auto-save slider]', err);
-    return false;
+    return null;
   }
 }
 
-let pendingAutoSaveNotice = false;
+let pendingAutoSaveMsg = '';
+
+function shortSaveName(val) {
+  const s = String(val || '').trim();
+  return s.length > 22 ? `${s.slice(0, 21)}…` : s;
+}
 
 export async function flushStudioDrafts({ keepalive = false, notify = false } = {}) {
   // Called when leaving the Studio tab / hiding the page: publish valid drafts so
@@ -807,14 +812,17 @@ export async function flushStudioDrafts({ keepalive = false, notify = false } = 
     autoSaveSliderDraft({ keepalive: true });
     return;
   }
-  const [pillSaved, sliderSaved] = await Promise.all([autoSavePillDraft(), autoSaveSliderDraft()]);
-  if (pillSaved || sliderSaved) {
-    if (notify) {
-      flashStudioStatus('Auto-saved');
-    } else {
-      // The user already left the tab — show the notice when they come back
-      pendingAutoSaveNotice = true;
-    }
+  const [pillLabel, slLabel] = await Promise.all([autoSavePillDraft(), autoSaveSliderDraft()]);
+  const parts = [];
+  if (pillLabel) parts.push(`Prompt pill "${shortSaveName(pillLabel)}"`);
+  if (slLabel) parts.push(`Slider "${shortSaveName(slLabel)}"`);
+  if (!parts.length) return;
+  const msg = `${parts.join(' · ')} saved`;
+  if (notify) {
+    flashStudioStatus(msg);
+  } else {
+    // The user already left the tab — show the notice when they come back
+    pendingAutoSaveMsg = msg;
   }
 }
 
@@ -986,9 +994,9 @@ export async function loadStudioData() {
     renderPillsList();
     renderSlidersList();
     if (activeSubtab === 'export') refreshExportPreview();
-    if (pendingAutoSaveNotice) {
-      pendingAutoSaveNotice = false;
-      flashStudioStatus('Drafts auto-saved');
+    if (pendingAutoSaveMsg) {
+      flashStudioStatus(pendingAutoSaveMsg);
+      pendingAutoSaveMsg = '';
     }
   } catch (err) {
     console.error('[studio load]', err);
@@ -1058,7 +1066,7 @@ export async function handleStudioAction(action, el, ev) {
       if (!activePillId) return;
       const target = pillsData.find((p) => p.id === activePillId);
       const ok = await showConfirmModal({
-        title: `Delete pill "${target?.label || activePillId}"?`,
+        title: `Delete prompt pill "${target?.label || activePillId}"?`,
         message: 'This prompt pill will be permanently removed from Studio.',
         confirmLabel: 'Delete Pill',
         kicker: 'Confirm Deletion',
@@ -1072,7 +1080,7 @@ export async function handleStudioAction(action, el, ev) {
         activePillId = pillsData[0]?.id || null;
         renderPillsList();
         populatePillForm(pillsData.find((p) => p.id === activePillId) || null);
-        showToast('Pill deleted', 'ok', 2000);
+        showToast(`Prompt pill "${shortSaveName(target?.label)}" deleted`, 'ok', 2000);
       } catch (err) {
         showToast(`Delete failed: ${err.message}`, 'err', 3000);
       }
@@ -1093,7 +1101,7 @@ export async function handleStudioAction(action, el, ev) {
         });
         pillsData = res.items || pillsData;
         renderPillsList();
-        showToast(anyVisible ? 'Hidden selected pills' : 'Shown selected pills', 'info', 2000);
+        showToast(anyVisible ? 'Hidden selected prompt pills' : 'Shown selected prompt pills', 'info', 2000);
       } catch (err) {
         showToast(`Bulk visibility failed: ${err.message}`, 'err', 3000);
       }
@@ -1104,7 +1112,7 @@ export async function handleStudioAction(action, el, ev) {
       if (!selectedPillIds.size) return;
       const ids = Array.from(selectedPillIds);
       const ok = await showConfirmModal({
-        title: `Delete ${ids.length} selected pill(s)?`,
+        title: `Delete ${ids.length} selected prompt pills?`,
         message: 'Selected prompt pills will be permanently deleted from Studio.',
         confirmLabel: `Delete (${ids.length})`,
         kicker: 'Confirm Deletion',
@@ -1120,7 +1128,7 @@ export async function handleStudioAction(action, el, ev) {
         }
         renderPillsList();
         populatePillForm(pillsData.find((p) => p.id === activePillId) || null);
-        showToast(`Deleted ${res.deleted} pill(s)`, 'ok', 2200);
+        showToast(`Deleted ${res.deleted} prompt pill(s)`, 'ok', 2200);
       } catch (err) {
         showToast(`Bulk delete failed: ${err.message}`, 'err', 3000);
       }
