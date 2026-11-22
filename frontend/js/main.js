@@ -9,6 +9,7 @@ import { initSettings, loadSettingsData, renderSystemStats, handleSettingsAction
 import { initStudio, loadStudioData, handleStudioAction, switchStudioSubtab } from './studio.js';
 import { initLibrary, loadLibraryData, handleLibraryAction, handleLibraryKey } from './library.js';
 import { initViewer, handleViewerAction, handleViewerKey, isViewerOpen } from './viewer.js';
+import { initCanvas, handleCanvasAction, handleCanvasKey, isCanvasFullscreen } from './canvas.js';
 
 const TAB_PAGES = {
   qwen: { pageId: 'page-qwen', btnId: 'tab-btn-qwen', display: 'grid' },
@@ -248,6 +249,19 @@ function bindDelegatedActions() {
       case 'viewer-next':
         handleViewerAction(action, actionEl, ev);
         break;
+      case 'mc-open':
+      case 'mc-tool':
+      case 'mc-invert':
+      case 'mc-clear':
+      case 'mc-undo':
+      case 'mc-redo':
+      case 'mc-zoom-one':
+      case 'mc-zoom-fit':
+      case 'mc-zoom-in':
+      case 'mc-zoom-out':
+      case 'mc-fullscreen':
+        handleCanvasAction(action, actionEl, ev);
+        break;
       default:
         break;
     }
@@ -258,6 +272,10 @@ function bindDelegatedActions() {
     const inInput = tag === 'input' || tag === 'textarea' || ev.target?.isContentEditable;
 
     if (isViewerOpen() && handleViewerKey(ev)) {
+      return;
+    }
+
+    if (isCanvasFullscreen() && handleCanvasKey(ev)) {
       return;
     }
 
@@ -280,6 +298,10 @@ function bindDelegatedActions() {
       return;
     }
 
+    if (!state.guideOpen && state.activeTab === 'qwen' && handleCanvasKey(ev)) {
+      return;
+    }
+
     if (!inInput && state.activeTab === 'library') {
       handleLibraryKey(ev);
     }
@@ -299,6 +321,7 @@ function init() {
   initStudio();
   initLibrary();
   initViewer();
+  initCanvas();
   connectSSE({
     onQueueState: renderQueueShell,
     onSystemStats: renderSystemStats,

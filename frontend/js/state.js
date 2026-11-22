@@ -8,6 +8,9 @@ export const state = {
   activeTab: 'qwen',
   buildId: null,
   isDirty: false,
+  canvasHasImage: false,
+  canvasHasMask: false,
+  canvasDims: { w: 0, h: 0 },
   sseConnected: false,
   editStatus: 'idle', // idle | enhancing | queued | running | done | error
   queueExpanded: false,
