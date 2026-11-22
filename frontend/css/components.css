@@ -794,15 +794,18 @@
     #gen-elapsed.is-on { display: inline-block; }
     #gen-status-row.is-progressing {
       border-color: transparent;
+      /* Layer order matters: the solid field layer is FIRST (topmost, clipped to
+         padding-box so it covers the content area); the progress gradient sits
+         BELOW it (border-box) and shows only through the 1px border ring */
       background:
+        linear-gradient(var(--fs-field), var(--fs-field)) padding-box,
         linear-gradient(
           90deg,
           var(--fs-acc) 0%,
           var(--fs-acc) var(--gen-p),
           rgba(255, 255, 255, 0.06) var(--gen-p),
           rgba(255, 255, 255, 0.06) 100%
-        ) border-box,
-        var(--fs-field) padding-box;
+        ) border-box;
       transition: --gen-p 0.4s ease;
     }
 
