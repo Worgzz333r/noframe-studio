@@ -9,6 +9,7 @@
 import { state, setState } from './state.js';
 import { apiFetch } from './api.js';
 import { esc, showToast, closeAllDropdowns, formatDuration } from './dom.js';
+import { renderHeaderBusyDots } from './settings.js';
 import {
   exportCanvasBlobs,
   loadCanvasImage,
@@ -796,6 +797,7 @@ function renderStatusRow(status, text, badgeText) {
   txtEl.textContent = text;
   bdgEl.className = st.bdg;
   bdgEl.textContent = badgeText;
+  renderHeaderBusyDots();
 }
 
 function renderResultPreview() {

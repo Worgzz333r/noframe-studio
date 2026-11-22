@@ -38,6 +38,58 @@ function setDotColor(el, online) {
   else el.classList.add('bg-[var(--fs-line-3)]');
 }
 
+/* Busy (amber) header dots: services light up yellow while they are actually working */
+const COMFY_BUSY_PHASES = new Set([
+  'Queued in ComfyUI',
+  'Submitting to ComfyUI',
+  'Resuming in ComfyUI',
+  'Waiting for ComfyUI',
+  'Loading model',
+  'Encoding prompt & refs',
+  'Decoding latent',
+  'Upscaling',
+  'Saving result',
+  'Stopping…',
+]);
+
+function isComfyBusy() {
+  const q = state.queue;
+  if (!q?.running || !q?.current_job) return false;
+  const phase = q.phase || '';
+  return COMFY_BUSY_PHASES.has(phase) || /^Sampling /.test(phase) || /^Node /.test(phase);
+}
+
+function isLlmBusy() {
+  if (state.editStatus === 'enhancing') return true;
+  const q = state.queue;
+  return Boolean(q?.running && q?.current_job && q.phase === 'Enhancing prompt');
+}
+
+let lastComfyBusy = false;
+let lastLlmBusy = false;
+
+export function renderHeaderBusyDots() {
+  const comfyBusy = isComfyBusy();
+  const llmBusy = isLlmBusy();
+  const busyChanged = comfyBusy !== lastComfyBusy || llmBusy !== lastLlmBusy;
+  lastComfyBusy = comfyBusy;
+  lastLlmBusy = llmBusy;
+
+  const setBusy = (id, busy) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.classList.toggle('bg-amber-400', Boolean(busy));
+    if (busy) el.classList.remove('bg-emerald-500', 'bg-rose-500');
+  };
+  setBusy('hdr-comfy-dot', comfyBusy);
+  setBusy('hdr-llm-dot', llmBusy);
+
+  if (busyChanged && !comfyBusy && !llmBusy && state.system) {
+    // Busy just ended — restore the real online/offline colors immediately
+    renderSystemStats(state.system);
+  }
+}
+
 function updateServiceToggleBtn(btnId, online) {
   const btn = document.getElementById(btnId);
   if (!btn) return;
@@ -140,6 +192,8 @@ export function renderSystemStats(stats) {
       stor.textContent = `${stats.history_dir} · ${stats.history_size_mb ?? 0} MB · ${stats.history_count ?? 0} renders`;
     }
   }
+
+  renderHeaderBusyDots();
 }
 
 function setDropdownSelected(menuId, valAttr, labelElId, labelText) {

@@ -11,7 +11,7 @@ import {
   handleConfirmModalKey,
 } from './dom.js';
 import { connectSSE } from './api.js';
-import { initSettings, loadSettingsData, renderSystemStats, handleSettingsAction } from './settings.js';
+import { initSettings, loadSettingsData, renderSystemStats, renderHeaderBusyDots, handleSettingsAction } from './settings.js';
 import { initStudio, loadStudioData, handleStudioAction, switchStudioSubtab, syncStudioSubtabSlider, flushStudioDrafts } from './studio.js';
 import { initLibrary, loadLibraryData, handleLibraryAction, handleLibraryKey, isDeleteModalOpen } from './library.js';
 import { initViewer, handleViewerAction, handleViewerKey, isViewerOpen } from './viewer.js';
@@ -421,6 +421,7 @@ function init() {
     onQueueState: (q) => {
       renderQueue(q);
       onEditQueueState(q);
+      renderHeaderBusyDots();
     },
     onJobDone: (ev) => {
       onEditJobDone(ev);
