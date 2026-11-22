@@ -57,13 +57,41 @@
 
 ---
 
-## 3. Верифікація після змін
+## 3. Відомі пастки при правках UI/UX та логіки (ОБОВ'ЯЗКОВО ЧИТАТИ ПЕРЕД ПРАВКАМИ)
+
+1. **`tailwind.min.css` — це статичний зріз без JIT-компілятора:**
+   - **НЕ використовуй** у `frontend/index.html` або в JS нові arbitrary/opacity Tailwind-класи на кшталт `hover:bg-white/[0.06]`, `bg-[var(--fs-card)]/95`, `border-amber-400/25` тощо — їх немає у `frontend/css/tailwind.min.css`, і стилі просто не застосуються.
+   - Усі нові візуальні стани, кольори, бейджі, ховери й анімації пиши звичайним CSS у `frontend/css/components.css` або `frontend/css/pages.css` через змінні `var(--fs-*)` з `tokens.css`.
+2. **Синхронізація пігулок/слайдерів із `Final Prompt` (`frontend/js/edit.js` та `fs/core/enhancer.py`):**
+   - Коли `Final Prompt` (`#final-prompt`) заповнений, вмикання/вимикання пігулок і рух слайдерів у `edit.js` викликають `syncAddonsInFinalPrompt()`, яка спочатку вичищає (`stripAddonsFromText`) усі відомі сніпети пігулок і фрази/lock слайдерів, а потім додає активні (`applyActiveAddonsToText`).
+   - На бекенді `enhancer.strip_addons()` обов'язково викликається перед передачею тексту в `Qwen3-VL 4B`, щоб вимкнені пігулки не «запікалися» повторно у відповіді LLM.
+   - Активні модифікатори передаються в `enhancer.enhance_prompt(..., active_modifiers=...)` як контекст (щоб LLM не описувала з базового фото атрибути, які суперечать пігулкам), але самі сніпети завжди додаються детерміновано через `apply_pills()` та `apply_sliders()`.
+3. **`Load in Editor` з Library (`applyParamsToEditor` у `frontend/js/edit.js`):**
+   - Ніколи не записуй розширений `detail.prompt` у поле `#final-prompt`, якщо в запису є `prompt_raw` (`Instruction`), інакше завантажений запис назавжди перекриє поле `Instruction`, `Auto-enhance` та вимкнення пігулок/слайдерів.
+4. **Слайдери в Qwen Edit (`frontend/css/components.css` та `frontend/js/edit.js`):**
+   - Слайдери в `Advanced Settings` (`#slider-denoise`, `#slider-steps`, `#slider-lora-s`, `#slider-feather`) мають ліве акцентне заповнення через CSS-змінну `--p` (`updateAdvSliderFill()`), селектор `.slider-box input[type=range]:not(.edit-mod-slider)`.
+   - Модифікаторні слайдери `.edit-mod-slider` (біполярні відносно нейтрального значення) **не повинні** мати лівого заповнення.
+5. **Акордеони на вкладці Qwen Edit (`frontend/index.html`):**
+   - Усі 4 акордеони (`#wrap-pills`, `#wrap-sliders`, `#wrap-refs`, `#wrap-adv`) за замовчуванням у HTML мають бути **згорнутими** (без класів `open` / `open settled`). Чекбокс `Keep style` повністю видалений з проєкту — не повертати його.
+6. **Автозаповнення пігулок у Studio (`complete_pill` в `enhancer.py` та `autocompletePillForm` у `studio.js`):**
+   - Мова `LABEL` і `TOOLTIP` визначається автоматично: якщо у введених полях є кирилиця → `Ukrainian`, інакше → `English` (`SNIPPET` завжди англійською).
+   - У `studio.js` множини `pillTouchedFields` і `pillAiFields` визначають, яке поле є джерелом правди (контекстом) при повторному кліку на `Complete with Qwen 4B`, коли всі поля вже заповнені. Не ламати цю логіку і не блокувати кнопку, коли всі 3 поля заповнені.
+7. **Клавіатурні скорочення та модалки (`main.js`, `canvas.js`, `library.js`, `viewer.js`):**
+   - Для літерних хоткеїв використовуй фізичний `ev.code` (`KeyB`, `KeyE`, `KeyL`, `KeyW`, `KeyI`, `BracketLeft`, `BracketRight`, `KeyC`, `KeyS`), щоб вони працювали на українській розкладці.
+   - Коли відкрита будь-яка модалка (`isConfirmModalOpen()`, `isDeleteModalOpen()`, `state.guideOpen`, `isViewerOpen()`), фонові хоткеї вкладки мають бути повністю заблоковані.
+8. **PowerShell і `py_compile`:**
+   - У PowerShell нативний `.venv\Scripts\python.exe -m py_compile fs/api/*.py` падає з `[Errno 22] Invalid argument`, бо PowerShell не розгортає `*` для `.exe`. Використовуй `Get-ChildItem` (див. команду нижче).
+
+---
+
+## 4. Верифікація після змін
 
 Перед комітом обов'язково прогнати:
 
 ```powershell
-# 1. Компіляція Python
-.venv\Scripts\python.exe -m py_compile app_comfy.py fs_tray.py fs/api/*.py fs/core/*.py
+# 1. Компіляція Python (через розгортання шляхів у PowerShell)
+$pyFiles = @("app_comfy.py", "fs_tray.py") + (Get-ChildItem fs/api/*.py, fs/core/*.py, tests/*.py | ForEach-Object { $_.FullName })
+.venv\Scripts\python.exe -m py_compile $pyFiles
 
 # 2. Юніт- та інтеграційні тести
 .venv\Scripts\python.exe -m unittest discover -s tests -p "test_*.py"
@@ -72,5 +100,5 @@
 .venv\Scripts\python.exe tests/snippet_matrix.py
 
 # 4. Синтаксис усіх JS-модулів
-Get-ChildItem frontend/js/*.js | ForEach-Object { node --check $_.FullName }
+Get-ChildItem frontend/js/*.js, frontend/js/locales/*.js | ForEach-Object { node --check $_.FullName }
 ```
