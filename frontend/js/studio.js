@@ -41,14 +41,31 @@ function flashStudioStatus(msg) {
   }, 2400);
 }
 
-function setEditorBusy(cardId, textId, busy, message) {
-  const card = document.getElementById(cardId);
-  if (!card) return;
-  if (message) {
-    const t = document.getElementById(textId);
-    if (t) t.textContent = message;
+function setFieldBusy(el, busy, message) {
+  if (!el) return;
+  const parent = el.parentElement;
+  if (!parent) return;
+  let loader = parent.querySelector(':scope > .fs-field-loader');
+  if (busy) {
+    if (!loader) {
+      parent.classList.add('fs-field-wrap');
+      loader = document.createElement('div');
+      loader.className = 'fs-field-loader';
+      loader.setAttribute('aria-hidden', 'true');
+      loader.innerHTML = '<div class="fs-final-prompt-pill"><span class="fs-final-prompt-spinner"></span><span class="fs-field-loader-text"></span></div>';
+      parent.appendChild(loader);
+    }
+    // Anchor exactly over the field element (parent may also contain the label)
+    loader.style.top = `${el.offsetTop - 1}px`;
+    loader.style.left = `${el.offsetLeft}px`;
+    loader.style.width = `${el.offsetWidth}px`;
+    loader.style.height = `${el.offsetHeight + 2}px`;
+    const t = loader.querySelector('.fs-field-loader-text');
+    if (t) t.textContent = message || 'Qwen 4B…';
+    loader.classList.add('is-on');
+  } else if (loader) {
+    loader.classList.remove('is-on');
   }
-  card.classList.toggle('is-busy', Boolean(busy));
 }
 
 function stepKey(v) {
@@ -397,7 +414,9 @@ async function autocompletePillForm() {
   if (updateText) snipEl?.classList.add('fs-ai-generating');
   if (updateTip) descEl?.classList.add('fs-ai-generating');
   showToast(contextMsg, 'info', 2500);
-  setEditorBusy('pill-editor-card', 'pill-loader-text', true, contextMsg);
+  if (updateLabel) setFieldBusy(nameEl, true, 'Label · Qwen 4B…');
+  if (updateText) setFieldBusy(snipEl, true, 'Snippet · Qwen 4B…');
+  if (updateTip) setFieldBusy(descEl, true, 'Tooltip · Qwen 4B…');
 
   try {
     const res = await apiFetch('/api/pills/autocomplete', {
@@ -432,7 +451,9 @@ async function autocompletePillForm() {
     nameEl?.classList.remove('fs-ai-generating');
     snipEl?.classList.remove('fs-ai-generating');
     descEl?.classList.remove('fs-ai-generating');
-    setEditorBusy('pill-editor-card', 'pill-loader-text', false);
+    setFieldBusy(nameEl, false);
+    setFieldBusy(snipEl, false);
+    setFieldBusy(descEl, false);
   }
 }
 
@@ -710,7 +731,15 @@ async function autocompleteSliderForm() {
   const btn = document.getElementById('btn-slider-complete');
   if (btn) btn.disabled = true;
   showToast('Completing slider steps with Qwen 4B…', 'info', 2500);
-  setEditorBusy('slider-editor-card', 'slider-loader-text', true, 'Completing slider steps with Qwen 4B…');
+  // Mirror backend scope: only empty steps (except neutral default) and empty tip/lock/uc get filled
+  const slVals = computeScaleVals(payload.min, payload.max, payload.step);
+  const slDefKey = stepKey(slVals.reduce((best, cur) => (Math.abs(cur - payload.default) < Math.abs(best - payload.default) ? cur : best), slVals[0] ?? 0));
+  if (slVals.some((v) => stepKey(v) !== slDefKey && !payload.steps[stepKey(v)])) {
+    setFieldBusy(document.getElementById('sl-steps-container'), true, 'Steps · Qwen 4B…');
+  }
+  if (!payload.tip) setFieldBusy(tipEl, true, 'Tooltip · Qwen 4B…');
+  if (!payload.lock) setFieldBusy(lockEl, true, 'Lock · Qwen 4B…');
+  if (!payload.uc) setFieldBusy(ucEl, true, 'Avoid · Qwen 4B…');
   try {
     const res = await apiFetch('/api/sliders/autocomplete', { method: 'POST', json: payload });
     if (res.unchanged) {
@@ -727,7 +756,10 @@ async function autocompleteSliderForm() {
     showToast(`Qwen 4B autocomplete failed: ${err.message}`, 'err', 4000);
   } finally {
     if (btn) btn.disabled = false;
-    setEditorBusy('slider-editor-card', 'slider-loader-text', false);
+    setFieldBusy(document.getElementById('sl-steps-container'), false);
+    setFieldBusy(tipEl, false);
+    setFieldBusy(lockEl, false);
+    setFieldBusy(ucEl, false);
   }
 }
 

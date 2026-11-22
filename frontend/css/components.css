@@ -742,12 +742,13 @@
       pointer-events: none;
     }
 
-    /* Studio editor busy overlay — same process effect as Final Prompt enhance */
-    .fs-studio-loader {
+    /* Per-field busy overlay (Studio autocomplete) — same process effect as
+       Final Prompt enhance, but scoped to the exact field being generated */
+    .fs-field-wrap { position: relative; }
+    .fs-field-loader {
       position: absolute;
-      inset: 0;
-      z-index: 30;
-      border-radius: inherit;
+      z-index: 20;
+      border-radius: 10px;
       overflow: hidden;
       display: flex;
       align-items: center;
@@ -757,10 +758,10 @@
       visibility: hidden;
       backdrop-filter: blur(1.5px);
       -webkit-backdrop-filter: blur(1.5px);
-      background: rgba(12, 12, 16, 0.38);
+      background: rgba(12, 12, 16, 0.45);
       transition: opacity 0.18s ease, visibility 0.18s ease;
     }
-    .fs-studio-loader::before {
+    .fs-field-loader::before {
       content: "";
       position: absolute;
       inset: 0;
@@ -773,7 +774,7 @@
       background-size: 200% 100%;
       animation: fsPromptShimmer 1.6s linear infinite;
     }
-    .fs-card.is-busy .fs-studio-loader {
+    .fs-field-loader.is-on {
       opacity: 1;
       visibility: visible;
     }
