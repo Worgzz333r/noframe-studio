@@ -34,7 +34,6 @@ d:\AI\imagegen\
 ├── app_comfy.py                 # Тонкий Uvicorn entrypoint (127.0.0.1:7860, tray mutex/job guard)
 ├── fs_tray.py                   # Системний трей (власник Windows Job + локальний IPC для Services і Browse)
 ├── start_studio.bat             # Основний запуск (startup.html + fs_tray.py)
-├── start.bat                    # Запасний прямий запуск UI (FS_ALLOW_NO_TRAY=1)
 ├── startup.html                 # Екран завантаження з авто-переходом на :7860
 ├── fs/
 │   ├── core/
