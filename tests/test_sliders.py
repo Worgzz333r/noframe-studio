@@ -197,6 +197,9 @@ class SlidersTest(unittest.TestCase):
         # словникова адресація {id: val}
         act_dict = sliders.active_sliders([sl], {sl["id"]: 1.0})
         self.assertEqual([(s["id"], v) for s, v in act_dict], [(sl["id"], 1.0)])
+        # прихований слайдер ігнорується
+        sl_hidden = {**sl, "hidden": True}
+        self.assertEqual(sliders.active_sliders([sl_hidden], {sl["id"]: 1.0}), [])
 
 
 if __name__ == "__main__":

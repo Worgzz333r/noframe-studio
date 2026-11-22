@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import io
 import json
 import mimetypes
 import os
@@ -13,11 +14,13 @@ from typing import Any
 
 from fastapi import APIRouter, File, Form, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
+from PIL import Image, UnidentifiedImageError
 from pydantic import BaseModel
 
 from fs.core import comfy, pipeline, queue as queue_core
 
 router = APIRouter(tags=["edit"])
+MAX_UPLOAD_BYTES = 40 * 1024 * 1024  # 40 MB per image slot
 
 AVAILABLE_MODELS = [
     {"id": "uc_int8", "label": "UC int8 (Q6) — Uncensored"},
@@ -33,16 +36,89 @@ def _parse_params_json(raw: str) -> dict[str, Any]:
         return {}
     try:
         parsed = json.loads(raw)
-        return parsed if isinstance(parsed, dict) else {}
+        if not isinstance(parsed, dict):
+            raise ValueError("params must be a JSON object")
+        return parsed
     except ValueError as exc:
         raise ValueError(f"invalid_params_json: {exc}")
 
 
-async def _read_upload_bytes(up: UploadFile | None) -> bytes | None:
+def _validate_and_normalize_image_bytes(raw: bytes, slot: str) -> bytes:
+    """Ensure uploaded bytes are a valid raster image and normalize non-PNG images to PNG."""
+    if len(raw) > MAX_UPLOAD_BYTES:
+        raise ValueError(f"{slot} exceeds maximum size of {MAX_UPLOAD_BYTES // (1024 * 1024)} MB")
+    try:
+        with Image.open(io.BytesIO(raw)) as im:
+            fmt = (im.format or "").upper()
+            im.load()
+            if fmt == "PNG":
+                return raw
+            buf = io.BytesIO()
+            im.save(buf, format="PNG")
+            return buf.getvalue()
+    except (UnidentifiedImageError, OSError, ValueError) as exc:
+        raise ValueError(f"Invalid image file for '{slot}': {exc}")
+
+
+async def _read_upload_bytes(up: UploadFile | None, slot: str) -> bytes | None:
     if up is None:
         return None
-    data = await up.read()
-    return data if data else None
+    chunks: list[bytes] = []
+    total = 0
+    while True:
+        chunk = await up.read(1024 * 1024)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > MAX_UPLOAD_BYTES:
+            raise ValueError(f"{slot} exceeds maximum size of {MAX_UPLOAD_BYTES // (1024 * 1024)} MB")
+        chunks.append(chunk)
+    data = b"".join(chunks)
+    if not data:
+        return None
+    return await asyncio.to_thread(_validate_and_normalize_image_bytes, data, slot)
+
+
+def _run_enhance_sync(p: dict[str, Any], file_bytes: dict[str, bytes | None]) -> str:
+    raw_pills = p.get("pills")
+    if raw_pills is None:
+        pill_ids: list[str] = []
+    elif isinstance(raw_pills, list):
+        pill_ids = [str(x).strip() for x in raw_pills if isinstance(x, (str, int)) and str(x).strip()]
+    else:
+        raise ValueError("pills must be a list of pill IDs")
+
+    raw_sliders = p.get("sliders")
+    if raw_sliders is None:
+        slider_vals: dict[str, Any] = {}
+    elif isinstance(raw_sliders, dict):
+        slider_vals = raw_sliders
+    else:
+        raise ValueError("sliders must be an object")
+
+    tmp_dir = Path(tempfile.mkdtemp(prefix="fs_enhance_"))
+    saved: dict[str, str | None] = {"image": None, "mask": None, "ref2": None, "ref3": None}
+    try:
+        for slot in ("image", "mask", "ref2", "ref3"):
+            b = file_bytes.get(slot)
+            if b:
+                dst = tmp_dir / f"{slot}.png"
+                dst.write_bytes(b)
+                saved[slot] = str(dst)
+
+        return pipeline.enhance_edit_prompt(
+            prompt=str(p.get("prompt") or ""),
+            final_prompt=str(p.get("final_prompt") or ""),
+            image_path=saved["image"],
+            mask_path=saved["mask"],
+            ref2_path=saved["ref2"],
+            ref3_path=saved["ref3"],
+            pill_ids=pill_ids,
+            slider_vals=slider_vals,
+            work_dir=tmp_dir,
+        )
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
 @router.get("/api/models")
@@ -63,39 +139,18 @@ async def post_enhance(
 ):
     try:
         p = _parse_params_json(params)
-    except ValueError as exc:
-        return JSONResponse({"error": str(exc)}, status_code=400)
-
-    tmp_dir = Path(tempfile.mkdtemp(prefix="fs_enhance_"))
-    saved: dict[str, str | None] = {"image": None, "mask": None, "ref2": None, "ref3": None}
-    try:
-        for slot, up in (("image", image), ("mask", mask), ("ref2", ref2), ("ref3", ref3)):
-            b = await _read_upload_bytes(up)
-            if b:
-                dst = tmp_dir / f"{slot}.png"
-                dst.write_bytes(b)
-                saved[slot] = str(dst)
-
-        final_prompt = await asyncio.to_thread(
-            pipeline.enhance_edit_prompt,
-            prompt=str(p.get("prompt") or ""),
-            final_prompt=str(p.get("final_prompt") or ""),
-            image_path=saved["image"],
-            mask_path=saved["mask"],
-            ref2_path=saved["ref2"],
-            ref3_path=saved["ref3"],
-            keep_style=bool(p.get("keep_style", False)),
-            pill_ids=list(p.get("pills") or []),
-            slider_vals=p.get("sliders") or {},
-            work_dir=tmp_dir,
-        )
+        file_bytes = {
+            "image": await _read_upload_bytes(image, "image"),
+            "mask": await _read_upload_bytes(mask, "mask"),
+            "ref2": await _read_upload_bytes(ref2, "ref2"),
+            "ref3": await _read_upload_bytes(ref3, "ref3"),
+        }
+        final_prompt = await asyncio.to_thread(_run_enhance_sync, p, file_bytes)
         return {"final_prompt": final_prompt}
     except ValueError as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
     except Exception as exc:
         return JSONResponse({"error": str(exc)}, status_code=502)
-    finally:
-        shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
 @router.post("/api/generate")
@@ -108,17 +163,12 @@ async def post_generate(
 ):
     try:
         p = _parse_params_json(params)
-    except ValueError as exc:
-        return JSONResponse({"error": str(exc)}, status_code=400)
-
-    file_bytes = {
-        "image": await _read_upload_bytes(image),
-        "mask": await _read_upload_bytes(mask),
-        "ref2": await _read_upload_bytes(ref2),
-        "ref3": await _read_upload_bytes(ref3),
-    }
-
-    try:
+        file_bytes = {
+            "image": await _read_upload_bytes(image, "image"),
+            "mask": await _read_upload_bytes(mask, "mask"),
+            "ref2": await _read_upload_bytes(ref2, "ref2"),
+            "ref3": await _read_upload_bytes(ref3, "ref3"),
+        }
         res = await asyncio.to_thread(queue_core.get_queue().enqueue, p, file_bytes=file_bytes)
         return res
     except ValueError as exc:
@@ -164,7 +214,10 @@ def get_queue_media(job_id: str, slot: str):
     if not path or not os.path.isfile(path):
         return JSONResponse({"error": "not_found"}, status_code=404)
     mime = mimetypes.guess_type(path)[0] or "image/png"
-    return FileResponse(path, media_type=mime, headers={"Cache-Control": "no-store"})
+    try:
+        return FileResponse(path, media_type=mime, headers={"Cache-Control": "no-store"})
+    except OSError:
+        return JSONResponse({"error": "not_found"}, status_code=404)
 
 
 @router.post("/api/queue/pause")

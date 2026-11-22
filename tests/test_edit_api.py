@@ -92,7 +92,7 @@ class TestEditAndQueueAPI(unittest.TestCase):
             r = self.client.post(
                 "/api/enhance",
                 headers=HEADERS,
-                data={"params": json.dumps({"prompt": "make dramatic", "keep_style": True, "pills": ["p1"]})},
+                data={"params": json.dumps({"prompt": "make dramatic", "pills": ["p1"]})},
                 files={
                     "image": ("image.png", img, "image/png"),
                     "mask": ("mask.png", mask_ok, "image/png"),
@@ -211,6 +211,27 @@ class TestEditAndQueueAPI(unittest.TestCase):
         r_409 = self.client.post(f"/api/library/{rec_ref['id']}/regenerate", headers=HEADERS)
         self.assertEqual(r_409.status_code, 409)
         self.assertEqual(r_409.json()["error"], "source_missing")
+
+    def test_invalid_steps_and_corrupt_upload_return_400_without_bricking_queue(self) -> None:
+        r_bad_steps = self.client.post(
+            "/api/generate",
+            headers=HEADERS,
+            data={"params": json.dumps({"prompt": "test", "steps": "not_an_int"})},
+        )
+        self.assertEqual(r_bad_steps.status_code, 400)
+
+        r_bad_img = self.client.post(
+            "/api/generate",
+            headers=HEADERS,
+            data={"params": json.dumps({"prompt": "test", "steps": 20})},
+            files={"image": ("image.png", b"not a valid image", "image/png")},
+        )
+        self.assertEqual(r_bad_img.status_code, 400)
+
+        # Queue snapshot remains healthy
+        q_res = self.client.get("/api/queue", headers={"Host": "127.0.0.1:7860"})
+        self.assertEqual(q_res.status_code, 200)
+        self.assertEqual(q_res.json()["items"], [])
 
 
 if __name__ == "__main__":

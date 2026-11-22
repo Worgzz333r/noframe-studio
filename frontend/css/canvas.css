@@ -236,7 +236,7 @@
     .mc.mc-fs, .mc:fullscreen {
       position: fixed !important;
       inset: 0 !important;
-      z-index: 99999 !important;
+      z-index: 8500 !important;
       width: 100vw !important;
       height: 100vh !important;
       margin: 0 !important;
@@ -254,9 +254,12 @@
       background: #050507 !important;
     }
 
-/* Stage 0 compact canvas/result height on Qwen Edit (1440x900 fit) */
-#page-qwen .mc-stage,
+/* Responsive canvas/result height on Qwen Edit so Prompt + Generate stay reachable on 768p-900p laptops */
+#page-qwen .mc-stage {
+  height: clamp(300px, 42vh, 520px);
+  max-height: clamp(300px, 42vh, 520px);
+}
 #page-qwen #result-box {
-  height: clamp(380px, 50vh, 580px);
-  max-height: clamp(380px, 50vh, 580px);
+  height: min(clamp(320px, 48vh, 560px), calc(100vh - 290px));
+  max-height: min(clamp(320px, 48vh, 560px), calc(100vh - 290px));
 }

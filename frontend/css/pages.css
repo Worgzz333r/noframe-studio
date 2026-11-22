@@ -24,13 +24,16 @@
       display: flex;
     }
     /* While Compare Pick Mode is active, dim unselected cards & hide preview outline */
+    #lib-gallery-grid.is-cmp-pick-mode .lib-card.active,
     #lib-gallery-grid.cmp-pick-active .lib-card.active {
       outline: none;
       border-color: var(--fs-line);
     }
+    #lib-gallery-grid.is-cmp-pick-mode .lib-card:not(.cmp-pick-a):not(.cmp-pick-b),
     #lib-gallery-grid.cmp-pick-active .lib-card:not(.cmp-pick-a):not(.cmp-pick-b) {
       opacity: 0.55;
     }
+    #lib-gallery-grid.is-cmp-pick-mode .lib-card:not(.cmp-pick-a):not(.cmp-pick-b):hover,
     #lib-gallery-grid.cmp-pick-active .lib-card:not(.cmp-pick-a):not(.cmp-pick-b):hover {
       opacity: 0.9;
     }
@@ -55,7 +58,7 @@
     #delete-confirm-modal {
       position: fixed;
       inset: 0;
-      z-index: 100000;
+      z-index: 9800;
       display: flex;
       align-items: center;
       justify-content: center;
@@ -96,12 +99,17 @@
       opacity: 1;
       transform: scale(1);
       overflow: hidden;
+      border-color: rgba(163, 179, 80, 0.45);
       transition: width 0.18s cubic-bezier(0.16, 1, 0.3, 1),
                   opacity 0.16s ease,
                   transform 0.18s cubic-bezier(0.16, 1, 0.3, 1),
                   border-color 0.15s ease,
                   color 0.15s ease,
+                  background-color 0.15s ease,
                   margin 0.18s ease;
+    }
+    #btn-lib-reset-filters:hover {
+      background-color: rgba(163, 179, 80, 0.15);
     }
     #btn-lib-reset-filters.is-hidden {
       width: 0;
@@ -119,6 +127,7 @@
       opacity: 0;
       visibility: hidden;
       pointer-events: none;
+      border-color: rgba(163, 179, 80, 0.5);
       transform: translate(-50%, 8px) scale(0.96);
       transition: opacity 0.2s cubic-bezier(0.16, 1, 0.3, 1),
                   transform 0.22s cubic-bezier(0.16, 1, 0.3, 1),
@@ -132,21 +141,26 @@
     }
 
     /* Batch Multi-Select Mode States (check badge only — no outline frame) */
+    #lib-gallery-grid.is-select-mode .lib-card.active,
     #lib-gallery-grid.batch-mode .lib-card.active {
       outline: none;
       border-color: var(--fs-line);
     }
+    .lib-card.is-selected,
     .lib-card.batch-selected {
       opacity: 1;
     }
+    .lib-card.is-selected .lib-check,
     .lib-card.batch-selected .lib-check {
       display: flex;
       background: var(--fs-acc);
       color: var(--fs-acc-ink);
     }
+    #lib-gallery-grid.is-select-mode .lib-card:not(.is-selected),
     #lib-gallery-grid.batch-mode .lib-card:not(.batch-selected) {
       opacity: 0.55;
     }
+    #lib-gallery-grid.is-select-mode .lib-card:not(.is-selected):hover,
     #lib-gallery-grid.batch-mode .lib-card:not(.batch-selected):hover {
       opacity: 0.9;
     }
@@ -464,19 +478,15 @@
 
 
     /* ========================================================
-       QUEUE REDESIGN - 3 EXPERIMENTAL VARIANTS
-       ======================================================== */
-
-    /* ========================================================
-       PERMANENT GENERATION QUEUE (FILTHY STUDIOS)
+       PERMANENT GENERATION QUEUE (NOFRAME STUDIO)
        2 SIMPLE STATES: COMPACT PILL <--> EXPANDED DRAWER
        ======================================================== */
     #qv3-stack-wrapper {
       position: fixed;
-      bottom: 24px;
-      right: 28px;
-      z-index: 850;
-      width: 228px;
+      bottom: 16px;
+      left: 20px;
+      z-index: 60;
+      width: 244px;
       font-family: Inter, sans-serif;
       user-select: none;
       transition: width 0.26s cubic-bezier(0.16, 1, 0.3, 1),
@@ -488,6 +498,16 @@
     }
     #qv3-stack-wrapper.expanded {
       width: 380px !important;
+      z-index: 200;
+    }
+    #qv3-card-active-pill {
+      min-width: 0;
+    }
+    #qv3-pill-title {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
     }
 
     /* 1. Collapsed State: Single Compact Pill Button */
@@ -585,11 +605,20 @@
       flex-direction: column;
       gap: 10px;
       width: 100%;
+      max-height: min(76vh, 620px);
       background: #141418;
       border: 1px solid var(--fs-line-2);
       border-radius: 16px;
       box-shadow: 0 18px 45px rgba(0, 0, 0, 0.8), 0 0 0 1px rgba(255, 255, 255, 0.05);
       padding: 14px;
+    }
+    #qv3-reel-queued-list {
+      max-height: min(42vh, 300px);
+      overflow-y: auto;
+      padding-right: 2px;
+    }
+    #qv3-reel-empty-card {
+      background: rgba(14, 14, 17, 0.72);
     }
     .film-reel-card {
       background: rgba(22, 22, 28, 0.75);
@@ -691,6 +720,7 @@
       #page-library .fs-card {
         height: clamp(540px, calc(100vh - 180px), 820px);
         max-height: calc(100vh - 180px);
+        overflow-y: auto;
       }
     }
     .fs-det-imgs figure > div,
@@ -742,19 +772,16 @@
       color: var(--fs-text-hi, #ffffff);
     }
 
-/* Queue Pill bottom-left so it never overlaps right-column buttons, sticky footers, or dropdowns */
-#qv3-stack-wrapper {
-  right: auto !important;
-  left: 20px !important;
-  transform: none !important;
-  bottom: 16px !important;
-  z-index: 60 !important;
+/* Modal Z-index layering scale (Viewer < Guide < Delete/Confirm < Toast) */
+#cmp-modal {
+  z-index: 9000 !important;
 }
-#qv3-stack-wrapper.expanded {
-  z-index: 200 !important;
+#guide-modal {
+  z-index: 9500 !important;
 }
 
-/* Hide empty placeholder img tags until populated by Stage 3/4 JS */
+/* Hide empty placeholder img tags until populated by JS */
+img:not([src]),
 img[src=""] {
   visibility: hidden;
 }

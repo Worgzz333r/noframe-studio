@@ -271,6 +271,11 @@ def visible(sliders_list: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [s for s in sliders_list if not s.get("hidden")]
 
 
+def locked() -> threading.RLock:
+    """Return module RLock for atomic read-modify-write sequences."""
+    return _LOCK
+
+
 def active_sliders(
     defs: list[dict[str, Any]],
     vals: dict[str, Any] | list[Any] | tuple[Any, ...],
@@ -281,7 +286,7 @@ def active_sliders(
     """
     out: list[tuple[dict[str, Any], float]] = []
     is_map = isinstance(vals, dict)
-    for i, sl in enumerate(defs):
+    for i, sl in enumerate(visible(defs)):
         if is_map:
             if sl["id"] not in vals:
                 continue

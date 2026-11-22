@@ -3,7 +3,7 @@
  */
 import { apiFetch } from './api.js';
 import { closeAllDropdowns, esc, showToast } from './dom.js';
-import { openLightbox, openPairCompare, isViewerOpen } from './viewer.js';
+import { openLightbox, openPairCompare, isViewerOpen, getViewerMode } from './viewer.js';
 import { sendImageToCanvas, loadRecordInEditor } from './edit.js';
 
 let items = [];
@@ -183,6 +183,19 @@ function renderGalleryGrid() {
     if (emptyEl) {
       emptyEl.classList.remove('hidden');
       emptyEl.style.display = 'flex';
+      const titleEl = document.getElementById('lib-empty-title');
+      const descEl = document.getElementById('lib-empty-desc');
+      const resetBtn = document.getElementById('lib-empty-reset-btn');
+      const hasAnyFilter = filterBookmarked || filterModel !== 'all' || filterLora !== 'all';
+      if (totalAll === 0 && !hasAnyFilter) {
+        if (titleEl) titleEl.textContent = 'No generations yet';
+        if (descEl) descEl.textContent = 'Generate an image in Qwen Edit to start building your Library';
+        if (resetBtn) resetBtn.style.display = 'none';
+      } else {
+        if (titleEl) titleEl.textContent = 'No matching generations';
+        if (descEl) descEl.textContent = 'Try adjusting or resetting your active filters';
+        if (resetBtn) resetBtn.style.display = 'inline-flex';
+      }
     }
     if (endEl) endEl.classList.add('hidden');
   } else {
@@ -199,8 +212,28 @@ function renderGalleryGrid() {
       endEl.classList.toggle('hidden', !allLoaded);
     }
   }
-  if (spinEl) spinEl.classList.toggle('hidden', !loadingPage);
+  if (spinEl) {
+    spinEl.classList.toggle('hidden', !loadingPage);
+    spinEl.classList.toggle('flex', loadingPage);
+  }
   updateModeButtons();
+}
+
+function setInspectorButtonsDisabled(disabled, detail = null) {
+  const urls = detail?.urls || {};
+  const canCompare = Boolean(urls.ref || urls.raw);
+  document.querySelectorAll('#page-library .fs-hist-actions button').forEach((btn) => {
+    const act = btn.dataset.action;
+    if (disabled) {
+      btn.disabled = true;
+    } else if (act === 'lib-send-ref') {
+      btn.disabled = !urls.ref;
+    } else if (act === 'lib-open-compare') {
+      btn.disabled = !canCompare;
+    } else {
+      btn.disabled = false;
+    }
+  });
 }
 
 function renderInspector(detail) {
@@ -211,13 +244,38 @@ function renderInspector(detail) {
   const favBtn = document.getElementById('hist-fav-toggle-btn');
 
   if (!detail) {
-    if (timeEl) timeEl.textContent = '—';
-    if (modelEl) modelEl.textContent = 'No selection';
-    if (genEl) genEl.textContent = 'GEN #—';
+    activeId = null;
+    if (timeEl) timeEl.textContent = 'No selection';
+    if (modelEl) {
+      modelEl.textContent = '—';
+      modelEl.removeAttribute('title');
+    }
+    if (genEl) genEl.textContent = '—';
+    if (favBtn) favBtn.disabled = true;
     const hero = document.getElementById('hist-hero-img');
-    if (hero) hero.src = '';
+    if (hero) hero.removeAttribute('src');
+    for (const [figId, imgId] of [
+      ['hist-fig-out', 'hist-thumb-out'],
+      ['hist-fig-raw', 'hist-thumb-raw'],
+      ['hist-fig-ref', 'hist-thumb-ref'],
+    ]) {
+      const fig = document.getElementById(figId);
+      const img = document.getElementById(imgId);
+      if (fig) fig.style.display = 'none';
+      if (img) img.removeAttribute('src');
+    }
+    const hudBox = document.getElementById('hist-params-detailed');
+    if (hudBox) {
+      hudBox.innerHTML = `<div class="hud-strip justify-between text-[var(--fs-mut)]"><span>No generation selected</span></div>`;
+    }
+    const promptTxt = document.getElementById('hist-prompt-text');
+    if (promptTxt) promptTxt.value = '';
+    setInspectorButtonsDisabled(true, null);
     return;
   }
+
+  if (favBtn) favBtn.disabled = false;
+  setInspectorButtonsDisabled(false, detail);
 
   const p = detail.params || {};
   if (timeEl) timeEl.textContent = detail.ts || '—';
@@ -242,7 +300,10 @@ function renderInspector(detail) {
     const fig = document.getElementById(figId);
     const img = document.getElementById(imgId);
     if (fig) fig.style.display = url ? 'block' : 'none';
-    if (img) img.src = url || '';
+    if (img) {
+      if (url) img.src = url;
+      else img.removeAttribute('src');
+    }
   };
   setThumb('hist-fig-out', 'hist-thumb-out', urls.out);
   setThumb('hist-fig-raw', 'hist-thumb-raw', urls.raw);
@@ -386,7 +447,9 @@ async function selectRecord(genId) {
     if (activeId === genId) {
       renderInspector(detail);
       if (isViewerOpen()) {
-        openLightbox(detail, 'out', 'view', navigateDelta);
+        const keepMode =
+          getViewerMode() === 'compare' && (detail?.urls?.ref || detail?.urls?.raw) ? 'compare' : 'view';
+        openLightbox(detail, 'out', keepMode, navigateDelta);
       }
     }
   } catch (err) {
@@ -403,13 +466,24 @@ function navigateDelta(delta) {
   }
 }
 
+let fetchSeq = 0;
+
 async function fetchLibraryPage(reset = false) {
-  if (loadingPage) return;
+  if (!reset && loadingPage) return;
   if (!reset && items.length >= totalFiltered && totalFiltered > 0) return;
 
+  if (reset) {
+    selectedIds.clear();
+    cmpPickedIds = [];
+  }
+
+  const mySeq = ++fetchSeq;
   loadingPage = true;
   const spinEl = document.getElementById('lib-loading-spinner');
-  if (spinEl) spinEl.classList.remove('hidden');
+  if (spinEl) {
+    spinEl.classList.remove('hidden');
+    spinEl.classList.add('flex');
+  }
 
   const offset = reset ? 0 : items.length;
   const qs = new URLSearchParams({
@@ -422,6 +496,7 @@ async function fetchLibraryPage(reset = false) {
 
   try {
     const res = await apiFetch(`/api/library?${qs.toString()}`);
+    if (mySeq !== fetchSeq) return;
     totalFiltered = res.total || 0;
     totalAll = res.total_all || 0;
     bookmarkedCount = res.bookmarked_count || 0;
@@ -444,13 +519,20 @@ async function fetchLibraryPage(reset = false) {
       if (!activeId || !items.some((x) => x.id === activeId)) {
         if (items[0]) selectRecord(items[0].id);
         else renderInspector(null);
+      } else {
+        selectRecord(activeId);
       }
     }
   } catch (err) {
     console.error('[library fetch]', err);
   } finally {
-    loadingPage = false;
-    if (spinEl) spinEl.classList.add('hidden');
+    if (mySeq === fetchSeq) {
+      loadingPage = false;
+      if (spinEl) {
+        spinEl.classList.add('hidden');
+        spinEl.classList.remove('flex');
+      }
+    }
   }
 }
 
@@ -533,8 +615,19 @@ export function loadLibraryData() {
 
 export async function handleLibraryAction(action, el, ev) {
   switch (action) {
-    case 'lib-refresh':
-      return fetchLibraryPage(true);
+    case 'lib-refresh': {
+      el?.classList.remove('is-spinning');
+      void el?.offsetWidth;
+      el?.classList.add('is-spinning');
+      setTimeout(() => el?.classList.remove('is-spinning'), 520);
+      const grid = document.getElementById('lib-gallery-grid');
+      grid?.classList.remove('lib-fade-in');
+      await fetchLibraryPage(true);
+      void grid?.offsetWidth;
+      grid?.classList.add('lib-fade-in');
+      showToast(`Library refreshed (${totalFiltered} records)`, 'info', 1600);
+      return;
+    }
 
     case 'lib-density':
       setGridDensity(el.dataset.cols);
@@ -542,6 +635,8 @@ export async function handleLibraryAction(action, el, ev) {
 
     case 'lib-filter-all':
       filterBookmarked = false;
+      filterModel = 'all';
+      filterLora = 'all';
       return fetchLibraryPage(true);
 
     case 'lib-filter-fav':
@@ -695,8 +790,12 @@ export async function handleLibraryAction(action, el, ev) {
     case 'lib-copy-seed':
       ev?.stopPropagation();
       if (el.dataset.seed && el.dataset.seed !== '—') {
-        await navigator.clipboard.writeText(el.dataset.seed);
-        showToast(`Seed ${el.dataset.seed} copied`, 'ok', 1800);
+        try {
+          await navigator.clipboard.writeText(el.dataset.seed);
+          showToast(`Seed ${el.dataset.seed} copied`, 'ok', 1800);
+        } catch {
+          showToast('Clipboard access denied', 'err', 2200);
+        }
       }
       return;
 
@@ -708,8 +807,12 @@ export async function handleLibraryAction(action, el, ev) {
     case 'lib-copy-prompt': {
       const txt = document.getElementById('hist-prompt-text')?.value || '';
       if (!txt) return;
-      await navigator.clipboard.writeText(txt);
-      showToast('Prompt copied to clipboard', 'ok', 1800);
+      try {
+        await navigator.clipboard.writeText(txt);
+        showToast('Prompt copied to clipboard', 'ok', 1800);
+      } catch {
+        showToast('Clipboard access denied', 'err', 2200);
+      }
       return;
     }
 
@@ -741,14 +844,26 @@ export async function handleLibraryAction(action, el, ev) {
       return;
 
     case 'lib-regenerate': {
-      if (!activeDetail?.id) return;
+      if (!activeDetail?.id) {
+        showToast('Select a generation first to regenerate', 'info', 2000);
+        return;
+      }
       const btn = el;
-      if (btn) btn.disabled = true;
+      const svg = btn?.querySelector('svg');
+      if (btn) {
+        btn.disabled = true;
+        btn.classList.add('is-regenerating');
+      }
       try {
         const res = await apiFetch(`/api/library/${encodeURIComponent(activeDetail.id)}/regenerate`, {
           method: 'POST',
         });
         const pos = res?.position ?? 1;
+        if (svg) {
+          svg.classList.remove('fs-spin-ccw-once');
+          void svg.offsetWidth;
+          svg.classList.add('fs-spin-ccw-once');
+        }
         showToast(
           pos > 1 ? `Regeneration queued (#${pos}, new seed)` : 'Regeneration started (new seed)',
           'ok',
@@ -761,7 +876,10 @@ export async function handleLibraryAction(action, el, ev) {
           showToast(`Regenerate failed: ${err.message}`, 'err', 3500);
         }
       } finally {
-        if (btn) btn.disabled = false;
+        if (btn) {
+          btn.classList.remove('is-regenerating');
+          btn.disabled = false;
+        }
       }
       return;
     }
@@ -771,18 +889,29 @@ export async function handleLibraryAction(action, el, ev) {
   }
 }
 
+export function isDeleteModalOpen() {
+  return deleteModalOpen;
+}
+
 export function handleLibraryKey(ev) {
   if (deleteModalOpen) {
     if (ev.key === 'Escape') {
+      ev.preventDefault();
       closeDeleteModal();
       return true;
     }
     if (ev.key === 'Enter') {
+      const ae = document.activeElement;
+      if (ae && ae.dataset?.action === 'lib-delete-cancel') {
+        ev.preventDefault();
+        closeDeleteModal();
+        return true;
+      }
       ev.preventDefault();
       confirmDelete();
       return true;
     }
-    return false;
+    return true;
   }
   if (ev.key === 'ArrowLeft') {
     ev.preventDefault();
@@ -799,11 +928,15 @@ export function handleLibraryKey(ev) {
     openLightbox(activeDetail, activeStage, 'view', navigateDelta);
     return true;
   }
-  if ((ev.key === 'c' || ev.key === 'C') && activeDetail) {
-    openLightbox(activeDetail, activeStage, 'compare', navigateDelta);
+  if ((ev.code === 'KeyC' || ev.key === 'c' || ev.key === 'C') && activeDetail) {
+    if (activeDetail.urls?.ref || activeDetail.urls?.raw) {
+      openLightbox(activeDetail, activeStage, 'compare', navigateDelta);
+    } else {
+      showToast('This generation has no reference or pre-upscale image to compare', 'info', 2200);
+    }
     return true;
   }
-  if ((ev.key === 'b' || ev.key === 'B') && activeId) {
+  if ((ev.code === 'KeyB' || ev.key === 'b' || ev.key === 'B') && activeId) {
     toggleBookmarkById(activeId);
     return true;
   }

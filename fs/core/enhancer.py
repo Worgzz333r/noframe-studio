@@ -3,17 +3,22 @@
 from __future__ import annotations
 
 import base64
+import io
 import json
 import mimetypes
 import os
 import re
 import subprocess
 import sys
-import tempfile
+import threading
 import time
 from typing import Any
+from urllib.parse import urlparse
 
 from fs.core import comfy, config, sliders as sl_mod
+
+_SIDECAR_LOCK = threading.Lock()
+_VL_MAX_SIDE = 1280
 
 _PROMPTS_DIR = config.ROOT_DIR / "fs" / "prompts"
 QWEN_SYS_PROMPT = str(_PROMPTS_DIR / "qwen_enhancer_prompt.txt")
@@ -73,55 +78,135 @@ def slider_uc(defs: list[dict[str, Any]], vals: dict[str, Any] | list[Any]) -> l
     return out
 
 
+def collect_active_modifiers(
+    pill_texts: list[str] | None,
+    slider_defs: list[dict[str, Any]] | None,
+    slider_vals: dict[str, Any] | list[Any] | None,
+) -> list[str]:
+    """Collect active pill snippets and active slider step phrases for LLM context."""
+    mods: list[str] = []
+    for t in pill_texts or []:
+        s = str(t or "").strip()
+        if s and s not in mods:
+            mods.append(s)
+    for sl, v in sl_mod.active_sliders(slider_defs or [], slider_vals or {}):
+        step_txt = str((sl.get("steps") or {}).get(sl_mod._key(v)) or "").strip()
+        if step_txt and step_txt not in mods:
+            mods.append(step_txt)
+    return mods
+
+
+def strip_addons(
+    prompt: str,
+    pill_defs: list[dict[str, Any]] | None = None,
+    slider_defs: list[dict[str, Any]] | None = None,
+) -> str:
+    """Strip any known pill snippets and slider step/lock phrases from prompt."""
+    text = (prompt or "").strip()
+    if not text:
+        return ""
+    addons: list[str] = []
+    for p in pill_defs or []:
+        t = str(p.get("text") or "").strip()
+        if t and t not in addons:
+            addons.append(t)
+    for sl in slider_defs or []:
+        for st in (sl.get("steps") or {}).values():
+            t = str(st or "").strip()
+            if t and t not in addons:
+                addons.append(t)
+        lk = str(sl.get("lock") or "").strip()
+        if lk and lk not in addons:
+            addons.append(lk)
+    addons.sort(key=len, reverse=True)
+    if not addons:
+        return text
+
+    changed = True
+    while changed and text:
+        changed = False
+        for ad in addons:
+            tail = ", " + ad
+            head = ad + ", "
+            if text.endswith(tail):
+                text = text[: -len(tail)].strip()
+                changed = True
+            elif tail in text:
+                text = text.replace(tail, "").strip()
+                changed = True
+            elif text.startswith(head):
+                text = text[len(head) :].strip()
+                changed = True
+            elif text == ad:
+                text = ""
+                changed = True
+    return text.strip(" ,")
+
+
 def ensure_sidecar() -> None:
     """Ensure Qwen3-VL 4B llama-server is running (matches fs_tray.py flags: -c 8192 + llm_log.txt)."""
     base = config.llm_url()
     if comfy.check_llm_online(base, timeout=2.0):
         return
 
-    llm_dir = config.llm_dir()
-    exe = os.path.join(llm_dir, "llama-server.exe")
-    model = os.path.join(llm_dir, "models", "Qwen3-VL-4B-Q4_K_M.gguf")
-    mmproj = os.path.join(llm_dir, "models", "mmproj-F16.gguf")
-    if not os.path.isfile(exe):
-        raise RuntimeError(f"llama-server.exe не знайдено у {llm_dir}")
-
-    # Extract port from configured llm_url (default 8081)
-    port = "8081"
-    m = re.search(r":(\d+)", base)
-    if m:
-        port = m.group(1)
-
-    logs_dir = config.ROOT_DIR / "logs"
-    logs_dir.mkdir(parents=True, exist_ok=True)
-    log_f = open(logs_dir / "llm_log.txt", "a", encoding="utf-8")
-    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
-    subprocess.Popen(
-        [
-            exe,
-            "-m",
-            model,
-            "--mmproj",
-            mmproj,
-            "-ngl",
-            "12",
-            "--host",
-            "127.0.0.1",
-            "--port",
-            port,
-            "-c",
-            "8192",
-        ],
-        cwd=llm_dir,
-        stdout=log_f,
-        stderr=subprocess.STDOUT,
-        creationflags=flags,
-    )
-    for _ in range(60):
-        time.sleep(2.0)
+    with _SIDECAR_LOCK:
         if comfy.check_llm_online(base, timeout=2.0):
             return
-    raise RuntimeError("llama-server не піднявся за 2 хвилини")
+
+        llm_dir = config.llm_dir()
+        exe = os.path.join(llm_dir, "llama-server.exe")
+        model = os.path.join(llm_dir, "models", "Qwen3-VL-4B-Q4_K_M.gguf")
+        mmproj = os.path.join(llm_dir, "models", "mmproj-F16.gguf")
+        if not os.path.isfile(exe):
+            raise RuntimeError(f"llama-server.exe не знайдено у {llm_dir}")
+
+        parsed = urlparse(base)
+        port = str(parsed.port or 8081)
+
+        logs_dir = config.ROOT_DIR / "logs"
+        logs_dir.mkdir(parents=True, exist_ok=True)
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
+        with open(logs_dir / "llm_log.txt", "a", encoding="utf-8") as log_f:
+            subprocess.Popen(
+                [
+                    exe,
+                    "-m",
+                    model,
+                    "--mmproj",
+                    mmproj,
+                    "-ngl",
+                    "12",
+                    "--host",
+                    "127.0.0.1",
+                    "--port",
+                    port,
+                    "-c",
+                    "8192",
+                ],
+                cwd=llm_dir,
+                stdout=log_f,
+                stderr=subprocess.STDOUT,
+                creationflags=flags,
+            )
+        for _ in range(60):
+            time.sleep(2.0)
+            if comfy.check_llm_online(base, timeout=2.0):
+                return
+        raise RuntimeError("llama-server не піднявся за 2 хвилини")
+
+
+def _extract_choice_content(out: Any) -> str:
+    if not isinstance(out, dict):
+        raise RuntimeError("LLM returned unexpected response format")
+    choices = out.get("choices")
+    if not isinstance(choices, list) or not choices:
+        err = out.get("error")
+        raise RuntimeError(f"LLM returned no choices{f': {err}' if err else ''}")
+    msg = choices[0].get("message") if isinstance(choices[0], dict) else None
+    content = msg.get("content") if isinstance(msg, dict) else None
+    if not isinstance(content, str):
+        raise RuntimeError("LLM returned empty message content")
+    return content.strip()
 
 
 def _strip_think(text: str) -> str:
@@ -141,23 +226,38 @@ def _parse_complete_pill(text: str) -> dict[str, str]:
     return out
 
 
-def complete_pill(label: str = "", text: str = "", tip: str = "") -> dict[str, str]:
-    """Non-destructive pill autocomplete: fills ONLY empty fields, never overwrites existing ones."""
+def complete_pill(
+    label: str = "",
+    text: str = "",
+    tip: str = "",
+    regenerate: bool = False,
+    prev_text: str = "",
+) -> dict[str, str]:
+    """Pill autocomplete & smart regeneration: fills missing fields or regenerates non-anchor fields."""
     l_in = (label or "").strip()
     t_in = (text or "").strip()
     tip_in = (tip or "").strip()
+    prev_in = (prev_text or "").strip()
 
-    given = []
-    if l_in:
-        given.append(f"Назва: {l_in}")
-    if t_in:
-        given.append(f"Сніпет: {t_in}")
-    if tip_in:
-        given.append(f"Тултіп: {tip_in}")
-    if not given:
+    if not l_in and not t_in and not tip_in:
         raise ValueError("усі поля порожні — введіть хоча б назву, сніпет або опис")
-    if l_in and t_in and tip_in:
+    if not regenerate and l_in and t_in and tip_in:
         return {"label": l_in, "text": t_in, "tip": tip_in, "unchanged": True}
+
+    has_cyrillic = bool(re.search(r"[\u0400-\u04FF]", f"{l_in} {tip_in} {t_in}"))
+    target_lang = "Ukrainian" if has_cyrillic else "English"
+
+    given = [f"Target language for LABEL and TOOLTIP: {target_lang} (SNIPPET must always be in English)"]
+    if l_in:
+        given.append(f"Label: {l_in}")
+    if t_in:
+        given.append(f"Snippet draft to enrich: {t_in}")
+    if tip_in:
+        given.append(f"Tooltip / description: {tip_in}")
+    if prev_in and prev_in != t_in:
+        given.append(
+            f"Previous snippet (write a fresh, distinct phrasing with concrete visual detail; do not copy verbatim): {prev_in}"
+        )
 
     ensure_sidecar()
     with open(PILL_COMPLETE_SYS_PROMPT, encoding="utf-8") as f:
@@ -167,14 +267,19 @@ def complete_pill(label: str = "", text: str = "", tip: str = "") -> dict[str, s
             {"role": "system", "content": system},
             {"role": "user", "content": "\n".join(given)},
         ],
-        "temperature": 0.4,
+        "temperature": 0.65 if (regenerate or prev_in) else 0.4,
         "max_tokens": 300,
         "stream": False,
     }
     out = comfy.api(f"{config.llm_url()}/v1/chat/completions", body, timeout=120)
-    raw = out["choices"][0]["message"]["content"].strip()
+    raw = _extract_choice_content(out)
     filled = _parse_complete_pill(raw)
-    new_snippet = t_in or filled.get("snippet", "")
+    gen_snippet = filled.get("snippet", "")
+    # If t_in was empty OR caller asked to regenerate/enrich a draft snippet, use the LLM-enriched snippet
+    if regenerate or not t_in:
+        new_snippet = gen_snippet or t_in
+    else:
+        new_snippet = t_in
     if not new_snippet or len(new_snippet) > 300:
         raise RuntimeError("модель повернула не сніпет — спробуй переформулювати")
     return {
@@ -249,13 +354,15 @@ def complete_slider(
         "stream": False,
     }
     out = comfy.api(f"{config.llm_url()}/v1/chat/completions", body, timeout=120)
-    raw = _strip_think(out["choices"][0]["message"]["content"].strip())
+    raw = _strip_think(_extract_choice_content(out))
     # Strip accidental markdown fences
     raw = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw, flags=re.S).strip()
     try:
         parsed = json.loads(raw)
     except ValueError as exc:
         raise RuntimeError(f"модель повернула невалідний JSON: {exc}")
+    if not isinstance(parsed, dict):
+        raise RuntimeError("модель повернула не JSON-об'єкт")
 
     merged_steps = dict(existing_steps)
     gen_steps = parsed.get("steps") if isinstance(parsed.get("steps"), dict) else {}
@@ -277,6 +384,7 @@ def enhance_prompt(
     image_path: str | list[str] | None = None,
     keep_style: bool = False,
     mask_path: str | None = None,
+    active_modifiers: list[str] | None = None,
 ) -> str:
     """Expand short user edit instruction into a detailed photographic prompt using Qwen3-VL 4B."""
     ensure_sidecar()
@@ -287,10 +395,27 @@ def enhance_prompt(
     ]
     content: list[dict[str, Any]] = []
 
+    def _encode_pil_png_b64(pil_img: Any) -> str:
+        from PIL import Image as _PILImage
+
+        im = pil_img.convert("RGB")
+        if max(im.size) > _VL_MAX_SIDE:
+            im.thumbnail((_VL_MAX_SIDE, _VL_MAX_SIDE), _PILImage.Resampling.LANCZOS)
+        buf = io.BytesIO()
+        im.save(buf, format="PNG", optimize=True)
+        return base64.b64encode(buf.getvalue()).decode("ascii")
+
     def add_image(p: str, lbl: str) -> None:
-        with open(p, "rb") as f:
-            b64 = base64.b64encode(f.read()).decode("ascii")
-        mime = mimetypes.guess_type(p)[0] or "image/png"
+        from PIL import Image as _PILImage
+
+        try:
+            with _PILImage.open(p) as im:
+                b64 = _encode_pil_png_b64(im)
+            mime = "image/png"
+        except Exception:
+            with open(p, "rb") as f:
+                b64 = base64.b64encode(f.read()).decode("ascii")
+            mime = mimetypes.guess_type(p)[0] or "image/png"
         content.append({"type": "text", "text": lbl})
         content.append({"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64}"}})
 
@@ -307,11 +432,15 @@ def enhance_prompt(
             overlay = _PILImage.new("RGBA", source.size, (255, 45, 45, 0))
             overlay.putalpha(mask.point(lambda value: int(value * 0.48)))
             source.alpha_composite(overlay)
-            preview_path = os.path.join(tempfile.gettempdir(), "qwen_mask_preview.png")
-            source.convert("RGB").save(preview_path, "PNG")
-        add_image(
-            preview_path,
-            "This next image is a preview of the editable area. The translucent red region is the mask; keep the edit inside it when the request is local.",
+            b64_preview = _encode_pil_png_b64(source)
+        content.append(
+            {
+                "type": "text",
+                "text": "This next image is a preview of the editable area. The translucent red region is the mask; keep the edit inside it when the request is local.",
+            }
+        )
+        content.append(
+            {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64_preview}"}}
         )
 
     ref_start = 3 if mask_path and image_paths else 2
@@ -326,11 +455,34 @@ def enhance_prompt(
         system = f.read()
 
     instr = (prompt or "").strip()
-    hint = (
-        "\n\nUser instruction (follow it exactly; add only photographic detail "
-        "around it, no changes it does not mention): "
-        + (instr if instr else "(empty — describe the base image as it is; do not invent any edit)")
-    )
+    mods = [str(m).strip() for m in (active_modifiers or []) if str(m or "").strip()]
+    if instr:
+        hint = (
+            "\n\nUser instruction (follow it exactly; add only photographic detail "
+            "around it, no changes it does not mention): "
+            + instr
+        )
+        if mods:
+            hint += (
+                "\nActive modifiers that will be appended automatically after your output "
+                "(do NOT repeat them verbatim, and do NOT describe or lock any source photo "
+                "attribute that conflicts with them): "
+                + "; ".join(mods)
+            )
+    elif mods:
+        hint = (
+            "\n\nUser instruction: (no manual text — the user selected these active modifiers: "
+            + "; ".join(mods)
+            + ". Describe keeping the person's identity, pose, and untargeted scene from the base image intact, "
+            "but do NOT describe or lock any source attribute that conflicts with these modifiers, "
+            "and do NOT repeat the modifier phrases verbatim since they will be appended automatically)."
+        )
+    else:
+        hint = (
+            "\n\nUser instruction (follow it exactly; add only photographic detail "
+            "around it, no changes it does not mention): "
+            "(empty — describe the base image as it is; do not invent any edit)"
+        )
     if keep_style:
         hint += "\nPreserve the source photo's lighting, colors, and photographic look."
 
@@ -344,10 +496,13 @@ def enhance_prompt(
         "stream": False,
     }
     out = comfy.api(f"{config.llm_url()}/v1/chat/completions", body, timeout=300)
-    text = _strip_think(out["choices"][0]["message"]["content"].strip())
+    text = _strip_think(_extract_choice_content(out))
+    text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text, flags=re.S).strip()
     if text.startswith("{"):
         try:
-            text = json.loads(text).get("rewritten_prompt", "").strip()
+            parsed = json.loads(text)
+            if isinstance(parsed, dict):
+                text = str(parsed.get("rewritten_prompt") or "").strip()
         except ValueError:
             pass
     if not text:

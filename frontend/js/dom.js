@@ -106,3 +106,102 @@ export function toggleSection(targetId, headerEl) {
     setTimeout(scrollBottomIntoView, 280);
   }
 }
+
+let activeConfirmResolver = null;
+let confirmModalBound = false;
+
+function resolveConfirmModal(result) {
+  const modal = document.getElementById('fs-confirm-modal');
+  if (modal) modal.classList.remove('is-open');
+  const fn = activeConfirmResolver;
+  activeConfirmResolver = null;
+  if (fn) fn(Boolean(result));
+}
+
+function ensureConfirmModalBound() {
+  if (confirmModalBound) return;
+  const modal = document.getElementById('fs-confirm-modal');
+  if (!modal) return;
+  confirmModalBound = true;
+
+  modal.addEventListener('click', (ev) => {
+    if (ev.target === modal) resolveConfirmModal(false);
+  });
+  document.getElementById('fs-confirm-close')?.addEventListener('click', () => resolveConfirmModal(false));
+  document.getElementById('fs-confirm-cancel')?.addEventListener('click', () => resolveConfirmModal(false));
+  document.getElementById('fs-confirm-ok')?.addEventListener('click', () => resolveConfirmModal(true));
+}
+
+export function isConfirmModalOpen() {
+  return Boolean(document.getElementById('fs-confirm-modal')?.classList.contains('is-open'));
+}
+
+export function handleConfirmModalKey(ev) {
+  if (!isConfirmModalOpen()) return false;
+  if (ev.key === 'Escape') {
+    ev.preventDefault();
+    resolveConfirmModal(false);
+    return true;
+  }
+  if (ev.key === 'Enter') {
+    const ae = document.activeElement;
+    if (ae && (ae.id === 'fs-confirm-cancel' || ae.id === 'fs-confirm-close')) {
+      ev.preventDefault();
+      resolveConfirmModal(false);
+      return true;
+    }
+    ev.preventDefault();
+    resolveConfirmModal(true);
+    return true;
+  }
+  return true;
+}
+
+export function showConfirmModal({
+  title = 'Are you sure?',
+  message = '',
+  confirmLabel = 'Confirm',
+  cancelLabel = 'Cancel',
+  kicker = 'Confirm Action',
+  danger = true,
+} = {}) {
+  ensureConfirmModalBound();
+  const modal = document.getElementById('fs-confirm-modal');
+  if (!modal) {
+    return Promise.resolve(window.confirm(`${title}\n\n${message}`));
+  }
+  if (activeConfirmResolver) {
+    resolveConfirmModal(false);
+  }
+
+  const titleEl = document.getElementById('fs-confirm-title');
+  const descEl = document.getElementById('fs-confirm-desc');
+  const okBtn = document.getElementById('fs-confirm-ok');
+  const cancelBtn = document.getElementById('fs-confirm-cancel');
+  const kickerEl = document.getElementById('fs-confirm-kicker');
+  const dotEl = document.getElementById('fs-confirm-dot');
+
+  if (titleEl) titleEl.textContent = title;
+  if (descEl) descEl.textContent = message;
+  if (okBtn) {
+    okBtn.textContent = confirmLabel;
+    okBtn.className = danger
+      ? 'btn btn-md btn-danger w-full text-xs font-semibold'
+      : 'btn btn-md btn-primary w-full text-xs font-semibold';
+  }
+  if (cancelBtn) cancelBtn.textContent = cancelLabel;
+  if (kickerEl) {
+    kickerEl.textContent = kicker;
+    kickerEl.style.color = danger ? 'var(--fs-danger)' : 'var(--fs-acc)';
+  }
+  if (dotEl) {
+    dotEl.style.background = danger ? 'var(--fs-danger)' : 'var(--fs-acc)';
+  }
+
+  modal.classList.add('is-open');
+  setTimeout(() => okBtn?.focus(), 20);
+
+  return new Promise((resolve) => {
+    activeConfirmResolver = resolve;
+  });
+}

@@ -21,8 +21,14 @@ FRONTEND_DIR = ROOT_DIR / "frontend"
 # Unique per server boot so browser clients detect restarts via SSE hello
 BUILD_ID = f"{int(time.time())}-{secrets.token_hex(4)}"
 
-ALLOWED_HOSTS = {"127.0.0.1:7860", "localhost:7860"}
-ALLOWED_ORIGINS = {"http://127.0.0.1:7860", "http://localhost:7860"}
+_DEFAULT_PORT = os.environ.get("FS_PORT", "7860").strip() or "7860"
+ALLOWED_HOSTS = {f"127.0.0.1:{_DEFAULT_PORT}", f"localhost:{_DEFAULT_PORT}", "127.0.0.1:7860", "localhost:7860"}
+ALLOWED_ORIGINS = {
+    f"http://127.0.0.1:{_DEFAULT_PORT}",
+    f"http://localhost:{_DEFAULT_PORT}",
+    "http://127.0.0.1:7860",
+    "http://localhost:7860",
+}
 MUTATING_METHODS = {"POST", "PUT", "DELETE", "PATCH"}
 
 from fs.api import routes_edit, routes_library, routes_studio, routes_system
@@ -30,8 +36,9 @@ from fs.core import history as history_core, queue as queue_core
 
 _shutdown_event: asyncio.Event | None = None
 _event_loop: asyncio.AbstractEventLoop | None = None
-_sse_subscribers: set[asyncio.Queue[tuple[str, dict[str, Any]]]] = set()
+_sse_subscribers: set[asyncio.Queue[tuple[str, dict[str, Any]] | None]] = set()
 _stats_task: asyncio.Task[None] | None = None
+_cleanup_task: asyncio.Task[Any] | None = None
 
 
 async def _system_stats_loop() -> None:
@@ -58,12 +65,21 @@ def get_shutdown_event() -> asyncio.Event:
 
 
 def _broadcast_on_loop(event_type: str, payload: dict[str, Any]) -> None:
-    dead: list[asyncio.Queue[tuple[str, dict[str, Any]]]] = []
+    dead: list[asyncio.Queue[tuple[str, dict[str, Any]] | None]] = []
     for q in list(_sse_subscribers):
         try:
             q.put_nowait((event_type, payload))
         except asyncio.QueueFull:
+            # Force slow/backgrounded client to disconnect and reconnect cleanly instead of becoming a zombie
             dead.append(q)
+            try:
+                q.get_nowait()
+            except asyncio.QueueEmpty:
+                pass
+            try:
+                q.put_nowait(None)
+            except asyncio.QueueFull:
+                pass
     for q in dead:
         _sse_subscribers.discard(q)
 
@@ -71,23 +87,25 @@ def _broadcast_on_loop(event_type: str, payload: dict[str, Any]) -> None:
 def broadcast_event(event_type: str, payload: dict[str, Any]) -> None:
     """Thread-safe SSE broadcast to all connected clients without blocking."""
     loop = _event_loop
-    if loop is not None and loop.is_running():
-        try:
-            running = asyncio.get_running_loop()
-        except RuntimeError:
-            running = None
-        if running is loop:
-            _broadcast_on_loop(event_type, payload)
-        else:
-            loop.call_soon_threadsafe(_broadcast_on_loop, event_type, payload)
+    if loop is None or not loop.is_running():
         return
-    _broadcast_on_loop(event_type, payload)
+    try:
+        running = asyncio.get_running_loop()
+    except RuntimeError:
+        running = None
+    if running is loop:
+        _broadcast_on_loop(event_type, payload)
+    else:
+        try:
+            loop.call_soon_threadsafe(_broadcast_on_loop, event_type, payload)
+        except RuntimeError:
+            pass
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     """Lightweight startup (<50ms) so startup.html and fs_tray.py get HTTP 200 immediately."""
-    global _stats_task, _event_loop
+    global _stats_task, _cleanup_task, _event_loop
     _event_loop = asyncio.get_running_loop()
     ev = get_shutdown_event()
     ev.clear()
@@ -95,19 +113,21 @@ async def lifespan(_app: FastAPI):
     jq.set_emitter(broadcast_event)
     jq.start(recover_async=True)
     _stats_task = asyncio.create_task(_system_stats_loop())
-    asyncio.create_task(asyncio.to_thread(history_core.cleanup_temp_and_logs))
+    _cleanup_task = asyncio.create_task(asyncio.to_thread(history_core.cleanup_temp_and_logs))
     try:
         yield
     finally:
         ev.set()
-        jq.stop(timeout=2.0)
-        if _stats_task:
-            _stats_task.cancel()
-            try:
-                await _stats_task
-            except BaseException:
-                pass
-            _stats_task = None
+        await asyncio.to_thread(jq.stop, 2.0)
+        for t in (_stats_task, _cleanup_task):
+            if t is not None:
+                t.cancel()
+                try:
+                    await t
+                except BaseException:
+                    pass
+        _stats_task = None
+        _cleanup_task = None
         _event_loop = None
 
 
@@ -151,7 +171,7 @@ def api_health():
 @app.get("/api/events")
 async def api_events(request: Request):
     """Server-Sent Events stream with hello(build_id), queue_state, and 15s heartbeat."""
-    q: asyncio.Queue[tuple[str, dict[str, Any]]] = asyncio.Queue(maxsize=64)
+    q: asyncio.Queue[tuple[str, dict[str, Any]] | None] = asyncio.Queue(maxsize=64)
     _sse_subscribers.add(q)
     shutdown_ev = get_shutdown_event()
 
@@ -161,7 +181,8 @@ async def api_events(request: Request):
     async def event_stream():
         try:
             yield _fmt("hello", {"build_id": BUILD_ID})
-            yield _fmt("queue_state", queue_core.get_queue().snapshot())
+            snap = await asyncio.to_thread(queue_core.get_queue().snapshot)
+            yield _fmt("queue_state", snap)
             while not shutdown_ev.is_set():
                 if await request.is_disconnected():
                     break
@@ -174,10 +195,18 @@ async def api_events(request: Request):
                 )
                 for p in pending:
                     p.cancel()
+                    try:
+                        await p
+                    except asyncio.CancelledError:
+                        pass
                 if stop_task in done or shutdown_ev.is_set():
                     break
                 if get_task in done:
-                    ev_type, payload = get_task.result()
+                    item = get_task.result()
+                    if item is None:
+                        # Slow client overflowed queue; close cleanly so browser reconnects with fresh snapshot
+                        break
+                    ev_type, payload = item
                     yield _fmt(ev_type, payload)
                 else:
                     yield ": ping\n\n"

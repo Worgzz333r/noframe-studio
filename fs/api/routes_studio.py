@@ -28,6 +28,8 @@ class PillAutocompleteBody(BaseModel):
     label: str = ""
     text: str = ""
     tip: str = ""
+    regenerate: bool = False
+    prev_text: str = ""
 
 
 class BulkIdsBody(BaseModel):
@@ -81,18 +83,19 @@ def get_pills():
 @router.post("/pills")
 def create_pill(body: PillBody):
     try:
-        items = pills_mod.load()
-        updated = pills_mod.add(
-            items,
-            label=body.label,
-            text=body.text,
-            tip=body.tip,
-            cat=body.cat,
-            group=body.group,
-            hidden=body.hidden,
-        )
-        pills_mod.save(updated)
-        return {"ok": True, "item": updated[-1], "items": updated}
+        with pills_mod.locked():
+            items = pills_mod.load()
+            updated = pills_mod.add(
+                items,
+                label=body.label,
+                text=body.text,
+                tip=body.tip,
+                cat=body.cat,
+                group=body.group,
+                hidden=body.hidden,
+            )
+            pills_mod.save(updated)
+            return {"ok": True, "item": updated[-1], "items": updated}
     except ValueError as exc:
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
 
@@ -100,44 +103,53 @@ def create_pill(body: PillBody):
 @router.put("/pills/{pid}")
 def update_pill(pid: str, body: PillBody):
     try:
-        items = pills_mod.load()
-        updated = pills_mod.update(
-            items,
-            pid,
-            label=body.label,
-            text=body.text,
-            tip=body.tip,
-            cat=body.cat,
-            group=body.group,
-            hidden=body.hidden,
-        )
-        pills_mod.save(updated)
-        item = next((p for p in updated if p["id"] == pid), None)
-        return {"ok": True, "item": item, "items": updated}
+        with pills_mod.locked():
+            items = pills_mod.load()
+            updated = pills_mod.update(
+                items,
+                pid,
+                label=body.label,
+                text=body.text,
+                tip=body.tip,
+                cat=body.cat,
+                group=body.group,
+                hidden=body.hidden,
+            )
+            pills_mod.save(updated)
+            item = next((p for p in updated if p["id"] == pid), None)
+            return {"ok": True, "item": item, "items": updated}
     except ValueError as exc:
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
 
 
 @router.post("/pills/delete")
 def delete_pills(body: BulkIdsBody):
-    items = pills_mod.load()
-    updated = pills_mod.bulk_delete(items, body.ids)
-    pills_mod.save(updated)
-    return {"ok": True, "deleted": len(items) - len(updated), "items": updated}
+    with pills_mod.locked():
+        items = pills_mod.load()
+        updated = pills_mod.bulk_delete(items, body.ids)
+        pills_mod.save(updated)
+        return {"ok": True, "deleted": len(items) - len(updated), "items": updated}
 
 
 @router.post("/pills/visibility")
 def set_pills_visibility(body: BulkVisibilityBody):
-    items = pills_mod.load()
-    updated = pills_mod.bulk_set_hidden(items, body.ids, body.hidden)
-    pills_mod.save(updated)
-    return {"ok": True, "items": updated}
+    with pills_mod.locked():
+        items = pills_mod.load()
+        updated = pills_mod.bulk_set_hidden(items, body.ids, body.hidden)
+        pills_mod.save(updated)
+        return {"ok": True, "items": updated}
 
 
 @router.post("/pills/autocomplete")
 def autocomplete_pill(body: PillAutocompleteBody):
     try:
-        res = enhancer.complete_pill(label=body.label, text=body.text, tip=body.tip)
+        res = enhancer.complete_pill(
+            label=body.label,
+            text=body.text,
+            tip=body.tip,
+            regenerate=body.regenerate,
+            prev_text=body.prev_text,
+        )
         return {"ok": True, **res}
     except ValueError as exc:
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
@@ -156,23 +168,24 @@ def get_sliders():
 @router.post("/sliders")
 def create_slider(body: SliderBody):
     try:
-        items = sliders_mod.load()
-        updated = sliders_mod.add(
-            items,
-            label=body.label,
-            tip=body.tip,
-            cat=body.cat,
-            min=body.min,
-            max=body.max,
-            step=body.step,
-            default=body.default,
-            steps=body.steps,
-            lock=body.lock,
-            uc=body.uc,
-            hidden=body.hidden,
-        )
-        sliders_mod.save(updated)
-        return {"ok": True, "item": updated[-1], "items": updated}
+        with sliders_mod.locked():
+            items = sliders_mod.load()
+            updated = sliders_mod.add(
+                items,
+                label=body.label,
+                tip=body.tip,
+                cat=body.cat,
+                min=body.min,
+                max=body.max,
+                step=body.step,
+                default=body.default,
+                steps=body.steps,
+                lock=body.lock,
+                uc=body.uc,
+                hidden=body.hidden,
+            )
+            sliders_mod.save(updated)
+            return {"ok": True, "item": updated[-1], "items": updated}
     except ValueError as exc:
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
 
@@ -180,43 +193,46 @@ def create_slider(body: SliderBody):
 @router.put("/sliders/{sid}")
 def update_slider(sid: str, body: SliderBody):
     try:
-        items = sliders_mod.load()
-        updated = sliders_mod.update(
-            items,
-            sid,
-            label=body.label,
-            tip=body.tip,
-            cat=body.cat,
-            min=body.min,
-            max=body.max,
-            step=body.step,
-            default=body.default,
-            steps=body.steps,
-            lock=body.lock,
-            uc=body.uc,
-            hidden=body.hidden,
-        )
-        sliders_mod.save(updated)
-        item = next((s for s in updated if s["id"] == sid), None)
-        return {"ok": True, "item": item, "items": updated}
+        with sliders_mod.locked():
+            items = sliders_mod.load()
+            updated = sliders_mod.update(
+                items,
+                sid,
+                label=body.label,
+                tip=body.tip,
+                cat=body.cat,
+                min=body.min,
+                max=body.max,
+                step=body.step,
+                default=body.default,
+                steps=body.steps,
+                lock=body.lock,
+                uc=body.uc,
+                hidden=body.hidden,
+            )
+            sliders_mod.save(updated)
+            item = next((s for s in updated if s["id"] == sid), None)
+            return {"ok": True, "item": item, "items": updated}
     except ValueError as exc:
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
 
 
 @router.post("/sliders/delete")
 def delete_sliders(body: BulkIdsBody):
-    items = sliders_mod.load()
-    updated = sliders_mod.bulk_delete(items, body.ids)
-    sliders_mod.save(updated)
-    return {"ok": True, "deleted": len(items) - len(updated), "items": updated}
+    with sliders_mod.locked():
+        items = sliders_mod.load()
+        updated = sliders_mod.bulk_delete(items, body.ids)
+        sliders_mod.save(updated)
+        return {"ok": True, "deleted": len(items) - len(updated), "items": updated}
 
 
 @router.post("/sliders/visibility")
 def set_sliders_visibility(body: BulkVisibilityBody):
-    items = sliders_mod.load()
-    updated = sliders_mod.bulk_set_hidden(items, body.ids, body.hidden)
-    sliders_mod.save(updated)
-    return {"ok": True, "items": updated}
+    with sliders_mod.locked():
+        items = sliders_mod.load()
+        updated = sliders_mod.bulk_set_hidden(items, body.ids, body.hidden)
+        sliders_mod.save(updated)
+        return {"ok": True, "items": updated}
 
 
 @router.post("/sliders/autocomplete")
@@ -308,28 +324,30 @@ def import_pack(body: PackImportBody):
     summary = {"pills_added": 0, "pills_updated": 0, "sliders_added": 0, "sliders_updated": 0}
 
     if raw_pills is not None:
-        inc_p = pills_mod.sanitize(raw_pills)
-        if mode == "replace":
-            pills_mod.save(inc_p)
-            summary["pills_added"] = len(inc_p)
-        else:
-            cur_p = pills_mod.load()
-            merged_p, a, u = _merge_collection(cur_p, inc_p)
-            pills_mod.save(merged_p)
-            summary["pills_added"] = a
-            summary["pills_updated"] = u
+        with pills_mod.locked():
+            inc_p = pills_mod.sanitize(raw_pills)
+            if mode == "replace":
+                pills_mod.save(inc_p)
+                summary["pills_added"] = len(inc_p)
+            else:
+                cur_p = pills_mod.load()
+                merged_p, a, u = _merge_collection(cur_p, inc_p)
+                pills_mod.save(merged_p)
+                summary["pills_added"] = a
+                summary["pills_updated"] = u
 
     if raw_sliders is not None:
-        inc_s = sliders_mod.sanitize(raw_sliders)
-        if mode == "replace":
-            sliders_mod.save(inc_s)
-            summary["sliders_added"] = len(inc_s)
-        else:
-            cur_s = sliders_mod.load()
-            merged_s, a, u = _merge_collection(cur_s, inc_s)
-            sliders_mod.save(merged_s)
-            summary["sliders_added"] = a
-            summary["sliders_updated"] = u
+        with sliders_mod.locked():
+            inc_s = sliders_mod.sanitize(raw_sliders)
+            if mode == "replace":
+                sliders_mod.save(inc_s)
+                summary["sliders_added"] = len(inc_s)
+            else:
+                cur_s = sliders_mod.load()
+                merged_s, a, u = _merge_collection(cur_s, inc_s)
+                sliders_mod.save(merged_s)
+                summary["sliders_added"] = a
+                summary["sliders_updated"] = u
 
     return {
         "ok": True,

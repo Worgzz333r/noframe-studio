@@ -75,6 +75,10 @@
       from { transform: rotate(0deg); }
       to { transform: rotate(-360deg); }
     }
+    @keyframes fsSpinCW {
+      from { transform: rotate(0deg); }
+      to { transform: rotate(360deg); }
+    }
     #btn-lib-regen.is-regenerating svg,
     #btn-lib-regen.is-regenerating:hover svg {
       animation: fsSpinCCW 1s linear infinite;
@@ -82,6 +86,30 @@
     }
     .fs-spin-ccw-once {
       animation: fsSpinCCW 0.55s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+    }
+    .fs-icon-refresh {
+      width: 24px;
+      height: 24px;
+      border-radius: 6px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--fs-mut);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      transition: color 0.15s ease, background-color 0.15s ease, border-color 0.15s ease, transform 0.1s ease;
+    }
+    .fs-icon-refresh:hover {
+      color: var(--fs-acc);
+      background: rgba(255, 255, 255, 0.06);
+      border-color: rgba(163, 179, 80, 0.3);
+    }
+    .fs-icon-refresh:active {
+      transform: scale(0.9);
+    }
+    .fs-icon-refresh.is-spinning svg {
+      animation: fsSpinCW 0.5s cubic-bezier(0.22, 1, 0.36, 1);
     }
 
     .btn-danger {
@@ -419,6 +447,9 @@
       margin: 6px 0 0 0;
       cursor: pointer;
     }
+    .slider-box input[type=range]:not(.edit-mod-slider) {
+      background: linear-gradient(to right, var(--fs-acc) var(--p, 0%), var(--fs-line-2) var(--p, 0%));
+    }
     .slider-box input[type=range]::-webkit-slider-thumb {
       -webkit-appearance: none;
       appearance: none;
@@ -527,9 +558,14 @@
       opacity: 0;
       visibility: hidden;
       transition: opacity 0.15s ease, transform 0.15s ease;
-      z-index: 99999;
+      z-index: 400;
     }
-    .fs-info-tip:hover::after {
+    .fs-info-tip.tip-right::after {
+      left: auto;
+      right: 0;
+    }
+    .fs-info-tip:hover::after,
+    .fs-info-tip:focus-visible::after {
       opacity: 1;
       visibility: visible;
       transform: translateY(0);
@@ -559,15 +595,258 @@
       pointer-events: none;
       opacity: 0;
       visibility: hidden;
-      z-index: 99999;
+      z-index: 400;
       box-shadow: 0 8px 24px rgba(0, 0, 0, 0.75);
       transition: opacity 0.15s ease, transform 0.15s ease, visibility 0.15s ease;
     }
-    .chip[data-tip]:hover::after {
+    .chip[data-tip]:hover::after,
+    .chip[data-tip]:focus-visible::after {
       opacity: 1;
       visibility: visible;
       transform: translateY(0);
       transition-delay: 0.22s;
+    }
+
+    /* Accessible keyboard focus rings */
+    button:focus-visible,
+    a:focus-visible,
+    [role="button"]:focus-visible,
+    .select-btn:focus-visible,
+    .acc-bar:focus-visible,
+    input:focus-visible,
+    textarea:focus-visible,
+    select:focus-visible {
+      outline: 2px solid var(--fs-acc) !important;
+      outline-offset: 2px;
+    }
+
+    /* Checkbox label helper (used in Studio forms) */
+    .fs-check-label {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      cursor: pointer;
+      user-select: none;
+    }
+
+    /* Edit status pill & dot color variants (independent of Tailwind purge) */
+    .fs-status-idle {
+      border-color: var(--fs-line);
+      background: var(--fs-card-2);
+      color: var(--fs-mut);
+    }
+    .fs-status-enhancing {
+      border-color: rgba(251, 191, 36, 0.4);
+      background: rgba(245, 158, 11, 0.14);
+      color: #fcd34d;
+    }
+    .fs-status-queued {
+      border-color: rgba(56, 189, 248, 0.4);
+      background: rgba(14, 165, 233, 0.14);
+      color: #7dd3fc;
+    }
+    .fs-status-running,
+    .fs-status-done {
+      border-color: rgba(163, 179, 80, 0.45);
+      background: rgba(163, 179, 80, 0.15);
+      color: var(--fs-acc);
+    }
+    .fs-status-error {
+      border-color: rgba(251, 113, 133, 0.4);
+      background: rgba(244, 63, 94, 0.14);
+      color: #fda4af;
+    }
+    .fs-dot-idle { background: #71717a; }
+    .fs-dot-amber { background: #fbbf24; }
+    .fs-dot-sky { background: #38bdf8; }
+    .fs-dot-acc { background: var(--fs-acc); }
+    .fs-dot-rose { background: #fb7185; }
+
+    /* Final Prompt Loading Overlay (while Qwen3-VL is enhancing) */
+    @keyframes fsPromptShimmer {
+      0% { background-position: 200% 0; }
+      100% { background-position: -200% 0; }
+    }
+    .fs-final-prompt-wrap textarea {
+      transition: border-color 0.18s ease, box-shadow 0.2s ease, color 0.18s ease;
+    }
+    .fs-final-prompt-wrap.is-enhancing textarea {
+      border-color: rgba(163, 179, 80, 0.55) !important;
+      box-shadow: 0 0 0 1px rgba(163, 179, 80, 0.18), 0 0 20px rgba(163, 179, 80, 0.12);
+      color: rgba(228, 228, 234, 0.25);
+      pointer-events: none;
+      user-select: none;
+    }
+    .fs-final-prompt-loader {
+      position: absolute;
+      inset: 1px;
+      border-radius: 7px;
+      overflow: hidden;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      pointer-events: none;
+      opacity: 0;
+      visibility: hidden;
+      backdrop-filter: blur(1.5px);
+      -webkit-backdrop-filter: blur(1.5px);
+      background: rgba(12, 12, 16, 0.38);
+      transition: opacity 0.18s ease, visibility 0.18s ease;
+    }
+    .fs-final-prompt-loader::before {
+      content: "";
+      position: absolute;
+      inset: 0;
+      background: linear-gradient(
+        110deg,
+        transparent 20%,
+        rgba(163, 179, 80, 0.12) 50%,
+        transparent 80%
+      );
+      background-size: 200% 100%;
+      animation: fsPromptShimmer 1.6s linear infinite;
+    }
+    .fs-final-prompt-wrap.is-enhancing .fs-final-prompt-loader {
+      opacity: 1;
+      visibility: visible;
+    }
+    .fs-final-prompt-pill {
+      position: relative;
+      z-index: 1;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 13px;
+      border-radius: 999px;
+      background: rgba(17, 17, 22, 0.92);
+      border: 1px solid rgba(163, 179, 80, 0.42);
+      color: var(--fs-acc);
+      font-size: 11.5px;
+      font-weight: 500;
+      box-shadow: 0 6px 20px rgba(0, 0, 0, 0.65);
+    }
+    .fs-final-prompt-spinner {
+      width: 13px;
+      height: 13px;
+      border-radius: 50%;
+      border: 2px solid rgba(163, 179, 80, 0.28);
+      border-top-color: var(--fs-acc);
+      animation: fsSpinCW 0.75s linear infinite;
+      flex: none;
+    }
+    @keyframes fsFieldPulse {
+      0%, 100% { border-color: rgba(163, 179, 80, 0.7); box-shadow: 0 0 0 1px rgba(163, 179, 80, 0.25), 0 0 14px rgba(163, 179, 80, 0.14); }
+      50% { border-color: rgba(163, 179, 80, 0.28); box-shadow: 0 0 0 1px rgba(163, 179, 80, 0.08); }
+    }
+    .fs-ai-generating {
+      animation: fsFieldPulse 1.1s ease-in-out infinite !important;
+      color: rgba(228, 228, 234, 0.35) !important;
+      pointer-events: none;
+    }
+
+    /* Collapsed accordion summary badge */
+    .fs-acc-summary {
+      font-family: var(--fs-font);
+      font-size: 10px;
+      color: var(--fs-mut);
+      padding: 2px 7px;
+      border-radius: 999px;
+      border: 1px solid var(--fs-line);
+      background: var(--fs-card-2);
+      max-width: 240px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .fs-acc-summary.is-active {
+      border-color: rgba(163, 179, 80, 0.4);
+      color: var(--fs-acc);
+      background: rgba(163, 179, 80, 0.10);
+    }
+    .fs-acc-summary.is-warn {
+      border-color: rgba(251, 191, 36, 0.42);
+      color: #fcd34d;
+      background: rgba(245, 158, 11, 0.10);
+    }
+
+    /* Studio sticky save bar & translucent card surfaces (fixes invalid Tailwind var()/opacity) */
+    .fs-sticky-save-bar {
+      background: color-mix(in srgb, var(--fs-card) 96%, transparent);
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+    }
+    .fs-viewer-stage-active {
+      border-color: rgba(163, 179, 80, 0.55) !important;
+      background: rgba(163, 179, 80, 0.2) !important;
+      color: var(--fs-acc) !important;
+    }
+    .fs-import-danger-active {
+      border-color: rgba(224, 82, 82, 0.65) !important;
+      background: rgba(224, 82, 82, 0.12) !important;
+    }
+
+    /* Queue waiting item action buttons */
+    .q-act-btn {
+      width: 22px;
+      height: 22px;
+      border-radius: 5px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--fs-mut);
+      background: transparent;
+      border: none;
+      cursor: pointer;
+      transition: background 0.14s ease, color 0.14s ease, opacity 0.14s ease;
+    }
+    .q-act-btn:hover:not(:disabled) {
+      background: rgba(255, 255, 255, 0.1);
+      color: #ffffff;
+    }
+    .q-act-btn.q-act-del:hover:not(:disabled) {
+      background: rgba(244, 63, 94, 0.2);
+      color: #fda4af;
+    }
+    .q-act-btn:disabled {
+      opacity: 0.25;
+      pointer-events: none;
+    }
+
+    /* Reusable Dark Confirmation Modal */
+    #fs-confirm-modal {
+      position: fixed;
+      inset: 0;
+      z-index: 9850;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+      background: rgba(7, 7, 10, 0.78);
+      backdrop-filter: blur(10px);
+      -webkit-backdrop-filter: blur(10px);
+      opacity: 0;
+      visibility: hidden;
+      pointer-events: none;
+      transition: opacity 0.18s ease, visibility 0.18s ease;
+    }
+    #fs-confirm-modal.is-open {
+      opacity: 1;
+      visibility: visible;
+      pointer-events: auto;
+    }
+    #fs-confirm-card {
+      width: 100%;
+      max-width: 400px;
+      background: var(--fs-card);
+      border: 1px solid var(--fs-line);
+      border-radius: 18px;
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04), 0 24px 64px rgba(0, 0, 0, 0.85);
+      transform: translateY(8px) scale(0.96);
+      transition: transform 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+      overflow: hidden;
+    }
+    #fs-confirm-modal.is-open #fs-confirm-card {
+      transform: translateY(0) scale(1);
     }
 
 
@@ -600,99 +879,12 @@
     .select-opt.selected { background: #202028; color: var(--fs-acc); font-weight: 500; }
 
 
-    /* Parameter chips & badges (Filthy Studios) */
-    .fs-det-params {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      gap: 6px;
-      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', monospace;
-      font-size: 11px;
-      line-height: 1.4;
-    }
-    .fs-param-chip {
-      display: inline-flex;
-      align-items: center;
-      gap: 5px;
-      padding: 3px 8px;
-      border-radius: 6px;
-      background: var(--fs-card-2, #141418);
-      border: 1px solid var(--fs-line, #28282f);
-      color: var(--fs-text, #ececee);
-      white-space: nowrap;
-      user-select: text;
-      transition: border-color 0.15s ease, background 0.15s ease;
-    }
-    .fs-param-chip:hover {
-      border-color: var(--fs-line-3, #464650);
-    }
-    .fs-param-k {
-      color: var(--fs-mut, #8e8e96);
-      font-size: 9.5px;
-      font-weight: 600;
-      text-transform: uppercase;
-      letter-spacing: 0.04em;
-    }
-    .fs-param-v {
-      color: var(--fs-text-hi, #f4f4f6);
-      font-weight: 600;
-    }
-    .fs-param-chip.fs-chip-seed {
-      background: rgba(163, 179, 80, 0.08);
-      border-color: rgba(163, 179, 80, 0.35);
-      cursor: pointer;
-      user-select: none;
-    }
-    .fs-param-chip.fs-chip-seed:hover {
-      background: rgba(163, 179, 80, 0.16);
-      border-color: var(--fs-acc, #a3b350);
-    }
-    .fs-param-chip.fs-chip-seed .fs-param-v {
-      color: var(--fs-acc, #a3b350);
-    }
-    .fs-param-chip.fs-chip-model {
-      background: rgba(56, 189, 248, 0.08);
-      border-color: rgba(56, 189, 248, 0.3);
-    }
-    .fs-param-chip.fs-chip-model .fs-param-v {
-      color: #38bdf8;
-    }
-    .fs-param-chip.fs-chip-lora-active {
-      background: rgba(244, 63, 94, 0.08);
-      border-color: rgba(244, 63, 94, 0.35);
-    }
-    .fs-param-chip.fs-chip-lora-active .fs-param-v {
-      color: #fb7185;
-    }
-    .fs-param-chip.fs-chip-active {
-      background: rgba(34, 197, 94, 0.08);
-      border-color: rgba(34, 197, 94, 0.35);
-    }
-    .fs-param-chip.fs-chip-active .fs-param-v {
-      color: #4ade80;
-    }
-    .fs-param-chip.fs-chip-dim {
-      opacity: 0.55;
-      background: transparent;
-      border-color: var(--fs-line-0, #1e1e23);
-    }
-    .fs-param-chip.fs-chip-dim:hover {
-      opacity: 0.95;
-      border-color: var(--fs-line, #28282f);
-    }
-    .fs-param-chip.fs-chip-dim .fs-param-v {
-      color: var(--fs-mut, #8e8e96);
-      font-weight: 400;
-    }
-
-  
-
 /* Toast stack & Smart Reload Banner (positioned below header so it never occludes ? or status pills) */
 #fs-toast-stack {
   position: fixed;
   top: 64px;
   right: 20px;
-  z-index: 100000;
+  z-index: 9950;
   display: flex;
   flex-direction: column;
   gap: 8px;

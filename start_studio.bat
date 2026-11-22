@@ -10,19 +10,22 @@ rem Стартова сторінка відкриється миттєво й �
 start "" "%~dp0startup.html"
 
 rem Трей приховано (mutex не дасть дубля; job привʼяже сервіси до трею).
-start "" /b "" "D:\AI\imagegen\.venv\Scripts\pythonw.exe" "D:\AI\imagegen\fs_tray.py"
+start "" /b "D:\AI\imagegen\.venv\Scripts\pythonw.exe" "D:\AI\imagegen\fs_tray.py"
 
-rem Очікування UI (трей спавнить його сам)
+rem Очікування UI (трей спавнить його сам, таймаут ~2 хв)
+set /a UI_WAIT=0
 :wait_ui
-curl -s -o nul http://127.0.0.1:7860
+curl -sf -o nul http://127.0.0.1:7860/api/health
 if errorlevel 1 (
   timeout /t 2 /nobreak >nul
-  goto wait_ui
+  set /a UI_WAIT+=1
+  if %UI_WAIT% lss 60 goto wait_ui
+  goto done
 )
 
 rem Очікування ComfyUI (трей спавнить приховано)
 :wait_comfy
-curl -s -o nul http://127.0.0.1:8188/queue
+curl -sf -o nul http://127.0.0.1:8188/queue
 if errorlevel 1 (
   timeout /t 2 /nobreak >nul
   set /a WAIT_COUNT+=1

@@ -16,6 +16,11 @@ _LOCK = threading.RLock()
 _FIELDS = ("label", "text", "tip", "cat", "group", "hidden")
 
 
+def locked() -> threading.RLock:
+    """Return module RLock for atomic read-modify-write sequences."""
+    return _LOCK
+
+
 def new_id() -> str:
     return "p" + uuid.uuid4().hex[:8]
 

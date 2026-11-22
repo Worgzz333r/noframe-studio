@@ -98,6 +98,46 @@ class TestHistoryV2(unittest.TestCase):
                 self.assertTrue(thumb.endswith(".webp"))
                 self.assertTrue(Path(thumb).is_file())
 
+    def test_scan_orphans_excludes_normal_generations_with_comfy_output_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            hdir = Path(tmp) / "history"
+            comfy_out = Path(tmp) / "comfy_out"
+            normal_file = comfy_out / "qwen_00042_.png"
+            orphan_file = comfy_out / "qwen_00043_.png"
+            _make_png(normal_file)
+            _make_png(orphan_file)
+
+            with mock.patch.object(config, "history_dir", return_value=str(hdir)), mock.patch.object(
+                config, "comfy_output", return_value=str(comfy_out)
+            ), mock.patch.object(config, "history_limit", return_value=0), mock.patch.object(
+                config, "save_format", return_value="png"
+            ):
+                # Normal generation logged by pipeline.check_and_finish records comfy_output_file
+                history.log_generation(
+                    tab="qwen",
+                    prompt="normal render",
+                    params={"seed": 1, "comfy_output_file": "qwen_00042_.png"},
+                    out_path=str(normal_file),
+                )
+                orphans = history.scan_orphans()
+                self.assertEqual([o["filename"] for o in orphans], ["qwen_00043_.png"])
+
+    def test_delete_cleans_managed_history_refs_but_preserves_shared_and_external(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            hdir = Path(tmp) / "history"
+            ext_ref = Path(tmp) / "external_source.png"
+            _make_png(ext_ref)
+            with mock.patch.object(config, "history_dir", return_value=str(hdir)), mock.patch.object(
+                config, "history_limit", return_value=0
+            ), mock.patch.object(config, "save_format", return_value="png"):
+                rec = history.log_generation("qwen", "test", {"seed": 7}, ref_path=str(ext_ref), out_path=str(ext_ref))
+                managed_ref = Path(rec["ref"])
+                self.assertTrue(managed_ref.is_file())
+                history.delete_records([rec["id"]])
+                # Managed copy inside history/refs/ is cleaned up, external original is untouched
+                self.assertFalse(managed_ref.is_file())
+                self.assertTrue(ext_ref.is_file())
+
 
 if __name__ == "__main__":
     unittest.main()

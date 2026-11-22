@@ -14,25 +14,25 @@
 </head>
 <body class="max-w-[1440px] mx-auto space-y-4">
 <!-- APP HEADER -->
-  <header class="flex items-center justify-between pb-3 border-b border-[var(--fs-line)]">
-    <div class="flex items-center gap-5">
+  <header class="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-[var(--fs-line)]">
+    <div class="flex items-center gap-5 min-w-0">
       <img src="/assets/logo_256.png" alt="NoFrame Studio" class="h-9 w-auto object-contain flex-none filter drop-shadow-[0_2px_8px_rgba(163,179,80,0.25)]">
-      <div>
+      <div class="min-w-0">
         <h1 class="text-xl font-bold font-brand tracking-tight text-[var(--fs-text-hi)] m-0">
           <span class="text-[#eaf0d4]">NoFrame</span> Studio
         </h1>
-        <p class="text-xs text-[var(--fs-mut)] m-0">
-          Local image generation & editing • Qwen Image 2.1 UC int8
+        <p class="text-xs text-[var(--fs-mut)] m-0 truncate">
+          Local image generation &amp; editing · <span id="hdr-model-subtitle">Qwen Image 2.1 UC int8</span>
         </p>
       </div>
     </div>
 
     <!-- Status Badges (non-clickable indicators) + Global Help Button -->
-    <div class="flex items-center gap-2">
-      <span class="status-pill"><span id="hdr-comfy-dot" class="w-1.5 h-1.5 rounded-full bg-emerald-500 transition-colors"></span> ComfyUI :8188</span>
-      <span class="status-pill"><span id="hdr-llm-dot" class="w-1.5 h-1.5 rounded-full bg-emerald-500 transition-colors"></span> Qwen VL :8081</span>
+    <div class="flex flex-wrap items-center gap-2">
+      <span class="status-pill"><span id="hdr-comfy-dot" class="w-1.5 h-1.5 rounded-full bg-emerald-500 transition-colors"></span> <span id="hdr-comfy-label">ComfyUI :8188</span></span>
+      <span class="status-pill"><span id="hdr-llm-dot" class="w-1.5 h-1.5 rounded-full bg-emerald-500 transition-colors"></span> <span id="hdr-llm-label">Qwen VL :8081</span></span>
       <span id="hdr-vram-pill" class="status-pill text-[var(--fs-acc)]" title="GPU VRAM usage"><span id="hdr-vram-dot" class="w-1.5 h-1.5 rounded-full bg-emerald-500 transition-colors"></span> <span id="hdr-vram-text">— VRAM</span></span>
-      <button type="button" id="btn-global-help" data-action="open-guide" class="w-7 h-7 rounded-lg bg-[var(--fs-field)] border border-[var(--fs-line)] hover:border-[var(--fs-acc)] text-[var(--fs-mut)] hover:text-[var(--fs-acc)] flex items-center justify-center transition-colors ml-1" title="Guide & Shortcuts (?)" aria-label="Guide and Shortcuts">
+      <button type="button" id="btn-global-help" data-action="open-guide" class="w-7 h-7 rounded-lg bg-[var(--fs-field)] border border-[var(--fs-line)] hover:border-[var(--fs-acc)] text-[var(--fs-mut)] hover:text-[var(--fs-acc)] flex items-center justify-center transition-colors ml-1" title="Guide &amp; Shortcuts (?)" aria-label="Guide and Shortcuts">
         <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
       </button>
     </div>
@@ -70,7 +70,7 @@
       <!-- Card 1: Mask Canvas Editor (Unified Lightroom/Photoshop Frame) -->
       <div class="fs-card space-y-3">
         <div class="flex items-center justify-between gap-2 pb-0.5">
-          <p class="fs-sec !m-0">Mask Canvas Editor</p>
+          <p class="fs-sec !m-0">Base Image (Ref 1) · Mask Editor</p>
           <span id="mc-dims-badge" class="text-[10.5px] font-mono px-2 py-0.5 rounded-md bg-[var(--fs-field)] border border-[var(--fs-line)] text-[var(--fs-mut)]">—</span>
         </div>
 
@@ -154,7 +154,7 @@
               <button type="button" class="mc-mut font-mono px-1 select-none min-w-[38px] text-center hover:text-[var(--fs-text-hi)] transition-colors cursor-pointer bg-transparent border-0" id="canvas-zoom-val" data-action="mc-zoom-fit" title="Fit to view (0)">100%</button>
               <button type="button" class="mc-t sm font-mono text-xs" id="mc-btn-zin" data-action="mc-zoom-in" title="Zoom in">+</button>
               <span class="mc-vsep"></span>
-              <button type="button" class="mc-t sm" id="mc-btn-fullscreen" data-action="mc-fullscreen" title="Fullscreen (Esc)">
+              <button type="button" class="mc-t sm" id="mc-btn-fullscreen" data-action="mc-fullscreen" title="Toggle Fullscreen (Esc to exit)">
                 <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path d="M15 3h6v6"/><path d="m21 3-7 7"/><path d="m3 21 7-7"/><path d="M9 21H3v-6"/></svg>
               </button>
             </div>
@@ -165,23 +165,19 @@
       <!-- Card 2: Prompt & Modifiers -->
       <div class="fs-card space-y-4">
         <p class="fs-sec">Prompt</p>
-        <div>
+        <div id="prompt-input-wrap">
           <div class="flex justify-between items-center mb-1">
-            <label class="text-xs text-[var(--fs-text)] font-medium">Instruction / What to edit</label>
+            <label for="prompt-input" class="text-xs text-[var(--fs-text)] font-medium">Instruction / What to edit</label>
             <button type="button" id="btn-clear-prompt" data-action="edit-clear-prompt" class="text-[10.5px] text-[var(--fs-acc)] hover:underline transition-opacity" style="display: none;">Clear</button>
           </div>
-          <textarea id="prompt-input" rows="2" class="w-full bg-[var(--fs-field)] border border-[rgba(255,255,255,0.08)] rounded-xl p-3 text-xs text-[var(--fs-text)] outline-none resize-none focus:border-[var(--fs-acc)] transition-colors leading-relaxed" placeholder="Describe changes (e.g. add damp skin, cinematic lighting)..."></textarea>
+          <textarea id="prompt-input" rows="2" autocomplete="off" class="w-full bg-[var(--fs-field)] border border-[rgba(255,255,255,0.08)] rounded-xl p-3 text-xs text-[var(--fs-text)] outline-none resize-none focus:border-[var(--fs-acc)] transition-colors leading-relaxed" placeholder="Describe changes (e.g. add damp skin, cinematic lighting)..."></textarea>
         </div>
 
         <!-- Quick Toggles Row -->
         <div class="flex items-center flex-wrap gap-4 text-xs text-[var(--fs-mid)] py-0.5">
-          <label class="flex items-center gap-2 cursor-pointer select-none hover:text-[var(--fs-text-hi)] transition-colors">
+          <label id="auto-enhance-wrap" class="flex items-center gap-2 cursor-pointer select-none hover:text-[var(--fs-text-hi)] transition-colors">
             <input type="checkbox" id="q-auto-enhance" checked class="fs-check">
             <span class="text-[11.5px]">Auto-enhance prompt</span>
-          </label>
-          <label class="flex items-center gap-2 cursor-pointer select-none hover:text-[var(--fs-text-hi)] transition-colors" title="Preserve source lighting &amp; colors">
-            <input type="checkbox" id="q-keep-style" checked class="fs-check">
-            <span class="text-[11.5px]">Keep style</span>
           </label>
           <label class="flex items-center gap-2 cursor-pointer select-none hover:text-[var(--fs-text-hi)] transition-colors">
             <input type="checkbox" id="q-upscale" class="fs-check">
@@ -189,9 +185,9 @@
           </label>
         </div>
 
-        <!-- Capsule 1: Prompt Addons -->
+        <!-- Capsule 1: Prompt Addons (collapsed by default) -->
         <div class="space-y-1.5">
-          <div class="fs-toggle-bar open" data-action="toggle-section" data-target="wrap-pills">
+          <div role="button" tabindex="0" class="fs-toggle-bar" data-action="toggle-section" data-target="wrap-pills">
             <span class="fs-toggle-title">
               <svg class="w-4 h-4 fs-toggle-ico flex-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h3a1 1 0 0 0 1-1v-1a2 2 0 0 1 4 0v1a1 1 0 0 0 1 1h3a1 1 0 0 1 1 1v3a1 1 0 0 0 1 1h1a2 2 0 0 1 0 4h-1a1 1 0 0 0-1 1v3a1 1 0 0 1-1 1h-3a1 1 0 0 1-1-1v-1a2 2 0 0 0-4 0v1a1 1 0 0 1-1 1h-3a1 1 0 0 1-1-1v-3a1 1 0 0 1 1-1h1a2 2 0 0 0 0-4h-1a1 1 0 0 1-1-1v-3a1 1 0 0 1 1-1"/></svg>
               <span>Prompt Addons</span>
@@ -208,7 +204,7 @@
             </div>
           </div>
 
-          <div id="wrap-pills" class="fs-expand-wrapper open settled">
+          <div id="wrap-pills" class="fs-expand-wrapper">
             <div class="fs-expand-inner">
               <div id="edit-pills-container" class="fs-expand-content space-y-3 py-1.5">
                 <div class="text-[11px] text-[var(--fs-mut)]">Loading pills…</div>
@@ -219,7 +215,7 @@
 
         <!-- Capsule 2: Modifier Sliders (collapsed by default) -->
         <div class="space-y-1.5">
-          <div class="fs-toggle-bar" data-action="toggle-section" data-target="wrap-sliders">
+          <div role="button" tabindex="0" class="fs-toggle-bar" data-action="toggle-section" data-target="wrap-sliders">
             <span class="fs-toggle-title">
               <svg class="w-4 h-4 fs-toggle-ico flex-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 10a2 2 0 1 0 4 0a2 2 0 0 0 -4 0"/><path d="M6 4v4"/><path d="M6 12v8"/><path d="M10 16a2 2 0 1 0 4 0a2 2 0 0 0 -4 0"/><path d="M12 4v10"/><path d="M12 18v2"/><path d="M16 7a2 2 0 1 0 4 0a2 2 0 0 0 -4 0"/><path d="M18 4v1"/><path d="M18 9v11"/></svg>
               <span>Modifier Sliders</span>
@@ -248,19 +244,28 @@
         <!-- Final Prompt Area -->
         <div class="pt-0.5">
           <div class="flex justify-between items-center mb-0.5">
-            <label class="text-[11.5px] text-[var(--fs-text)] font-medium">Final Prompt</label>
+            <label for="final-prompt" class="text-[11.5px] text-[var(--fs-text)] font-medium">Final Prompt <span class="text-[10px] font-normal text-[var(--fs-mut)]">(manual override when filled)</span></label>
             <button type="button" id="btn-clear-final-prompt" data-action="edit-clear-final-prompt" class="text-[10.5px] text-[var(--fs-acc)] hover:underline transition-opacity" style="display: none;">Clear</button>
           </div>
-          <textarea id="final-prompt" rows="4" class="w-full bg-[var(--fs-field)] border border-[var(--fs-line-2)] focus:border-[var(--fs-acc)] rounded-lg p-2.5 text-xs text-[var(--fs-text)] outline-none min-h-[86px] resize-y font-mono transition-colors leading-relaxed" placeholder="Click 'Enhance Prompt' — result will appear here..."></textarea>
+          <div id="final-prompt-wrap" class="fs-final-prompt-wrap relative">
+            <textarea id="final-prompt" rows="4" autocomplete="off" class="w-full bg-[var(--fs-field)] border border-[var(--fs-line-2)] focus:border-[var(--fs-acc)] rounded-lg p-2.5 text-xs text-[var(--fs-text)] outline-none min-h-[86px] resize-y font-mono transition-colors leading-relaxed block" placeholder="Optional manual override — click 'Enhance Prompt' or type here to bypass Instruction + Auto-enhance..."></textarea>
+            <div class="fs-final-prompt-loader" aria-hidden="true">
+              <div class="fs-final-prompt-pill">
+                <span class="fs-final-prompt-spinner"></span>
+                <span>Enhancing prompt with Qwen3-VL…</span>
+              </div>
+            </div>
+          </div>
         </div>
       </div>
 
       <!-- Accordions: References & Advanced Settings -->
       <div class="space-y-1.5">
-        <div class="fs-toggle-bar" data-action="toggle-section" data-target="wrap-refs">
+        <div role="button" tabindex="0" class="fs-toggle-bar" data-action="toggle-section" data-target="wrap-refs">
           <span class="fs-toggle-title">
             <svg class="w-4 h-4 fs-toggle-ico flex-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 8h.01"/><path d="M12.5 21H6a3 3 0 0 1-3-3V6a3 3 0 0 1 3-3h12a3 3 0 0 1 3 3v6.5"/><path d="M3 16l5-5c.928-.893 2.072-.893 3 0l3.5 3.5"/><path d="M14 14l1-1c.679-.653 1.473-.829 2.214-.526"/><path d="M19 22v-6"/><path d="m16 19 3-3 3 3"/></svg>
             <span>References (optional)</span>
+            <span id="badge-refs-summary" class="fs-acc-summary is-active" style="display:none;"></span>
           </span>
           <svg class="w-3.5 h-3.5 fs-chevron flex-none" id="arr-refs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
         </div>
@@ -268,6 +273,9 @@
         <div id="wrap-refs" class="fs-expand-wrapper">
           <div class="fs-expand-inner">
             <div class="fs-expand-content space-y-2.5">
+              <div id="refs-promote-hint" class="hidden text-[11px] text-amber-300 bg-[rgba(245,158,11,0.10)] border border-[rgba(245,158,11,0.3)] rounded-lg px-2.5 py-1.5">
+                Base canvas is empty — <strong>Ref 2</strong> will be used as Base Image (Ref 1), and Ref 3 will shift to Ref 2.
+              </div>
               <div class="grid grid-cols-2 gap-2.5">
                 <!-- Ref 2 -->
                 <div class="bg-[var(--fs-card)] border border-[var(--fs-line)] rounded-xl p-2.5 flex flex-col" data-ref-slot="ref2">
@@ -275,8 +283,8 @@
                     <span class="text-[11px] font-semibold text-[var(--fs-mid)] uppercase tracking-wider">Ref 2</span>
                     <button type="button" id="ref2-clear" data-action="ref-clear" data-slot="ref2" class="hidden w-5 h-5 rounded hover:bg-[var(--fs-hover)] text-[var(--fs-mut)] hover:text-[var(--fs-danger)] flex items-center justify-center transition-colors" title="Clear Ref 2">✕</button>
                   </div>
-                  <div class="fs-ref-dropzone relative overflow-hidden" id="ref2-dropzone" data-action="ref-upload" data-slot="ref2">
-                    <img id="ref2-preview" src="" alt="Ref 2" class="hidden absolute inset-0 w-full h-full object-contain bg-[#0c0c0f]">
+                  <div role="button" tabindex="0" class="fs-ref-dropzone relative overflow-hidden" id="ref2-dropzone" data-action="ref-upload" data-slot="ref2">
+                    <img id="ref2-preview" alt="Ref 2" class="hidden absolute inset-0 w-full h-full object-contain bg-[#0c0c0f]">
                     <div id="ref2-placeholder" class="flex flex-col items-center justify-center">
                       <svg class="w-7 h-7 text-[var(--fs-acc)] mb-1" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M15 8h.01"/><path d="M12.5 21H6a3 3 0 0 1-3-3V6a3 3 0 0 1 3-3h12a3 3 0 0 1 3 3v6.5"/><path d="M3 16l5-5c.928-.893 2.072-.893 3 0l3.5 3.5"/><path d="M14 14l1-1c.679-.653 1.473-.829 2.214-.526"/><path d="M19 22v-6"/><path d="m16 19 3-3 3 3"/></svg>
                       <span class="text-xs text-[var(--fs-text)] font-semibold leading-tight">Drop Ref 2 here</span>
@@ -297,8 +305,8 @@
                     <span class="text-[11px] font-semibold text-[var(--fs-mid)] uppercase tracking-wider">Ref 3</span>
                     <button type="button" id="ref3-clear" data-action="ref-clear" data-slot="ref3" class="hidden w-5 h-5 rounded hover:bg-[var(--fs-hover)] text-[var(--fs-mut)] hover:text-[var(--fs-danger)] flex items-center justify-center transition-colors" title="Clear Ref 3">✕</button>
                   </div>
-                  <div class="fs-ref-dropzone relative overflow-hidden" id="ref3-dropzone" data-action="ref-upload" data-slot="ref3">
-                    <img id="ref3-preview" src="" alt="Ref 3" class="hidden absolute inset-0 w-full h-full object-contain bg-[#0c0c0f]">
+                  <div role="button" tabindex="0" class="fs-ref-dropzone relative overflow-hidden" id="ref3-dropzone" data-action="ref-upload" data-slot="ref3">
+                    <img id="ref3-preview" alt="Ref 3" class="hidden absolute inset-0 w-full h-full object-contain bg-[#0c0c0f]">
                     <div id="ref3-placeholder" class="flex flex-col items-center justify-center">
                       <svg class="w-7 h-7 text-[var(--fs-acc)] mb-1" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M15 8h.01"/><path d="M12.5 21H6a3 3 0 0 1-3-3V6a3 3 0 0 1 3-3h12a3 3 0 0 1 3 3v6.5"/><path d="M3 16l5-5c.928-.893 2.072-.893 3 0l3.5 3.5"/><path d="M14 14l1-1c.679-.653 1.473-.829 2.214-.526"/><path d="M19 22v-6"/><path d="m16 19 3-3 3 3"/></svg>
                       <span class="text-xs text-[var(--fs-text)] font-semibold leading-tight">Drop Ref 3 here</span>
@@ -319,12 +327,16 @@
       </div>
 
       <div class="space-y-1.5">
-        <div class="fs-toggle-bar" data-action="toggle-section" data-target="wrap-adv">
-          <span class="fs-toggle-title">
+        <div role="button" tabindex="0" class="fs-toggle-bar" data-action="toggle-section" data-target="wrap-adv">
+          <span class="fs-toggle-title min-w-0">
             <svg class="w-4 h-4 fs-toggle-ico flex-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 7h-9M5 7H4M14 17H4M20 17h-2M9 5v4M16 15v4"/></svg>
             <span>Advanced Settings</span>
+            <span id="badge-adv-summary" class="fs-acc-summary">25 st · 0.90 den</span>
           </span>
-          <svg class="w-3.5 h-3.5 fs-chevron flex-none" id="arr-adv" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
+          <div class="flex items-center gap-2 shrink-0">
+            <button type="button" id="btn-adv-unlock-seed" data-action="edit-random-seed" class="fs-toggle-reset-link" title="Unlock fixed seed back to random (-1)" style="display:none;">Unlock seed</button>
+            <svg class="w-3.5 h-3.5 fs-chevron flex-none" id="arr-adv" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
+          </div>
         </div>
 
         <div id="wrap-adv" class="fs-expand-wrapper">
@@ -590,7 +602,7 @@
             </svg>
             <p class="text-xs font-medium text-[var(--fs-mut)] m-0">Result will appear here</p>
           </div>
-          <img id="result-img" src="" data-action="edit-result-view" class="absolute inset-0 w-full h-full object-contain hidden cursor-zoom-in" alt="Generated result preview">
+          <img id="result-img" data-action="edit-result-view" class="absolute inset-0 w-full h-full object-contain hidden cursor-zoom-in" alt="Generated result preview">
         </div>
 
         <div class="grid grid-cols-2 gap-3">
@@ -733,20 +745,20 @@
             <p class="fs-sec !m-0">Pill Definition</p>
             <p class="text-[11px] text-[var(--fs-mut)] m-0 mt-0.5">Edit prompt tokens, category, and exclusive group</p>
           </div>
-          <span id="pill-editor-badge" class="chip text-[11px] font-mono text-[var(--fs-acc)]"><span class="w-1.5 h-1.5 rounded-full bg-[var(--fs-acc)]"></span>Editing: Damp skin</span>
+          <span id="pill-editor-badge" class="chip text-[11px] font-mono text-[var(--fs-acc)]"><span class="w-1.5 h-1.5 rounded-full bg-[var(--fs-acc)]"></span>Loading…</span>
         </div>
 
         <div class="space-y-3.5">
           <!-- Label -->
           <div>
-            <label class="text-[11px] font-medium text-[var(--fs-mut)] uppercase tracking-wider block mb-1">Display Label</label>
+            <label for="pill-edit-name" class="text-[11px] font-medium text-[var(--fs-mut)] uppercase tracking-wider block mb-1">Display Label</label>
             <input type="text" id="pill-edit-name" placeholder="e.g. Damp skin" class="w-full bg-[var(--fs-field)] border border-[var(--fs-line-2)] rounded-lg px-3 py-2 text-xs text-[var(--fs-text)] focus:border-[var(--fs-acc)] transition-colors outline-none">
           </div>
 
           <!-- Category & Exclusive Group -->
           <div class="grid grid-cols-2 gap-3">
             <div>
-              <label class="text-[11px] font-medium text-[var(--fs-mut)] uppercase tracking-wider block mb-1">Category</label>
+              <label for="pill-edit-cat" class="text-[11px] font-medium text-[var(--fs-mut)] uppercase tracking-wider block mb-1">Category</label>
               <input type="text" id="pill-edit-cat" list="studio-cat-suggestions" placeholder="Skin, Film, Lighting..." class="w-full bg-[var(--fs-field)] border border-[var(--fs-line-2)] rounded-lg px-3 py-2 text-xs text-[var(--fs-text)] focus:border-[var(--fs-acc)] transition-colors outline-none">
               <datalist id="studio-cat-suggestions">
                 <option value="Skin"></option>
@@ -759,8 +771,8 @@
             </div>
             <div>
               <div class="flex items-center gap-1.5 mb-1">
-                <label class="text-[11px] font-medium text-[var(--fs-mut)] uppercase tracking-wider">Group (Optional)</label>
-                <span class="fs-info-tip" data-tip="Pills sharing the same group name are mutually exclusive — enabling one automatically disables others in that group.">
+                <label for="pill-edit-group" class="text-[11px] font-medium text-[var(--fs-mut)] uppercase tracking-wider">Group (Optional)</label>
+                <span class="fs-info-tip tip-right" tabindex="0" data-tip="Pills sharing the same group name are mutually exclusive — enabling one automatically disables others in that group.">
                   <svg class="w-3.5 h-3.5 text-[var(--fs-mut)] hover:text-[var(--fs-acc)] transition-colors cursor-help" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
                 </span>
               </div>
@@ -771,7 +783,7 @@
           <!-- Prompt Trigger with AI Auto-complete Button -->
           <div>
             <div class="flex items-center justify-between mb-1">
-              <label class="text-[11px] font-medium text-[var(--fs-mut)] uppercase tracking-wider">Prompt Trigger Snippet</label>
+              <label for="pill-edit-snippet" class="text-[11px] font-medium text-[var(--fs-mut)] uppercase tracking-wider">Prompt Trigger Snippet</label>
               <button type="button" id="btn-pill-complete" data-action="pill-autocomplete" class="btn btn-sm btn-secondary text-[11px] text-[var(--fs-acc)] !h-6 !pl-2.5 !pr-3 flex items-center gap-1.5 hover:border-[var(--fs-acc)] transition-all" title="Let Qwen 4B enhancer expand or fill missing fields">
                 <svg class="w-3 h-3 text-[var(--fs-acc)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M5.6 18.4l2.1-2.1M16.3 7.7l2.1-2.1"/></svg>
                 <span>Complete with Qwen 4B</span>
@@ -782,7 +794,7 @@
 
           <!-- Tooltip / Notes -->
           <div>
-            <label class="text-[11px] font-medium text-[var(--fs-mut)] uppercase tracking-wider block mb-1">Tooltip / Notes (Optional)</label>
+            <label for="pill-edit-desc" class="text-[11px] font-medium text-[var(--fs-mut)] uppercase tracking-wider block mb-1">Tooltip / Notes (Optional)</label>
             <input type="text" id="pill-edit-desc" placeholder="Short description shown on hover" class="w-full bg-[var(--fs-field)] border border-[var(--fs-line-2)] rounded-lg px-3 py-2 text-xs text-[var(--fs-text)] focus:border-[var(--fs-acc)] transition-colors outline-none">
           </div>
 
@@ -797,11 +809,14 @@
 
         <!-- Form Actions -->
         <div class="flex items-center gap-2 pt-2 border-t border-[var(--fs-line-0)]">
+          <button type="button" id="btn-pill-delete-one" data-action="pill-delete-one" class="btn btn-sm btn-danger flex items-center justify-center gap-1.5 text-xs !px-3 disabled:opacity-40 disabled:cursor-not-allowed" title="Delete this pill">
+            <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 7h16M10 11v6M14 11v6M5 7l1 12a2 2 0 0 0 2 2h8a2 2 0 0 0 2 -2l1 -12M9 7V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v3"/></svg>
+          </button>
           <button type="button" data-action="pill-reset" class="btn btn-sm btn-secondary flex-1 flex items-center justify-center gap-1.5">
             <svg class="w-3.5 h-3.5 text-[var(--fs-mut)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>
             <span>Reset Changes</span>
           </button>
-          <button type="button" data-action="pill-save" class="btn btn-sm btn-primary flex-1 flex items-center justify-center gap-1.5">
+          <button type="button" id="btn-pill-save" data-action="pill-save" class="btn btn-sm btn-primary flex-1 flex items-center justify-center gap-1.5">
             <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg>
             <span id="btn-save-pill-label">Save Pill</span>
           </button>
@@ -819,7 +834,7 @@
             <p class="fs-sec !m-0">Sliders Registry</p>
             <p class="text-[11px] text-[var(--fs-mut)] m-0 mt-0.5">Discrete scale prompt modifiers</p>
           </div>
-          <span id="studio-sliders-count" class="text-[11px] font-mono text-[var(--fs-acc)] bg-[rgba(163,179,80,0.12)] px-2.5 py-0.5 rounded-full border border-[rgba(163,179,80,0.25)]">4 sliders</span>
+          <span id="studio-sliders-count" class="text-[11px] font-mono text-[var(--fs-acc)] bg-[rgba(163,179,80,0.12)] px-2.5 py-0.5 rounded-full border border-[rgba(163,179,80,0.25)]">0 sliders</span>
         </div>
 
         <div class="flex items-center gap-2">
@@ -869,7 +884,7 @@
             <p class="fs-sec !m-0">Slider Definition &amp; Step Mapper</p>
             <p class="text-[11px] text-[var(--fs-mut)] m-0 mt-0.5">Define discrete prompt phrases and drift protection</p>
           </div>
-          <span id="slider-editor-badge" class="chip font-mono text-[11px] text-[var(--fs-acc)]"><span class="w-1.5 h-1.5 rounded-full bg-[var(--fs-acc)]"></span>Editing: Breast size</span>
+          <span id="slider-editor-badge" class="chip font-mono text-[11px] text-[var(--fs-acc)]"><span class="w-1.5 h-1.5 rounded-full bg-[var(--fs-acc)]"></span>Loading…</span>
         </div>
 
         <!-- Slider Identity -->
@@ -953,12 +968,15 @@
           </label>
         </div>
 
-        <div class="sticky bottom-0 z-10 -mx-4 -mb-4 px-4 py-3 bg-[var(--fs-card)]/95 backdrop-blur-sm flex items-center gap-2 border-t border-[var(--fs-line-0)] rounded-b-2xl">
+        <div class="sticky bottom-0 z-10 -mx-5 -mb-5 px-5 py-3 fs-sticky-save-bar flex items-center gap-2 border-t border-[var(--fs-line-0)] rounded-b-2xl">
+          <button type="button" id="btn-slider-delete-one" data-action="slider-delete-one" class="btn btn-sm btn-danger flex items-center justify-center gap-1.5 text-xs !px-3 disabled:opacity-40 disabled:cursor-not-allowed" title="Delete this slider">
+            <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 7h16M10 11v6M14 11v6M5 7l1 12a2 2 0 0 0 2 2h8a2 2 0 0 0 2 -2l1 -12M9 7V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v3"/></svg>
+          </button>
           <button type="button" data-action="slider-reset" class="btn btn-sm btn-secondary flex-1 flex items-center justify-center gap-1.5">
             <svg class="w-3.5 h-3.5 text-[var(--fs-mut)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>
             <span>Reset Changes</span>
           </button>
-          <button type="button" data-action="slider-save" class="btn btn-sm btn-primary flex-1 flex items-center justify-center gap-1.5">
+          <button type="button" id="btn-slider-save" data-action="slider-save" class="btn btn-sm btn-primary flex-1 flex items-center justify-center gap-1.5">
             <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"/></svg>
             <span id="btn-save-slider-label">Save Slider</span>
           </button>
@@ -992,14 +1010,14 @@
                 <input type="checkbox" id="exp-inc-pills" checked class="fs-check">
                 <span>Prompt Pills</span>
               </label>
-              <span id="exp-pills-stat" class="text-[11px] font-mono text-[var(--fs-mut)]">6 items</span>
+              <span id="exp-pills-stat" class="text-[11px] font-mono text-[var(--fs-mut)]">0 items</span>
             </div>
             <div class="flex items-center justify-between">
               <label class="fs-check-label text-xs text-[var(--fs-text)]">
                 <input type="checkbox" id="exp-inc-sliders" checked class="fs-check">
                 <span>Modifier Sliders</span>
               </label>
-              <span id="exp-sliders-stat" class="text-[11px] font-mono text-[var(--fs-mut)]">4 items</span>
+              <span id="exp-sliders-stat" class="text-[11px] font-mono text-[var(--fs-mut)]">0 items</span>
             </div>
             <div class="pt-2 border-t border-[var(--fs-line-0)] flex items-center justify-between">
               <label class="fs-check-label text-xs text-[var(--fs-mut)]">
@@ -1014,7 +1032,7 @@
               <label class="text-[11px] font-medium text-[var(--fs-mut)] uppercase tracking-wider">JSON Preview</label>
               <span id="exp-items-summary" class="text-[10.5px] font-mono text-[var(--fs-mut)]">0 items selected</span>
             </div>
-            <pre id="exp-json-preview" class="w-full h-[210px] overflow-auto bg-[var(--fs-field)] border border-[var(--fs-line)] rounded-xl p-3 text-[11px] font-mono text-[var(--fs-text)] leading-relaxed m-0 select-all"></pre>
+            <pre id="exp-json-preview" class="w-full h-[210px] overflow-auto bg-[var(--fs-field)] border border-[var(--fs-line)] rounded-xl p-3 text-[11px] font-mono text-[var(--fs-text)] leading-relaxed m-0 select-text"></pre>
           </div>
         </div>
 
@@ -1101,7 +1119,7 @@
         <div class="min-w-0">
           <div class="flex items-center gap-1.5">
             <p class="fs-sec !m-0">Generation History</p>
-            <button type="button" data-action="lib-refresh" class="w-5 h-5 rounded-md text-[var(--fs-mut)] hover:text-[var(--fs-acc)] hover:bg-white/[0.06] transition-all flex items-center justify-center cursor-pointer" title="Refresh Gallery">
+            <button type="button" id="btn-lib-refresh" data-action="lib-refresh" class="fs-icon-refresh" title="Refresh Gallery">
               <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8.1 8.1 0 0 0 -15.5 -2m-.5 -4v4h4"/><path d="M4 13a8.1 8.1 0 0 0 15.5 2m.5 4v-4h-4"/></svg>
             </button>
           </div>
@@ -1171,13 +1189,13 @@
             <span class="text-[11px] text-[var(--fs-acc)] font-medium">Loading older generations...</span>
           </div>
           <div id="lib-end-of-history" class="hidden text-[10.5px] text-[var(--fs-mut)] opacity-70">
-            ✓ All 36 generations loaded
+            ✓ All generations loaded
           </div>
         </div>
       </div>
 
       <!-- Floating Compare Pick Hint Pill (Bottom-center inside gallery, zero layout gap when idle) -->
-      <div id="lib-cmp-hint-bar" class="absolute bottom-3 left-1/2 z-20 items-center gap-2 px-3 py-1.5 bg-[#121216]/95 backdrop-blur-md border border-[var(--fs-acc)]/50 rounded-full text-[11px] font-mono shadow-[0_8px_28px_rgba(0,0,0,0.75)] whitespace-nowrap">
+      <div id="lib-cmp-hint-bar" class="absolute bottom-3 left-1/2 z-20 items-center gap-2 px-3 py-1.5 bg-[#121216]/95 backdrop-blur-md border rounded-full text-[11px] font-mono shadow-[0_8px_28px_rgba(0,0,0,0.75)] whitespace-nowrap">
         <span class="w-2 h-2 rounded-full bg-[var(--fs-acc)] animate-pulse shrink-0"></span>
         <span id="lib-cmp-hint-text" class="text-[var(--fs-text-hi)] font-medium">Pick 2 to compare (0/2)</span>
         <button type="button" data-action="lib-cancel-cmp2" class="text-[10.5px] text-[var(--fs-mut)] hover:text-white underline ml-1 cursor-pointer">Cancel</button>
@@ -1210,15 +1228,15 @@
       <div class="flex items-center justify-between pb-1.5 border-b border-[var(--fs-line-0)] gap-3">
         <div class="min-w-0 flex-1">
           <div class="flex items-center text-[12.5px] font-mono font-medium text-[#d4b455] tracking-tight min-w-0" id="hist-meta-ts">
-            <span id="hist-meta-time" class="shrink-0">2026-11-20 17:15:20</span>
+            <span id="hist-meta-time" class="shrink-0">No selection</span>
             <span class="mx-1 shrink-0 text-[#d4b455]/70">·</span>
-            <span id="hist-meta-model" class="truncate min-w-0" title="qwen2.5-vl-7b-instruct-vision-editor-ultra-fp16-v2.1">qwen2.5-vl-7b-instruct-vision-editor-ultra-fp16-v2.1</span>
+            <span id="hist-meta-model" class="truncate min-w-0">—</span>
             <span class="mx-1 shrink-0 text-[#d4b455]/70">·</span>
-            <span id="hist-meta-gen" class="shrink-0">GEN #36</span>
+            <span id="hist-meta-gen" class="shrink-0">—</span>
           </div>
         </div>
         <div class="flex items-center shrink-0">
-          <button type="button" id="hist-fav-toggle-btn" data-action="lib-toggle-current-fav" class="w-7 h-7 rounded-md border border-[var(--fs-line)] bg-[var(--fs-field)] text-[var(--fs-mut)] hover:text-[#fbbf24] hover:border-[#fbbf24]/70 transition-all flex items-center justify-center cursor-pointer shadow-sm" title="Bookmark (B)">
+          <button type="button" id="hist-fav-toggle-btn" data-action="lib-toggle-current-fav" class="w-7 h-7 rounded-md border border-[var(--fs-line)] bg-[var(--fs-field)] text-[var(--fs-mut)] hover:text-[#fbbf24] hover:border-[#fbbf24]/70 transition-all flex items-center justify-center cursor-pointer shadow-sm disabled:opacity-40 disabled:pointer-events-none" title="Bookmark (B)" disabled>
             <span class="fav-icon flex items-center justify-center pointer-events-none">
               <svg class="ico-bm-outline w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path></svg>
               <svg class="ico-bm-filled w-3.5 h-3.5 hidden" viewBox="0 0 24 24" fill="currentColor"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path></svg>
@@ -1230,8 +1248,8 @@
       <!-- HERO PREVIEW + COMPACT STAGE SWITCHER STRIP -->
       <div id="hist-side-container" class="flex-1 min-h-[210px] flex gap-2.5 items-stretch min-w-0">
         <!-- Main Large Hero Preview (Zero text badges overlaid on photo) -->
-        <div data-action="lib-open-viewer" class="flex-1 min-w-0 h-full rounded-xl overflow-hidden border border-[var(--fs-line)] bg-[#0c0c10] flex items-center justify-center cursor-zoom-in group relative" title="Click for fullscreen view (Space)">
-          <img id="hist-hero-img" class="w-full h-full object-contain" src="" alt="Active stage preview">
+        <div role="button" tabindex="0" data-action="lib-open-viewer" class="flex-1 min-w-0 h-full rounded-xl overflow-hidden border border-[var(--fs-line)] bg-[#0c0c10] flex items-center justify-center cursor-zoom-in group relative" title="Click for fullscreen view (Space)">
+          <img id="hist-hero-img" class="w-full h-full object-contain" alt="Active stage preview">
           <span class="absolute bottom-2.5 right-2.5 px-2.5 py-1 rounded-md bg-black/75 backdrop-blur-md border border-white/15 opacity-0 group-hover:opacity-100 text-[10.5px] font-mono text-white/90 transition-opacity pointer-events-none flex items-center gap-1.5">
             <svg class="w-3 h-3 text-[var(--fs-acc)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M15 3h6v6"/><path d="m21 3-7 7"/><path d="m3 21 7-7"/><path d="M9 21H3v-6"/></svg>
             <span>Fullscreen · Space</span>
@@ -1241,112 +1259,28 @@
         <!-- Compact Stage Switcher Column (Result / Pre-upscale / Reference) -->
         <div class="w-[74px] shrink-0 flex flex-col gap-2">
           <button type="button" id="hist-fig-out" data-action="lib-stage" data-stage="out" class="hist-stage-thumb active w-full aspect-square rounded-lg overflow-hidden relative cursor-pointer p-0" title="Show Result">
-            <img id="hist-thumb-out" class="w-full h-full object-contain" src="" alt="Result">
+            <img id="hist-thumb-out" class="w-full h-full object-contain" alt="Result">
             <span class="absolute inset-x-0 bottom-0 bg-black/75 text-[9.5px] font-mono text-[var(--fs-acc)] py-0.5 text-center leading-tight">Result</span>
           </button>
           <button type="button" id="hist-fig-raw" data-action="lib-stage" data-stage="raw" class="hist-stage-thumb w-full aspect-square rounded-lg overflow-hidden relative cursor-pointer p-0" title="Show Pre-upscale">
-            <img id="hist-thumb-raw" class="w-full h-full object-contain" src="" alt="Pre-upscale">
+            <img id="hist-thumb-raw" class="w-full h-full object-contain" alt="Pre-upscale">
             <span class="absolute inset-x-0 bottom-0 bg-black/75 text-[9.5px] font-mono text-[var(--fs-mid)] py-0.5 text-center leading-tight">Pre-up</span>
           </button>
           <button type="button" id="hist-fig-ref" data-action="lib-stage" data-stage="ref" class="hist-stage-thumb w-full aspect-square rounded-lg overflow-hidden relative cursor-pointer p-0" title="Show Reference">
-            <img id="hist-thumb-ref" class="w-full h-full object-contain" src="" alt="Reference">
+            <img id="hist-thumb-ref" class="w-full h-full object-contain" alt="Reference">
             <span class="absolute inset-x-0 bottom-0 bg-black/75 text-[9.5px] font-mono text-[var(--fs-mid)] py-0.5 text-center leading-tight">Ref</span>
           </button>
         </div>
       </div>
 
-      <!-- DETAILED PARAMETERS MATRIX (Studio Chips Layout) -->
+      <!-- DETAILED PARAMETERS MATRIX (Populated by library.js) -->
       <div class="space-y-1.5 py-1">
         <label class="text-[12.5px] font-bold text-[var(--fs-text-hi)]">Generation Parameters</label>
         <div id="hist-params-detailed" class="hud-box">
-          <div class="hud-strip justify-between">
-            <button type="button" class="hud-seed-btn flex items-center gap-1 cursor-pointer group shrink-0" title="Click to copy seed">
-              <span class="text-[var(--fs-mut)] text-[9.5px] pointer-events-none select-none">SEED</span>
-              <span class="font-bold text-[var(--fs-acc)] group-hover:text-white group-hover:underline underline-offset-2 group-active:text-emerald-300 transition-colors">948201940128</span>
-              <svg class="w-3 h-3 text-[var(--fs-acc)] opacity-70 group-hover:opacity-100 group-hover:text-white transition-all pointer-events-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
-            </button>
-
-            <span class="hud-sep"></span>
-
-            <div class="flex items-center gap-0.5 text-[var(--fs-text-hi)] shrink-0">
-              <span class="font-bold">35</span><span class="text-[var(--fs-mut)] text-[9.5px]">st</span>
-              <span class="text-[var(--fs-mut)] mx-0.5">·</span>
-              <span class="font-bold">0.85</span><span class="text-[var(--fs-mut)] text-[9.5px]">den</span>
-            </div>
-
-            <span class="hud-sep"></span>
-
-            <div class="flex items-center gap-1 min-w-0 truncate shrink" title="cyberpunk_techwear_iridescent_v3.4 · 0.95">
-              <span class="text-[var(--fs-mut)] text-[9.5px] shrink-0">LORA</span>
-              <span class="truncate text-rose-300 font-medium">cyberpunk (0.95)</span>
-            </div>
-
-            <span class="hud-sep"></span>
-
-            <div class="flex items-center gap-1 min-w-0 truncate shrink" title="Upscaler Model: 4x_ultrasharp_esrgan">
-              <span class="text-[var(--fs-mut)] text-[9.5px] shrink-0">UPSC</span>
-              <span class="truncate text-emerald-400 font-medium">ultrasharp</span>
-            </div>
-
-            <span class="hud-sep"></span>
-
-            <svg id="hud-chevron" class="w-3.5 h-3.5 hud-chevron flex-none ml-auto text-[var(--fs-mut)] pointer-events-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
+          <div class="hud-strip justify-between text-[var(--fs-mut)]">
+            <span>Select a generation to inspect parameters</span>
           </div>
-
-          <div id="hud-drawer" class="is-collapsed max-h-[175px] overflow-y-auto p-3 pr-2 text-xs font-mono text-[var(--fs-mut)] space-y-2 select-text">
-            <div class="space-y-1.5">
-              <div class="flex justify-between items-start gap-2"><span class="shrink-0">Resolution:</span> <span class="text-white text-right">2048 × 2048 px</span></div>
-              <div class="flex justify-between items-start gap-2"><span class="shrink-0">Upscaler Model:</span> <span class="text-emerald-400 text-right">4x_ultrasharp_esrgan</span></div>
-              <div class="flex justify-between items-start gap-2"><span class="shrink-0">Full LoRA:</span> <span class="text-rose-300 text-right">cyberpunk_techwear_iridescent_v3.4 (0.95)</span></div>
-              <div class="flex justify-between items-start gap-2"><span class="shrink-0">Enhance:</span> <span class="text-emerald-400 text-right">Enabled</span></div>
-              <div class="flex justify-between items-start gap-2"><span class="shrink-0">Model:</span> <span class="text-amber-300 text-right break-all" title="qwen2.5-vl-7b-instruct-vision-editor-ultra-fp16-v2.1">qwen2.5-vl-7b-instruct-vision-editor-ultra-fp16-v2.1</span></div>
-              <div class="flex justify-between items-start gap-2"><span class="shrink-0">Inpaint Mask:</span> <span class="text-white/50 text-right">None</span></div>
-              <div class="flex justify-between items-start gap-2"><span class="shrink-0">Inpaint Crop:</span> <span class="text-white/50 text-right">Disabled</span></div>
-              <div class="flex justify-between items-start gap-2"><span class="shrink-0">Extra Refs:</span> <span class="text-cyan-400 text-right">1 image</span></div>
-            </div>
-            
-            <!-- Applied Prompt Pills -->
-            <div class="pt-2 border-t border-[var(--fs-line-0)]">
-              <div class="flex items-center justify-between text-[11px] font-semibold text-[var(--fs-text-hi)] mb-1.5">
-                <span>Applied Prompt Pills</span>
-                <span class="text-[10px] text-[var(--fs-mut)]">6 active</span>
-              </div>
-              <div class="flex flex-wrap gap-1.5">
-                <span class="px-2 py-0.5 rounded-md bg-[var(--fs-btn-ghost)] text-[var(--fs-acc)] text-[10.5px] border border-[var(--fs-line-2)]">cyberpunk</span>
-                <span class="px-2 py-0.5 rounded-md bg-[var(--fs-btn-ghost)] text-[var(--fs-acc)] text-[10.5px] border border-[var(--fs-line-2)]">techwear</span>
-                <span class="px-2 py-0.5 rounded-md bg-[var(--fs-btn-ghost)] text-[var(--fs-acc)] text-[10.5px] border border-[var(--fs-line-2)]">editorial</span>
-                <span class="px-2 py-0.5 rounded-md bg-[var(--fs-btn-ghost)] text-[var(--fs-acc)] text-[10.5px] border border-[var(--fs-line-2)]">cinematic_rain</span>
-                <span class="px-2 py-0.5 rounded-md bg-[var(--fs-btn-ghost)] text-[var(--fs-acc)] text-[10.5px] border border-[var(--fs-line-2)]">volumetric_fog</span>
-                <span class="px-2 py-0.5 rounded-md bg-[var(--fs-btn-ghost)] text-[var(--fs-acc)] text-[10.5px] border border-[var(--fs-line-2)]">holographic</span>
-              </div>
-            </div>
-
-            <!-- Applied Sliders -->
-            <div class="pt-2 border-t border-[var(--fs-line-0)]">
-              <div class="flex items-center justify-between text-[11px] font-semibold text-[var(--fs-text-hi)] mb-1.5">
-                <span>Applied Sliders</span>
-                <span class="text-[10px] text-[var(--fs-mut)]">4 tuned</span>
-              </div>
-              <div class="flex flex-wrap gap-1.5">
-                <span class="px-2 py-0.5 rounded-md bg-[var(--fs-btn-ghost)] text-[10.5px] border border-[var(--fs-line-2)] flex items-center gap-1.5">
-                  <span class="text-[var(--fs-mut)]">contrast:</span>
-                  <span class="font-bold text-amber-300 font-mono">+0.65</span>
-                </span>
-                <span class="px-2 py-0.5 rounded-md bg-[var(--fs-btn-ghost)] text-[10.5px] border border-[var(--fs-line-2)] flex items-center gap-1.5">
-                  <span class="text-[var(--fs-mut)]">film_grain:</span>
-                  <span class="font-bold text-amber-300 font-mono">0.35</span>
-                </span>
-                <span class="px-2 py-0.5 rounded-md bg-[var(--fs-btn-ghost)] text-[10.5px] border border-[var(--fs-line-2)] flex items-center gap-1.5">
-                  <span class="text-[var(--fs-mut)]">bloom:</span>
-                  <span class="font-bold text-amber-300 font-mono">0.45</span>
-                </span>
-                <span class="px-2 py-0.5 rounded-md bg-[var(--fs-btn-ghost)] text-[10.5px] border border-[var(--fs-line-2)] flex items-center gap-1.5">
-                  <span class="text-[var(--fs-mut)]">skin_detail:</span>
-                  <span class="font-bold text-amber-300 font-mono">0.85</span>
-                </span>
-              </div>
-            </div>
-          </div>
+          <div id="hud-drawer" class="is-collapsed max-h-[175px] overflow-y-auto p-3 pr-2 text-xs font-mono text-[var(--fs-mut)] space-y-2 select-text"></div>
         </div>
       </div>
 
@@ -1652,7 +1586,7 @@
   <div id="qv3-stack-wrapper" class="is-idle">
 
     <!-- 1. Collapsed State: Single Compact Pill Button -->
-    <div class="queue-pill-btn" id="queue-pill-btn" data-action="queue-expand" title="Click to view Generation Queue">
+    <div role="button" tabindex="0" class="queue-pill-btn" id="queue-pill-btn" data-action="queue-expand" title="Click to view Generation Queue">
       
       <!-- Idle Content -->
       <div id="qv3-card-idle-content" class="flex items-center justify-between w-full h-full text-xs">
@@ -1667,11 +1601,11 @@
       </div>
 
       <!-- Active Content with Direct Pause & Stop Quick Actions -->
-      <div id="qv3-card-active-pill" class="flex items-center justify-between w-full h-full text-xs gap-1.5" style="display:none;">
-        <div class="flex items-center gap-1.5 min-w-0">
+      <div id="qv3-card-active-pill" class="flex items-center justify-between w-full h-full text-xs gap-1.5 min-w-0" style="display:none;">
+        <div class="flex items-center gap-1.5 min-w-0 flex-1">
           <span class="w-2 h-2 rounded-full bg-[var(--fs-acc)] animate-pulse flex-none" id="qv3-pill-dot"></span>
-          <span class="font-mono font-bold text-[11px] text-[var(--fs-acc)] flex-none" id="qv3-pill-pct">68%</span>
-          <span class="font-medium text-[var(--fs-text-hi)] text-[11px] whitespace-nowrap" id="qv3-pill-title">In Process</span>
+          <span class="font-mono font-bold text-[11px] text-[var(--fs-acc)] flex-none" id="qv3-pill-pct">0%</span>
+          <span class="font-medium text-[var(--fs-text-hi)] text-[11px] truncate" id="qv3-pill-title">Working</span>
         </div>
 
         <div class="flex items-center gap-1 flex-none">
@@ -1680,8 +1614,8 @@
             <svg class="w-2.5 h-2.5" viewBox="0 0 24 24" fill="currentColor" id="qv3-pill-icon-pause"><path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/></svg>
           </button>
 
-          <!-- 2. Quick Stop Action -->
-          <button type="button" data-action="queue-stop-current" class="w-5 h-5 rounded flex items-center justify-center text-rose-300 hover:text-rose-200 bg-[rgba(244,63,94,0.15)] hover:bg-[rgba(244,63,94,0.25)] border border-[rgba(244,63,94,0.35)] transition-all shadow-sm" id="qv3-pill-btn-stop" title="Stop current generation">
+          <!-- 2. Quick Stop Action (requires confirmation) -->
+          <button type="button" data-action="queue-stop-current" class="w-5 h-5 rounded flex items-center justify-center text-rose-300 hover:text-rose-200 bg-[rgba(244,63,94,0.15)] hover:bg-[rgba(244,63,94,0.25)] border border-[rgba(244,63,94,0.35)] transition-all shadow-sm" id="qv3-pill-btn-stop" title="Stop current generation (asks confirmation)">
             <svg class="w-2.5 h-2.5" viewBox="0 0 24 24" fill="currentColor"><rect x="4" y="4" width="16" height="16" rx="2"/></svg>
           </button>
 
@@ -1690,7 +1624,7 @@
 
           <!-- Queue Count & Expand Chevron -->
           <span class="text-[11px] text-[var(--fs-mut)] hover:text-[var(--fs-acc)] font-mono font-semibold flex items-center gap-0.5 transition-colors" title="Expand queue drawer">
-            <span id="qv3-pill-count">3</span>
+            <span id="qv3-pill-count">0</span>
             <svg class="w-3 h-3 text-[var(--fs-acc)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="m18 15-6-6-6 6"/></svg>
           </span>
         </div>
@@ -1706,7 +1640,7 @@
             <svg class="w-3.5 h-3.5 text-[var(--fs-acc)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 6h16M4 12h16M4 18h12"/></svg>
             <span class="whitespace-nowrap font-medium">Queue</span>
           </span>
-          <span class="text-[10px] px-1.5 py-0.2 bg-[var(--fs-card-2)] rounded border border-[var(--fs-line)] text-[var(--fs-acc)] font-mono" id="film-reel-badge">3 in queue</span>
+          <span class="text-[10px] px-1.5 py-0.5 bg-[var(--fs-card-2)] rounded border border-[var(--fs-line)] text-[var(--fs-acc)] font-mono" id="film-reel-badge">0 in queue</span>
         </div>
         <span class="text-[var(--fs-mut)] group-hover:text-[var(--fs-text-hi)] transition-colors flex items-center" aria-hidden="true">
           <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6"/></svg>
@@ -1735,11 +1669,11 @@
       </div>
 
       <!-- Active Job Card -->
-      <div class="film-reel-card active-reel space-y-2 cursor-pointer" id="qv3-reel-active-card" data-action="queue-load-job" title="Click to load active job parameters &amp; images into editor">
+      <div class="film-reel-card active-reel space-y-2 cursor-pointer" id="qv3-reel-active-card" data-action="queue-load-job" title="Click to load active job parameters &amp; images into editor" style="display:none;">
         <div class="flex items-center justify-between text-[10.5px]">
           <span class="font-mono text-[var(--fs-acc)] flex items-center gap-1.5 font-semibold" id="qv3-reel-active-title">
             <span class="w-1.5 h-1.5 rounded-full bg-[var(--fs-acc)] animate-pulse" id="qv3-reel-active-dot"></span>
-            <span>GENERATION #01 · ACTIVE</span>
+            <span>ACTIVE</span>
           </span>
         </div>
         <div class="flex items-start gap-2.5">
@@ -1748,21 +1682,19 @@
             <svg class="w-5 h-5 text-[var(--fs-line-3)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M15 8h.01"/><path d="M3 6a3 3 0 0 1 3 -3h12a3 3 0 0 1 3 3v12a3 3 0 0 1 -3 3h-12a3 3 0 0 1 -3 -3v-12z"/><path d="M3 16l5 -5c.928 -.893 2.072 -.893 3 0l5 5"/><path d="M14 14l1 -1c.928 -.893 2.072 -.893 3 0l3 3"/></svg>
           </div>
           <div class="flex-1 min-w-0 space-y-1">
-            <p class="text-xs text-[var(--fs-text-hi)] line-clamp-2 leading-tight m-0" id="qv3-reel-prompt">
-              ultra-detailed portrait of young attractive woman, glowing damp skin...
-            </p>
+            <p class="text-xs text-[var(--fs-text-hi)] line-clamp-2 leading-tight m-0" id="qv3-reel-prompt"></p>
           </div>
         </div>
         <div class="w-full h-1.5 rounded-full bg-[var(--fs-line)] overflow-hidden">
-          <div class="h-full bg-[var(--fs-acc)] rounded-full transition-all duration-300" id="qv3-reel-bar" style="width: 68%;"></div>
+          <div class="h-full bg-[var(--fs-acc)] rounded-full transition-all duration-300" id="qv3-reel-bar" style="width: 0%;"></div>
         </div>
         <div class="flex items-center justify-between pt-1">
-          <span class="text-[11px] text-[var(--fs-text)] font-semibold" id="qv3-reel-pct">68% rendered</span>
+          <span class="text-[11px] text-[var(--fs-text)] font-semibold" id="qv3-reel-pct">0%</span>
         </div>
       </div>
 
       <!-- Empty State View when Queue is Idle -->
-      <div id="qv3-reel-empty-state" class="py-6 px-4 text-center space-y-2.5 border border-dashed border-[var(--fs-line)] rounded-xl bg-[var(--fs-card-2)]/60" style="display:none;">
+      <div id="qv3-reel-empty-state" class="py-6 px-4 text-center space-y-2.5 border border-dashed border-[var(--fs-line)] rounded-xl" style="background: rgba(14, 14, 17, 0.72);">
         <div class="w-9 h-9 rounded-full bg-[var(--fs-field)] border border-[var(--fs-line)] mx-auto flex items-center justify-center text-[var(--fs-mut)]">
           <svg class="w-4 h-4 opacity-70" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
             <path d="M4 6h16M4 12h16M4 18h12"/>
@@ -1788,7 +1720,7 @@
   </div>
 
   <!-- Global Help & Shortcuts Modal -->
-  <div id="guide-modal" class="fixed inset-0 z-[99999] bg-black/75 backdrop-blur-sm flex items-start justify-center pt-[10vh] p-4 opacity-0 pointer-events-none transition-opacity duration-200" data-action="close-guide-backdrop">
+  <div id="guide-modal" role="dialog" aria-modal="true" aria-labelledby="guide-modal-title" class="fixed inset-0 z-[9500] bg-black/75 backdrop-blur-sm flex items-start justify-center pt-[10vh] p-4 opacity-0 pointer-events-none transition-opacity duration-200" data-action="close-guide-backdrop">
     <div class="bg-[#141418] border border-[var(--fs-line-2)] rounded-2xl w-full max-w-2xl shadow-2xl p-6 space-y-4 transform scale-95 transition-transform duration-200" id="guide-modal-card">
       <div class="flex items-center justify-between border-b border-[var(--fs-line)] pb-3">
         <div class="flex items-center gap-2.5">
@@ -1893,14 +1825,14 @@
           <div class="p-3 rounded-xl bg-[var(--fs-field)] border border-[var(--fs-line-0)] space-y-2">
             <div class="text-[10.5px] font-semibold uppercase tracking-wider text-[var(--fs-acc)] border-b border-[var(--fs-line-0)] pb-1.5">Mask Canvas</div>
             <div class="space-y-1.5">
-              <div class="flex items-center justify-between"><span class="text-[var(--fs-mut)]">Brush</span><kbd class="px-1.5 py-0.5 bg-[var(--fs-card-2)] border border-[var(--fs-line-2)] rounded text-[10px] font-mono text-[var(--fs-text-hi)]">B</kbd></div>
-              <div class="flex items-center justify-between"><span class="text-[var(--fs-mut)]">Eraser</span><kbd class="px-1.5 py-0.5 bg-[var(--fs-card-2)] border border-[var(--fs-line-2)] rounded text-[10px] font-mono text-[var(--fs-text-hi)]">E</kbd></div>
-              <div class="flex items-center justify-between"><span class="text-[var(--fs-mut)]">Lasso</span><kbd class="px-1.5 py-0.5 bg-[var(--fs-card-2)] border border-[var(--fs-line-2)] rounded text-[10px] font-mono text-[var(--fs-text-hi)]">L</kbd></div>
-              <div class="flex items-center justify-between"><span class="text-[var(--fs-mut)]">Magic wand</span><kbd class="px-1.5 py-0.5 bg-[var(--fs-card-2)] border border-[var(--fs-line-2)] rounded text-[10px] font-mono text-[var(--fs-text-hi)]">W</kbd></div>
+              <div class="flex items-center justify-between"><span class="text-[var(--fs-mut)]">Brush / Eraser</span><div class="flex gap-1"><kbd class="px-1.5 py-0.5 bg-[var(--fs-card-2)] border border-[var(--fs-line-2)] rounded text-[10px] font-mono text-[var(--fs-text-hi)]">B</kbd><kbd class="px-1.5 py-0.5 bg-[var(--fs-card-2)] border border-[var(--fs-line-2)] rounded text-[10px] font-mono text-[var(--fs-text-hi)]">E</kbd></div></div>
+              <div class="flex items-center justify-between"><span class="text-[var(--fs-mut)]">Lasso (Alt: erase)</span><kbd class="px-1.5 py-0.5 bg-[var(--fs-card-2)] border border-[var(--fs-line-2)] rounded text-[10px] font-mono text-[var(--fs-text-hi)]">L</kbd></div>
+              <div class="flex items-center justify-between"><span class="text-[var(--fs-mut)]">Wand (Alt: sub)</span><kbd class="px-1.5 py-0.5 bg-[var(--fs-card-2)] border border-[var(--fs-line-2)] rounded text-[10px] font-mono text-[var(--fs-text-hi)]">W</kbd></div>
               <div class="flex items-center justify-between"><span class="text-[var(--fs-mut)]">Invert mask</span><kbd class="px-1.5 py-0.5 bg-[var(--fs-card-2)] border border-[var(--fs-line-2)] rounded text-[10px] font-mono text-[var(--fs-text-hi)]">I</kbd></div>
-              <div class="flex items-center justify-between"><span class="text-[var(--fs-mut)]">Brush size</span><div class="flex gap-1"><kbd class="px-1.5 py-0.5 bg-[var(--fs-card-2)] border border-[var(--fs-line-2)] rounded text-[10px] font-mono text-[var(--fs-text)]">[</kbd><kbd class="px-1.5 py-0.5 bg-[var(--fs-card-2)] border border-[var(--fs-line-2)] rounded text-[10px] font-mono text-[var(--fs-text)]">]</kbd></div></div>
+              <div class="flex items-center justify-between"><span class="text-[var(--fs-mut)]">Brush / Tol size</span><div class="flex gap-1"><kbd class="px-1.5 py-0.5 bg-[var(--fs-card-2)] border border-[var(--fs-line-2)] rounded text-[10px] font-mono text-[var(--fs-text)]">[</kbd><kbd class="px-1.5 py-0.5 bg-[var(--fs-card-2)] border border-[var(--fs-line-2)] rounded text-[10px] font-mono text-[var(--fs-text)]">]</kbd></div></div>
+              <div class="flex items-center justify-between"><span class="text-[var(--fs-mut)]">Pan / Fit view</span><div class="flex gap-1"><kbd class="px-1 py-0.5 bg-[var(--fs-card-2)] border border-[var(--fs-line-2)] rounded text-[10px] font-mono text-[var(--fs-text)]">Space</kbd><kbd class="px-1.5 py-0.5 bg-[var(--fs-card-2)] border border-[var(--fs-line-2)] rounded text-[10px] font-mono text-[var(--fs-text)]">0</kbd></div></div>
               <div class="flex items-center justify-between"><span class="text-[var(--fs-mut)]">Undo / Redo</span><div class="flex gap-1"><kbd class="px-1 py-0.5 bg-[var(--fs-card-2)] border border-[var(--fs-line-2)] rounded text-[10px] font-mono text-[var(--fs-text)]">^Z</kbd><kbd class="px-1 py-0.5 bg-[var(--fs-card-2)] border border-[var(--fs-line-2)] rounded text-[10px] font-mono text-[var(--fs-text)]">^Y</kbd></div></div>
-              <div class="flex items-center justify-between"><span class="text-[var(--fs-mut)]">Paste image</span><kbd class="px-1.5 py-0.5 bg-[var(--fs-card-2)] border border-[var(--fs-line-2)] rounded text-[10px] font-mono text-[var(--fs-text)]">Ctrl+V</kbd></div>
+              <div class="flex items-center justify-between"><span class="text-[var(--fs-mut)]">Paste / Zoom</span><div class="flex gap-1"><kbd class="px-1 py-0.5 bg-[var(--fs-card-2)] border border-[var(--fs-line-2)] rounded text-[10px] font-mono text-[var(--fs-text)]">^V</kbd><kbd class="px-1 py-0.5 bg-[var(--fs-card-2)] border border-[var(--fs-line-2)] rounded text-[10px] font-mono text-[var(--fs-text)]">Wheel</kbd></div></div>
             </div>
           </div>
 
@@ -1912,6 +1844,7 @@
               <div class="flex items-center justify-between"><span class="text-[var(--fs-mut)]">View fullscreen</span><kbd class="px-1.5 py-0.5 bg-[var(--fs-card-2)] border border-[var(--fs-line-2)] rounded text-[10px] font-mono text-[var(--fs-text-hi)]">Space</kbd></div>
               <div class="flex items-center justify-between"><span class="text-[var(--fs-mut)]">Compare slider</span><kbd class="px-1.5 py-0.5 bg-[var(--fs-card-2)] border border-[var(--fs-line-2)] rounded text-[10px] font-mono text-[var(--fs-text-hi)]">C</kbd></div>
               <div class="flex items-center justify-between"><span class="text-[var(--fs-mut)]">Bookmark</span><kbd class="px-1.5 py-0.5 bg-[var(--fs-card-2)] border border-[var(--fs-line-2)] rounded text-[10px] font-mono text-[var(--fs-text-hi)]">B</kbd></div>
+              <div class="flex items-center justify-between"><span class="text-[var(--fs-mut)]">Multi-select</span><kbd class="px-1.5 py-0.5 bg-[var(--fs-card-2)] border border-[var(--fs-line-2)] rounded text-[10px] font-mono text-[var(--fs-text)]">Shift+Click</kbd></div>
               <div class="flex items-center justify-between"><span class="text-[var(--fs-mut)]">Quick compare</span><kbd class="px-1.5 py-0.5 bg-[var(--fs-card-2)] border border-[var(--fs-line-2)] rounded text-[10px] font-mono text-[var(--fs-text)]">Ctrl+Click</kbd></div>
               <div class="flex items-center justify-between"><span class="text-[var(--fs-mut)]">Delete selected</span><kbd class="px-1.5 py-0.5 bg-[var(--fs-card-2)] border border-[var(--fs-line-2)] rounded text-[10px] font-mono text-[var(--fs-text)]">Del</kbd></div>
             </div>
@@ -1921,8 +1854,10 @@
           <div class="p-3 rounded-xl bg-[var(--fs-field)] border border-[var(--fs-line-0)] space-y-2">
             <div class="text-[10.5px] font-semibold uppercase tracking-wider text-[var(--fs-acc)] border-b border-[var(--fs-line-0)] pb-1.5">Viewer &amp; Global</div>
             <div class="space-y-1.5">
+              <div class="flex items-center justify-between"><span class="text-[var(--fs-mut)]">Generate</span><kbd class="px-1.5 py-0.5 bg-[var(--fs-card-2)] border border-[var(--fs-line-2)] rounded text-[10px] font-mono text-[var(--fs-acc)] font-semibold">Ctrl+Enter</kbd></div>
               <div class="flex items-center justify-between"><span class="text-[var(--fs-mut)]">Prev / Next</span><div class="flex gap-1"><kbd class="px-1.5 py-0.5 bg-[var(--fs-card-2)] border border-[var(--fs-line-2)] rounded text-[10px] font-mono text-[var(--fs-text)]">←</kbd><kbd class="px-1.5 py-0.5 bg-[var(--fs-card-2)] border border-[var(--fs-line-2)] rounded text-[10px] font-mono text-[var(--fs-text)]">→</kbd></div></div>
-              <div class="flex items-center justify-between"><span class="text-[var(--fs-mut)]">Toggle mode</span><kbd class="px-1.5 py-0.5 bg-[var(--fs-card-2)] border border-[var(--fs-line-2)] rounded text-[10px] font-mono text-[var(--fs-text-hi)]">C</kbd></div>
+              <div class="flex items-center justify-between"><span class="text-[var(--fs-mut)]">Viewer stages</span><div class="flex gap-1"><kbd class="px-1 py-0.5 bg-[var(--fs-card-2)] border border-[var(--fs-line-2)] rounded text-[10px] font-mono text-[var(--fs-text)]">1</kbd><kbd class="px-1 py-0.5 bg-[var(--fs-card-2)] border border-[var(--fs-line-2)] rounded text-[10px] font-mono text-[var(--fs-text)]">2</kbd><kbd class="px-1 py-0.5 bg-[var(--fs-card-2)] border border-[var(--fs-line-2)] rounded text-[10px] font-mono text-[var(--fs-text)]">3</kbd></div></div>
+              <div class="flex items-center justify-between"><span class="text-[var(--fs-mut)]">Toggle compare</span><kbd class="px-1.5 py-0.5 bg-[var(--fs-card-2)] border border-[var(--fs-line-2)] rounded text-[10px] font-mono text-[var(--fs-text-hi)]">C</kbd></div>
               <div class="flex items-center justify-between"><span class="text-[var(--fs-mut)]">Close / Exit</span><kbd class="px-1.5 py-0.5 bg-[var(--fs-card-2)] border border-[var(--fs-line-2)] rounded text-[10px] font-mono text-[var(--fs-text)]">Esc</kbd></div>
               <div class="flex items-center justify-between"><span class="text-[var(--fs-mut)]">Open this guide</span><kbd class="px-1.5 py-0.5 bg-[var(--fs-card-2)] border border-[var(--fs-line-2)] rounded text-[10px] font-mono text-[var(--fs-acc)] font-semibold">?</kbd></div>
             </div>
@@ -1942,7 +1877,7 @@
   <!-- UNIFIED FULLSCREEN VIEWER (CLEAN LIGHTBOX + COMPARE SLIDER)       -->
   <!-- Zero overlays on photo pixels — all labels live in the top bar    -->
   <!-- ================================================================= -->
-  <div id="cmp-modal" data-action="viewer-backdrop" class="fixed inset-0 w-screen h-screen z-[9999] hidden select-none overflow-hidden touch-none flex-col items-center justify-start pt-2.5 pb-2.5 px-3 gap-2 cursor-default transition-all duration-200">
+  <div id="cmp-modal" role="dialog" aria-modal="true" aria-label="Fullscreen Image Viewer" data-action="viewer-backdrop" class="fixed inset-0 w-screen h-screen z-[9000] hidden select-none overflow-hidden touch-none flex-col items-center justify-start pt-2.5 pb-2.5 px-3 gap-2 cursor-default transition-all duration-200">
     
     <!-- Top Bar Pinned at Top Edge OUTSIDE Photo Stage -->
     <div class="w-full max-w-[calc(100vw-24px)] grid grid-cols-[1fr_auto_1fr] items-center gap-3 z-20 shrink-0">
@@ -1950,7 +1885,7 @@
       <div class="flex items-center gap-2 justify-self-start">
         <div id="viewer-mode-switch" class="inline-flex p-0.5 rounded-lg bg-black/60 backdrop-blur-md border border-white/15 text-[11px] font-mono shadow-lg">
           <button type="button" id="viewer-mode-view" data-action="viewer-mode" data-mode="view" class="px-2.5 py-1 rounded-md bg-white/15 text-white font-semibold transition-all cursor-pointer" title="Clean fullscreen view">View</button>
-          <button type="button" id="viewer-mode-compare" data-action="viewer-mode" data-mode="compare" class="px-2.5 py-1 rounded-md text-white/60 hover:text-white transition-all cursor-pointer" title="Split before/after comparison (C)">Compare</button>
+          <button type="button" id="viewer-mode-compare" data-action="viewer-mode" data-mode="compare" class="px-2.5 py-1 rounded-md text-white/60 hover:text-white transition-all cursor-pointer disabled:opacity-35 disabled:pointer-events-none" title="Split before/after comparison (C)">Compare</button>
         </div>
         <span id="viewer-gen-label" class="text-[11px] font-mono text-white/50 hidden sm:inline">GEN #—</span>
       </div>
@@ -1959,7 +1894,7 @@
       <div class="justify-self-center flex items-center">
         <!-- View mode stage switcher -->
         <div id="viewer-bar-view" class="inline-flex items-center gap-1 p-0.5 rounded-lg bg-black/60 backdrop-blur-md border border-white/15 text-[11px] font-mono shadow-lg">
-          <button type="button" id="viewer-stage-out" data-action="viewer-stage" data-stage="out" class="px-2.5 py-1 rounded-md bg-[var(--fs-acc)]/20 text-[var(--fs-acc)] font-semibold transition-all cursor-pointer" title="Result (1)">Result</button>
+          <button type="button" id="viewer-stage-out" data-action="viewer-stage" data-stage="out" class="px-2.5 py-1 rounded-md fs-viewer-stage-active font-semibold transition-all cursor-pointer" title="Result (1)">Result</button>
           <button type="button" id="viewer-stage-raw" data-action="viewer-stage" data-stage="raw" class="px-2.5 py-1 rounded-md text-white/60 hover:text-white transition-all cursor-pointer" title="Pre-upscale (2)">Pre-upscale</button>
           <button type="button" id="viewer-stage-ref" data-action="viewer-stage" data-stage="ref" class="px-2.5 py-1 rounded-md text-white/60 hover:text-white transition-all cursor-pointer" title="Reference (3)">Reference</button>
         </div>
@@ -1993,10 +1928,10 @@
     <!-- Pure Unobstructed Photo Stage (Maximized in remaining viewport) -->
     <div class="relative my-auto w-[min(92vw,1320px)] h-[calc(100vh-76px)] touch-none select-none overflow-hidden rounded-none border border-white/10 shadow-[0_25px_60px_-15px_rgba(0,0,0,0.85)] bg-[#070709]" id="cmp-stage-slider">
       <!-- Layer 2: Right/After Image (or Single Image in View mode) -->
-      <img id="cmp-img-right" src="" class="w-full h-full object-contain pointer-events-none block select-none">
+      <img id="cmp-img-right" class="w-full h-full object-contain pointer-events-none block select-none" alt="Right comparison image">
       
       <!-- Layer 1: Left/Before Image (Clipped, Compare mode only) -->
-      <img id="cmp-img-left" src="" class="absolute inset-0 w-full h-full object-contain pointer-events-none select-none" style="clip-path: inset(0 50% 0 0);">
+      <img id="cmp-img-left" class="absolute inset-0 w-full h-full object-contain pointer-events-none select-none" style="clip-path: inset(0 50% 0 0);" alt="Left comparison image">
       
       <!-- Split Divider Line & Handle (Compare mode only, crisp hairline without glow) -->
       <div id="cmp-split-bar" class="absolute top-0 bottom-0 w-[1px] bg-white/80 pointer-events-none" style="left: 50%; box-shadow: 0 0 0 0.5px rgba(0,0,0,0.45);">
@@ -2011,7 +1946,7 @@
   <!-- ================================================================= -->
   <!-- DELETE CONFIRMATION MODAL (NoFrame Studio Style)                  -->
   <!-- ================================================================= -->
-  <div id="delete-confirm-modal" data-action="lib-delete-backdrop">
+  <div id="delete-confirm-modal" role="dialog" aria-modal="true" aria-labelledby="del-modal-title" data-action="lib-delete-backdrop">
     <div id="delete-confirm-card">
       <!-- Studio Header Strip -->
       <div class="flex items-center justify-between px-5 py-3.5 border-b border-[var(--fs-line-0)]">
@@ -2036,13 +1971,40 @@
 
         <div class="flex items-center justify-between px-3 py-2 rounded-xl bg-[var(--fs-field)] border border-[var(--fs-line-0)] text-[11px] font-mono text-[var(--fs-mut)]">
           <span>This action cannot be undone</span>
-          <span class="text-[10px] text-[var(--fs-mut)]/70">ESC / ENTER</span>
+          <span class="text-[10px] opacity-70">ESC to cancel</span>
         </div>
 
         <!-- Symmetric Studio Action Row -->
         <div class="grid grid-cols-2 gap-2.5 pt-0.5">
-          <button type="button" data-action="lib-delete-cancel" class="btn btn-md btn-secondary w-full text-xs">Cancel</button>
+          <button type="button" id="del-modal-cancel-btn" data-action="lib-delete-cancel" class="btn btn-md btn-secondary w-full text-xs">Cancel</button>
           <button type="button" id="del-modal-confirm-btn" data-action="lib-delete-confirm" class="btn btn-md btn-danger w-full text-xs font-semibold">Delete Record</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================================================================= -->
+  <!-- REUSABLE CONFIRMATION MODAL (replaces native window.confirm)      -->
+  <!-- ================================================================= -->
+  <div id="fs-confirm-modal" role="dialog" aria-modal="true" aria-labelledby="fs-confirm-title">
+    <div id="fs-confirm-card">
+      <div class="flex items-center justify-between px-5 py-3.5 border-b border-[var(--fs-line-0)]">
+        <div class="flex items-center gap-2">
+          <span id="fs-confirm-dot" class="w-1.5 h-1.5 rounded-full bg-[var(--fs-danger)]"></span>
+          <span id="fs-confirm-kicker" class="text-[11px] font-semibold uppercase tracking-[0.08em] text-[var(--fs-danger)]">Confirm Action</span>
+        </div>
+        <button type="button" id="fs-confirm-close" class="text-[var(--fs-mut)] hover:text-[var(--fs-text-hi)] transition-colors cursor-pointer p-0.5" title="Cancel (Esc)">
+          <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+      <div class="p-5 space-y-4">
+        <div class="space-y-1.5">
+          <h3 id="fs-confirm-title" class="text-[14px] font-semibold text-[var(--fs-text-hi)] m-0">Are you sure?</h3>
+          <p id="fs-confirm-desc" class="text-xs text-[var(--fs-mut)] leading-relaxed m-0"></p>
+        </div>
+        <div class="grid grid-cols-2 gap-2.5 pt-0.5">
+          <button type="button" id="fs-confirm-cancel" class="btn btn-md btn-secondary w-full text-xs">Cancel</button>
+          <button type="button" id="fs-confirm-ok" class="btn btn-md btn-danger w-full text-xs font-semibold">Confirm</button>
         </div>
       </div>
     </div>

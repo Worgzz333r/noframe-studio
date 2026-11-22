@@ -2,16 +2,24 @@
  * NoFrame Studio — main entry point (tabs, guide modal, SSE, delegated actions & shortcuts).
  */
 import { state, setState } from './state.js';
-import { closeAllDropdowns, toggleDropdown, toggleSection } from './dom.js';
+import {
+  closeAllDropdowns,
+  toggleDropdown,
+  toggleSection,
+  showToast,
+  isConfirmModalOpen,
+  handleConfirmModalKey,
+} from './dom.js';
 import { connectSSE } from './api.js';
 import { initSettings, loadSettingsData, renderSystemStats, handleSettingsAction } from './settings.js';
-import { initStudio, loadStudioData, handleStudioAction, switchStudioSubtab } from './studio.js';
-import { initLibrary, loadLibraryData, handleLibraryAction, handleLibraryKey } from './library.js';
+import { initStudio, loadStudioData, handleStudioAction, switchStudioSubtab, syncStudioSubtabSlider } from './studio.js';
+import { initLibrary, loadLibraryData, handleLibraryAction, handleLibraryKey, isDeleteModalOpen } from './library.js';
 import { initViewer, handleViewerAction, handleViewerKey, isViewerOpen } from './viewer.js';
 import { initCanvas, handleCanvasAction, handleCanvasKey, isCanvasFullscreen } from './canvas.js';
 import {
   initEdit,
   refreshEditCatalogs,
+  flushEditSettingsIfNeeded,
   handleEditAction,
   handleEditKey,
   onEditQueueState,
@@ -40,6 +48,9 @@ export function switchTab(tabKey) {
   closeAllDropdowns();
 
   const prevTab = state.activeTab;
+  if (prevTab === 'qwen' && tabKey !== 'qwen') {
+    flushEditSettingsIfNeeded();
+  }
 
   for (const [key, cfg] of Object.entries(TAB_PAGES)) {
     const page = document.getElementById(cfg.pageId);
@@ -57,11 +68,14 @@ export function switchTab(tabKey) {
   }
   setState({ activeTab: tabKey });
   if (tabKey === 'qwen' && prevTab !== 'qwen') {
-    refreshEditCatalogs({ reloadSettings: prevTab === 'settings' });
+    const shouldReloadSettings = prevTab === 'settings' || state.settingsResetPending;
+    if (state.settingsResetPending) setState({ settingsResetPending: false });
+    refreshEditCatalogs({ reloadSettings: shouldReloadSettings });
   } else if (tabKey === 'settings') {
     loadSettingsData();
   } else if (tabKey === 'studio') {
     loadStudioData();
+    syncStudioSubtabSlider();
   } else if (tabKey === 'library') {
     loadLibraryData();
   }
@@ -95,6 +109,13 @@ function switchGuideTab(tabName) {
     }
   }
   setState({ guideTab: tabName });
+}
+
+function runSafeAction(promiseOrVal) {
+  Promise.resolve(promiseOrVal).catch((err) => {
+    console.error('[Action error]', err);
+    showToast(`Action failed: ${err?.message || err}`, 'err', 3500);
+  });
 }
 
 function bindDelegatedActions() {
@@ -149,7 +170,7 @@ function bindDelegatedActions() {
       case 'queue-move':
       case 'queue-cancel':
       case 'queue-load-job':
-        handleQueueAction(action, actionEl, ev);
+        runSafeAction(handleQueueAction(action, actionEl, ev));
         break;
 
       // Qwen Edit tab
@@ -171,7 +192,8 @@ function bindDelegatedActions() {
       case 'edit-result-view':
       case 'edit-copy-seed':
       case 'edit-reuse-seed':
-        handleEditAction(action, actionEl, ev);
+      case 'edit-random-seed':
+        runSafeAction(handleEditAction(action, actionEl, ev));
         break;
 
       // Settings tab
@@ -187,7 +209,7 @@ function bindDelegatedActions() {
       case 'reset-ui-defaults':
       case 'orphans-scan':
       case 'orphans-import':
-        handleSettingsAction(action, actionEl);
+        runSafeAction(handleSettingsAction(action, actionEl));
         break;
 
       // Studio tab
@@ -199,6 +221,7 @@ function bindDelegatedActions() {
       case 'pill-new':
       case 'pill-reset':
       case 'pill-save':
+      case 'pill-delete-one':
       case 'pill-autocomplete':
       case 'pills-bulk-vis':
       case 'pills-bulk-del':
@@ -208,6 +231,7 @@ function bindDelegatedActions() {
       case 'slider-new':
       case 'slider-reset':
       case 'slider-save':
+      case 'slider-delete-one':
       case 'slider-autocomplete':
       case 'slider-toggle-drift':
       case 'sliders-bulk-vis':
@@ -217,7 +241,7 @@ function bindDelegatedActions() {
       case 'pack-import-mode':
       case 'pack-import-clear':
       case 'pack-import-apply':
-        handleStudioAction(action, actionEl, ev);
+        runSafeAction(handleStudioAction(action, actionEl, ev));
         break;
 
       // Library tab
@@ -249,7 +273,7 @@ function bindDelegatedActions() {
       case 'lib-send-out':
       case 'lib-load-editor':
       case 'lib-regenerate':
-        handleLibraryAction(action, actionEl, ev);
+        runSafeAction(handleLibraryAction(action, actionEl, ev));
         break;
 
       // Viewer / Lightbox
@@ -259,7 +283,7 @@ function bindDelegatedActions() {
       case 'viewer-stage':
       case 'viewer-prev':
       case 'viewer-next':
-        handleViewerAction(action, actionEl, ev);
+        runSafeAction(handleViewerAction(action, actionEl, ev));
         break;
 
       // Mask Canvas Editor
@@ -274,7 +298,7 @@ function bindDelegatedActions() {
       case 'mc-zoom-in':
       case 'mc-zoom-out':
       case 'mc-fullscreen':
-        handleCanvasAction(action, actionEl, ev);
+        runSafeAction(handleCanvasAction(action, actionEl, ev));
         break;
 
       default:
@@ -283,22 +307,63 @@ function bindDelegatedActions() {
   });
 
   document.addEventListener('keydown', (ev) => {
-    const tag = (ev.target?.tagName || '').toLowerCase();
-    const inInput = tag === 'input' || tag === 'textarea' || ev.target?.isContentEditable;
-
-    if (isViewerOpen() && handleViewerKey(ev)) {
+    // 1. Highest priority: Reusable Confirm Modal
+    if (isConfirmModalOpen()) {
+      handleConfirmModalKey(ev);
       return;
     }
 
-    if (isCanvasFullscreen() && handleCanvasKey(ev)) {
+    // 2. Library Delete Confirmation Modal
+    if (isDeleteModalOpen()) {
+      handleLibraryKey(ev);
       return;
+    }
+
+    // 3. Guide / Help Modal
+    if (state.guideOpen) {
+      if (ev.key === 'Escape' || ev.key === '?') {
+        ev.preventDefault();
+        closeGuideModal();
+      }
+      return;
+    }
+
+    // 4. Fullscreen Lightbox / Compare Viewer (isolate all background keys)
+    if (isViewerOpen()) {
+      handleViewerKey(ev);
+      return;
+    }
+
+    // 5. Native / CSS Canvas Fullscreen
+    if (isCanvasFullscreen()) {
+      if (ev.key === '?') {
+        ev.preventDefault();
+        return;
+      }
+      handleCanvasKey(ev);
+      return;
+    }
+
+    const tag = (ev.target?.tagName || '').toLowerCase();
+    const type = (ev.target?.type || '').toLowerCase();
+    const inTextInput =
+      (tag === 'input' && type !== 'range' && type !== 'checkbox' && type !== 'button') ||
+      tag === 'textarea' ||
+      ev.target?.isContentEditable;
+
+    // Keyboard activation (Enter / Space) for role="button" elements with data-action
+    if (!inTextInput && (ev.key === 'Enter' || ev.key === ' ')) {
+      const roleBtn = ev.target?.closest?.('[role="button"][data-action]');
+      if (roleBtn && ev.target === roleBtn) {
+        ev.preventDefault();
+        roleBtn.click();
+        return;
+      }
     }
 
     if (ev.key === 'Escape') {
       closeAllDropdowns();
-      if (state.guideOpen) {
-        closeGuideModal();
-      } else if (state.queueExpanded) {
+      if (state.queueExpanded) {
         setQueueExpanded(false);
       } else if (state.activeTab === 'library') {
         handleLibraryKey(ev);
@@ -306,19 +371,18 @@ function bindDelegatedActions() {
       return;
     }
 
-    if (!inInput && ev.key === '?') {
+    if (!inTextInput && ev.key === '?') {
       ev.preventDefault();
-      if (state.guideOpen) closeGuideModal();
-      else openGuideModal();
+      openGuideModal();
       return;
     }
 
-    if (!state.guideOpen && state.activeTab === 'qwen') {
+    if (state.activeTab === 'qwen') {
       if (handleEditKey(ev)) return;
       if (handleCanvasKey(ev)) return;
     }
 
-    if (!inInput && state.activeTab === 'library') {
+    if (!inTextInput && state.activeTab === 'library') {
       handleLibraryKey(ev);
     }
   });
@@ -326,6 +390,7 @@ function bindDelegatedActions() {
   window.addEventListener('resize', () => {
     const activeBtn = document.getElementById(TAB_PAGES[state.activeTab]?.btnId);
     if (activeBtn) updateTabSlider(activeBtn);
+    if (state.activeTab === 'studio') syncStudioSubtabSlider();
   });
 
   document.fonts?.ready?.then(() => {

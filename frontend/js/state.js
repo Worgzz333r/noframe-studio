@@ -8,6 +8,10 @@ export const state = {
   activeTab: 'qwen',
   buildId: null,
   isDirty: false,
+  editDirty: false,
+  studioDirty: false,
+  settingsDirty: false,
+  settingsResetPending: false,
   canvasHasImage: false,
   canvasHasMask: false,
   canvasDims: { w: 0, h: 0 },
@@ -33,6 +37,16 @@ export const state = {
   guideOpen: false,
   guideTab: 'workflow',
 };
+
+export function hasUnsavedWork() {
+  return Boolean(
+    state.isDirty ||
+      state.editDirty ||
+      state.studioDirty ||
+      state.settingsDirty ||
+      state.editStatus === 'enhancing'
+  );
+}
 
 export function setState(patch) {
   Object.assign(state, patch);

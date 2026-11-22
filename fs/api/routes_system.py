@@ -118,6 +118,8 @@ def post_open_folder(body: OpenFolderBody):
     else:
         return JSONResponse({"error": "invalid_target"}, status_code=400)
 
+    if not folder or folder.startswith("\\\\") or folder.startswith("//"):
+        return JSONResponse({"error": "invalid_folder"}, status_code=400)
     os.makedirs(folder, exist_ok=True)
     if sys.platform == "win32":
         os.startfile(folder)  # type: ignore[attr-defined]
@@ -202,15 +204,18 @@ def put_config(body: ConfigUpdateBody):
     patch = body.model_dump(exclude_none=True, exclude={"confirm"})
     if "history_limit" in patch:
         new_lim = int(patch["history_limit"])
-        cur_count, _ = _count_history_records()
-        if new_lim > 0 and cur_count > new_lim and not body.confirm:
+        non_bm_count = history.count_non_bookmarked()
+        if new_lim > 0 and non_bm_count > new_lim and not body.confirm:
             return {
                 "requires_confirm": True,
-                "will_delete_count": cur_count - new_lim,
-                "current_count": cur_count,
+                "will_delete_count": non_bm_count - new_lim,
+                "current_count": non_bm_count,
                 "new_limit": new_lim,
             }
-    updated = config.save_app_config(patch)
+    try:
+        updated = config.save_app_config(patch)
+    except ValueError as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
     trimmed = 0
     if "history_limit" in patch and int(patch["history_limit"]) > 0:
         trimmed = history.apply_retention(int(patch["history_limit"]))
@@ -227,17 +232,24 @@ class ConfigTestBody(BaseModel):
 
 @router.post("/config/test")
 def post_config_test(body: ConfigTestBody):
+    from urllib.parse import urlparse
+
     c_url = (body.comfy_url or config.comfy_url()).strip()
     l_url = (body.llm_url or config.llm_url()).strip()
     c_dir = (body.comfy_dir or config.comfy_dir()).strip()
     l_dir = (body.llm_dir or config.llm_dir()).strip()
     o_dir = (body.output_dir or config.history_dir()).strip()
+
+    def _safe_http(u: str) -> bool:
+        p = urlparse(u)
+        return p.scheme in ("http", "https") and bool(p.netloc)
+
     return {
-        "comfy_online": comfy.check_comfy_online(c_url, timeout=2.0),
-        "llm_online": comfy.check_llm_online(l_url, timeout=2.0),
-        "comfy_dir_exists": os.path.isdir(c_dir),
-        "llm_dir_exists": os.path.isdir(l_dir),
-        "output_dir_exists": os.path.isdir(o_dir),
+        "comfy_online": comfy.check_comfy_online(c_url, timeout=2.0) if _safe_http(c_url) else False,
+        "llm_online": comfy.check_llm_online(l_url, timeout=2.0) if _safe_http(l_url) else False,
+        "comfy_dir_exists": bool(c_dir) and not c_dir.startswith(("\\\\", "//")) and os.path.isdir(c_dir),
+        "llm_dir_exists": bool(l_dir) and not l_dir.startswith(("\\\\", "//")) and os.path.isdir(l_dir),
+        "output_dir_exists": bool(o_dir) and not o_dir.startswith(("\\\\", "//")) and os.path.isdir(o_dir),
     }
 
 

@@ -7,10 +7,11 @@ Filthy Studios — системний трей-менеджер сервісів
 """
 
 from __future__ import annotations
-import os, sys, time, json, secrets, threading, webbrowser, subprocess, ctypes, ctypes.wintypes
+import os, sys, time, json, queue, secrets, threading, webbrowser, subprocess, ctypes, ctypes.wintypes
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import tkinter as tk
 from tkinter import filedialog
+from urllib.parse import urlparse
 from urllib.request import urlopen
 import pystray
 from PIL import Image, ImageDraw, ImageTk
@@ -109,6 +110,10 @@ if sys.platform == "win32":
     _k32.OpenMutexW.restype = ctypes.c_void_p
     _k32.OpenMutexW.argtypes = (ctypes.c_uint32, ctypes.c_int,
                                 ctypes.c_wchar_p)
+    _k32.OpenProcess.restype = ctypes.c_void_p
+    _k32.OpenProcess.argtypes = (ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32)
+    _k32.CloseHandle.restype = ctypes.c_int
+    _k32.CloseHandle.argtypes = (ctypes.c_void_p,)
 else:
     _k32 = None
 
@@ -208,7 +213,10 @@ def _adopt_orphans():
                 elif "main.py" in cl and "--port" in cl and "8188" in cl:
                     hit = "ComfyUI"
             elif name == "llama-server.exe":
-                hit = "sidecar"
+                cl = " ".join(pr.cmdline()).lower()
+                llm_norm = os.path.normcase(_get_llm_dir()).lower()
+                if llm_norm in cl or f"--port {LLM_PORT}" in cl or f"--port={LLM_PORT}" in cl:
+                    hit = "sidecar"
             if hit and _job_assign_pid(pr.pid):
                 print(f"[JOB] adopted orphan {hit} pid={pr.pid}", flush=True)
         except Exception:
@@ -220,7 +228,7 @@ def tray_already_running() -> bool:
     if not _k32:
         return False
     h = _k32.CreateMutexW(None, False, TRAY_MUTEX_NAME)
-    exists = _k32.GetLastError() == ERROR_ALREADY_EXISTS
+    exists = ctypes.get_last_error() == ERROR_ALREADY_EXISTS
     if h:
         _k32.CloseHandle(h)
     return bool(exists)
@@ -231,7 +239,7 @@ def tray_mutex_acquire():
     if not _k32:
         return None
     h = _k32.CreateMutexW(None, True, TRAY_MUTEX_NAME)
-    if h and _k32.GetLastError() == ERROR_ALREADY_EXISTS:
+    if h and ctypes.get_last_error() == ERROR_ALREADY_EXISTS:
         _k32.CloseHandle(h)
         return None
     return h
@@ -253,9 +261,10 @@ def _pick_font_family(root: "tk.Tk") -> str:
 
 
 # ── Перевірка порту ──────────────────────────────────────────────────────────
-def _port_alive(port: int, path: str = "/") -> bool:
+def _port_alive(port: int, path: str = "/api/health") -> bool:
     try:
-        urlopen(f"http://127.0.0.1:{port}{path}", timeout=1.5)
+        with urlopen(f"http://127.0.0.1:{port}{path}", timeout=1.5) as r:
+            r.read(64)
         return True
     except Exception:
         return False
@@ -331,18 +340,45 @@ def _logs() -> str:
     os.makedirs(p, exist_ok=True)
     return p
 
+def _get_comfy_dir() -> str:
+    if _cfg:
+        try:
+            _cfg.reload_config()
+            return _cfg.comfy_dir()
+        except Exception:
+            pass
+    return COMFY_DIR
+
+
+def _get_llm_dir() -> str:
+    if _cfg:
+        try:
+            _cfg.reload_config()
+            return _cfg.llm_dir()
+        except Exception:
+            pass
+    return LLM_DIR
+
+
 def _start_comfy() -> None:
     if _port_alive(COMFY_PORT, "/queue"): return
-    proc = subprocess.Popen(COMFY_CMD, cwd=COMFY_DIR,
-        stdout=open(os.path.join(_logs(), "comfy_log.txt"), "a"),
-        stderr=subprocess.STDOUT, creationflags=NO_WINDOW)
+    cdir = _get_comfy_dir()
+    with open(os.path.join(_logs(), "comfy_log.txt"), "a", encoding="utf-8") as lf:
+        proc = subprocess.Popen(COMFY_CMD, cwd=cdir,
+            stdout=lf, stderr=subprocess.STDOUT, creationflags=NO_WINDOW)
     _job_assign_handle(int(proc._handle))     # смерть трею = смерть Comfy
 
 def _start_llm() -> None:
     if _port_alive(LLM_PORT, "/health"): return
-    proc = subprocess.Popen(LLM_CMD, cwd=LLM_DIR,
-        stdout=open(os.path.join(_logs(), "llm_log.txt"), "a"),
-        stderr=subprocess.STDOUT, creationflags=NO_WINDOW)
+    ldir = _get_llm_dir()
+    exe = os.path.join(ldir, "llama-server.exe")
+    cmd = [exe,
+           "-m",       os.path.join(ldir, "models", "Qwen3-VL-4B-Q4_K_M.gguf"),
+           "--mmproj", os.path.join(ldir, "models", "mmproj-F16.gguf"),
+           "-ngl", "12", "--host", "127.0.0.1", "--port", str(LLM_PORT), "-c", "8192"]
+    with open(os.path.join(_logs(), "llm_log.txt"), "a", encoding="utf-8") as lf:
+        proc = subprocess.Popen(cmd, cwd=ldir,
+            stdout=lf, stderr=subprocess.STDOUT, creationflags=NO_WINDOW)
     _job_assign_handle(int(proc._handle))     # смерть трею = смерть sidecar
 
 def _ui_procs() -> list:
@@ -415,9 +451,9 @@ def _start_ui() -> None:
     if _IPC_PORT and _IPC_TOKEN:
         env["FS_TRAY_PORT"] = str(_IPC_PORT)
         env["FS_TRAY_TOKEN"] = _IPC_TOKEN
-    proc = subprocess.Popen(UI_CMD, cwd=APP_DIR, env=env,
-        stdout=open(os.path.join(_logs(), "ui_log.txt"), "a"),
-        stderr=subprocess.STDOUT, creationflags=NO_WINDOW)
+    with open(os.path.join(_logs(), "ui_log.txt"), "a", encoding="utf-8") as lf:
+        proc = subprocess.Popen(UI_CMD, cwd=APP_DIR, env=env,
+            stdout=lf, stderr=subprocess.STDOUT, creationflags=NO_WINDOW)
     _job_assign_handle(int(proc._handle))     # смерть трею = смерть UI
     threading.Thread(target=_wait_open_ui, daemon=True).start()
 
@@ -827,9 +863,9 @@ class TrayPopup:
 
 # ── Сервіси ──────────────────────────────────────────────────────────────────
 SERVICES = [  # (ключ, назва, порт, health-path, запуск)
-    ("comfy", "ComfyUI",     COMFY_PORT, "/queue",  _start_comfy),
-    ("llm",   "LLM Sidecar", LLM_PORT,   "/health", _start_llm),
-    ("ui",    "NoFrame UI",  UI_PORT,    "",        _start_ui),
+    ("comfy", "ComfyUI",     COMFY_PORT, "/queue",      _start_comfy),
+    ("llm",   "LLM Sidecar", LLM_PORT,   "/health",     _start_llm),
+    ("ui",    "NoFrame UI",  UI_PORT,    "/api/health", _start_ui),
 ]
 _WAIT_SECS = 60   # скільки після кліку «Запустити» горить бурштинова крапка
                   # (холодний старт ComfyUI — 30-60с, 25 було замало)
@@ -842,36 +878,64 @@ _STOP_SECS = 15   # скільки після кліку «Зупинити» г
 class FSTray:
     def __init__(self, root: tk.Tk):
         self.root      = root
+        self._state_lock = threading.RLock()
+        self._tk_queue: "queue.Queue" = queue.Queue()
         self.states    = ["off"] * len(SERVICES)
         self._last_start = {key: 0.0 for key, *_ in SERVICES}
         self._last_stop  = {key: 0.0 for key, *_ in SERVICES}
         self._icon: "pystray.Icon | None" = None
         self._running  = True
         self._popup    = TrayPopup(root, self._svc_list, self._callbacks())
+        self.root.after(50, self._drain_tk_queue)
+
+    def _enqueue_tk(self, fn, *args):
+        """Thread-safe dispatch onto Tk mainloop without calling root.after() from worker threads."""
+        self._tk_queue.put((fn, args))
+
+    def _drain_tk_queue(self):
+        try:
+            while True:
+                fn, args = self._tk_queue.get_nowait()
+                try:
+                    fn(*args)
+                except Exception:
+                    pass
+        except queue.Empty:
+            pass
+        if self._running or not self._tk_queue.empty():
+            try:
+                self.root.after(50, self._drain_tk_queue)
+            except Exception:
+                pass
 
     # -- стани ---------------------------------------------------------------
     def _svc_list(self):
+        with self._state_lock:
+            snap = list(self.states)
         return [{"name": name, "state": st}
-                for (_, name, _, _, _), st in zip(SERVICES, self.states)]
+                for (_, name, _, _, _), st in zip(SERVICES, snap)]
 
     def _state(self, key, port, path):
         now = time.time()
-        # 1. ЗУПИНЯЄТЬСЯ — жовтий ПОНАД УСЕ: порт ще живий поки процес вмирає,
-        #    і монітор не має переписувати жовтий назад на зелений (миготіння)
-        if now - self._last_stop.get(key, 0) < _STOP_SECS:
+        with self._state_lock:
+            last_stop = self._last_stop.get(key, 0.0)
+            last_start = self._last_start.get(key, 0.0)
+        # 1. ЗУПИНЯЄТЬСЯ — жовтий ПОНАД УСЕ
+        if now - last_stop < _STOP_SECS:
             return "wait"
         alive = _port_alive(port, path) if path else _port_alive(port)
         if alive:
             return "on"
         # 2. СТАРТУЄ — жовтий до підйому порту
-        if now - self._last_start.get(key, 0) < _WAIT_SECS:
+        if now - last_start < _WAIT_SECS:
             return "wait"
         return "off"
 
     def _poll_states(self) -> bool:
         new = [self._state(key, port, path) for key, _, port, path, _ in SERVICES]
-        changed = new != self.states
-        self.states = new
+        with self._state_lock:
+            changed = new != self.states
+            self.states = new
         return changed
 
     # -- колбеки popup --------------------------------------------------------
@@ -888,29 +952,24 @@ class FSTray:
 
     def _refresh_ui_now(self):
         """Миттєве оновлення станів у відкритому popup та на іконці трею."""
+        with self._state_lock:
+            snap = list(self.states)
         if self._icon:
             try:
-                self._icon.icon = _make_tray_icon(self.states)
+                self._icon.icon = _make_tray_icon(snap)
             except Exception:
                 pass
-        try:
-            self.root.after(0, self._popup.refresh)
-        except Exception:
-            pass
+        self._enqueue_tk(self._popup.refresh)
 
     def _cb_start(self, i):
         key, *_ = SERVICES[i]
-        self._last_start[key] = time.time()   # «wait» одразу, поки все не встане
-        self.states[i] = "wait"
+        with self._state_lock:
+            self._last_start[key] = time.time()
+            self.states[i] = "wait"
         self._refresh_ui_now()
         threading.Thread(target=self._spawn_clean, args=(i,), daemon=True).start()
 
     def _spawn_clean(self, i):
-        """Чистий запуск: після недавнього кіла чекаємо, поки порт
-        звільниться (а для UI — поки старий процес зникне). Без цього
-        restart/повторний запуск програвав гонку умираючому процесу:
-        _start_* бачив «порт живий» і не спавнив новий → сервіс виявлявся
-        вбитий і НІКОЛИ не повертався."""
         key, _, port, path, fn = SERVICES[i]
         for _ in range(40):                    # до 10с на звільнення порту
             alive = _port_alive(port, path) if path else _port_alive(port)
@@ -926,48 +985,58 @@ class FSTray:
 
     def _cb_stop(self, i):
         key, _, port, _, _ = SERVICES[i]
-        self._last_start[key] = 0.0
-        self._last_stop[key] = time.time()    # жовтий: ЩЕ ВМИРАЄ, не «помер»
-        self.states[i] = "wait"
+        with self._state_lock:
+            self._last_start[key] = 0.0
+            self._last_stop[key] = time.time()
+            self.states[i] = "wait"
         self._refresh_ui_now()
         def _do():
             _kill_port(port)
-            self._last_stop[key] = 0.0        # kill завершився — тепер чесно сірий
+            with self._state_lock:
+                self._last_stop[key] = 0.0
         threading.Thread(target=_do, daemon=True).start()
 
     def _cb_restart(self, i):
         key, _, port, _, _ = SERVICES[i]
-        self._last_start[key] = time.time()
-        self._last_stop[key] = time.time()    # жовтий і на фазі вбивства
-        self.states[i] = "wait"
+        with self._state_lock:
+            now = time.time()
+            self._last_start[key] = now
+            self._last_stop[key] = now
+            self.states[i] = "wait"
         self._refresh_ui_now()
         def _do():
             _kill_port(port)
-            self._last_stop[key] = 0.0        # вбитий — далі фаза старту
-            self._spawn_clean(i)               # чекає порт/процес сам
+            with self._state_lock:
+                self._last_stop[key] = 0.0
+            self._spawn_clean(i)
         threading.Thread(target=_do, daemon=True).start()
 
     def _cb_start_all(self):
-        for i in range(len(SERVICES)):
-            key, *_ = SERVICES[i]
-            self._last_start[key] = time.time()
-            self.states[i] = "wait"
+        with self._state_lock:
+            now = time.time()
+            for i in range(len(SERVICES)):
+                key, *_ = SERVICES[i]
+                self._last_start[key] = now
+                self.states[i] = "wait"
         self._refresh_ui_now()
         for i in range(len(SERVICES)):
             threading.Thread(target=self._spawn_clean, args=(i,), daemon=True).start()
 
     def _cb_stop_all(self):
-        for i in range(len(SERVICES)):
-            key, _, port, _, _ = SERVICES[i]
-            self._last_start[key] = 0.0
-            self._last_stop[key] = time.time()  # жовтий: ще вмирають
-            self.states[i] = "wait"
+        with self._state_lock:
+            now = time.time()
+            for i in range(len(SERVICES)):
+                key, _, port, _, _ = SERVICES[i]
+                self._last_start[key] = 0.0
+                self._last_stop[key] = now
+                self.states[i] = "wait"
         self._refresh_ui_now()
         for i in range(len(SERVICES)):
             key, _, port, _, _ = SERVICES[i]
             def _do(p=port, k=key):
                 _kill_port(p)
-                self._last_stop[k] = 0.0        # добитий — чесний сірий
+                with self._state_lock:
+                    self._last_stop[k] = 0.0
             threading.Thread(target=_do, daemon=True).start()
 
     def _quit(self) -> None:
@@ -976,12 +1045,11 @@ class FSTray:
         if self._icon:
             try: self._icon.stop()
             except Exception: pass
-        # Кіли у фоновому потоці — кожен wait(8s), у tk-потоці це фриз до ~24с
         def _shutdown():
             for _, _, port, _, _ in SERVICES:
                 try: _kill_port(port)
                 except Exception: pass
-            self.root.after(0, self.root.quit)
+            self._enqueue_tk(self.root.quit)
         threading.Thread(target=_shutdown, daemon=True).start()
 
     # Фоновий моніторинг портів
@@ -1011,10 +1079,18 @@ class FSTray:
                 self.wfile.write(raw)
 
             def do_POST(self):
-                if self.headers.get("X-FS-Token") != token:
+                got_tok = self.headers.get("X-FS-Token") or ""
+                if not secrets.compare_digest(got_tok, token):
                     self._send(403, {"error": "forbidden"})
                     return
-                length = int(self.headers.get("Content-Length") or 0)
+                try:
+                    length = int(self.headers.get("Content-Length") or 0)
+                except ValueError:
+                    self._send(400, {"error": "invalid_content_length"})
+                    return
+                if length < 0 or length > 65536:
+                    self._send(413, {"error": "payload_too_large"})
+                    return
                 body = {}
                 if length > 0:
                     try:
@@ -1037,7 +1113,7 @@ class FSTray:
                         finally:
                             ev.set()
 
-                    tray.root.after(0, _ask)
+                    tray._enqueue_tk(_ask)
                     ev.wait(timeout=115.0)
                     self._send(200, {"ok": True, "path": box["path"]})
                     return
@@ -1050,7 +1126,7 @@ class FSTray:
                         self._send(400, {"error": "invalid_request"})
                         return
                     fn = {"start": tray._cb_start, "stop": tray._cb_stop, "restart": tray._cb_restart}[act]
-                    tray.root.after(0, fn, idx)
+                    tray._enqueue_tk(fn, idx)
                     self._send(200, {"ok": True, "service": svc_key, "action": act})
                     return
 
@@ -1116,10 +1192,10 @@ class FSTray:
                     lambda icon, item: threading.Thread(target=_open_ui_in_browser, daemon=True).start(),
                     default=True),
                 pystray.Menu.SEPARATOR,
-                pystray.MenuItem("Вийти", lambda icon, item: self.root.after(0, self._quit)),
+                pystray.MenuItem("Вийти", lambda icon, item: self._enqueue_tk(self._quit)),
             ),
         )
-        self._icon.on_rclick = lambda: self.root.after(0, self._popup.show)
+        self._icon.on_rclick = lambda: self._enqueue_tk(self._popup.show)
 
         # pystray у фоновому треді, щоб не блокував tk.mainloop
         threading.Thread(target=self._icon.run, daemon=True).start()
@@ -1130,15 +1206,15 @@ class FSTray:
 
 # ── Точка входу ─────────────────────────────────────────────────────────────
 if __name__ == "__main__":
-    # Single-instance: другий трей не стартує (власність стеку не дублюється)
-    if tray_already_running():
+    # Atomic single-instance: acquire named mutex once without TOCTOU race
+    _tray_mutex = tray_mutex_acquire()
+    if _k32 and not _tray_mutex:
         try:
             ctypes.windll.user32.MessageBoxW(
-                0, "Filthy Studios: трей вже запущений.", "Filthy Studios", 0x40)
+                0, "NoFrame Studio: трей вже запущений.", "NoFrame Studio", 0x40)
         except Exception:
             pass
         sys.exit(0)
-    _tray_mutex = tray_mutex_acquire()   # тримаємо до смерті процесу
     _job_create()                        # «нема трея — нема проги» на рівні ОС
     os.makedirs(os.path.join(APP_DIR, "logs"), exist_ok=True)
     if sys.platform == "win32":

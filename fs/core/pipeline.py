@@ -262,13 +262,21 @@ def enhance_edit_prompt(
         tmp_mask = str(target_dir / f"enhance_mask_{uuid.uuid4().hex[:8]}.png")
         bin_mask = mask_to_binary(eff_mask, tmp_mask)
 
+    p_defs = pills_mod.load()
+    s_defs = sliders_mod.load()
+    clean_pill_ids = [pid for pid in (pill_ids or []) if isinstance(pid, str)]
+    active_pill_texts = pills_mod.active_texts(p_defs, clean_pill_ids)
+    active_mods = enhancer.collect_active_modifiers(active_pill_texts, s_defs, slider_vals or {})
+
     try:
-        src_text = (final_prompt or "").strip() or (prompt or "").strip()
+        clean_final = enhancer.strip_addons((final_prompt or "").strip(), p_defs, s_defs)
+        src_text = clean_final or enhancer.strip_addons((prompt or "").strip(), p_defs, s_defs)
         enhanced = enhancer.enhance_prompt(
             src_text,
             image_path=image_paths or None,
             keep_style=bool(keep_style),
             mask_path=bin_mask,
+            active_modifiers=active_mods or None,
         )
     finally:
         if tmp_mask and os.path.isfile(tmp_mask):
@@ -277,10 +285,7 @@ def enhance_edit_prompt(
             except OSError:
                 pass
 
-    p_defs = pills_mod.load()
-    s_defs = sliders_mod.load()
-    clean_pill_ids = [pid for pid in (pill_ids or []) if isinstance(pid, str)]
-    result = enhancer.apply_pills(enhanced, pills_mod.active_texts(p_defs, clean_pill_ids))
+    result = enhancer.apply_pills(enhanced, active_pill_texts)
     result = enhancer.apply_sliders(result, s_defs, slider_vals or {})
     return result
 
@@ -360,7 +365,6 @@ def prepare_and_submit(
 
     model = str(params.get("model") or "uc_int8").strip() or "uc_int8"
     lora_name = _norm_lora(params.get("lora"))
-    keep_style = bool(params.get("keep_style", False))
     auto_enhance = bool(params.get("auto_enhance", True))
     use_mask_crop = bool(params.get("mask_crop", True))
     max_side = resolve_max_side(params.get("resolution", "auto"), image_paths)
@@ -391,11 +395,19 @@ def prepare_and_submit(
     else:
         width = height = max_side
 
+    # Fresh pills & sliders definitions (idempotent positive + reconstructed negative UC)
+    p_defs = pills_mod.load()
+    s_defs = sliders_mod.load()
+    pill_ids = [pid for pid in (params.get("pills") or []) if isinstance(pid, str)]
+    slider_vals = params.get("sliders") or {}
+    active_pill_texts = pills_mod.active_texts(p_defs, pill_ids)
+    active_mods = enhancer.collect_active_modifiers(active_pill_texts, s_defs, slider_vals)
+
     # Rule 3: Final Prompt wins (skips enhance); both empty also skips enhance
     prompt_raw = str(params.get("prompt") or "")
     final_prompt_in = str(params.get("final_prompt") or "")
     if final_prompt_in.strip():
-        prompt = final_prompt_in.strip()
+        prompt = enhancer.strip_addons(final_prompt_in.strip(), p_defs, s_defs)
     elif auto_enhance and prompt_raw.strip():
         if on_phase:
             on_phase("Enhancing prompt")
@@ -403,20 +415,14 @@ def prepare_and_submit(
         prompt = enhancer.enhance_prompt(
             prompt_raw.strip(),
             image_path=work_paths or None,
-            keep_style=keep_style,
             mask_path=work_mask_path,
+            active_modifiers=active_mods or None,
         )
         _check_abort()
     else:
         prompt = prompt_raw.strip()
 
-    # Fresh pills & sliders definitions (idempotent positive + reconstructed negative UC)
-    p_defs = pills_mod.load()
-    s_defs = sliders_mod.load()
-    pill_ids = [pid for pid in (params.get("pills") or []) if isinstance(pid, str)]
-    slider_vals = params.get("sliders") or {}
-
-    prompt = enhancer.apply_pills(prompt, pills_mod.active_texts(p_defs, pill_ids))
+    prompt = enhancer.apply_pills(prompt, active_pill_texts)
     prompt = enhancer.apply_sliders(prompt, s_defs, slider_vals)
     negative_prompt = ", ".join(enhancer.slider_uc(s_defs, slider_vals))
 
@@ -477,7 +483,6 @@ def prepare_and_submit(
             "lora": lora_name,
             "lora_strength": lora_strength,
             "enhance": auto_enhance,
-            "keep_style": keep_style,
             "pill_ids": pill_ids,
             "sliders": active_slider_map,
             "mask": bool(mask_name),
@@ -543,10 +548,15 @@ def check_and_finish(
             stitched_path = apply_crop_stitch(out_dl, crop_ctx)
             final_out_path = stitched_path
 
+        log_params = dict(ctx.get("log") or {})
+        out_imgs = ((entry.get("outputs") or {}).get("23") or {}).get("images") or []
+        if out_imgs and isinstance(out_imgs[0], dict) and out_imgs[0].get("filename"):
+            log_params["comfy_output_file"] = str(out_imgs[0]["filename"])
+
         rec = history_core.log_generation(
             tab="qwen",
             prompt=ctx.get("prompt") or "",
-            params=dict(ctx.get("log") or {}),
+            params=log_params,
             ref_path=ctx.get("original_ref_path"),
             out_path=final_out_path,
             prompt_raw=ctx.get("prompt_raw"),
@@ -597,7 +607,6 @@ def build_regenerate_spec(gen_id: str) -> tuple[dict[str, Any], dict[str, str | 
         "prompt": rec.get("prompt_raw") or rec.get("prompt") or "",
         "final_prompt": rec.get("prompt") or "",
         "auto_enhance": False,
-        "keep_style": bool(norm.get("keep_style", False)),
         "mask_crop": bool(norm.get("mask_crop", True)),
         "upscale": bool(norm.get("upscale", False)),
         "upscale_method": norm.get("upscale_method") if norm.get("upscale") else "lanczos",

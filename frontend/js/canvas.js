@@ -11,11 +11,13 @@
  * - IndexedDB auto-session persistence (image + mask survive F5 / UI restart)
  */
 import { state, setState } from './state.js';
-import { showToast } from './dom.js';
+import { showToast, showConfirmModal, isConfirmModalOpen } from './dom.js';
+import { isViewerOpen } from './viewer.js';
 
 const MAXSIDE = 2560;
 const MAX_UNDO = 30;
 const ALPHA_THRESHOLD = 8;
+const MASK_MIN_PIXELS = 100;
 const MASK_RGB = [255, 45, 45];
 const IDB_NAME = 'noframe_studio_db';
 const IDB_VERSION = 1;
@@ -34,6 +36,7 @@ const S = {
   ty: 0,
   hasImg: false,
   hasMask: false,
+  maskPixels: 0,
   userZoomed: false,
   needsFit: false,
   undo: [], // Uint8Array(w*h) alpha snapshots
@@ -46,6 +49,8 @@ const S = {
   pan: null,
   pts: [],
   last: null,
+  pointerX: null,
+  pointerY: null,
   baseBlob: null, // cached PNG Blob of base canvas
   baseBlobPromise: null,
   loadSeq: 0,
@@ -78,13 +83,25 @@ function openSessionDB() {
           db.createObjectStore(IDB_STORE);
         }
       };
-      req.onsuccess = () => resolve(req.result);
+      req.onsuccess = () => {
+        const db = req.result;
+        db.onclose = () => {
+          idbPromise = null;
+        };
+        db.onversionchange = () => {
+          db.close();
+          idbPromise = null;
+        };
+        resolve(db);
+      };
       req.onerror = () => {
         console.warn('[canvas IDB open error]', req.error);
+        idbPromise = null;
         resolve(null);
       };
     } catch (err) {
       console.warn('[canvas IDB unavailable]', err);
+      idbPromise = null;
       resolve(null);
     }
   });
@@ -100,6 +117,7 @@ async function idbGet(key) {
       const req = tx.objectStore(IDB_STORE).get(key);
       req.onsuccess = () => resolve(req.result || null);
       req.onerror = () => resolve(null);
+      tx.onabort = () => resolve(null);
     } catch (_) {
       resolve(null);
     }
@@ -118,6 +136,10 @@ async function idbPut(key, value) {
         console.warn('[canvas IDB put error]', tx.error);
         resolve();
       };
+      tx.onabort = () => {
+        console.warn('[canvas IDB put aborted]', tx.error);
+        resolve();
+      };
     } catch (err) {
       console.warn('[canvas IDB put failed]', err);
       resolve();
@@ -134,6 +156,7 @@ async function idbDelete(key) {
       tx.objectStore(IDB_STORE).delete(key);
       tx.oncomplete = () => resolve();
       tx.onerror = () => resolve();
+      tx.onabort = () => resolve();
     } catch (_) {
       resolve();
     }
@@ -235,11 +258,22 @@ function restoreAlpha(alpha) {
 }
 
 function computeHasMask() {
-  if (!S.hasImg || !S.w || !S.h) return false;
-  const data = mctx.getImageData(0, 0, S.w, S.h).data;
-  for (let i = 3; i < data.length; i += 4) {
-    if (data[i] > ALPHA_THRESHOLD) return true;
+  if (!S.hasImg || !S.w || !S.h) {
+    S.maskPixels = 0;
+    return false;
   }
+  const data = mctx.getImageData(0, 0, S.w, S.h).data;
+  let count = 0;
+  for (let i = 3; i < data.length; i += 4) {
+    if (data[i] > ALPHA_THRESHOLD) {
+      count++;
+      if (count >= MASK_MIN_PIXELS) {
+        S.maskPixels = count;
+        return true;
+      }
+    }
+  }
+  S.maskPixels = count;
   return false;
 }
 
@@ -292,8 +326,20 @@ function setTolerance(v) {
   if (els?.tolVal) els.tolVal.textContent = String(clamped);
 }
 
+function cancelActiveStroke() {
+  if (!S.drawing) return;
+  S.drawing = false;
+  S.last = null;
+  S.pts = [];
+  S.lassoErase = false;
+  if (lctx && S.w && S.h) {
+    lctx.clearRect(0, 0, S.w, S.h);
+  }
+}
+
 function setTool(tool) {
   if (!['brush', 'eraser', 'lasso', 'wand'].includes(tool)) return;
+  if (S.drawing) cancelActiveStroke();
   S.tool = tool;
   if (!els) return;
   els.root.querySelectorAll('[data-tool]').forEach((b) => {
@@ -311,14 +357,15 @@ function setTool(tool) {
 
 function updateButtonsAndBadges() {
   if (!els) return;
+  const hasAnyPaint = S.hasMask || S.maskPixels > 0;
   if (els.btnUndo) els.btnUndo.disabled = !S.undo.length;
   if (els.btnRedo) els.btnRedo.disabled = !S.redo.length;
   if (els.btnInvert) els.btnInvert.disabled = !S.hasImg;
   if (els.btnClear) {
     els.btnClear.disabled = !S.hasImg;
-    els.btnClear.title = S.hasMask
-      ? 'Clear mask (click again to remove image)'
-      : 'Remove image';
+    els.btnClear.title = hasAnyPaint
+      ? 'Clear mask (Ctrl+Z to undo)'
+      : 'Remove base image (asks confirmation)';
   }
   if (els.dimsBadge) {
     els.dimsBadge.textContent = S.hasImg ? `${S.w} × ${S.h}` : '—';
@@ -332,6 +379,10 @@ function updateButtonsAndBadges() {
       els.statusDot.style.background = 'var(--fs-acc)';
       els.statusBadge.textContent = 'Mask active — red zone only';
       els.statusBadge.style.color = 'var(--fs-acc)';
+    } else if (S.maskPixels > 0) {
+      els.statusDot.style.background = '#fbbf24';
+      els.statusBadge.textContent = 'Mask too small (<100 px) — paint larger area';
+      els.statusBadge.style.color = '#fcd34d';
     } else {
       els.statusDot.style.background = 'var(--fs-mut)';
       els.statusBadge.textContent = 'No mask — full frame edit';
@@ -390,6 +441,10 @@ function toImg(ev) {
 
 function cursorUpdate(ev) {
   if (!els?.cursor) return;
+  if (ev && typeof ev.clientX === 'number' && typeof ev.clientY === 'number') {
+    S.pointerX = ev.clientX;
+    S.pointerY = ev.clientY;
+  }
   const showBrush =
     S.hasImg &&
     S.hover &&
@@ -404,9 +459,9 @@ function cursorUpdate(ev) {
   els.cursor.style.display = 'block';
   els.cursor.style.width = `${d}px`;
   els.cursor.style.height = `${d}px`;
-  if (ev) {
+  if (S.pointerX !== null && S.pointerY !== null) {
     const r = els.stage.getBoundingClientRect();
-    els.cursor.style.transform = `translate(${ev.clientX - r.left - d / 2}px, ${ev.clientY - r.top - d / 2}px)`;
+    els.cursor.style.transform = `translate(${S.pointerX - r.left - d / 2}px, ${S.pointerY - r.top - d / 2}px)`;
   }
 }
 
@@ -605,6 +660,7 @@ function magicWandAt(x, y, subtract = false) {
 
 export function invertMask() {
   if (!S.hasImg || !S.w || !S.h) return;
+  if (S.drawing) cancelActiveStroke();
   snap();
   const img = mctx.getImageData(0, 0, S.w, S.h);
   const d = img.data;
@@ -755,6 +811,11 @@ export function clearCanvasAll({ persist = true } = {}) {
   S.loadSeq++;
   S.hasImg = false;
   S.hasMask = false;
+  S.maskPixels = 0;
+  S.drawing = false;
+  S.pan = null;
+  S.last = null;
+  S.lassoErase = false;
   S.w = 0;
   S.h = 0;
   S.s = 1;
@@ -771,6 +832,8 @@ export function clearCanvasAll({ persist = true } = {}) {
   [els.base, els.mask, els.lasso].forEach((c) => {
     c.width = 0;
     c.height = 0;
+    c.style.width = '';
+    c.style.height = '';
   });
   els.stage.classList.remove('has', 'drag', 'pan', 'panning');
   if (els.zoomVal) els.zoomVal.textContent = '100%';
@@ -780,17 +843,30 @@ export function clearCanvasAll({ persist = true } = {}) {
   if (persist) schedulePersist();
 }
 
-function handleClearButton() {
+async function handleClearButton() {
   if (!S.hasImg) return;
-  if (S.hasMask) {
+  if (S.hasMask || S.maskPixels > 0) {
     clearCanvasMask();
-  } else {
+    return;
+  }
+  const ok = await showConfirmModal({
+    title: 'Remove base image from canvas?',
+    message: 'This will clear the base image and reset the Undo/Redo history for this canvas.',
+    confirmLabel: 'Remove Image',
+    kicker: 'Clear Canvas',
+    danger: true,
+  });
+  if (ok) {
     clearCanvasAll();
   }
 }
 
 async function handleFileLoad(file) {
   if (!file || !file.type?.startsWith('image/')) return;
+  if (file.type === 'image/svg+xml') {
+    showToast('SVG vector files are not supported — please use PNG, JPEG, or WebP', 'warn', 3200);
+    return;
+  }
   try {
     await loadCanvasImage(file, { resetMask: true, persist: true });
   } catch (err) {
@@ -897,12 +973,15 @@ export async function exportMaskBlob() {
     p[i + 2] = v;
     p[i + 3] = 255;
   }
-  if (!active) return null;
+  if (active < MASK_MIN_PIXELS) return null;
   const off = document.createElement('canvas');
   off.width = S.w;
   off.height = S.h;
   off.getContext('2d').putImageData(src, 0, 0);
-  return canvasToPngBlob(off);
+  const blob = await canvasToPngBlob(off);
+  off.width = 0;
+  off.height = 0;
+  return blob;
 }
 
 export async function exportCanvasBlobs() {
@@ -994,27 +1073,31 @@ export function handleCanvasKey(ev) {
 
   const ae = document.activeElement;
   const tag = (ae?.tagName || '').toLowerCase();
+  const type = (ae?.type || '').toLowerCase();
   const inTextInput =
     ae &&
-    ((tag === 'input' && ae.type !== 'range') ||
+    ((tag === 'input' && type !== 'range' && type !== 'checkbox' && type !== 'button') ||
       tag === 'textarea' ||
       tag === 'select' ||
       ae.isContentEditable);
   if (inTextInput) return false;
 
   const k = ev.key.toLowerCase();
+  const code = ev.code || '';
 
-  // Undo / Redo
-  if ((ev.ctrlKey || ev.metaKey) && k === 'z') {
+  // Undo / Redo (layout-independent via ev.code)
+  if ((ev.ctrlKey || ev.metaKey) && (code === 'KeyZ' || k === 'z')) {
     if (!S.hasImg) return false;
     ev.preventDefault();
+    if (S.drawing) cancelActiveStroke();
     if (ev.shiftKey) redo();
     else undo();
     return true;
   }
-  if ((ev.ctrlKey || ev.metaKey) && k === 'y') {
+  if ((ev.ctrlKey || ev.metaKey) && (code === 'KeyY' || k === 'y')) {
     if (!S.hasImg) return false;
     ev.preventDefault();
+    if (S.drawing) cancelActiveStroke();
     redo();
     return true;
   }
@@ -1022,7 +1105,7 @@ export function handleCanvasKey(ev) {
   if (ev.ctrlKey || ev.metaKey || ev.altKey) return false;
 
   // Space pan (only when hovering canvas, focused inside canvas, or fullscreen)
-  if (ev.code === 'Space') {
+  if (code === 'Space') {
     if (S.hasImg && (S.hover || S.rootHover || isCanvasFullscreen() || els.root.contains(ae))) {
       ev.preventDefault();
       if (!S.space) {
@@ -1035,37 +1118,37 @@ export function handleCanvasKey(ev) {
     return false;
   }
 
-  if (k === 'b') {
+  if (code === 'KeyB' || k === 'b') {
     setTool('brush');
     return true;
   }
-  if (k === 'e') {
+  if (code === 'KeyE' || k === 'e') {
     setTool('eraser');
     return true;
   }
-  if (k === 'l') {
+  if (code === 'KeyL' || k === 'l') {
     setTool('lasso');
     return true;
   }
-  if (k === 'w') {
+  if (code === 'KeyW' || k === 'w') {
     setTool('wand');
     return true;
   }
-  if (k === 'i') {
+  if (code === 'KeyI' || k === 'i') {
     if (S.hasImg) invertMask();
     return true;
   }
-  if (ev.key === '[') {
+  if (code === 'BracketLeft' || ev.key === '[') {
     if (S.tool === 'wand') setTolerance(S.tolerance - 4);
     else setSize(S.size - (S.size > 64 ? 16 : 4));
     return true;
   }
-  if (ev.key === ']') {
+  if (code === 'BracketRight' || ev.key === ']') {
     if (S.tool === 'wand') setTolerance(S.tolerance + 4);
     else setSize(S.size + (S.size >= 64 ? 16 : 4));
     return true;
   }
-  if (ev.key === '0' && S.hasImg && (S.hover || S.rootHover || isCanvasFullscreen())) {
+  if ((code === 'Digit0' || ev.key === '0') && S.hasImg && (S.hover || S.rootHover || isCanvasFullscreen())) {
     ev.preventDefault();
     fit();
     return true;
@@ -1210,6 +1293,12 @@ function bindEvents() {
       e.preventDefault();
       const r = stage.getBoundingClientRect();
       zoomAt(e.deltaY < 0 ? 1.12 : 1 / 1.12, e.clientX - r.left, e.clientY - r.top);
+      if (S.pan) {
+        S.pan.tx = S.tx;
+        S.pan.ty = S.ty;
+        S.pan.x = e.clientX;
+        S.pan.y = e.clientY;
+      }
     },
     { passive: false }
   );
@@ -1218,8 +1307,10 @@ function bindEvents() {
     e.preventDefault();
     stage.classList.add('drag');
   });
-  stage.addEventListener('dragleave', () => {
-    stage.classList.remove('drag');
+  stage.addEventListener('dragleave', (e) => {
+    if (!stage.contains(e.relatedTarget)) {
+      stage.classList.remove('drag');
+    }
   });
   stage.addEventListener('drop', (e) => {
     e.preventDefault();
@@ -1264,10 +1355,18 @@ function bindEvents() {
 
   document.addEventListener('paste', (e) => {
     if (state.activeTab !== 'qwen' && !isCanvasFullscreen()) return;
-    if (state.guideOpen) return;
+    if (state.guideOpen || isViewerOpen() || isConfirmModalOpen()) return;
     const ae = document.activeElement;
     const tag = (ae?.tagName || '').toLowerCase();
-    if (ae && (tag === 'input' || tag === 'textarea' || ae.isContentEditable)) return;
+    const type = (ae?.type || '').toLowerCase();
+    if (
+      ae &&
+      ((tag === 'input' && type !== 'range' && type !== 'checkbox' && type !== 'button') ||
+        tag === 'textarea' ||
+        ae.isContentEditable)
+    ) {
+      return;
+    }
 
     const canvasTargeted = S.hover || S.rootHover || isCanvasFullscreen() || root.contains(ae);
     if (!canvasTargeted) return;

@@ -7,9 +7,9 @@
  * - Waiting list with Up/Down reorder, individual Cancel, and click-to-load in Editor
  * - Active job card click-to-load in Editor
  */
-import { state, setState } from './state.js';
+import { state, setState, hasUnsavedWork } from './state.js';
 import { apiFetch } from './api.js';
-import { esc, showToast } from './dom.js';
+import { esc, showToast, showConfirmModal } from './dom.js';
 import { t } from './i18n.js';
 import { loadQueueJobInEditor } from './edit.js';
 
@@ -20,6 +20,8 @@ let armStopCurrentTimer = null;
 let armStopAllTimer = null;
 let armedStopCurrent = false;
 let armedStopAll = false;
+let lastWaitingSignature = null;
+let reorderingInFlight = false;
 
 function resetArmedButtons() {
   armedStopCurrent = false;
@@ -111,6 +113,12 @@ export function renderQueue(q) {
   if (reelPauseIcon) reelPauseIcon.innerHTML = paused ? SVG_PLAY : SVG_PAUSE;
   if (reelPauseLabel) reelPauseLabel.textContent = paused ? 'Resume' : 'Pause';
   if (reelStopBtn) reelStopBtn.disabled = !cur;
+  if (!cur && armedStopCurrent) {
+    resetArmedButtons();
+  }
+  if (!active && (armedStopCurrent || armedStopAll)) {
+    resetArmedButtons();
+  }
 
   // Active card details
   if (cur) {
@@ -134,35 +142,41 @@ export function renderQueue(q) {
     }
   }
 
-  // Waiting items list
+  // Waiting items list (only re-render DOM when items signature changes so SSE progress ticks don't drop clicks)
   const listEl = document.getElementById('qv3-reel-queued-list');
   if (listEl) {
-    if (!items.length) {
-      listEl.innerHTML = '';
-    } else {
-      listEl.innerHTML = items
-        .map((it, idx) => {
-          const badges = [];
-          if (it.has_mask) badges.push('mask');
-          if (it.refs_count > 0) badges.push(`${it.refs_count} ref`);
-          badges.push(`${it.steps || 25}st`);
-          const canUp = idx > 0;
-          const canDown = idx < items.length - 1;
-          return `
-            <div class="film-reel-card flex items-center gap-2 p-2 rounded-xl bg-[var(--fs-card-2)] border border-[var(--fs-line)] hover:border-[var(--fs-line-2)] transition-colors cursor-pointer" data-action="queue-load-job" data-job-id="${esc(it.job_id)}" title="Click to load parameters &amp; images into editor">
-              <span class="font-mono text-[10px] text-[var(--fs-mut)] w-5 text-center shrink-0">#${idx + 1}</span>
-              <div class="flex-1 min-w-0">
-                <p class="text-[11.5px] text-[var(--fs-text)] truncate m-0 leading-tight">${esc(it.prompt_preview || '(empty prompt)')}</p>
-                <div class="text-[10px] font-mono text-[var(--fs-mut)] mt-0.5">${esc(badges.join(' · '))}</div>
-              </div>
-              <div class="flex items-center gap-0.5 shrink-0">
-                <button type="button" data-action="queue-move" data-job-id="${esc(it.job_id)}" data-dir="-1" ${canUp ? '' : 'disabled'} class="w-5 h-5 rounded hover:bg-white/10 text-[var(--fs-mut)] hover:text-[var(--fs-text-hi)] flex items-center justify-center disabled:opacity-25 disabled:pointer-events-none" title="Move up">↑</button>
-                <button type="button" data-action="queue-move" data-job-id="${esc(it.job_id)}" data-dir="1" ${canDown ? '' : 'disabled'} class="w-5 h-5 rounded hover:bg-white/10 text-[var(--fs-mut)] hover:text-[var(--fs-text-hi)] flex items-center justify-center disabled:opacity-25 disabled:pointer-events-none" title="Move down">↓</button>
-                <button type="button" data-action="queue-cancel" data-job-id="${esc(it.job_id)}" class="w-5 h-5 rounded hover:bg-rose-500/20 text-[var(--fs-mut)] hover:text-rose-300 flex items-center justify-center" title="Remove from queue">✕</button>
-              </div>
-            </div>`;
-        })
-        .join('');
+    const sig = items
+      .map((it) => `${it.job_id}:${it.steps || 25}:${it.has_mask ? 1 : 0}:${it.refs_count || 0}:${it.prompt_preview || ''}`)
+      .join('|');
+    if (sig !== lastWaitingSignature) {
+      lastWaitingSignature = sig;
+      if (!items.length) {
+        listEl.innerHTML = '';
+      } else {
+        listEl.innerHTML = items
+          .map((it, idx) => {
+            const badges = [];
+            if (it.has_mask) badges.push('mask');
+            if (it.refs_count > 0) badges.push(`${it.refs_count} ref`);
+            badges.push(`${it.steps || 25}st`);
+            const canUp = idx > 0;
+            const canDown = idx < items.length - 1;
+            return `
+              <div class="film-reel-card flex items-center gap-2 p-2 rounded-xl bg-[var(--fs-card-2)] border border-[var(--fs-line)] hover:border-[var(--fs-line-2)] transition-colors cursor-pointer" data-action="queue-load-job" data-job-id="${esc(it.job_id)}" title="Click to load parameters &amp; images into editor">
+                <span class="font-mono text-[10px] text-[var(--fs-mut)] w-5 text-center shrink-0">#${idx + 1}</span>
+                <div class="flex-1 min-w-0">
+                  <p class="text-[11.5px] text-[var(--fs-text)] truncate m-0 leading-tight">${esc(it.prompt_preview || '(empty prompt)')}</p>
+                  <div class="text-[10px] font-mono text-[var(--fs-mut)] mt-0.5">${esc(badges.join(' · '))}</div>
+                </div>
+                <div class="flex items-center gap-0.5 shrink-0">
+                  <button type="button" data-action="queue-move" data-job-id="${esc(it.job_id)}" data-dir="-1" ${canUp ? '' : 'disabled'} class="q-act-btn" title="Move up">↑</button>
+                  <button type="button" data-action="queue-move" data-job-id="${esc(it.job_id)}" data-dir="1" ${canDown ? '' : 'disabled'} class="q-act-btn" title="Move down">↓</button>
+                  <button type="button" data-action="queue-cancel" data-job-id="${esc(it.job_id)}" class="q-act-btn q-act-del" title="Remove from queue">✕</button>
+                </div>
+              </div>`;
+          })
+          .join('');
+      }
     }
   }
 }
@@ -182,7 +196,16 @@ async function togglePause() {
 
 async function stopCurrent(fromPill = false) {
   if (!state.queue?.running) return;
-  if (!fromPill && !armedStopCurrent) {
+  if (fromPill) {
+    const ok = await showConfirmModal({
+      title: 'Stop current generation?',
+      message: 'The active render in ComfyUI will be interrupted immediately.',
+      confirmLabel: 'Stop Render',
+      kicker: 'Interrupt Generation',
+      danger: true,
+    });
+    if (!ok) return;
+  } else if (!armedStopCurrent) {
     armedStopCurrent = true;
     const stopBtn = document.getElementById('qv3-reel-btn-stop');
     const sp = stopBtn?.querySelector('span');
@@ -198,7 +221,11 @@ async function stopCurrent(fromPill = false) {
       setState({ queue: res.queue });
       renderQueue(res.queue);
     }
-    showToast('Stopping current generation…', 'warn', 2200);
+    if (res?.ok) {
+      showToast('Stopping current generation…', 'warn', 2200);
+    } else {
+      showToast('No active generation to stop', 'info', 2000);
+    }
   } catch (err) {
     showToast(`Stop failed: ${err.message}`, 'err', 3000);
   }
@@ -226,18 +253,22 @@ async function stopAll() {
 }
 
 async function moveWaitingJob(jobId, delta) {
+  if (reorderingInFlight) return;
   const items = state.queue?.items || [];
   const ids = items.map((it) => it.job_id);
   const idx = ids.indexOf(jobId);
   const next = idx + delta;
   if (idx < 0 || next < 0 || next >= ids.length) return;
   [ids[idx], ids[next]] = [ids[next], ids[idx]];
+  reorderingInFlight = true;
   try {
     const snap = await apiFetch('/api/queue/reorder', { method: 'POST', json: { order: ids } });
     setState({ queue: snap });
     renderQueue(snap);
   } catch (err) {
     showToast(`Reorder failed: ${err.message}`, 'err', 2600);
+  } finally {
+    reorderingInFlight = false;
   }
 }
 
@@ -283,7 +314,18 @@ export async function handleQueueAction(action, el, ev) {
       return;
     case 'queue-load-job': {
       const jid = el.dataset.jobId;
-      if (jid) await loadQueueJobInEditor(jid);
+      if (!jid) return;
+      if (state.isDirty || state.editDirty) {
+        const ok = await showConfirmModal({
+          title: 'Replace current editor workspace?',
+          message: 'Loading this queued job will overwrite your current canvas, mask, prompt, and references.',
+          confirmLabel: 'Load Job',
+          kicker: 'Overwrite Workspace',
+          danger: false,
+        });
+        if (!ok) return;
+      }
+      await loadQueueJobInEditor(jid);
       return;
     }
     default:

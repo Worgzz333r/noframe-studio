@@ -157,7 +157,7 @@ def cleanup_temp_and_logs() -> int:
                         pass
 
     logs_root = config.ROOT_DIR / "logs"
-    for ln in ("comfy_log.txt", "ui_log.txt"):
+    for ln in ("comfy_log.txt", "ui_log.txt", "llm_log.txt"):
         lp = logs_root / ln
         try:
             if not lp.is_file():
@@ -176,7 +176,7 @@ def _referenced_files(recs: list[dict[str, Any]], skip_ids: set[str]) -> set[str
     for r in recs:
         if r.get("id") in skip_ids:
             continue
-        for k in ("out", "raw", "mask_file", "refs_files"):
+        for k in ("ref", "out", "raw", "mask_file", "refs_files"):
             v = r.get(k)
             if isinstance(v, list):
                 out.update(os.path.normcase(p) for p in v if p)
@@ -185,9 +185,22 @@ def _referenced_files(recs: list[dict[str, Any]], skip_ids: set[str]) -> set[str
     return out
 
 
+def _is_managed_history_ref(path_str: str) -> bool:
+    """Return True only if path_str is inside history/refs/ (never delete external user originals)."""
+    try:
+        refs_root = (_history_dir() / "refs").resolve()
+        target = Path(path_str).resolve()
+        return refs_root in target.parents
+    except OSError:
+        return False
+
+
 def _remove_record_files(rec: dict[str, Any], keep_norm: set[str]) -> None:
-    """Remove out/raw/mask_file/refs_files if not referenced by another kept record. Never deletes original ref."""
+    """Remove out/raw/mask_file/refs_files and managed history/refs/ copy if not shared by another kept record."""
     doomed = [rec.get(k) for k in ("out", "raw", "mask_file")]
+    ref_p = rec.get("ref")
+    if ref_p and _is_managed_history_ref(str(ref_p)):
+        doomed.append(ref_p)
     doomed += list(rec.get("refs_files") or [])
     for p in doomed:
         if p and os.path.normcase(str(p)) not in keep_norm and os.path.isfile(str(p)):
@@ -196,7 +209,7 @@ def _remove_record_files(rec: dict[str, Any], keep_norm: set[str]) -> None:
             except OSError:
                 pass
     # Also remove cached thumb for this record id
-    rid = rec.get("id")
+    rid = os.path.basename(str(rec.get("id") or ""))
     if rid:
         thumb = _history_dir() / "thumbs" / f"{rid}.webp"
         if thumb.is_file():
@@ -204,6 +217,13 @@ def _remove_record_files(rec: dict[str, Any], keep_norm: set[str]) -> None:
                 thumb.unlink()
             except OSError:
                 pass
+
+
+def count_non_bookmarked() -> int:
+    """Return count of non-bookmarked records eligible for Keep last N retention."""
+    with _LOCK:
+        recs = ensure_migrated()
+        return sum(1 for r in recs if not r.get("bookmarked"))
 
 
 def delete_records(ids: list[str]) -> int:
@@ -247,15 +267,19 @@ def apply_retention(limit: int) -> int:
 def toggle_bookmark(gen_id: str) -> dict[str, Any] | None:
     with _LOCK:
         recs = ensure_migrated()
+        updated: list[dict[str, Any]] = []
         hit = None
         for rec in recs:
             if rec.get("id") == gen_id:
-                rec["bookmarked"] = not bool(rec.get("bookmarked"))
-                hit = rec
-                break
+                new_rec = dict(rec)
+                new_rec["bookmarked"] = not bool(rec.get("bookmarked"))
+                hit = new_rec
+                updated.append(new_rec)
+            else:
+                updated.append(rec)
         if hit is None:
             return None
-        _rewrite_unlocked(recs)
+        _rewrite_unlocked(updated)
         return {"id": hit["id"], "bookmarked": bool(hit["bookmarked"])}
 
 
@@ -527,13 +551,14 @@ def get_or_create_thumb(rec: dict[str, Any]) -> str | None:
     src = rec.get("out")
     if not src or not os.path.isfile(str(src)):
         return None
-    rid = rec.get("id")
+    rid = os.path.basename(str(rec.get("id") or ""))
     if not rid:
         return str(src)
     thumbs_dir = _history_dir() / "thumbs"
     thumb_path = thumbs_dir / f"{rid}.webp"
     if thumb_path.is_file():
         return str(thumb_path)
+    tmp = thumbs_dir / f"{rid}.{uuid.uuid4().hex[:8]}.webp.tmp"
     try:
         from PIL import Image
 
@@ -542,12 +567,16 @@ def get_or_create_thumb(rec: dict[str, Any]) -> str | None:
             im.thumbnail((320, 320), Image.Resampling.LANCZOS)
             if im.mode not in ("RGB", "RGBA"):
                 im = im.convert("RGB")
-            tmp = thumb_path.with_suffix(".webp.tmp")
             im.save(tmp, format="WEBP", quality=82)
-            os.replace(tmp, thumb_path)
+        os.replace(tmp, thumb_path)
         return str(thumb_path)
     except Exception:
-        return str(src)
+        try:
+            if tmp.is_file():
+                tmp.unlink()
+        except OSError:
+            pass
+        return str(thumb_path) if thumb_path.is_file() else str(src)
 
 
 # ── Orphan scan & import (ComfyUI/output/qwen_*.png) ─────────────────────────
@@ -561,16 +590,30 @@ def scan_orphans() -> list[dict[str, Any]]:
     recs = ensure_migrated()
     imported_names: set[str] = set()
     for r in recs:
-        orig = (r.get("params") or {}).get("orphan_source")
-        if orig:
-            imported_names.add(str(orig))
+        params = r.get("params") or {}
+        for key in ("orphan_source", "comfy_output_file"):
+            orig = params.get(key)
+            if orig:
+                imported_names.add(str(orig))
         if r.get("out"):
             imported_names.add(os.path.basename(str(r["out"])))
 
+    entries: list[tuple[float, Path, os.stat_result]] = []
+    try:
+        for entry in out_dir.iterdir():
+            try:
+                if not entry.is_file():
+                    continue
+                st = entry.stat()
+                entries.append((st.st_mtime, entry, st))
+            except OSError:
+                continue
+    except OSError:
+        return []
+
+    entries.sort(key=lambda item: item[0], reverse=True)
     orphans: list[dict[str, Any]] = []
-    for entry in sorted(out_dir.iterdir(), key=lambda p: p.stat().st_mtime if p.is_file() else 0, reverse=True):
-        if not entry.is_file():
-            continue
+    for _mtime, entry, st in entries:
         name = entry.name
         low = name.lower()
         if not low.startswith("qwen_") or low.startswith("qwen_raw_"):
@@ -579,7 +622,6 @@ def scan_orphans() -> list[dict[str, Any]]:
             continue
         if name in imported_names:
             continue
-        st = entry.stat()
         orphans.append(
             {
                 "filename": name,

@@ -16,7 +16,7 @@ import {
   getCanvasState,
   onCanvasChange,
 } from './canvas.js';
-import { openPairCompare } from './viewer.js';
+import { openLightbox, openPairCompare } from './viewer.js';
 
 const AUTO_MAX_SIDE = 1024;
 const RES_LABELS = {
@@ -42,7 +42,6 @@ let activePillIds = new Set();
 let sliderValues = {}; // { slider_id: number }
 let currentSettings = {
   auto_enhance: true,
-  keep_style: true,
   upscale: false,
   upscale_method: 'lanczos',
   model: 'uc_int8',
@@ -63,11 +62,15 @@ const refs = {
 let sourceGenId = null;
 let lastResult = null; // { genId, outUrl, rawUrl, refUrl, seed, elapsedS }
 let enhancing = false;
+let submitting = false;
+let finalPromptManuallyEdited = false;
 let settingsSaveTimer = null;
 let settingsDirty = false;
 let hydrated = false;
 let tabSwitchFn = null;
 let studioSubtabFn = null;
+let editorLoadSeq = 0;
+const refLoadSeq = { ref2: 0, ref3: 0 };
 
 export function registerEditNavCallbacks({ onSwitchTab, onStudioSubtab } = {}) {
   tabSwitchFn = onSwitchTab || null;
@@ -97,6 +100,101 @@ function sliderScaleVals(sl) {
 
 function formatNum(v, decimals = 2) {
   return Number(v).toFixed(decimals);
+}
+
+function updateAdvSliderFill(inputEl) {
+  if (!inputEl) return;
+  const min = Number(inputEl.min || 0);
+  const max = Number(inputEl.max || 100);
+  const val = Number(inputEl.value || 0);
+  const pct = max > min ? ((val - min) / (max - min)) * 100 : 0;
+  inputEl.style.setProperty('--p', `${Math.max(0, Math.min(100, pct))}%`);
+}
+
+function stripAddonsFromText(rawText) {
+  let text = String(rawText || '').trim();
+  if (!text) return '';
+  const addons = [];
+  for (const p of pillDefs) {
+    const t = String(p.text || '').trim();
+    if (t && !addons.includes(t)) addons.push(t);
+  }
+  for (const sl of sliderDefs) {
+    for (const st of Object.values(sl.steps || {})) {
+      const t = String(st || '').trim();
+      if (t && !addons.includes(t)) addons.push(t);
+    }
+    const lk = String(sl.lock || '').trim();
+    if (lk && !addons.includes(lk)) addons.push(lk);
+  }
+  addons.sort((a, b) => b.length - a.length);
+  if (!addons.length) return text;
+
+  let changed = true;
+  while (changed && text) {
+    changed = false;
+    for (const ad of addons) {
+      const tail = `, ${ad}`;
+      const head = `${ad}, `;
+      if (text.endsWith(tail)) {
+        text = text.slice(0, -tail.length).trim();
+        changed = true;
+      } else if (text.includes(tail)) {
+        text = text.replace(tail, '').trim();
+        changed = true;
+      } else if (text.startsWith(head)) {
+        text = text.slice(head.length).trim();
+        changed = true;
+      } else if (text === ad) {
+        text = '';
+        changed = true;
+      }
+    }
+  }
+  return text.replace(/^[,\s]+|[,\s]+$/g, '');
+}
+
+function applyActiveAddonsToText(baseText) {
+  let prompt = String(baseText || '').trim();
+  const seen = new Set();
+  const parts = [];
+
+  for (const p of pillDefs) {
+    if (p.hidden || !activePillIds.has(p.id)) continue;
+    const s = String(p.text || '').trim();
+    if (!s || seen.has(s) || prompt.includes(s)) continue;
+    seen.add(s);
+    parts.push(s);
+  }
+
+  for (const sl of sliderDefs) {
+    if (sl.hidden) continue;
+    const defVal = Number(sl.default ?? 0);
+    const curVal = sliderValues[sl.id] !== undefined ? Number(sliderValues[sl.id]) : defVal;
+    if (Math.abs(curVal - defVal) < 1e-6) continue;
+    const stepText = String((sl.steps || {})[sliderKey(curVal)] || '').trim();
+    if (stepText && !seen.has(stepText) && !prompt.includes(stepText)) {
+      seen.add(stepText);
+      parts.push(stepText);
+    }
+    const lockText = String(sl.lock || '').trim();
+    if (lockText && !seen.has(lockText) && !prompt.includes(lockText)) {
+      seen.add(lockText);
+      parts.push(lockText);
+    }
+  }
+
+  if (!parts.length) return prompt;
+  if (!prompt) return parts.join(', ');
+  return `${prompt}, ${parts.join(', ')}`;
+}
+
+function syncAddonsInFinalPrompt() {
+  const fIn = document.getElementById('final-prompt');
+  if (!fIn || !fIn.value.trim()) return;
+  const cleanBase = stripAddonsFromText(fIn.value);
+  fIn.value = applyActiveAddonsToText(cleanBase);
+  syncClearButtons();
 }
 
 function buildSettingsPayload() {
@@ -129,6 +227,10 @@ function flushSettingsNow({ keepalive = false } = {}) {
   });
 }
 
+export function flushEditSettingsIfNeeded() {
+  flushSettingsNow({ keepalive: false });
+}
+
 function scheduleSettingsSave() {
   if (!hydrated) return;
   settingsDirty = true;
@@ -138,14 +240,62 @@ function scheduleSettingsSave() {
   }, 400);
 }
 
+function updateAccordionSummaries() {
+  const refsBadge = document.getElementById('badge-refs-summary');
+  const promoteHint = document.getElementById('refs-promote-hint');
+  const refCount = (refs.ref2.blob ? 1 : 0) + (refs.ref3.blob ? 1 : 0);
+  if (refsBadge) {
+    if (refCount > 0) {
+      refsBadge.textContent = `${refCount} loaded`;
+      refsBadge.style.display = 'inline-block';
+    } else {
+      refsBadge.style.display = 'none';
+    }
+  }
+  const cv = getCanvasState();
+  if (promoteHint) {
+    promoteHint.classList.toggle('hidden', Boolean(cv.hasImage || !refs.ref2.blob));
+  }
+
+  const advBadge = document.getElementById('badge-adv-summary');
+  const unlockBtn = document.getElementById('btn-adv-unlock-seed');
+  const seedVal = Number(currentSettings.seed ?? -1);
+  const seedLocked = Number.isFinite(seedVal) && seedVal !== -1;
+  if (unlockBtn) {
+    unlockBtn.style.display = seedLocked ? 'inline-block' : 'none';
+  }
+  if (advBadge) {
+    const parts = [];
+    if (seedLocked) parts.push(`🔒 Seed ${seedVal}`);
+    if (currentSettings.lora) {
+      const shortLora = String(currentSettings.lora).replace(/\.safetensors$/i, '');
+      parts.push(`LoRA: ${shortLora}`);
+    }
+    parts.push(`${Math.round(Number(currentSettings.steps ?? 25))} st`);
+    parts.push(`${formatNum(currentSettings.denoise ?? 0.9, 2)} den`);
+    advBadge.textContent = parts.join(' · ');
+    advBadge.className = seedLocked
+      ? 'fs-acc-summary is-warn'
+      : currentSettings.lora
+        ? 'fs-acc-summary is-active'
+        : 'fs-acc-summary';
+  }
+}
+
 function syncClearButtons() {
   const pIn = document.getElementById('prompt-input');
   const pBtn = document.getElementById('btn-clear-prompt');
-  if (pIn && pBtn) pBtn.style.display = pIn.value.trim() ? 'inline-block' : 'none';
+  const pHasText = Boolean(pIn?.value.trim());
+  if (pIn && pBtn) pBtn.style.display = pHasText ? 'inline-block' : 'none';
 
   const fIn = document.getElementById('final-prompt');
   const fBtn = document.getElementById('btn-clear-final-prompt');
-  if (fIn && fBtn) fBtn.style.display = fIn.value.trim() ? 'inline-block' : 'none';
+  const fHasText = Boolean(fIn?.value.trim());
+  if (fIn && fBtn) fBtn.style.display = fHasText ? 'inline-block' : 'none';
+
+  setState({
+    editDirty: Boolean(pHasText || fHasText || refs.ref2.blob || refs.ref3.blob),
+  });
 }
 
 /* ---------------- Resolution Preview ---------------- */
@@ -260,6 +410,7 @@ function togglePill(pillId) {
     activePillIds.add(pillId);
   }
   renderPills();
+  syncAddonsInFinalPrompt();
   scheduleSettingsSave();
 }
 
@@ -375,6 +526,7 @@ function updateModifierSliderValue(slId, rawVal) {
     resetBtn.style.display = 'inline-block';
     resetBtn.classList.toggle('is-hidden', activeCount === 0);
   }
+  syncAddonsInFinalPrompt();
   scheduleSettingsSave();
 }
 
@@ -412,10 +564,8 @@ function renderModelsAndLoras() {
 
 function syncSettingsToDOM() {
   const autoEl = document.getElementById('q-auto-enhance');
-  const keepEl = document.getElementById('q-keep-style');
   const upsEl = document.getElementById('q-upscale');
   if (autoEl) autoEl.checked = Boolean(currentSettings.auto_enhance);
-  if (keepEl) keepEl.checked = Boolean(currentSettings.keep_style);
   if (upsEl) upsEl.checked = Boolean(currentSettings.upscale);
 
   // Model label
@@ -458,24 +608,37 @@ function syncSettingsToDOM() {
 
   const denEl = document.getElementById('slider-denoise');
   const denVal = document.getElementById('val-denoise');
-  if (denEl) denEl.value = String(currentSettings.denoise);
+  if (denEl) {
+    denEl.value = String(currentSettings.denoise);
+    updateAdvSliderFill(denEl);
+  }
   if (denVal) denVal.textContent = formatNum(currentSettings.denoise, 2);
 
   const stEl = document.getElementById('slider-steps');
   const stVal = document.getElementById('val-steps');
-  if (stEl) stEl.value = String(currentSettings.steps);
+  if (stEl) {
+    stEl.value = String(currentSettings.steps);
+    updateAdvSliderFill(stEl);
+  }
   if (stVal) stVal.textContent = String(Math.round(currentSettings.steps));
 
   const lsEl = document.getElementById('slider-lora-s');
   const lsVal = document.getElementById('val-lora-s');
-  if (lsEl) lsEl.value = String(currentSettings.lora_strength);
+  if (lsEl) {
+    lsEl.value = String(currentSettings.lora_strength);
+    updateAdvSliderFill(lsEl);
+  }
   if (lsVal) lsVal.textContent = formatNum(currentSettings.lora_strength, 2);
 
   const ftEl = document.getElementById('slider-feather');
   const ftVal = document.getElementById('val-feather');
-  if (ftEl) ftEl.value = String(currentSettings.feathering);
+  if (ftEl) {
+    ftEl.value = String(currentSettings.feathering);
+    updateAdvSliderFill(ftEl);
+  }
   if (ftVal) ftVal.textContent = `${formatNum(currentSettings.feathering, 1)}%`;
 
+  updateAccordionSummaries();
   updateResolutionPreview();
 }
 
@@ -498,33 +661,51 @@ function readImageDims(blob) {
 
 async function setRefBlob(slot, blob) {
   if (!refs[slot]) return;
-  if (refs[slot].url) {
-    URL.revokeObjectURL(refs[slot].url);
+  if (blob && blob.type === 'image/svg+xml') {
+    showToast('SVG vector files are not supported — please use PNG, JPEG, or WebP', 'warn', 3200);
+    return;
   }
+  const mySeq = ++refLoadSeq[slot];
   const preview = document.getElementById(`${slot}-preview`);
   const ph = document.getElementById(`${slot}-placeholder`);
   const clr = document.getElementById(`${slot}-clear`);
 
   if (!blob) {
+    if (refs[slot].url) URL.revokeObjectURL(refs[slot].url);
     refs[slot] = { blob: null, url: null, w: 0, h: 0 };
     if (preview) {
-      preview.src = '';
+      preview.removeAttribute('src');
       preview.classList.add('hidden');
     }
     if (ph) ph.classList.remove('hidden');
     if (clr) clr.classList.add('hidden');
+    syncClearButtons();
+    updateAccordionSummaries();
     updateResolutionPreview();
     return;
   }
 
   const info = await readImageDims(blob);
+  if (mySeq !== refLoadSeq[slot]) {
+    if (info.url) URL.revokeObjectURL(info.url);
+    return;
+  }
+  if (!info.url) {
+    showToast(`Failed to decode image for ${slot.toUpperCase()}`, 'err', 3000);
+    return;
+  }
+  if (refs[slot].url) {
+    URL.revokeObjectURL(refs[slot].url);
+  }
   refs[slot] = { blob, url: info.url, w: info.w, h: info.h };
-  if (preview && info.url) {
+  if (preview) {
     preview.src = info.url;
     preview.classList.remove('hidden');
   }
   if (ph) ph.classList.add('hidden');
   if (clr) clr.classList.remove('hidden');
+  syncClearButtons();
+  updateAccordionSummaries();
   updateResolutionPreview();
 }
 
@@ -578,34 +759,34 @@ function renderStatusRow(status, text, badgeText) {
 
   const styles = {
     idle: {
-      dot: 'w-2 h-2 rounded-full bg-[var(--fs-line-3)] flex-none',
+      dot: 'w-2 h-2 rounded-full fs-dot-idle flex-none',
       txt: 'text-[11.5px] font-medium text-[var(--fs-mut)] truncate',
-      bdg: 'text-[10px] px-2 py-0.5 rounded-md bg-[var(--fs-card-2)] border border-[var(--fs-line)] font-mono text-[var(--fs-mut)] font-medium shrink-0',
+      bdg: 'text-[10px] px-2 py-0.5 rounded-md border font-mono font-medium shrink-0 fs-status-idle',
     },
     enhancing: {
-      dot: 'w-2 h-2 rounded-full bg-amber-400 animate-pulse flex-none',
+      dot: 'w-2 h-2 rounded-full fs-dot-amber animate-pulse flex-none',
       txt: 'text-[11.5px] font-medium text-amber-300 truncate',
-      bdg: 'text-[10px] px-2 py-0.5 rounded-md bg-amber-500/15 border border-amber-400/35 font-mono text-amber-300 font-medium shrink-0',
+      bdg: 'text-[10px] px-2 py-0.5 rounded-md border font-mono font-medium shrink-0 fs-status-enhancing',
     },
     queued: {
-      dot: 'w-2 h-2 rounded-full bg-sky-400 animate-pulse flex-none',
+      dot: 'w-2 h-2 rounded-full fs-dot-sky animate-pulse flex-none',
       txt: 'text-[11.5px] font-medium text-[var(--fs-text-hi)] truncate',
-      bdg: 'text-[10px] px-2 py-0.5 rounded-md bg-sky-500/15 border border-sky-400/35 font-mono text-sky-300 font-medium shrink-0',
+      bdg: 'text-[10px] px-2 py-0.5 rounded-md border font-mono font-medium shrink-0 fs-status-queued',
     },
     running: {
-      dot: 'w-2 h-2 rounded-full bg-[var(--fs-acc)] animate-pulse flex-none',
+      dot: 'w-2 h-2 rounded-full fs-dot-acc animate-pulse flex-none',
       txt: 'text-[11.5px] font-medium text-[var(--fs-text-hi)] truncate',
-      bdg: 'text-[10px] px-2 py-0.5 rounded-md bg-[rgba(163,179,80,0.14)] border border-[rgba(163,179,80,0.35)] font-mono text-[var(--fs-acc)] font-medium shrink-0',
+      bdg: 'text-[10px] px-2 py-0.5 rounded-md border font-mono font-medium shrink-0 fs-status-running',
     },
     done: {
-      dot: 'w-2 h-2 rounded-full bg-[var(--fs-acc)] flex-none',
+      dot: 'w-2 h-2 rounded-full fs-dot-acc flex-none',
       txt: 'text-[11.5px] font-medium text-[var(--fs-text-hi)] truncate',
-      bdg: 'text-[10px] px-2 py-0.5 rounded-md bg-[rgba(163,179,80,0.12)] border border-[rgba(163,179,80,0.25)] font-mono text-[var(--fs-acc)] font-medium shrink-0',
+      bdg: 'text-[10px] px-2 py-0.5 rounded-md border font-mono font-medium shrink-0 fs-status-done',
     },
     error: {
-      dot: 'w-2 h-2 rounded-full bg-rose-400 flex-none',
+      dot: 'w-2 h-2 rounded-full fs-dot-rose flex-none',
       txt: 'text-[11.5px] font-medium text-rose-300 truncate',
-      bdg: 'text-[10px] px-2 py-0.5 rounded-md bg-rose-500/15 border border-rose-400/35 font-mono text-rose-300 font-medium shrink-0',
+      bdg: 'text-[10px] px-2 py-0.5 rounded-md border font-mono font-medium shrink-0 fs-status-error',
     },
   };
 
@@ -628,7 +809,7 @@ function renderResultPreview() {
 
   if (!lastResult || !lastResult.outUrl) {
     if (img) {
-      img.src = '';
+      img.removeAttribute('src');
       img.classList.add('hidden');
     }
     if (empty) empty.classList.remove('hidden');
@@ -732,17 +913,19 @@ export async function triggerEnhance() {
 
   const btn = document.getElementById('btn-enhance');
   const lbl = document.getElementById('btn-enhance-label');
+  const fWrap = document.getElementById('final-prompt-wrap');
   if (btn) btn.disabled = true;
   if (lbl) lbl.textContent = 'Enhancing…';
+  if (fWrap) fWrap.classList.add('is-enhancing');
   renderStatusRow('enhancing', 'Enhancing prompt with Qwen VL 4B…', 'enhancing');
 
   try {
     const promptText = document.getElementById('prompt-input')?.value || '';
-    const finalText = document.getElementById('final-prompt')?.value || '';
+    const finalRaw = document.getElementById('final-prompt')?.value || '';
+    const effectiveFinal = finalPromptManuallyEdited ? stripAddonsFromText(finalRaw) : '';
     const params = {
       prompt: promptText,
-      final_prompt: finalText,
-      keep_style: Boolean(currentSettings.keep_style),
+      final_prompt: effectiveFinal,
       pills: Array.from(activePillIds),
       sliders: { ...sliderValues },
     };
@@ -751,6 +934,7 @@ export async function triggerEnhance() {
     const fIn = document.getElementById('final-prompt');
     if (fIn && res?.final_prompt !== undefined) {
       fIn.value = res.final_prompt;
+      finalPromptManuallyEdited = false;
       syncClearButtons();
     }
     showToast('Prompt enhanced', 'ok', 2200);
@@ -769,10 +953,17 @@ export async function triggerEnhance() {
     enhancing = false;
     if (btn) btn.disabled = false;
     if (lbl) lbl.textContent = 'Enhance Prompt';
+    if (fWrap) fWrap.classList.remove('is-enhancing');
   }
 }
 
 export async function triggerGenerate() {
+  if (submitting) return;
+  if (enhancing) {
+    showToast('Wait for Enhance Prompt to finish before generating', 'info', 2200);
+    return;
+  }
+  submitting = true;
   const btn = document.getElementById('btn-generate');
   const lbl = document.getElementById('btn-generate-label');
   if (btn) btn.disabled = true;
@@ -788,7 +979,6 @@ export async function triggerGenerate() {
       prompt: promptText,
       final_prompt: finalText,
       auto_enhance: Boolean(currentSettings.auto_enhance),
-      keep_style: Boolean(currentSettings.keep_style),
       mask_crop: true,
       upscale: Boolean(currentSettings.upscale),
       upscale_method: currentSettings.upscale_method || 'lanczos',
@@ -816,6 +1006,7 @@ export async function triggerGenerate() {
     renderStatusRow('error', `Submit failed: ${err.message}`, 'error');
     showToast(`Generate failed: ${err.message}`, 'err', 4000);
   } finally {
+    submitting = false;
     if (btn) btn.disabled = false;
     if (lbl) lbl.textContent = 'Generate with Qwen';
   }
@@ -832,6 +1023,7 @@ export async function sendImageToCanvas(url, { sourceId = null, toastMsg = null 
   try {
     await loadCanvasImage(url, { resetMask: true, persist: true });
     sourceGenId = sourceId;
+    updateAccordionSummaries();
     updateResolutionPreview();
     if (toastMsg) showToast(toastMsg, 'ok', 2000);
   } catch (err) {
@@ -842,23 +1034,26 @@ export async function sendImageToCanvas(url, { sourceId = null, toastMsg = null 
 function applyParamsToEditor(params, { promptRaw = '', finalPrompt = '' } = {}) {
   const pIn = document.getElementById('prompt-input');
   const fIn = document.getElementById('final-prompt');
-  if (pIn) pIn.value = promptRaw || '';
+  const trimmedRaw = (promptRaw || '').trim();
+  const trimmedFinal = (finalPrompt || '').trim();
+  if (pIn) pIn.value = trimmedRaw || trimmedFinal;
   if (fIn) {
-    const trimmedFinal = (finalPrompt || '').trim();
-    const trimmedRaw = (promptRaw || '').trim();
-    fIn.value = trimmedFinal && trimmedFinal !== trimmedRaw ? trimmedFinal : '';
+    // Do not auto-populate Final Prompt when loading a record that had a raw instruction,
+    // otherwise it permanently overrides Instruction, Auto-enhance, and deselected Pills/Sliders.
+    fIn.value = !trimmedRaw && trimmedFinal ? trimmedFinal : '';
   }
   syncClearButtons();
 
   const p = params || {};
   currentSettings.auto_enhance = p.auto_enhance !== undefined ? Boolean(p.auto_enhance) : p.enhance !== undefined ? Boolean(p.enhance) : currentSettings.auto_enhance;
-  currentSettings.keep_style = p.keep_style !== undefined ? Boolean(p.keep_style) : currentSettings.keep_style;
   currentSettings.upscale = p.upscale !== undefined ? Boolean(p.upscale) : currentSettings.upscale;
   if (p.upscale_method && p.upscale_method !== 'off') {
-    currentSettings.upscale_method = String(p.upscale_method).toLowerCase();
+    const um = String(p.upscale_method).toLowerCase();
+    currentSettings.upscale_method = um.includes('ultrasharp') ? 'ultrasharp' : 'lanczos';
   }
   if (p.model) currentSettings.model = String(p.model);
-  currentSettings.lora = p.lora && !String(p.lora).startsWith('(') ? String(p.lora) : '';
+  const rawLora = p.lora && !String(p.lora).startsWith('(') ? String(p.lora) : '';
+  currentSettings.lora = rawLora && (!loraList.length || loraList.includes(rawLora)) ? rawLora : '';
   if (p.lora_strength !== undefined) currentSettings.lora_strength = Number(p.lora_strength);
   if (p.resolution) currentSettings.resolution = String(p.resolution);
   else if (p.max_side) currentSettings.resolution = String(p.max_side);
@@ -883,6 +1078,7 @@ function applyParamsToEditor(params, { promptRaw = '', finalPrompt = '' } = {}) 
 
 export async function loadRecordInEditor(detail) {
   if (!detail) return;
+  const mySeq = ++editorLoadSeq;
   tabSwitchFn?.('qwen');
 
   const urls = detail.urls || {};
@@ -906,16 +1102,21 @@ export async function loadRecordInEditor(detail) {
   } else {
     clearCanvasAll({ persist: true });
   }
+  if (mySeq !== editorLoadSeq) return;
 
   await Promise.all([setRefFromUrl('ref2', urls.ref2 || null), setRefFromUrl('ref3', urls.ref3 || null)]);
+  if (mySeq !== editorLoadSeq) return;
+  updateAccordionSummaries();
   updateResolutionPreview();
   showToast(`Loaded GEN #${detail.seq || ''} in Editor`, 'ok', 2200);
 }
 
 export async function loadQueueJobInEditor(jobId) {
   if (!jobId) return;
+  const mySeq = ++editorLoadSeq;
   try {
     const data = await apiFetch(`/api/queue/${encodeURIComponent(jobId)}`);
+    if (mySeq !== editorLoadSeq) return;
     tabSwitchFn?.('qwen');
 
     const params = data.params || {};
@@ -936,8 +1137,11 @@ export async function loadQueueJobInEditor(jobId) {
     } else {
       clearCanvasAll({ persist: true });
     }
+    if (mySeq !== editorLoadSeq) return;
 
     await Promise.all([setRefFromUrl('ref2', urls.ref2 || null), setRefFromUrl('ref3', urls.ref3 || null)]);
+    if (mySeq !== editorLoadSeq) return;
+    updateAccordionSummaries();
     updateResolutionPreview();
     showToast('Loaded job parameters & images into Editor', 'ok', 2200);
   } catch (err) {
@@ -968,6 +1172,7 @@ export async function handleEditAction(action, el, ev) {
         inp.value = '';
         inp.focus();
       }
+      finalPromptManuallyEdited = false;
       syncClearButtons();
       return;
     }
@@ -978,6 +1183,7 @@ export async function handleEditAction(action, el, ev) {
       ev?.stopPropagation();
       activePillIds.clear();
       renderPills();
+      syncAddonsInFinalPrompt();
       scheduleSettingsSave();
       return;
     case 'edit-goto-pills':
@@ -989,6 +1195,7 @@ export async function handleEditAction(action, el, ev) {
       ev?.stopPropagation();
       sliderValues = {};
       renderSliders();
+      syncAddonsInFinalPrompt();
       scheduleSettingsSave();
       return;
     case 'edit-goto-sliders':
@@ -1046,20 +1253,35 @@ export async function handleEditAction(action, el, ev) {
       return;
     case 'edit-result-view':
       if (lastResult?.outUrl) {
-        const leftUrl = lastResult.refUrl || lastResult.rawUrl || lastResult.outUrl;
-        const leftLabel = lastResult.refUrl ? 'Reference' : lastResult.rawUrl ? 'Pre-upscale' : 'Result';
-        openPairCompare(leftUrl, leftLabel, lastResult.outUrl, 'Result');
+        openLightbox(
+          {
+            id: lastResult.genId,
+            seq: lastResult.genId ? lastResult.genId.replace(/^gen_0*/, '').split('_')[0] : '—',
+            urls: {
+              out: lastResult.outUrl,
+              raw: lastResult.rawUrl || null,
+              ref: lastResult.refUrl || null,
+            },
+          },
+          'out',
+          'view',
+          null
+        );
       }
       return;
     case 'edit-copy-seed':
       if (lastResult?.seed !== undefined && lastResult?.seed !== null) {
-        await navigator.clipboard.writeText(String(lastResult.seed));
-        const st = document.getElementById('copy-seed-status');
-        if (st) {
-          st.textContent = 'Copied!';
-          setTimeout(() => {
-            st.textContent = 'Copy';
-          }, 1500);
+        try {
+          await navigator.clipboard.writeText(String(lastResult.seed));
+          const st = document.getElementById('copy-seed-status');
+          if (st) {
+            st.textContent = 'Copied!';
+            setTimeout(() => {
+              st.textContent = 'Copy';
+            }, 1500);
+          }
+        } catch {
+          showToast('Clipboard access denied', 'err', 2200);
         }
       }
       return;
@@ -1068,9 +1290,21 @@ export async function handleEditAction(action, el, ev) {
         currentSettings.seed = Number(lastResult.seed);
         const inp = document.getElementById('input-seed');
         if (inp) inp.value = String(currentSettings.seed);
+        updateAccordionSummaries();
         scheduleSettingsSave();
-        showToast(`Seed ${currentSettings.seed} set in Advanced Settings`, 'ok', 2000);
+        showToast(`Seed ${currentSettings.seed} locked in Advanced Settings`, 'ok', 2000);
       }
+      return;
+    case 'edit-random-seed':
+      ev?.stopPropagation();
+      currentSettings.seed = -1;
+      {
+        const inp = document.getElementById('input-seed');
+        if (inp) inp.value = '-1';
+      }
+      updateAccordionSummaries();
+      scheduleSettingsSave();
+      showToast('Seed unlocked (Random -1)', 'info', 1800);
       return;
     default:
       return;
@@ -1090,15 +1324,18 @@ export function handleEditKey(ev) {
 /* ---------------- Bindings & Catalog Loading ---------------- */
 
 function bindStaticInputs() {
-  document.getElementById('prompt-input')?.addEventListener('input', syncClearButtons);
-  document.getElementById('final-prompt')?.addEventListener('input', syncClearButtons);
+  document.getElementById('prompt-input')?.addEventListener('input', () => {
+    finalPromptManuallyEdited = false;
+    syncClearButtons();
+  });
+  document.getElementById('final-prompt')?.addEventListener('input', () => {
+    const val = document.getElementById('final-prompt')?.value || '';
+    finalPromptManuallyEdited = Boolean(val.trim());
+    syncClearButtons();
+  });
 
   document.getElementById('q-auto-enhance')?.addEventListener('change', (e) => {
     currentSettings.auto_enhance = e.target.checked;
-    scheduleSettingsSave();
-  });
-  document.getElementById('q-keep-style')?.addEventListener('change', (e) => {
-    currentSettings.keep_style = e.target.checked;
     scheduleSettingsSave();
   });
   document.getElementById('q-upscale')?.addEventListener('change', (e) => {
@@ -1111,6 +1348,7 @@ function bindStaticInputs() {
     const v = Number(e.target.value);
     currentSettings.seed = Number.isFinite(v) && e.target.value.trim() !== '' ? Math.trunc(v) : -1;
     e.target.value = String(currentSettings.seed);
+    updateAccordionSummaries();
     scheduleSettingsSave();
   });
 
@@ -1124,10 +1362,13 @@ function bindStaticInputs() {
   for (const [elId, key, valId, fmt] of advBindings) {
     const inp = document.getElementById(elId);
     if (!inp) continue;
+    updateAdvSliderFill(inp);
     inp.addEventListener('input', () => {
       currentSettings[key] = Number(inp.value);
+      updateAdvSliderFill(inp);
       const vEl = document.getElementById(valId);
       if (vEl) vEl.textContent = fmt(currentSettings[key]);
+      updateAccordionSummaries();
       scheduleSettingsSave();
     });
   }
@@ -1182,6 +1423,7 @@ function bindStaticInputs() {
   }
 
   onCanvasChange(() => {
+    updateAccordionSummaries();
     updateResolutionPreview();
   });
 

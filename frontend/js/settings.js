@@ -2,11 +2,12 @@
  * NoFrame Studio — Settings tab & Header live system status pills.
  */
 import { apiFetch } from './api.js';
-import { closeAllDropdowns, showToast } from './dom.js';
+import { closeAllDropdowns, showToast, showConfirmModal } from './dom.js';
 import { state, setState } from './state.js';
 
 let currentConfig = null;
 let trayIpcAvailable = false;
+let browseInFlight = false;
 
 const RETENTION_LABELS = {
   0: 'Unlimited',
@@ -20,17 +21,13 @@ const FORMAT_LABELS = {
   webp: 'WebP (95%)',
 };
 
-function flashSettingsBadge(msg) {
-  const el = document.getElementById('set-toast');
-  if (!el) return;
-  el.textContent = msg;
-  el.style.opacity = '1';
-  el.style.transform = 'translateY(0)';
-  clearTimeout(el._t);
-  el._t = setTimeout(() => {
-    el.style.opacity = '0';
-    el.style.transform = 'translateY(2px)';
-  }, 2600);
+function extractPortLabel(urlStr, fallbackPort) {
+  try {
+    const u = new URL(urlStr);
+    return `:${u.port || (u.protocol === 'https:' ? '443' : '80')}`;
+  } catch {
+    return `:${fallbackPort}`;
+  }
 }
 
 function setDotColor(el, online) {
@@ -45,6 +42,12 @@ function updateServiceToggleBtn(btnId, online) {
   const btn = document.getElementById(btnId);
   if (!btn) return;
   btn.dataset.online = online ? '1' : '0';
+  btn.disabled = !trayIpcAvailable;
+  btn.title = trayIpcAvailable
+    ? online
+      ? 'Stop service via system tray'
+      : 'Start service via system tray'
+    : 'Requires system tray (start_studio.bat / fs_tray.py)';
   if (online) {
     btn.classList.remove('btn-primary');
     btn.classList.add('btn-danger');
@@ -59,9 +62,20 @@ function updateServiceToggleBtn(btnId, online) {
 export function renderSystemStats(stats) {
   if (!stats) return;
 
+  if (stats.tray_ipc_available !== undefined) {
+    trayIpcAvailable = Boolean(stats.tray_ipc_available);
+  }
+
+  const comfyPort = extractPortLabel(stats.comfy_url || currentConfig?.comfy_url, '8188');
+  const llmPort = extractPortLabel(stats.llm_url || currentConfig?.llm_url, '8081');
+
   // Header status pills
   setDotColor(document.getElementById('hdr-comfy-dot'), stats.comfy_online);
   setDotColor(document.getElementById('hdr-llm-dot'), stats.llm_online);
+  const hdrComfyLbl = document.getElementById('hdr-comfy-label');
+  const hdrLlmLbl = document.getElementById('hdr-llm-label');
+  if (hdrComfyLbl) hdrComfyLbl.textContent = `ComfyUI ${comfyPort}`;
+  if (hdrLlmLbl) hdrLlmLbl.textContent = `Qwen VL ${llmPort}`;
 
   const hdrVramText = document.getElementById('hdr-vram-text');
   const hdrVramPill = document.getElementById('hdr-vram-pill');
@@ -98,14 +112,14 @@ export function renderSystemStats(stats) {
 
   const comfySt = document.getElementById('svc-comfy-status');
   if (comfySt) {
-    comfySt.textContent = stats.comfy_online ? 'Online :8188' : 'Offline';
+    comfySt.textContent = stats.comfy_online ? `Online ${comfyPort}` : 'Offline';
     comfySt.className = stats.comfy_online
       ? 'text-[10.5px] font-mono text-emerald-400'
       : 'text-[10.5px] font-mono text-rose-400';
   }
   const llmSt = document.getElementById('svc-llm-status');
   if (llmSt) {
-    llmSt.textContent = stats.llm_online ? 'Online :8081' : 'Offline';
+    llmSt.textContent = stats.llm_online ? `Online ${llmPort}` : 'Offline';
     llmSt.className = stats.llm_online
       ? 'text-[10.5px] font-mono text-emerald-400'
       : 'text-[10.5px] font-mono text-rose-400';
@@ -113,15 +127,18 @@ export function renderSystemStats(stats) {
 
   updateServiceToggleBtn('btn-svc-comfy-toggle', Boolean(stats.comfy_online));
   updateServiceToggleBtn('btn-svc-llm-toggle', Boolean(stats.llm_online));
+  document.querySelectorAll('[data-action="svc-action"]').forEach((btn) => {
+    btn.disabled = !trayIpcAvailable;
+    if (!trayIpcAvailable) {
+      btn.title = 'Requires system tray (start_studio.bat / fs_tray.py)';
+    }
+  });
 
   if (stats.history_dir !== undefined) {
     const stor = document.getElementById('set-storage-path');
     if (stor) {
       stor.textContent = `${stats.history_dir} · ${stats.history_size_mb ?? 0} MB · ${stats.history_count ?? 0} renders`;
     }
-  }
-  if (stats.tray_ipc_available !== undefined) {
-    trayIpcAvailable = Boolean(stats.tray_ipc_available);
   }
 }
 
@@ -161,6 +178,7 @@ function applyConfigToForm(cfg) {
 
   const fmt = (cfg.save_format || 'png').toLowerCase();
   setDropdownSelected('select-set-format', fmt, 'set-format-val', FORMAT_LABELS[fmt] || 'PNG (Lossless)');
+  setState({ settingsDirty: false });
 }
 
 function readConfigFromForm() {
@@ -180,51 +198,81 @@ function readConfigFromForm() {
   };
 }
 
+async function refreshSystemStatusOnly() {
+  try {
+    const status = await apiFetch('/api/system/status');
+    setState({ system: { ...state.system, ...status } });
+    renderSystemStats(status);
+  } catch (err) {
+    console.error('[settings status refresh]', err);
+  }
+}
+
 export async function loadSettingsData() {
   try {
     const [status, cfg] = await Promise.all([
       apiFetch('/api/system/status'),
       apiFetch('/api/config'),
     ]);
-    setState({ system: status });
+    setState({ system: { ...state.system, ...status } });
     renderSystemStats(status);
-    applyConfigToForm(cfg);
+    if (!state.settingsDirty || !currentConfig) {
+      applyConfigToForm(cfg);
+    }
   } catch (err) {
     console.error('[settings load]', err);
   }
 }
 
 async function saveConfigPatch(patch, confirm = false) {
+  const saveBtn = document.querySelector('[data-action="config-save"]');
+  if (saveBtn) saveBtn.disabled = true;
   try {
     const res = await apiFetch('/api/config', {
       method: 'PUT',
       json: { ...patch, confirm },
     });
     if (res.requires_confirm) {
-      const ok = window.confirm(
-        `Lowering History Retention to ${res.new_limit} will delete ${res.will_delete_count} older non-bookmarked records. Continue?`
-      );
+      const ok = await showConfirmModal({
+        title: `Trim Library to last ${res.new_limit} records?`,
+        message: `Lowering History Retention to ${res.new_limit} will permanently delete ${res.will_delete_count} older non-bookmarked record(s). Bookmarked records are never deleted.`,
+        confirmLabel: `Delete ${res.will_delete_count} & Save`,
+        kicker: 'History Retention',
+        danger: true,
+      });
       if (ok) {
         return saveConfigPatch(patch, true);
       }
       applyConfigToForm(currentConfig);
       return;
     }
-    if (res.config) applyConfigToForm(res.config);
-    flashSettingsBadge('Config saved');
+    if (res.config) {
+      if (!state.settingsDirty || 'comfy_dir' in patch) {
+        applyConfigToForm(res.config);
+      } else {
+        currentConfig = { ...res.config };
+        const lim = Number(res.config.history_limit || 0);
+        setDropdownSelected('select-set-retention', lim, 'set-retention-val', RETENTION_LABELS[lim] || `Keep last ${lim}`);
+        const fmt = (res.config.save_format || 'png').toLowerCase();
+        setDropdownSelected('select-set-format', fmt, 'set-format-val', FORMAT_LABELS[fmt] || 'PNG (Lossless)');
+      }
+    }
     showToast('Configuration saved', 'ok', 2200);
+    refreshSystemStatusOnly();
   } catch (err) {
+    applyConfigToForm(currentConfig);
     showToast(`Failed to save config: ${err.message}`, 'err', 4000);
+  } finally {
+    if (saveBtn) saveBtn.disabled = false;
   }
 }
 
 async function handleServiceAction(svc, action) {
   try {
-    await apiFetch(`/api/system/service/${svc}/${action}`, { method: 'POST' });
+    await apiFetch(`/api/system/service/${encodeURIComponent(svc)}/${encodeURIComponent(action)}`, { method: 'POST' });
     const label = svc === 'comfy' ? 'ComfyUI' : 'Qwen VL';
-    flashSettingsBadge(`${label}: ${action} requested`);
     showToast(`${label}: ${action} requested via tray`, 'ok', 2500);
-    setTimeout(loadSettingsData, 1500);
+    setTimeout(refreshSystemStatusOnly, 1500);
   } catch (err) {
     if (err.status === 503) {
       showToast('Tray IPC unavailable — launch via start_studio.bat / fs_tray.py', 'warn', 4500);
@@ -246,13 +294,19 @@ export async function handleSettingsAction(action, el) {
     }
 
     case 'free-vram':
+      if (el) el.disabled = true;
       try {
-        await apiFetch('/api/system/free-vram', { method: 'POST' });
-        flashSettingsBadge('VRAM freed');
-        showToast('ComfyUI models unloaded & VRAM freed', 'ok', 2500);
-        setTimeout(loadSettingsData, 600);
+        const res = await apiFetch('/api/system/free-vram', { method: 'POST' });
+        if (res?.ok) {
+          showToast('ComfyUI models unloaded & VRAM freed', 'ok', 2500);
+        } else {
+          showToast('ComfyUI did not confirm VRAM unload (is ComfyUI online?)', 'warn', 3200);
+        }
+        setTimeout(refreshSystemStatusOnly, 600);
       } catch (err) {
         showToast(`Free VRAM failed: ${err.message}`, 'err', 3500);
+      } finally {
+        if (el) el.disabled = false;
       }
       return;
 
@@ -268,6 +322,9 @@ export async function handleSettingsAction(action, el) {
       return;
 
     case 'browse-output-dir':
+      if (browseInFlight) return;
+      browseInFlight = true;
+      if (el) el.disabled = true;
       try {
         const cur = document.getElementById('cfg-output-dir')?.value || '';
         const res = await apiFetch('/api/system/browse-dir', {
@@ -276,16 +333,23 @@ export async function handleSettingsAction(action, el) {
         });
         if (res.path) {
           const inp = document.getElementById('cfg-output-dir');
-          if (inp) inp.value = res.path;
+          if (inp && inp.value !== res.path) {
+            inp.value = res.path;
+            setState({ settingsDirty: true });
+          }
         }
       } catch (err) {
         showToast(`Browse failed: ${err.message}`, 'err', 3500);
+      } finally {
+        browseInFlight = false;
+        if (el) el.disabled = false;
       }
       return;
 
     case 'config-test': {
       const connEl = document.getElementById('set-conn-result');
       if (connEl) connEl.textContent = 'Testing…';
+      if (el) el.disabled = true;
       try {
         const res = await apiFetch('/api/config/test', {
           method: 'POST',
@@ -293,17 +357,28 @@ export async function handleSettingsAction(action, el) {
         });
         const cTxt = res.comfy_online ? 'Comfy OK' : 'Comfy OFF';
         const lTxt = res.llm_online ? 'LLM OK' : 'LLM OFF';
+        const missingDirs = [];
+        if (res.comfy_dir_exists === false) missingDirs.push('Comfy dir missing');
+        if (res.llm_dir_exists === false) missingDirs.push('LLM dir missing');
+        if (res.output_dir_exists === false) missingDirs.push('Output dir missing');
+        const dirSuffix = missingDirs.length ? ` · ⚠ ${missingDirs.join(', ')}` : ' · Paths OK';
         if (connEl) {
-          connEl.textContent = `${cTxt} · ${lTxt}`;
+          connEl.textContent = `${cTxt} · ${lTxt}${dirSuffix}`;
           connEl.className =
-            res.comfy_online && res.llm_online
+            res.comfy_online && res.llm_online && !missingDirs.length
               ? 'text-[11px] font-mono text-emerald-400'
               : 'text-[11px] font-mono text-amber-300';
         }
-        showToast(`Connection test: ${cTxt}, ${lTxt}`, res.comfy_online ? 'ok' : 'warn', 3000);
+        showToast(
+          `Connection test: ${cTxt}, ${lTxt}${dirSuffix}`,
+          res.comfy_online && !missingDirs.length ? 'ok' : 'warn',
+          3200
+        );
       } catch (err) {
         if (connEl) connEl.textContent = 'Test failed';
         showToast(`Connection test failed: ${err.message}`, 'err', 3500);
+      } finally {
+        if (el) el.disabled = false;
       }
       return;
     }
@@ -315,7 +390,6 @@ export async function handleSettingsAction(action, el) {
       const val = Number(el.dataset.value || 0);
       closeAllDropdowns();
       setDropdownSelected('select-set-retention', val, 'set-retention-val', RETENTION_LABELS[val] || `Keep last ${val}`);
-      if (currentConfig) currentConfig.history_limit = val;
       return saveConfigPatch({ history_limit: val });
     }
 
@@ -323,16 +397,21 @@ export async function handleSettingsAction(action, el) {
       const val = el.dataset.value === 'webp' ? 'webp' : 'png';
       closeAllDropdowns();
       setDropdownSelected('select-set-format', val, 'set-format-val', FORMAT_LABELS[val]);
-      if (currentConfig) currentConfig.save_format = val;
       return saveConfigPatch({ save_format: val });
     }
 
     case 'reset-ui-defaults': {
-      const ok = window.confirm('Restore Qwen Edit parameters to factory defaults?');
+      const ok = await showConfirmModal({
+        title: 'Restore Qwen Edit defaults?',
+        message: 'All Qwen Edit parameters (steps, denoise, seed, active pills, and sliders) will be reset to factory defaults.',
+        confirmLabel: 'Reset Defaults',
+        kicker: 'Workspace Defaults',
+        danger: true,
+      });
       if (!ok) return;
       try {
         await apiFetch('/api/ui-settings/reset', { method: 'POST' });
-        flashSettingsBadge('Defaults restored');
+        setState({ settingsResetPending: true });
         showToast('UI parameters reset to defaults', 'ok', 2800);
       } catch (err) {
         showToast(`Reset failed: ${err.message}`, 'err', 3500);
@@ -345,6 +424,7 @@ export async function handleSettingsAction(action, el) {
       const resBox = document.getElementById('set-orphan-result');
       const foundTxt = document.getElementById('set-orphan-found-txt');
       if (statusEl) statusEl.textContent = 'Scanning ComfyUI output folder…';
+      if (el) el.disabled = true;
       try {
         const res = await apiFetch('/api/system/orphans/scan');
         const cnt = res.count || 0;
@@ -361,6 +441,8 @@ export async function handleSettingsAction(action, el) {
       } catch (err) {
         if (statusEl) statusEl.textContent = `Scan failed: ${err.message}`;
         showToast(`Orphan scan failed: ${err.message}`, 'err', 3500);
+      } finally {
+        if (el) el.disabled = false;
       }
       return;
     }
@@ -376,7 +458,7 @@ export async function handleSettingsAction(action, el) {
         resBox?.classList.add('hidden');
         if (statusEl) statusEl.textContent = `Imported ${cnt} render(s) into Library.`;
         showToast(`Imported ${cnt} orphan render(s) into Library`, 'ok', 3000);
-        loadSettingsData();
+        refreshSystemStatusOnly();
       } catch (err) {
         showToast(`Orphan import failed: ${err.message}`, 'err', 3500);
       } finally {
@@ -395,5 +477,11 @@ export function initSettings() {
   const autoLlm = document.getElementById('cfg-auto-llm');
   autoComfy?.addEventListener('change', () => saveConfigPatch({ auto_start_comfy: autoComfy.checked }));
   autoLlm?.addEventListener('change', () => saveConfigPatch({ auto_start_llm: autoLlm.checked }));
+
+  for (const id of ['cfg-comfy-dir', 'cfg-comfy-url', 'cfg-llm-dir', 'cfg-llm-url', 'cfg-output-dir']) {
+    document.getElementById(id)?.addEventListener('input', () => {
+      setState({ settingsDirty: true });
+    });
+  }
   loadSettingsData();
 }

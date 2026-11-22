@@ -67,16 +67,17 @@
       background-clip: padding-box;
     }
 
-    /* Active on specific scrollable container hover or scroll via .sb-active */
+    /* Active on specific scrollable container hover or scroll */
     html:hover::-webkit-scrollbar-thumb,
-    #hud-drawer.sb-active::-webkit-scrollbar-thumb,
     #hud-drawer:hover::-webkit-scrollbar-thumb,
-    textarea.sb-active::-webkit-scrollbar-thumb,
     textarea:hover::-webkit-scrollbar-thumb,
-    #hist-prompt-text.sb-active::-webkit-scrollbar-thumb,
     #hist-prompt-text:hover::-webkit-scrollbar-thumb,
-    #lib-gallery-grid.sb-active::-webkit-scrollbar-thumb,
-    #lib-gallery-grid:hover::-webkit-scrollbar-thumb {
+    #lib-gallery-grid:hover::-webkit-scrollbar-thumb,
+    #studio-pills-list:hover::-webkit-scrollbar-thumb,
+    #studio-sliders-list:hover::-webkit-scrollbar-thumb,
+    #exp-json-preview:hover::-webkit-scrollbar-thumb,
+    #qv3-reel-queued-list:hover::-webkit-scrollbar-thumb,
+    #page-library .fs-card:hover::-webkit-scrollbar-thumb {
       background: rgba(255, 255, 255, 0.28);
       background-clip: padding-box;
     }
@@ -95,7 +96,11 @@
     #hud-drawer::-webkit-scrollbar-track,
     textarea::-webkit-scrollbar-track,
     #hist-prompt-text::-webkit-scrollbar-track,
-    #lib-gallery-grid::-webkit-scrollbar-track {
+    #lib-gallery-grid::-webkit-scrollbar-track,
+    #studio-pills-list::-webkit-scrollbar-track,
+    #studio-sliders-list::-webkit-scrollbar-track,
+    #exp-json-preview::-webkit-scrollbar-track,
+    #qv3-reel-queued-list::-webkit-scrollbar-track {
       margin: 8px 0;
     }
 
@@ -105,7 +110,11 @@
       #hud-drawer,
       textarea,
       #hist-prompt-text,
-      #lib-gallery-grid {
+      #lib-gallery-grid,
+      #studio-pills-list,
+      #studio-sliders-list,
+      #exp-json-preview,
+      #qv3-reel-queued-list {
         scrollbar-width: thin;
         scrollbar-color: rgba(255, 255, 255, 0.2) transparent;
       }

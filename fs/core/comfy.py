@@ -224,7 +224,9 @@ def upload_image(path: str) -> str:
         headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
     )
     with urllib.request.urlopen(req, timeout=120) as r:
-        json.loads(r.read().decode("utf-8"))
+        resp = json.loads(r.read().decode("utf-8"))
+    if isinstance(resp, dict) and resp.get("name"):
+        return str(resp["name"])
     return name
 
 
@@ -353,7 +355,7 @@ def build_qwen_workflow(
         "inputs": {"samples": ["21", 0], "vae": ["2", 0]},
     }
 
-    if mask_name:
+    if mask_name and imgs:
         blur_radius = max(
             1,
             min(31, round(max(width, height) * max(1.0, min(6.0, float(mask_feather_pct))) / 200)),
@@ -430,8 +432,10 @@ def build_qwen_workflow(
     return wf
 
 
-def grab_image(entry: dict[str, Any], node_id: str) -> str | None:
-    """Download completed image from a /history/{prompt_id} entry for node_id."""
+def grab_image(entry: dict[str, Any], node_id: str, timeout: float = 60.0) -> str | None:
+    """Download completed image from a /history/{prompt_id} entry for node_id with explicit timeout."""
+    import tempfile
+
     outputs = entry.get("outputs", {})
     if node_id not in outputs:
         return None
@@ -444,8 +448,22 @@ def grab_image(entry: dict[str, Any], node_id: str) -> str | None:
             }
         )
         url = f"{cfg.comfy_url()}/view?{q}"
-        path, _ = urllib.request.urlretrieve(url)
-        return path
+        ext = os.path.splitext(str(img.get("filename") or ""))[1] or ".png"
+        fd, tmp_path = tempfile.mkstemp(prefix="fs_comfy_", suffix=ext)
+        try:
+            with urllib.request.urlopen(url, timeout=timeout) as r, os.fdopen(fd, "wb") as out_f:
+                while True:
+                    chunk = r.read(65536)
+                    if not chunk:
+                        break
+                    out_f.write(chunk)
+            return tmp_path
+        except Exception:
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
+            raise
     return None
 
 
