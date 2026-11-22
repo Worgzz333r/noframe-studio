@@ -326,6 +326,40 @@ async function savePillFromForm() {
   }
 }
 
+function pillPayloadEquals(existing, p) {
+  if (!existing) return false;
+  return (
+    existing.label === p.label &&
+    existing.cat === p.cat &&
+    existing.group === p.group &&
+    existing.text === p.text &&
+    existing.tip === p.tip &&
+    Boolean(existing.hidden) === p.hidden
+  );
+}
+
+function sliderPayloadEquals(existing, p) {
+  if (!existing) return false;
+  const a = existing.steps || {};
+  const b = p.steps || {};
+  const keys = new Set([...Object.keys(a), ...Object.keys(b)]);
+  for (const k of keys) {
+    if ((a[k] || '') !== (b[k] || '')) return false;
+  }
+  return (
+    existing.label === p.label &&
+    existing.cat === p.cat &&
+    existing.tip === p.tip &&
+    Number(existing.min) === p.min &&
+    Number(existing.max) === p.max &&
+    Number(existing.step) === p.step &&
+    Number(existing.default) === Number(p.default) &&
+    (existing.lock || '') === p.lock &&
+    (existing.uc || '') === p.uc &&
+    Boolean(existing.hidden) === p.hidden
+  );
+}
+
 async function autoSavePillDraft({ keepalive = false } = {}) {
   const payload = {
     label: (document.getElementById('pill-edit-name')?.value || '').trim(),
@@ -337,6 +371,12 @@ async function autoSavePillDraft({ keepalive = false } = {}) {
   };
   // Publish only complete drafts — half-typed pills must not leak into the registry
   if (!payload.label || !payload.text) return null;
+  // Skip when the form content already equals the saved pill (e.g. studioDirty
+  // was set by the other form) — no phantom saves, no phantom indicator
+  if (activePillId) {
+    const existing = pillsData.find((p) => p.id === activePillId);
+    if (pillPayloadEquals(existing, payload)) return null;
+  }
   const url = activePillId ? `/api/pills/${encodeURIComponent(activePillId)}` : '/api/pills';
   const method = activePillId ? 'PUT' : 'POST';
   if (keepalive) {
@@ -761,7 +801,7 @@ async function autoSaveSliderDraft({ keepalive = false } = {}) {
     if (validKeys.has(k) && v) cleanSteps[k] = v;
   }
 
-  const payload = {
+  const candidate = {
     label,
     cat: (document.getElementById('sl-edit-cat')?.value || '').trim(),
     tip: (document.getElementById('sl-edit-tip')?.value || '').trim(),
@@ -774,6 +814,13 @@ async function autoSaveSliderDraft({ keepalive = false } = {}) {
     uc: (document.getElementById('sl-edit-uc')?.value || '').trim(),
     hidden: !(document.getElementById('sl-edit-visible')?.checked ?? true),
   };
+  // Skip when the form content already equals the saved slider — no phantom saves
+  if (activeSliderId) {
+    const existing = slidersData.find((s) => s.id === activeSliderId);
+    if (sliderPayloadEquals(existing, candidate)) return null;
+  }
+
+  const payload = candidate;
   const url = activeSliderId ? `/api/sliders/${encodeURIComponent(activeSliderId)}` : '/api/sliders';
   const method = activeSliderId ? 'PUT' : 'POST';
   if (keepalive) {
@@ -813,6 +860,11 @@ export async function flushStudioDrafts({ keepalive = false, notify = false } = 
     return;
   }
   const [pillLabel, slLabel] = await Promise.all([autoSavePillDraft(), autoSaveSliderDraft()]);
+  if (!pillLabel && !slLabel) {
+    // Both forms were unchanged or invalid — nothing left unsaved
+    setState({ studioDirty: false });
+    return;
+  }
   const parts = [];
   if (pillLabel) parts.push(`Prompt pill "${shortSaveName(pillLabel)}"`);
   if (slLabel) parts.push(`Slider "${shortSaveName(slLabel)}"`);
