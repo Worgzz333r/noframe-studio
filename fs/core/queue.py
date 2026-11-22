@@ -682,6 +682,8 @@ class JobQueue:
                     on_phase=lambda ph: self._set_progress(phase=ph),
                     should_abort=lambda: self._stop_requested or self._stop_event.is_set(),
                 )
+                # Total generation time (Preparing/Enhance/Submit/Sampling) for the history record
+                ctx["generation_started_at"] = job.get("started_at") or time.time()
                 aborted_mid_submit = False
                 with self._lock:
                     job["ctx"] = ctx
@@ -697,6 +699,8 @@ class JobQueue:
                 self._emit("queue_state", self.snapshot())
             else:
                 was_recovered = True
+                # Reset the timer at recovery so the downtime between restarts is not counted into the render time
+                ctx["generation_started_at"] = time.time()
                 ws = self._open_ws()
 
             result = self._monitor_until_done(ctx, ws, was_recovered=was_recovered)

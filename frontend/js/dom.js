@@ -19,6 +19,17 @@ export function $$(selector, root = document) {
   return Array.from(root.querySelectorAll(selector));
 }
 
+export function formatDuration(totalSeconds) {
+  const s = Math.round(Number(totalSeconds) || 0);
+  if (s <= 0) return '0s';
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60);
+  const r = s % 60;
+  if (m < 60) return `${m}m ${String(r).padStart(2, '0')}s`;
+  const h = Math.floor(m / 60);
+  return `${h}h ${String(m % 60).padStart(2, '0')}m`;
+}
+
 export function showToast(message, kind = 'info', durationMs = 3500) {
   const stack = document.getElementById('fs-toast-stack');
   if (!stack) return null;

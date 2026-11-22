@@ -2,7 +2,7 @@
  * NoFrame Studio — Library tab (Gallery, Filters, Infinite Scroll, HUD Inspector, Compare Pick-2, Delete Modal).
  */
 import { apiFetch } from './api.js';
-import { closeAllDropdowns, esc, showToast } from './dom.js';
+import { closeAllDropdowns, esc, showToast, formatDuration } from './dom.js';
 import { openLightbox, openPairCompare, isViewerOpen, getViewerMode } from './viewer.js';
 import { sendImageToCanvas, loadRecordInEditor } from './edit.js';
 
@@ -390,6 +390,7 @@ function renderInspector(detail) {
       <div id="hud-drawer" class="${wasOpen ? '' : 'is-collapsed'} max-h-[175px] overflow-y-auto p-3 pr-2 text-xs font-mono text-[var(--fs-mut)] space-y-2 select-text">
         <div class="space-y-1.5">
           <div class="flex justify-between items-start gap-2"><span class="shrink-0">Resolution:</span> <span class="text-white text-right">${esc(resStr)}</span></div>
+          <div class="flex justify-between items-start gap-2"><span class="shrink-0">Generation time:</span> <span class="text-white text-right">${esc(formatDuration(p.generation_time_s))}</span></div>
           <div class="flex justify-between items-start gap-2"><span class="shrink-0">Upscaler:</span> <span class="text-emerald-400 text-right">${esc(upsc)}</span></div>
           <div class="flex justify-between items-start gap-2"><span class="shrink-0">Full LoRA:</span> <span class="text-rose-300 text-right">${esc(loraStr)}</span></div>
           <div class="flex justify-between items-start gap-2"><span class="shrink-0">Model:</span> <span class="text-amber-300 text-right break-all">${esc(p.model || 'uc_int8')}</span></div>

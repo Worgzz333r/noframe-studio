@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import random
 import tempfile
+import time
 import uuid
 from pathlib import Path
 from typing import Any, Callable
@@ -552,6 +553,12 @@ def check_and_finish(
         out_imgs = ((entry.get("outputs") or {}).get("23") or {}).get("images") or []
         if out_imgs and isinstance(out_imgs[0], dict) and out_imgs[0].get("filename"):
             log_params["comfy_output_file"] = str(out_imgs[0]["filename"])
+        gen_t0 = ctx.get("generation_started_at")
+        if gen_t0:
+            try:
+                log_params["generation_time_s"] = round(max(0.0, time.time() - float(gen_t0)), 1)
+            except (TypeError, ValueError):
+                pass
 
         rec = history_core.log_generation(
             tab="qwen",

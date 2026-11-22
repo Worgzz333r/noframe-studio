@@ -8,7 +8,7 @@
  */
 import { state, setState } from './state.js';
 import { apiFetch } from './api.js';
-import { esc, showToast, closeAllDropdowns } from './dom.js';
+import { esc, showToast, closeAllDropdowns, formatDuration } from './dom.js';
 import {
   exportCanvasBlobs,
   loadCanvasImage,
@@ -839,6 +839,27 @@ function renderResultPreview() {
   if (reuseBtn) reuseBtn.disabled = false;
 }
 
+let genTimerInterval = null;
+
+function stopGenTimer() {
+  if (genTimerInterval) {
+    clearInterval(genTimerInterval);
+    genTimerInterval = null;
+  }
+}
+
+function ensureGenTimer() {
+  if (genTimerInterval) return;
+  genTimerInterval = setInterval(() => {
+    const cur = state.queue?.current_job;
+    if (!state.queue?.running || !cur?.started_at) {
+      stopGenTimer();
+      return;
+    }
+    onEditQueueState(state.queue);
+  }, 1000);
+}
+
 export function onEditQueueState(q) {
   if (enhancing) return;
   if (!q) return;
@@ -846,22 +867,28 @@ export function onEditQueueState(q) {
   if (q.running && q.current_job) {
     const pct = Math.round(q.progress_pct || 0);
     const phase = q.phase || 'Generating';
+    const startedAt = q.current_job.started_at;
+    const elapsedTxt = startedAt ? ` · ${formatDuration(Math.max(0, Date.now() / 1000 - startedAt))}` : '';
     if (q.finishing_current) {
-      renderStatusRow('running', `Paused · finishing current (${phase})`, `${pct}%`);
+      renderStatusRow('running', `Paused · finishing current (${phase})${elapsedTxt}`, `${pct}%`);
     } else {
-      renderStatusRow('running', phase, `${pct}%`);
+      renderStatusRow('running', `${phase}${elapsedTxt}`, `${pct}%`);
     }
-  } else if (q.items && q.items.length > 0) {
-    if (q.paused) {
-      renderStatusRow('queued', `Queue paused · ${q.items.length} waiting`, 'paused');
-    } else {
-      renderStatusRow('queued', `Queued · ${q.items.length} waiting`, 'queued');
-    }
-  } else if (state.editStatus === 'running' || state.editStatus === 'queued') {
-    if (lastResult) {
-      renderStatusRow('done', `Ready · ${lastResult.elapsedS}s`, 'done');
-    } else {
-      renderStatusRow('idle', 'Idle — ready to generate', 'idle');
+    ensureGenTimer();
+  } else {
+    stopGenTimer();
+    if (q.items && q.items.length > 0) {
+      if (q.paused) {
+        renderStatusRow('queued', `Queue paused · ${q.items.length} waiting`, 'paused');
+      } else {
+        renderStatusRow('queued', `Queued · ${q.items.length} waiting`, 'queued');
+      }
+    } else if (state.editStatus === 'running' || state.editStatus === 'queued') {
+      if (lastResult) {
+        renderStatusRow('done', `Ready · ${lastResult.elapsedS}s`, 'done');
+      } else {
+        renderStatusRow('idle', 'Idle — ready to generate', 'idle');
+      }
     }
   }
 }
