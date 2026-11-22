@@ -205,10 +205,12 @@ function renderPills() {
 
   if (badge) {
     badge.textContent = String(activePillIds.size);
-    badge.style.display = activePillIds.size > 0 ? 'inline-flex' : 'none';
+    badge.style.display = 'inline-flex';
+    badge.classList.toggle('empty', activePillIds.size === 0);
   }
   if (resetBtn) {
-    resetBtn.style.display = activePillIds.size > 0 ? 'inline-block' : 'none';
+    resetBtn.style.display = 'inline-block';
+    resetBtn.classList.toggle('is-hidden', activePillIds.size === 0);
   }
 
   if (!visible.length) {
@@ -223,13 +225,16 @@ function renderPills() {
     groups.get(cat).push(p);
   }
 
+  const checkSvg =
+    '<svg class="w-3 h-3 text-[var(--fs-acc)] flex-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12l5 5l10 -10"/></svg>';
+
   let html = '';
   for (const [cat, list] of groups.entries()) {
     html += `<div><div class="text-[10px] text-[var(--fs-mut)] uppercase font-semibold mb-1.5 tracking-wider">${esc(cat)}</div><div class="flex flex-wrap gap-1.5">`;
     for (const p of list) {
       const on = activePillIds.has(p.id);
       const tipAttr = p.tip ? ` data-tip="${esc(p.tip)}"` : '';
-      html += `<button type="button" class="chip${on ? ' active' : ''}" data-action="edit-toggle-pill" data-pill-id="${esc(p.id)}"${tipAttr}>${esc(p.label)}</button>`;
+      html += `<button type="button" class="chip${on ? ' active' : ''}" data-action="edit-toggle-pill" data-pill-id="${esc(p.id)}"${tipAttr}>${on ? checkSvg : ''}${esc(p.label)}</button>`;
     }
     html += `</div></div>`;
   }
@@ -279,10 +284,12 @@ function renderSliders() {
 
   if (badge) {
     badge.textContent = String(activeCount);
-    badge.style.display = activeCount > 0 ? 'inline-flex' : 'none';
+    badge.style.display = 'inline-flex';
+    badge.classList.toggle('empty', activeCount === 0);
   }
   if (resetBtn) {
-    resetBtn.style.display = activeCount > 0 ? 'inline-block' : 'none';
+    resetBtn.style.display = 'inline-block';
+    resetBtn.classList.toggle('is-hidden', activeCount === 0);
   }
 
   if (!visible.length) {
@@ -361,10 +368,12 @@ function updateModifierSliderValue(slId, rawVal) {
   const resetBtn = document.getElementById('btn-reset-sliders');
   if (badge) {
     badge.textContent = String(activeCount);
-    badge.style.display = activeCount > 0 ? 'inline-flex' : 'none';
+    badge.style.display = 'inline-flex';
+    badge.classList.toggle('empty', activeCount === 0);
   }
   if (resetBtn) {
-    resetBtn.style.display = activeCount > 0 ? 'inline-block' : 'none';
+    resetBtn.style.display = 'inline-block';
+    resetBtn.classList.toggle('is-hidden', activeCount === 0);
   }
   scheduleSettingsSave();
 }

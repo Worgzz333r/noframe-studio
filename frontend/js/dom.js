@@ -57,6 +57,8 @@ export function closeAllDropdowns(exceptId = null) {
   document.querySelectorAll('.select-menu.show, .select-menu.open').forEach((menu) => {
     if (menu.id !== exceptId) {
       menu.classList.remove('show', 'open');
+      const arrow = menu.closest('.custom-select')?.querySelector('.select-btn svg');
+      if (arrow) arrow.style.transform = 'none';
     }
   });
 }
@@ -65,17 +67,42 @@ export function toggleDropdown(menuId) {
   const menu = document.getElementById(menuId);
   if (!menu) return;
   const wasOpen = menu.classList.contains('show') || menu.classList.contains('open');
-  closeAllDropdowns(menuId);
+  closeAllDropdowns();
   if (!wasOpen) {
     menu.classList.add('show', 'open');
+    const arrow = menu.closest('.custom-select')?.querySelector('.select-btn svg');
+    if (arrow) arrow.style.transform = 'rotate(180deg)';
   }
 }
 
 export function toggleSection(targetId, headerEl) {
   const wrapper = document.getElementById(targetId);
   if (!wrapper) return;
-  const isOpen = wrapper.classList.toggle('open');
+  const willOpen = !wrapper.classList.contains('open');
+  clearTimeout(wrapper._settleTimer);
+  if (!willOpen) {
+    wrapper.classList.remove('settled');
+  }
+  wrapper.classList.toggle('open', willOpen);
   if (headerEl) {
-    headerEl.classList.toggle('open', isOpen);
+    headerEl.classList.toggle('open', willOpen);
+  }
+  if (willOpen) {
+    wrapper._settleTimer = setTimeout(() => {
+      if (wrapper.classList.contains('open')) {
+        wrapper.classList.add('settled');
+      }
+    }, 310);
+
+    const targetEl = headerEl?.parentElement || wrapper;
+    const scrollBottomIntoView = () => {
+      const rect = targetEl.getBoundingClientRect();
+      const excess = rect.bottom + 32 - window.innerHeight;
+      if (excess > 0) {
+        window.scrollBy({ top: excess, behavior: 'smooth' });
+      }
+    };
+    setTimeout(scrollBottomIntoView, 90);
+    setTimeout(scrollBottomIntoView, 280);
   }
 }

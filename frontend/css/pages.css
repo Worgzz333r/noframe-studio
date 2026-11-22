@@ -252,9 +252,9 @@
       to { opacity: 1; transform: scale(1); }
     }
     #cmp-modal {
-      background: rgba(7, 7, 10, 0.84);
-      backdrop-filter: blur(12px) saturate(130%);
-      -webkit-backdrop-filter: blur(12px) saturate(130%);
+      background: rgba(5, 5, 8, 0.96);
+      backdrop-filter: blur(14px) saturate(120%);
+      -webkit-backdrop-filter: blur(14px) saturate(120%);
     }
     #cmp-modal:not(.hidden) {
       animation: cmpBackdropIn 0.16s ease-out both;
@@ -742,12 +742,16 @@
       color: var(--fs-text-hi, #ffffff);
     }
 
-/* Stage 0 UX Fix: Queue Pill bottom-center so it never overlaps left or right column buttons */
+/* Queue Pill bottom-left so it never overlaps right-column buttons, sticky footers, or dropdowns */
 #qv3-stack-wrapper {
   right: auto !important;
-  left: 50% !important;
-  transform: translateX(-50%) !important;
+  left: 20px !important;
+  transform: none !important;
   bottom: 16px !important;
+  z-index: 60 !important;
+}
+#qv3-stack-wrapper.expanded {
+  z-index: 200 !important;
 }
 
 /* Hide empty placeholder img tags until populated by Stage 3/4 JS */

@@ -184,13 +184,13 @@ function renderPillsList() {
     .map((p) => {
       const isActive = p.id === activePillId;
       const isChecked = selectedPillIds.has(p.id);
-      const hiddenCls = p.hidden ? 'opacity-50' : '';
-      const activeCls = isActive ? 'bg-[rgba(163,179,80,0.08)]' : '';
+      const hiddenCls = p.hidden ? 'is-hidden' : '';
+      const activeCls = isActive ? 'selected' : '';
       const eyeIcon = p.hidden
         ? `<svg class="w-3.5 h-3.5 text-[var(--fs-mut)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/></svg>`
         : `<svg class="w-3.5 h-3.5 text-[var(--fs-acc)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 12a2 2 0 1 0 4 0a2 2 0 0 0 -4 0"/><path d="M21 12c-2.4 4 -5.4 6 -9 6c-3.6 0 -6.6 -2 -9 -6c2.4 -4 5.4 -6 9 -6c3.6 0 6.6 2 9 6"/></svg>`;
       return `
-        <div class="fs-pill-row ${activeCls} ${hiddenCls}" data-action="pill-select-row" data-id="${esc(p.id)}">
+        <div class="fs-pill-tr ${activeCls} ${hiddenCls}" data-action="pill-select-row" data-id="${esc(p.id)}">
           <label class="inline-flex items-center justify-center cursor-pointer" data-stop="1">
             <input type="checkbox" class="fs-check" data-pill-pick="${esc(p.id)}" ${isChecked ? 'checked' : ''}>
           </label>
@@ -360,14 +360,14 @@ function renderSlidersList() {
     .map((s) => {
       const isActive = s.id === activeSliderId;
       const isChecked = selectedSliderIds.has(s.id);
-      const hiddenCls = s.hidden ? 'opacity-50' : '';
-      const activeCls = isActive ? 'bg-[rgba(163,179,80,0.08)]' : '';
+      const hiddenCls = s.hidden ? 'is-hidden' : '';
+      const activeCls = isActive ? 'selected' : '';
       const rangeStr = `${stepKey(s.min)}..${stepKey(s.max)}`;
       const eyeIcon = s.hidden
         ? `<svg class="w-3.5 h-3.5 text-[var(--fs-mut)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/></svg>`
         : `<svg class="w-3.5 h-3.5 text-[var(--fs-acc)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 12a2 2 0 1 0 4 0a2 2 0 0 0 -4 0"/><path d="M21 12c-2.4 4 -5.4 6 -9 6c-3.6 0 -6.6 -2 -9 -6c2.4 -4 5.4 -6 9 -6c3.6 0 6.6 2 9 6"/></svg>`;
       return `
-        <div class="fs-pill-row fs-sl-grid ${activeCls} ${hiddenCls}" data-action="slider-select-row" data-id="${esc(s.id)}">
+        <div class="fs-pill-tr fs-sl-grid ${activeCls} ${hiddenCls}" data-action="slider-select-row" data-id="${esc(s.id)}">
           <label class="inline-flex items-center justify-center cursor-pointer" data-stop="1">
             <input type="checkbox" class="fs-check" data-slider-pick="${esc(s.id)}" ${isChecked ? 'checked' : ''}>
           </label>
@@ -850,6 +850,13 @@ export async function handleStudioAction(action, el, ev) {
       const txt = document.getElementById('exp-json-preview')?.textContent || '';
       if (!txt) return;
       await navigator.clipboard.writeText(txt);
+      const lbl = document.getElementById('btn-exp-copy-lbl') || el?.querySelector('span');
+      if (lbl) {
+        lbl.textContent = 'Copied!';
+        setTimeout(() => {
+          lbl.textContent = 'Copy JSON';
+        }, 1600);
+      }
       showToast('Pack JSON copied to clipboard', 'ok', 2000);
       return;
     }

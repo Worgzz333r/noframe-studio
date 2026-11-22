@@ -327,6 +327,11 @@ function bindDelegatedActions() {
     const activeBtn = document.getElementById(TAB_PAGES[state.activeTab]?.btnId);
     if (activeBtn) updateTabSlider(activeBtn);
   });
+
+  document.fonts?.ready?.then(() => {
+    const activeBtn = document.getElementById(TAB_PAGES[state.activeTab]?.btnId);
+    if (activeBtn) updateTabSlider(activeBtn);
+  });
 }
 
 function init() {
