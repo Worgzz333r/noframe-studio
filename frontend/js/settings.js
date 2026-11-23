@@ -3,7 +3,7 @@
  */
 import { apiFetch } from './api.js';
 import { closeAllDropdowns, showToast, showConfirmModal } from './dom.js';
-import { state, setState } from './state.js';
+import { state, setState, getLlmDisplayName } from './state.js';
 
 let currentConfig = null;
 let trayIpcAvailable = false;
@@ -56,38 +56,28 @@ function isComfyBusy() {
   const q = state.queue;
   if (!q?.running || !q?.current_job) return false;
   const phase = q.phase || '';
-  return COMFY_BUSY_PHASES.has(phase) || /^Sampling /.test(phase) || /^Node /.test(phase);
+  return COMFY_BUSY_PHASES.has(phase) || /^Sampling\b/.test(phase) || /^Node /.test(phase);
 }
 
 function isLlmBusy() {
-  if (state.editStatus === 'enhancing') return true;
+  if (state.editStatus === 'enhancing' || state.studioLlmBusy) return true;
   const q = state.queue;
   return Boolean(q?.running && q?.current_job && q.phase === 'Enhancing prompt');
 }
 
-let lastComfyBusy = false;
-let lastLlmBusy = false;
-
 export function renderHeaderBusyDots() {
-  const comfyBusy = isComfyBusy();
-  const llmBusy = isLlmBusy();
-  const busyChanged = comfyBusy !== lastComfyBusy || llmBusy !== lastLlmBusy;
-  lastComfyBusy = comfyBusy;
-  lastLlmBusy = llmBusy;
-
-  const setBusy = (id, busy) => {
+  const applyDot = (id, busy, online) => {
     const el = document.getElementById(id);
     if (!el) return;
-    el.classList.toggle('bg-amber-400', Boolean(busy));
-    if (busy) el.classList.remove('bg-emerald-500', 'bg-rose-500');
+    if (busy) {
+      el.classList.remove('bg-emerald-500', 'bg-rose-500', 'bg-[var(--fs-line-3)]');
+      el.classList.add('bg-amber-400');
+    } else {
+      setDotColor(el, online);
+    }
   };
-  setBusy('hdr-comfy-dot', comfyBusy);
-  setBusy('hdr-llm-dot', llmBusy);
-
-  if (busyChanged && !comfyBusy && !llmBusy && state.system) {
-    // Busy just ended — restore the real online/offline colors immediately
-    renderSystemStats(state.system);
-  }
+  applyDot('hdr-comfy-dot', isComfyBusy(), state.system?.comfy_online);
+  applyDot('hdr-llm-dot', isLlmBusy(), state.system?.llm_online);
 }
 
 function updateServiceToggleBtn(btnId, online) {
@@ -121,13 +111,28 @@ export function renderSystemStats(stats) {
   const comfyPort = extractPortLabel(stats.comfy_url || currentConfig?.comfy_url, '8188');
   const llmPort = extractPortLabel(stats.llm_url || currentConfig?.llm_url, '8081');
 
+  if (stats.llm_model !== undefined && state.system) {
+    state.system.llm_model = stats.llm_model || '';
+  }
+  const llmName = getLlmDisplayName();
+
   // Header status pills
   setDotColor(document.getElementById('hdr-comfy-dot'), stats.comfy_online);
   setDotColor(document.getElementById('hdr-llm-dot'), stats.llm_online);
   const hdrComfyLbl = document.getElementById('hdr-comfy-label');
   const hdrLlmLbl = document.getElementById('hdr-llm-label');
   if (hdrComfyLbl) hdrComfyLbl.textContent = `ComfyUI ${comfyPort}`;
-  if (hdrLlmLbl) hdrLlmLbl.textContent = `Qwen VL ${llmPort}`;
+  if (hdrLlmLbl) hdrLlmLbl.textContent = `${llmName} ${llmPort}`;
+
+  // Sync active LLM model name across overlays, Studio buttons, and Settings row
+  const fpLbl = document.getElementById('final-prompt-loader-label');
+  if (fpLbl) fpLbl.textContent = `Enhancing prompt with ${llmName}…`;
+  const pillCompLbl = document.getElementById('btn-pill-complete-label');
+  if (pillCompLbl) pillCompLbl.textContent = `Complete with ${llmName}`;
+  const slCompLbl = document.getElementById('btn-slider-complete-label');
+  if (slCompLbl) slCompLbl.textContent = `Complete with ${llmName}`;
+  const svcDesc = document.getElementById('svc-llm-model-desc');
+  if (svcDesc) svcDesc.textContent = `${llmName} · Prompt Enhancer`;
 
   const hdrVramText = document.getElementById('hdr-vram-text');
   const hdrVramPill = document.getElementById('hdr-vram-pill');

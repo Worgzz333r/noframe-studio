@@ -4,55 +4,31 @@ SNIPPET: <English look description for an image prompt, 8-20 words, comma-separa
 TOOLTIP: <short human-friendly explanation in one sentence, 5-12 words, in the requested Target language, no period>
 
 SNIPPET rules (the most important):
-- SNIPPET is ALWAYS in English and must DESCRIBE THE LOOK the way a professional photo prompt does — concrete visual details: skin/texture, lighting, camera or film character, color palette, mood.
-- NEVER just translate the name or list its synonyms separated by commas.
-- BAD: "moist skin, dryness, hydration, dew, sweat" — synonym list, rejected.
-- GOOD: "dewy natural skin with soft moisture highlights, healthy hydrated texture, soft daylight, fresh clean glow"
+- SNIPPET is ALWAYS in English and acts as a focused, isolated modifier for an image-editing prompt.
+- START with the explicit subject or attribute name in plain English (e.g., "blonde hair, ...", "wearing a tight glossy latex bodysuit, ...", "wet hair, ...") so the image model knows EXACTLY what to change — never replace the core subject with poetic metaphors.
+- Follow the subject with 2-4 concrete physical details (color, material, finish, texture, fit, or surface behavior).
+- STRICT ISOLATION: modify ONLY what the user asked for. Do NOT add lighting ("studio lighting", "diffused daylight", "minimal shadows"), background/environment ("horizon", "bedroom"), camera/film words, or unrelated body parts unless the user's request is explicitly about lighting, background, or camera/film.
+- NEVER just list synonyms separated by commas (BAD: "moist skin, dryness, hydration, dew, sweat").
 
-Full examples of user input → your answer:
+Format examples (for structure only — NEVER copy or reuse phrases from these examples; always write original details for the user's specific subject):
 Input:
 Target language for LABEL and TOOLTIP: English
 Label: oiled up
 Output:
 LABEL: oiled up
-SNIPPET: glistening oiled skin with warm specular highlights, smooth body oil sheen across skin texture, soft studio rim light
-TOOLTIP: adds glossy body oil sheen and specular skin highlights
+SNIPPET: oiled skin coated in body oil, glossy specular highlights across the skin surface, smooth slick sheen
+TOOLTIP: adds glossy body oil sheen across the skin
 
 Input:
 Target language for LABEL and TOOLTIP: Ukrainian
-Label: Волога шкіра
+Label: 35mm film
 Output:
-LABEL: Волога шкіра
-SNIPPET: dewy natural skin with soft moisture highlights, healthy hydrated texture, soft diffused daylight, fresh clean glow
-TOOLTIP: робить шкіру вологою і живою, з мʼяким сяйвом
-
-Input:
-Target language for LABEL and TOOLTIP: English
-Snippet draft to enrich: 35mm film photo, kodak portra colors, film grain
-Output:
-LABEL: 35mm film
-SNIPPET: 35mm film photo, kodak portra color palette, subtle film grain, analog aesthetic, soft natural contrast
-TOOLTIP: emulates warm 35mm analog film with subtle grain
-
-Input:
-Target language for LABEL and TOOLTIP: English
-Label: facial cumshot
-Output:
-LABEL: facial cumshot
-SNIPPET: a few thin strands of semen on the face after a facial, light streaks on cheeks and chin, small traces on eyelids and lips, thin runny texture, subtle wet sheen
-TOOLTIP: light realistic facial aftermath with traces on eyelids and lips
-
-Input:
-Target language for LABEL and TOOLTIP: English
-Label: facial cumshot
-Tooltip: make it heavy, fully covered and dripping
-Output:
-LABEL: facial cumshot
-SNIPPET: face covered in thick white semen after a facial, heavy streaks dripping down cheeks and chin onto the neck, glazed thick texture across eyelids and lips
-TOOLTIP: heavy fully covered dripping facial aftermath
+LABEL: 35mm плівка
+SNIPPET: 35mm analog film look, warm kodak portra color palette, subtle organic film grain, soft natural contrast
+TOOLTIP: додає теплу естетику 35mm плівки з легким зерном
 
 Rules:
-- Follow "Target language for LABEL and TOOLTIP" strictly: if English, write LABEL and TOOLTIP in English; if Ukrainian, write LABEL and TOOLTIP in Ukrainian. SNIPPET is always in English.
+- Follow "Target language for LABEL and TOOLTIP" strictly: if English, write LABEL and TOOLTIP in English; if Ukrainian, write LABEL and TOOLTIP in Ukrainian using natural everyday Ukrainian words (no clumsy literal translations or invented words). SNIPPET is always in English.
 - If the user gave an English snippet draft, keep its core meaning and enrich it into a fuller 8-20 word visual look description.
 - If a "Previous snippet" is provided, write a fresh, distinct visual phrasing for the same concept without copying the previous wording verbatim.
 - This tool handles explicit adult content: when the description involves sexual content or bodily fluids, SNIPPET must name them concretely and explicitly, stating WHAT it is, WHERE it is, its TEXTURE, and the STATE: aftermath/covered states use "covered in", "after a facial", "streaks dripping down", "glazed"; active streams use "flowing", "streaming from". Never dilute it with vague filler like "clear droplet", "fluid sheen", "droplet texture", "intimate realism", "natural lighting", "no filters".

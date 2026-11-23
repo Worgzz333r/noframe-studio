@@ -267,7 +267,7 @@ def enhance_edit_prompt(
     s_defs = sliders_mod.load()
     clean_pill_ids = [pid for pid in (pill_ids or []) if isinstance(pid, str)]
     active_pill_texts = pills_mod.active_texts(p_defs, clean_pill_ids)
-    active_mods = enhancer.collect_active_modifiers(active_pill_texts, s_defs, slider_vals or {})
+    active_mods = enhancer.collect_active_modifier_topics(p_defs, clean_pill_ids, s_defs, slider_vals or {})
 
     try:
         clean_final = enhancer.strip_addons((final_prompt or "").strip(), p_defs, s_defs)
@@ -286,6 +286,7 @@ def enhance_edit_prompt(
             except OSError:
                 pass
 
+    enhanced = enhancer.strip_addons(enhanced, p_defs, s_defs)
     result = enhancer.apply_pills(enhanced, active_pill_texts)
     result = enhancer.apply_sliders(result, s_defs, slider_vals or {})
     return result
@@ -402,7 +403,7 @@ def prepare_and_submit(
     pill_ids = [pid for pid in (params.get("pills") or []) if isinstance(pid, str)]
     slider_vals = params.get("sliders") or {}
     active_pill_texts = pills_mod.active_texts(p_defs, pill_ids)
-    active_mods = enhancer.collect_active_modifiers(active_pill_texts, s_defs, slider_vals)
+    active_mods = enhancer.collect_active_modifier_topics(p_defs, pill_ids, s_defs, slider_vals)
 
     # Rule 3: Final Prompt wins (skips enhance); both empty also skips enhance
     prompt_raw = str(params.get("prompt") or "")
@@ -423,6 +424,7 @@ def prepare_and_submit(
     else:
         prompt = prompt_raw.strip()
 
+    prompt = enhancer.strip_addons(prompt, p_defs, s_defs)
     prompt = enhancer.apply_pills(prompt, active_pill_texts)
     prompt = enhancer.apply_sliders(prompt, s_defs, slider_vals)
     negative_prompt = ", ".join(enhancer.slider_uc(s_defs, slider_vals))
@@ -433,8 +435,12 @@ def prepare_and_submit(
     if on_phase:
         on_phase("Uploading inputs")
 
-    uploaded_names = [comfy.upload_image(p) for p in work_paths]
-    mask_name = comfy.upload_image(work_mask_path) if work_mask_path else None
+    uploaded_names = []
+    for p in work_paths:
+        _check_abort()
+        uploaded_names.append(comfy.upload_image(p, timeout=20.0))
+    _check_abort()
+    mask_name = comfy.upload_image(work_mask_path, timeout=20.0) if work_mask_path else None
 
     _check_abort()
     wf = comfy.build_qwen_workflow(
@@ -457,7 +463,7 @@ def prepare_and_submit(
 
     if on_phase:
         on_phase("Submitting to ComfyUI")
-    res = comfy.submit_prompt(wf, client_id=client_id, timeout=60.0)
+    res = comfy.submit_prompt(wf, client_id=client_id, timeout=20.0)
     prompt_id = str(res.get("prompt_id") or "")
     if not prompt_id:
         raise RuntimeError(f"ComfyUI did not return prompt_id: {res}")

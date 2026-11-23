@@ -105,11 +105,18 @@ function updateFilterUI() {
 }
 
 function setGridDensity(cols) {
-  gridCols = [4, 6, 8].includes(Number(cols)) ? Number(cols) : 4;
+  const nextCols = [4, 6, 8].includes(Number(cols)) ? Number(cols) : 4;
+  const changed = nextCols !== gridCols;
+  gridCols = nextCols;
   const grid = document.getElementById('lib-gallery-grid');
   if (grid) {
     grid.classList.remove('grid-cols-4', 'grid-cols-6', 'grid-cols-8');
     grid.classList.add(`grid-cols-${gridCols}`);
+    if (changed) {
+      grid.classList.remove('lib-fade-in');
+      void grid.offsetWidth;
+      grid.classList.add('lib-fade-in');
+    }
   }
   for (const c of [4, 6, 8]) {
     const btn = document.getElementById(`grid-btn-${c}`);
@@ -237,6 +244,7 @@ function setInspectorButtonsDisabled(disabled, detail = null) {
 }
 
 function renderInspector(detail) {
+  const prevDetailId = activeDetail?.id || null;
   activeDetail = detail;
   const timeEl = document.getElementById('hist-meta-time');
   const modelEl = document.getElementById('hist-meta-model');
@@ -401,16 +409,34 @@ function renderInspector(detail) {
         ${slidersHtml}
       </div>
     `;
+    if (detail.id !== prevDetailId) {
+      hudBox.classList.remove('studio-anim-in');
+      void hudBox.offsetWidth;
+      hudBox.classList.add('studio-anim-in');
+    }
   }
 
   renderPromptBox();
+  if (detail.id !== prevDetailId) {
+    const txt = document.getElementById('hist-prompt-text');
+    if (txt) {
+      txt.classList.remove('studio-anim-in');
+      void txt.offsetWidth;
+      txt.classList.add('studio-anim-in');
+    }
+  }
 }
 
 function setActiveStage(stage) {
   activeStage = stage;
   const hero = document.getElementById('hist-hero-img');
   const url = activeDetail?.urls?.[stage] || activeDetail?.urls?.out || '';
-  if (hero) hero.src = url;
+  if (hero) {
+    hero.src = url;
+    hero.classList.remove('hero-swap-anim');
+    void hero.offsetWidth;
+    hero.classList.add('hero-swap-anim');
+  }
   for (const s of ['out', 'raw', 'ref']) {
     document.getElementById(`hist-fig-${s}`)?.classList.toggle('active', s === stage);
   }
@@ -515,6 +541,14 @@ async function fetchLibraryPage(reset = false) {
 
     updateFilterUI();
     renderGalleryGrid();
+    if (reset) {
+      const grid = document.getElementById('lib-gallery-grid');
+      if (grid) {
+        grid.classList.remove('lib-fade-in');
+        void grid.offsetWidth;
+        grid.classList.add('lib-fade-in');
+      }
+    }
 
     if (reset) {
       if (!activeId || !items.some((x) => x.id === activeId)) {
@@ -621,11 +655,7 @@ export async function handleLibraryAction(action, el, ev) {
       void el?.offsetWidth;
       el?.classList.add('is-spinning');
       setTimeout(() => el?.classList.remove('is-spinning'), 520);
-      const grid = document.getElementById('lib-gallery-grid');
-      grid?.classList.remove('lib-fade-in');
       await fetchLibraryPage(true);
-      void grid?.offsetWidth;
-      grid?.classList.add('lib-fade-in');
       showToast(`Library refreshed (${totalFiltered} records)`, 'info', 1600);
       return;
     }
@@ -800,10 +830,19 @@ export async function handleLibraryAction(action, el, ev) {
       }
       return;
 
-    case 'lib-prompt-mode':
-      promptViewMode = el.dataset.mode === 'raw' ? 'raw' : 'final';
+    case 'lib-prompt-mode': {
+      const nextMode = el.dataset.mode === 'raw' ? 'raw' : 'final';
+      if (nextMode === promptViewMode) return;
+      promptViewMode = nextMode;
       renderPromptBox();
+      const txt = document.getElementById('hist-prompt-text');
+      if (txt) {
+        txt.classList.remove('studio-anim-in');
+        void txt.offsetWidth;
+        txt.classList.add('studio-anim-in');
+      }
       return;
+    }
 
     case 'lib-copy-prompt': {
       const txt = document.getElementById('hist-prompt-text')?.value || '';

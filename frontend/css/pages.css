@@ -403,7 +403,7 @@
       to { opacity: 1; }
     }
     .fs-tab-fade {
-      animation: fsTabFade 0.16s cubic-bezier(0.16, 1, 0.3, 1);
+      animation: fsTabFade 0.2s cubic-bezier(0.16, 1, 0.3, 1) both;
     }
 
     /* Sticky Right Column on Qwen Edit + Viewport-safe Result Box */

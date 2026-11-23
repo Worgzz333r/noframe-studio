@@ -6,7 +6,7 @@
  * live resolution preview, Enhance Prompt, Generate with Qwen (lossless PNG Blobs),
  * Result Preview / Compare / Result -> Canvas, and Load from Library / Queue.
  */
-import { state, setState } from './state.js';
+import { state, setState, getLlmDisplayName } from './state.js';
 import { apiFetch } from './api.js';
 import { esc, showToast, closeAllDropdowns, formatDuration } from './dom.js';
 import { renderHeaderBusyDots } from './settings.js';
@@ -579,7 +579,15 @@ function syncSettingsToDOM() {
   const lTxt = document.getElementById('selected-lora-text');
   if (lTxt) lTxt.textContent = loraVal || '(No LoRA)';
   const loraWrap = document.getElementById('lora-strength-wrap');
-  if (loraWrap) loraWrap.classList.toggle('hidden', !loraVal);
+  if (loraWrap) {
+    const wasHidden = loraWrap.classList.contains('hidden');
+    loraWrap.classList.toggle('hidden', !loraVal);
+    if (loraVal && wasHidden) {
+      loraWrap.classList.remove('studio-anim-in');
+      void loraWrap.offsetWidth;
+      loraWrap.classList.add('studio-anim-in');
+    }
+  }
 
   // Resolution label
   const resVal = String(currentSettings.resolution || 'auto');
@@ -701,7 +709,9 @@ async function setRefBlob(slot, blob) {
   refs[slot] = { blob, url: info.url, w: info.w, h: info.h };
   if (preview) {
     preview.src = info.url;
-    preview.classList.remove('hidden');
+    preview.classList.remove('hidden', 'fs-anim-img');
+    void preview.offsetWidth;
+    preview.classList.add('fs-anim-img');
   }
   if (ph) ph.classList.add('hidden');
   if (clr) clr.classList.remove('hidden');
@@ -769,13 +779,18 @@ function renderStatusRow(status, text, badgeText) {
       txt: 'text-[11.5px] font-medium text-amber-300 truncate',
       bdg: 'text-[10px] px-2 py-0.5 rounded-md border font-mono font-medium shrink-0 fs-status-enhancing',
     },
+    warming: {
+      dot: 'w-2 h-2 rounded-full fs-dot-amber animate-pulse flex-none',
+      txt: 'text-[11.5px] font-medium text-amber-300 truncate',
+      bdg: 'text-[10px] px-2 py-0.5 rounded-md border font-mono font-medium shrink-0 fs-status-enhancing',
+    },
     queued: {
       dot: 'w-2 h-2 rounded-full fs-dot-sky animate-pulse flex-none',
       txt: 'text-[11.5px] font-medium text-[var(--fs-text-hi)] truncate',
       bdg: 'text-[10px] px-2 py-0.5 rounded-md border font-mono font-medium shrink-0 fs-status-queued',
     },
     running: {
-      dot: 'w-2 h-2 rounded-full fs-dot-acc animate-pulse flex-none',
+      dot: 'w-2 h-2 rounded-full fs-dot-amber animate-pulse flex-none',
       txt: 'text-[11.5px] font-medium text-[var(--fs-text-hi)] truncate',
       bdg: 'text-[10px] px-2 py-0.5 rounded-md border font-mono font-medium shrink-0 fs-status-running',
     },
@@ -796,7 +811,23 @@ function renderStatusRow(status, text, badgeText) {
   txtEl.className = st.txt;
   txtEl.textContent = text;
   bdgEl.className = st.bdg;
-  bdgEl.textContent = badgeText;
+  bdgEl.textContent = badgeText || '';
+  bdgEl.style.display = badgeText ? '' : 'none';
+
+  // Centralize progress/timer lifecycle so no handler can leave stale bars or tickers
+  if (status === 'enhancing') {
+    stopGenTimer();
+    const row = document.getElementById('gen-status-row');
+    const el = document.getElementById('gen-elapsed');
+    if (el) el.classList.remove('is-on');
+    if (row) {
+      row.classList.remove('is-progressing');
+      row.classList.add('is-indeterminate');
+    }
+  } else if (status !== 'running' && status !== 'warming') {
+    stopGenTimer();
+    hideGenProgress();
+  }
   renderHeaderBusyDots();
 }
 
@@ -828,7 +859,9 @@ function renderResultPreview() {
 
   if (img) {
     img.src = `${lastResult.outUrl}?t=${Date.now()}`;
-    img.classList.remove('hidden');
+    img.classList.remove('hidden', 'fs-anim-img');
+    void img.offsetWidth;
+    img.classList.add('fs-anim-img');
   }
   if (empty) empty.classList.add('hidden');
   if (btnToCanvas) btnToCanvas.disabled = false;
@@ -850,6 +883,17 @@ function stopGenTimer() {
   }
 }
 
+function updateGenElapsed(startedAt) {
+  const el = document.getElementById('gen-elapsed');
+  if (!el) return;
+  if (startedAt) {
+    el.textContent = formatDuration(Math.max(0, Date.now() / 1000 - startedAt));
+    el.classList.add('is-on');
+  } else {
+    el.classList.remove('is-on');
+  }
+}
+
 function ensureGenTimer() {
   if (genTimerInterval) return;
   genTimerInterval = setInterval(() => {
@@ -858,24 +902,22 @@ function ensureGenTimer() {
       stopGenTimer();
       return;
     }
-    onEditQueueState(state.queue);
+    if (!enhancing) updateGenElapsed(cur.started_at);
   }, 1000);
 }
 
 function renderGenProgress(pct, startedAt) {
-  const el = document.getElementById('gen-elapsed');
+  updateGenElapsed(startedAt);
   const row = document.getElementById('gen-status-row');
-  if (el) {
-    if (startedAt) {
-      el.textContent = formatDuration(Math.max(0, Date.now() / 1000 - startedAt));
-      el.classList.add('is-on');
-    } else {
-      el.classList.remove('is-on');
-    }
-  }
-  if (row) {
-    row.style.setProperty('--gen-p', `${Math.max(0, Math.min(100, pct))}%`);
+  if (!row) return;
+  const clamped = Math.max(0, Math.min(100, pct));
+  row.style.setProperty('--gen-p', `${clamped}%`);
+  if (clamped > 0) {
     row.classList.add('is-progressing');
+    row.classList.remove('is-indeterminate');
+  } else {
+    row.classList.remove('is-progressing');
+    row.classList.add('is-indeterminate');
   }
 }
 
@@ -883,7 +925,18 @@ function hideGenProgress() {
   const el = document.getElementById('gen-elapsed');
   const row = document.getElementById('gen-status-row');
   if (el) el.classList.remove('is-on');
-  if (row) row.classList.remove('is-progressing');
+  if (row) {
+    row.classList.remove('is-progressing', 'is-indeterminate');
+    row.style.setProperty('--gen-p', '0%');
+  }
+}
+
+function isAmberQueuePhase(q, phase, pct) {
+  if (q.finishing_current) return true;
+  if (/^(Preparing|Enhancing|Uploading|Submitting|Queued|Waiting|Resuming|Loading|Stopping)/i.test(phase)) return true;
+  // Sampling / Encoding at 0% (model initializing before step 1)
+  if (pct <= 0 && !/^(Decoding|Upscaling)/i.test(phase)) return true;
+  return false;
 }
 
 export function onEditQueueState(q) {
@@ -893,7 +946,9 @@ export function onEditQueueState(q) {
   if (q.running && q.current_job) {
     const pct = Math.round(q.progress_pct || 0);
     const phase = q.phase || 'Generating';
-    renderStatusRow('running', q.finishing_current ? `Paused · finishing current (${phase})` : phase, `${pct}%`);
+    const amber = isAmberQueuePhase(q, phase, pct);
+    const badge = pct > 0 ? `${pct}%` : '';
+    renderStatusRow(amber ? 'warming' : 'running', q.finishing_current ? `Paused · finishing current (${phase})` : phase, badge);
     renderGenProgress(pct, q.current_job.started_at);
     ensureGenTimer();
   } else {
@@ -901,15 +956,15 @@ export function onEditQueueState(q) {
     hideGenProgress();
     if (q.items && q.items.length > 0) {
       if (q.paused) {
-        renderStatusRow('queued', `Queue paused · ${q.items.length} waiting`, 'paused');
+        renderStatusRow('warming', `Queue paused · ${q.items.length} waiting`, 'paused');
       } else {
         renderStatusRow('queued', `Queued · ${q.items.length} waiting`, 'queued');
       }
-    } else if (state.editStatus === 'running' || state.editStatus === 'queued') {
+    } else if (state.editStatus === 'running' || state.editStatus === 'queued' || state.editStatus === 'warming') {
       if (lastResult) {
-        renderStatusRow('done', `Ready · ${lastResult.elapsedS}s`, 'done');
+        renderStatusRow('done', `Ready · ${lastResult.elapsedS}s`, '');
       } else {
-        renderStatusRow('idle', 'Idle — ready to generate', 'idle');
+        renderStatusRow('idle', 'Idle — ready to generate', '');
       }
     }
   }
@@ -927,7 +982,7 @@ export function onEditJobDone(ev) {
   };
   renderResultPreview();
   if (!state.queue?.running) {
-    renderStatusRow('done', `Ready · ${lastResult.elapsedS}s`, 'done');
+    renderStatusRow('done', `Ready · ${lastResult.elapsedS}s`, '');
   }
   showToast(`Generation done (${lastResult.elapsedS}s · seed ${ev.seed})`, 'ok', 2800);
 }
@@ -966,7 +1021,7 @@ export async function triggerEnhance() {
   if (btn) btn.disabled = true;
   if (lbl) lbl.textContent = 'Enhancing…';
   if (fWrap) fWrap.classList.add('is-enhancing');
-  renderStatusRow('enhancing', 'Enhancing prompt with Qwen VL 4B…', 'enhancing');
+  renderStatusRow('enhancing', `Enhancing prompt with ${getLlmDisplayName()}…`, '');
 
   try {
     const promptText = document.getElementById('prompt-input')?.value || '';
@@ -991,9 +1046,9 @@ export async function triggerEnhance() {
       enhancing = false;
       onEditQueueState(state.queue);
     } else if (lastResult) {
-      renderStatusRow('done', `Ready · ${lastResult.elapsedS}s`, 'done');
+      renderStatusRow('done', `Ready · ${lastResult.elapsedS}s`, '');
     } else {
-      renderStatusRow('idle', 'Prompt enhanced — ready to generate', 'ready');
+      renderStatusRow('idle', 'Prompt enhanced — ready to generate', '');
     }
   } catch (err) {
     renderStatusRow('error', `Enhance failed: ${err.message}`, 'error');
@@ -1524,7 +1579,7 @@ export async function refreshEditCatalogs({ reloadSettings = false } = {}) {
 export function initEdit() {
   bindStaticInputs();
   renderResultPreview();
-  renderStatusRow('idle', 'Idle — ready to generate', 'idle');
+  renderStatusRow('idle', 'Idle — ready to generate', '');
   syncClearButtons();
   refreshEditCatalogs({ reloadSettings: true });
 }

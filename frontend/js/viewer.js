@@ -39,8 +39,17 @@ function getEls() {
 
 function setImgUrl(imgEl, url) {
   if (!imgEl) return;
-  if (url) imgEl.src = url;
-  else imgEl.removeAttribute('src');
+  if (url) {
+    const changed = imgEl.getAttribute('src') !== url;
+    imgEl.src = url;
+    if (changed) {
+      imgEl.classList.remove('hero-swap-anim');
+      void imgEl.offsetWidth;
+      imgEl.classList.add('hero-swap-anim');
+    }
+  } else {
+    imgEl.removeAttribute('src');
+  }
 }
 
 function hasComparisonSource(detail) {

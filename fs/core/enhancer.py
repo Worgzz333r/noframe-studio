@@ -29,20 +29,23 @@ SLIDER_COMPLETE_SYS_PROMPT = str(_PROMPTS_DIR / "qwen_slider_complete_prompt.txt
 
 
 def apply_pills(prompt: str, texts: list[str] | None) -> str:
-    """Append active pill snippets idempotently (exact-substring dedup)."""
+    """Append active pill snippets idempotently (case-insensitive substring dedup)."""
     parts: list[str] = []
     seen: set[str] = set()
+    prompt_low = prompt.lower()
     for text in texts or []:
         s = str(text).strip()
-        if not s or s in seen or s in prompt:
+        s_low = s.lower()
+        if not s or s_low in seen or s_low in prompt_low:
             continue
-        seen.add(s)
+        seen.add(s_low)
         parts.append(s)
     if not parts:
         return prompt
-    if not prompt.strip():
+    base = prompt.rstrip(" ,.")
+    if not base:
         return ", ".join(parts)
-    return prompt + ", " + ", ".join(parts)
+    return base + ", " + ", ".join(parts)
 
 
 def apply_sliders(
@@ -53,20 +56,22 @@ def apply_sliders(
     """Append active slider step phrases and drift-lock phrases idempotently."""
     parts: list[str] = []
     seen: set[str] = set()
+    prompt_low = prompt.lower()
     for sl, v in sl_mod.active_sliders(defs, vals):
         text = str((sl.get("steps") or {}).get(sl_mod._key(v)) or "").strip()
-        if text and text not in seen and text not in prompt:
-            seen.add(text)
+        if text and text.lower() not in seen and text.lower() not in prompt_low:
+            seen.add(text.lower())
             parts.append(text)
         lock = str(sl.get("lock") or "").strip()
-        if lock and lock not in prompt and lock not in seen:
-            seen.add(lock)
+        if lock and lock.lower() not in prompt_low and lock.lower() not in seen:
+            seen.add(lock.lower())
             parts.append(lock)
     if not parts:
         return prompt
-    if not prompt.strip():
+    base = prompt.rstrip(" ,.")
+    if not base:
         return ", ".join(parts)
-    return prompt + ", " + ", ".join(parts)
+    return base + ", " + ", ".join(parts)
 
 
 def slider_uc(defs: list[dict[str, Any]], vals: dict[str, Any] | list[Any]) -> list[str]:
@@ -77,6 +82,27 @@ def slider_uc(defs: list[dict[str, Any]], vals: dict[str, Any] | list[Any]) -> l
         if uc and uc not in out:
             out.append(uc)
     return out
+
+
+def collect_active_modifier_topics(
+    pill_defs: list[dict[str, Any]] | None,
+    pill_ids: list[str] | None,
+    slider_defs: list[dict[str, Any]] | None,
+    slider_vals: dict[str, Any] | list[Any] | None,
+) -> list[str]:
+    """Collect short pill/slider labels (NOT full snippets) so the LLM avoids conflicting with them without paraphrasing them."""
+    topics: list[str] = []
+    wanted = set(pill_ids or [])
+    for p in pill_defs or []:
+        if p.get("id") in wanted and not p.get("hidden"):
+            lbl = str(p.get("label") or "").strip()
+            if lbl and lbl not in topics:
+                topics.append(lbl)
+    for sl, _v in sl_mod.active_sliders(slider_defs or [], slider_vals or {}):
+        lbl = str(sl.get("label") or "").strip()
+        if lbl and lbl not in topics:
+            topics.append(lbl)
+    return topics
 
 
 def collect_active_modifiers(
@@ -123,25 +149,18 @@ def strip_addons(
     if not addons:
         return text
 
-    changed = True
-    while changed and text:
-        changed = False
-        for ad in addons:
-            tail = ", " + ad
-            head = ad + ", "
-            if text.endswith(tail):
-                text = text[: -len(tail)].strip()
-                changed = True
-            elif tail in text:
-                text = text.replace(tail, "").strip()
-                changed = True
-            elif text.startswith(head):
-                text = text[len(head) :].strip()
-                changed = True
-            elif text == ad:
-                text = ""
-                changed = True
-    return text.strip(" ,")
+    for ad in addons:
+        pat = re.compile(
+            r"(?:^|[,;.]\s*)" + re.escape(ad) + r"(?=$|[,;.])",
+            re.IGNORECASE,
+        )
+        while True:
+            new_text, n = pat.subn("", text)
+            if n == 0:
+                break
+            text = new_text
+    text = re.sub(r"\s*,\s*,\s*", ", ", text)
+    return text.strip(" ,;")
 
 
 def ensure_sidecar() -> None:
@@ -268,7 +287,8 @@ def complete_pill(
             {"role": "system", "content": system},
             {"role": "user", "content": "\n".join(given)},
         ],
-        "temperature": 0.65 if (regenerate or prev_in) else 0.4,
+        "temperature": 0.75 if (regenerate or prev_in) else 0.58,
+        "top_p": 0.9,
         "max_tokens": 300,
         # Random seed per request: llama-server's fixed default seed would replay
         # the identical token stream word-for-word on identical input
@@ -470,18 +490,16 @@ def enhance_prompt(
         )
         if mods:
             hint += (
-                "\nActive modifiers that will be appended automatically after your output "
-                "(do NOT repeat them verbatim, and do NOT describe or lock any source photo "
-                "attribute that conflicts with them): "
-                + "; ".join(mods)
+                "\nExcluded attributes handled by separate modifiers appended later "
+                "(do NOT describe, edit, lock, or mention these topics at all — neither their current state nor any new state): "
+                + ", ".join(mods)
             )
     elif mods:
         hint = (
-            "\n\nUser instruction: (no manual text — the user selected these active modifiers: "
-            + "; ".join(mods)
-            + ". Describe keeping the person's identity, pose, and untargeted scene from the base image intact, "
-            "but do NOT describe or lock any source attribute that conflicts with these modifiers, "
-            "and do NOT repeat the modifier phrases verbatim since they will be appended automatically)."
+            "\n\nUser instruction: (no manual text — separate modifiers for these topics will be appended after your output: "
+            + ", ".join(mods)
+            + ". Write a concise preservation prompt keeping the person's identity, proportions, pose, clothing, lighting, "
+            "and background from the base image intact, while OMITTING and NOT mentioning or describing those excluded topics at all)."
         )
     else:
         hint = (

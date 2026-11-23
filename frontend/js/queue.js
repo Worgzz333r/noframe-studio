@@ -22,6 +22,7 @@ let armedStopCurrent = false;
 let armedStopAll = false;
 let lastWaitingSignature = null;
 let reorderingInFlight = false;
+let lastSwapInfo = null; // { upId, downId } for one-shot reorder animation
 
 function resetArmedButtons() {
   armedStopCurrent = false;
@@ -63,6 +64,10 @@ export function renderQueue(q) {
   const phase = q?.phase || '';
 
   wrap.classList.toggle('is-idle', !active);
+  const pillBtn = wrap.querySelector('.queue-pill-btn');
+  if (pillBtn) pillBtn.classList.toggle('is-paused', paused && active);
+  const card1 = wrap.querySelector('.film-card.card-1');
+  if (card1) card1.classList.toggle('is-paused', paused || finishing);
 
   // Collapsed pill: toggle idle vs active view
   const idlePill = document.getElementById('qv3-card-idle-content');
@@ -104,10 +109,27 @@ export function renderQueue(q) {
   const reelStopBtn = document.getElementById('qv3-reel-btn-stop');
 
   if (badge) badge.textContent = `${totalCount} in queue`;
-  if (emptyState) emptyState.style.display = active ? 'none' : 'block';
+  if (emptyState) {
+    const nextDisp = active ? 'none' : 'block';
+    const shownNow = nextDisp !== 'none' && emptyState.style.display === 'none';
+    emptyState.style.display = nextDisp;
+    if (shownNow) {
+      emptyState.classList.remove('studio-anim-in');
+      void emptyState.offsetWidth;
+      emptyState.classList.add('studio-anim-in');
+    }
+  }
   if (activeCard) {
-    activeCard.style.display = cur ? 'block' : 'none';
+    const nextDisp = cur ? 'block' : 'none';
+    const shownNow = nextDisp !== 'none' && activeCard.style.display === 'none';
+    activeCard.style.display = nextDisp;
+    if (shownNow) {
+      activeCard.classList.remove('studio-anim-in');
+      void activeCard.offsetWidth;
+      activeCard.classList.add('studio-anim-in');
+    }
     activeCard.dataset.jobId = cur?.job_id || '';
+    activeCard.classList.toggle('is-paused', paused || finishing);
   }
   if (controlRow) controlRow.style.display = active ? 'grid' : 'none';
   if (reelPauseIcon) reelPauseIcon.innerHTML = paused ? SVG_PLAY : SVG_PAUSE;
@@ -161,8 +183,13 @@ export function renderQueue(q) {
             badges.push(`${it.steps || 25}st`);
             const canUp = idx > 0;
             const canDown = idx < items.length - 1;
+            const swapCls = lastSwapInfo?.upId === it.job_id
+              ? ' queue-swap-up'
+              : lastSwapInfo?.downId === it.job_id
+                ? ' queue-swap-down'
+                : '';
             return `
-              <div class="film-reel-card flex items-center gap-2 p-2 rounded-xl bg-[var(--fs-card-2)] border border-[var(--fs-line)] hover:border-[var(--fs-line-2)] transition-colors cursor-pointer" data-action="queue-load-job" data-job-id="${esc(it.job_id)}" title="Click to load parameters &amp; images into editor">
+              <div class="film-reel-card${swapCls} flex items-center gap-2 p-2 rounded-xl bg-[var(--fs-card-2)] border border-[var(--fs-line)] hover:border-[var(--fs-line-2)] transition-colors cursor-pointer" data-action="queue-load-job" data-job-id="${esc(it.job_id)}" title="Click to load parameters &amp; images into editor">
                 <span class="font-mono text-[10px] text-[var(--fs-mut)] w-5 text-center shrink-0">#${idx + 1}</span>
                 <div class="flex-1 min-w-0">
                   <p class="text-[11.5px] text-[var(--fs-text)] truncate m-0 leading-tight">${esc(it.prompt_preview || '(empty prompt)')}</p>
@@ -177,6 +204,7 @@ export function renderQueue(q) {
           })
           .join('');
       }
+      lastSwapInfo = null;
     }
   }
 }
@@ -259,7 +287,9 @@ async function moveWaitingJob(jobId, delta) {
   const idx = ids.indexOf(jobId);
   const next = idx + delta;
   if (idx < 0 || next < 0 || next >= ids.length) return;
+  const otherId = ids[next];
   [ids[idx], ids[next]] = [ids[next], ids[idx]];
+  lastSwapInfo = delta < 0 ? { upId: jobId, downId: otherId } : { upId: otherId, downId: jobId };
   reorderingInFlight = true;
   try {
     const snap = await apiFetch('/api/queue/reorder', { method: 'POST', json: { order: ids } });

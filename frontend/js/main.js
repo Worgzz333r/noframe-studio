@@ -62,6 +62,11 @@ export function switchTab(tabKey) {
     if (page) {
       page.style.display = active ? cfg.display : 'none';
       page.classList.toggle('tab-active', active);
+      if (active && prevTab !== tabKey) {
+        page.classList.remove('fs-tab-fade');
+        void page.offsetWidth;
+        page.classList.add('fs-tab-fade');
+      }
     }
     if (btn) {
       btn.classList.toggle('active', active);
@@ -99,12 +104,20 @@ function closeGuideModal() {
 }
 
 function switchGuideTab(tabName) {
+  const prev = state.guideTab;
   const tabs = ['workflow', 'recipes', 'shortcuts'];
   for (const name of tabs) {
     const btn = document.getElementById(`guide-tab-${name}`);
     const sec = document.getElementById(`guide-sec-${name}`);
     const active = name === tabName;
-    if (sec) sec.style.display = active ? (name === 'workflow' ? 'block' : 'grid') : 'none';
+    if (sec) {
+      sec.style.display = active ? (name === 'workflow' ? 'block' : 'grid') : 'none';
+      if (active && prev !== tabName) {
+        sec.classList.remove('studio-anim-in');
+        void sec.offsetWidth;
+        sec.classList.add('studio-anim-in');
+      }
+    }
     if (btn) {
       btn.className = active
         ? 'flex-1 py-1.5 px-2.5 rounded-md text-xs font-medium transition-colors flex items-center justify-center gap-1.5 bg-[var(--fs-card-2)] text-[var(--fs-acc)] shadow-sm border border-[rgba(163,179,80,0.3)]'
@@ -122,6 +135,16 @@ function runSafeAction(promiseOrVal) {
 }
 
 function bindDelegatedActions() {
+  document.addEventListener(
+    'click',
+    (ev) => {
+      if (state.queueExpanded && !ev.target.closest('#qv3-stack-wrapper') && !ev.target.closest('#fs-confirm-modal')) {
+        setQueueExpanded(false);
+      }
+    },
+    true,
+  );
+
   document.addEventListener('click', (ev) => {
     const actionEl = ev.target.closest('[data-action]');
     if (!actionEl) {

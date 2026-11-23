@@ -3,7 +3,8 @@
  */
 import { apiFetch } from './api.js';
 import { esc, showToast, showConfirmModal } from './dom.js';
-import { state, setState } from './state.js';
+import { state, setState, getLlmDisplayName } from './state.js';
+import { renderHeaderBusyDots } from './settings.js';
 
 let pillsData = [];
 let slidersData = [];
@@ -13,6 +14,34 @@ let sliderStepDrafts = {};
 let activeSubtab = 'pills';
 let activePillId = null; // null = creating new pill
 let activeSliderId = null; // null = creating new slider
+let pillDirty = false;
+let sliderDirty = false;
+let pillEditSeq = 0;
+let sliderEditSeq = 0;
+
+function syncStudioDirty() {
+  setState({ studioDirty: pillDirty || sliderDirty });
+}
+function markPillDirty() {
+  pillDirty = true;
+  pillEditSeq += 1;
+  syncStudioDirty();
+}
+function clearPillDirty() {
+  pillDirty = false;
+  pillEditSeq += 1;
+  syncStudioDirty();
+}
+function markSliderDirty() {
+  sliderDirty = true;
+  sliderEditSeq += 1;
+  syncStudioDirty();
+}
+function clearSliderDirty() {
+  sliderDirty = false;
+  sliderEditSeq += 1;
+  syncStudioDirty();
+}
 
 let pillSearch = '';
 let pillCatFilter = 'all';
@@ -41,6 +70,13 @@ function flashStudioStatus(msg) {
   }, 2400);
 }
 
+function flashField(el) {
+  if (!el) return;
+  el.classList.remove('studio-flash');
+  void el.offsetWidth;
+  el.classList.add('studio-flash');
+}
+
 function setFieldBusy(el, busy, message) {
   if (!el) return;
   const parent = el.parentElement;
@@ -61,7 +97,7 @@ function setFieldBusy(el, busy, message) {
     loader.style.width = `${el.offsetWidth}px`;
     loader.style.height = `${el.offsetHeight + 2}px`;
     const t = loader.querySelector('.fs-field-loader-text');
-    if (t) t.textContent = message || 'Qwen 4B…';
+    if (t) t.textContent = message || `${getLlmDisplayName()}…`;
     loader.classList.add('is-on');
   } else if (loader) {
     loader.classList.remove('is-on');
@@ -103,12 +139,20 @@ export function syncStudioSubtabSlider() {
 
 export function switchStudioSubtab(subtab) {
   if (!['pills', 'sliders', 'export'].includes(subtab)) return;
+  const prev = activeSubtab;
   activeSubtab = subtab;
   for (const key of ['pills', 'sliders', 'export']) {
     const sec = document.getElementById(`sec-studio-${key}`);
     const btn = document.getElementById(`subtab-${key}`);
     const active = key === subtab;
-    if (sec) sec.style.display = active ? 'grid' : 'none';
+    if (sec) {
+      sec.style.display = active ? 'grid' : 'none';
+      if (active && prev !== subtab) {
+        sec.classList.remove('studio-anim-in');
+        void sec.offsetWidth;
+        sec.classList.add('studio-anim-in');
+      }
+    }
     if (btn) {
       btn.classList.toggle('active', active);
       if (active) updateSubtabSlider(btn);
@@ -260,7 +304,7 @@ function populatePillForm(pill) {
     if (el) el.value = v ?? '';
   };
 
-  setState({ studioDirty: false });
+  clearPillDirty();
   pillAiFields.clear();
   pillTouchedFields.clear();
 
@@ -361,6 +405,7 @@ function sliderPayloadEquals(existing, p) {
 }
 
 async function autoSavePillDraft({ keepalive = false } = {}) {
+  if (!pillDirty) return null;
   const payload = {
     label: (document.getElementById('pill-edit-name')?.value || '').trim(),
     cat: (document.getElementById('pill-edit-cat')?.value || '').trim(),
@@ -371,11 +416,13 @@ async function autoSavePillDraft({ keepalive = false } = {}) {
   };
   // Publish only complete drafts — half-typed pills must not leak into the registry
   if (!payload.label || !payload.text) return null;
-  // Skip when the form content already equals the saved pill (e.g. studioDirty
-  // was set by the other form) — no phantom saves, no phantom indicator
+  // Skip when the form content already equals the saved pill — no phantom saves
   if (activePillId) {
     const existing = pillsData.find((p) => p.id === activePillId);
-    if (pillPayloadEquals(existing, payload)) return null;
+    if (pillPayloadEquals(existing, payload)) {
+      clearPillDirty();
+      return null;
+    }
   }
   const url = activePillId ? `/api/pills/${encodeURIComponent(activePillId)}` : '/api/pills';
   const method = activePillId ? 'PUT' : 'POST';
@@ -386,9 +433,10 @@ async function autoSavePillDraft({ keepalive = false } = {}) {
     } catch (_) {}
     return null;
   }
-  // If the form switched to another target while the request is in flight
-  // (row click / New Pill), never rebind the id onto the wrong form
+  // Snapshot target and edit sequence so an in-flight request never clobbers
+  // a newly switched or newly edited form
   const wasTarget = activePillId;
+  const seqAtStart = pillEditSeq;
   try {
     const res = await apiFetch(url, { method, json: payload });
     pillsData = res.items || pillsData;
@@ -396,7 +444,10 @@ async function autoSavePillDraft({ keepalive = false } = {}) {
     if (res.item && activePillId === wasTarget) activePillId = res.item.id;
     syncCategoryDatalists();
     renderPillsList();
-    setState({ studioDirty: false });
+    if (pillEditSeq === seqAtStart) {
+      pillDirty = false;
+      syncStudioDirty();
+    }
     return payload.label;
   } catch (err) {
     console.warn('[studio auto-save pill]', err);
@@ -425,7 +476,8 @@ async function autocompletePillForm() {
   let updateLabel = !label;
   let updateText = !text;
   let updateTip = !tip;
-  let contextMsg = 'Completing missing pill fields with Qwen 4B…';
+  const llmName = getLlmDisplayName();
+  let contextMsg = `Completing missing pill fields with ${llmName}…`;
 
   if (label && text && tip) {
     regenerate = true;
@@ -441,7 +493,7 @@ async function autocompletePillForm() {
         updateLabel = false;
         updateText = true;
         updateTip = !pillTouchedFields.has('tip');
-        contextMsg = 'Enriching Snippet draft with Qwen 4B…';
+        contextMsg = `Enriching Snippet draft with ${llmName}…`;
       } else if (pillTouchedFields.has('label') && !pillTouchedFields.has('tip')) {
         // User changed Display Label -> regenerate Snippet & Tooltip from new Label
         reqLabel = label;
@@ -492,9 +544,11 @@ async function autocompletePillForm() {
   if (updateText) snipEl?.classList.add('fs-ai-generating');
   if (updateTip) descEl?.classList.add('fs-ai-generating');
   showToast(contextMsg, 'info', 2500);
-  if (updateLabel) setFieldBusy(nameEl, true, 'Label · Qwen 4B…');
-  if (updateText) setFieldBusy(snipEl, true, 'Snippet · Qwen 4B…');
-  if (updateTip) setFieldBusy(descEl, true, 'Tooltip · Qwen 4B…');
+  if (updateLabel) setFieldBusy(nameEl, true, `Label · ${llmName}…`);
+  if (updateText) setFieldBusy(snipEl, true, `Snippet · ${llmName}…`);
+  if (updateTip) setFieldBusy(descEl, true, `Tooltip · ${llmName}…`);
+  setState({ studioLlmBusy: true });
+  renderHeaderBusyDots();
 
   try {
     const res = await apiFetch('/api/pills/autocomplete', {
@@ -510,21 +564,26 @@ async function autocompletePillForm() {
     if (updateLabel && res.label && nameEl) {
       nameEl.value = res.label;
       pillAiFields.add('label');
+      flashField(nameEl);
     }
     if (updateText && res.text && snipEl) {
       snipEl.value = res.text;
       pillAiFields.add('text');
+      flashField(snipEl);
     }
     if (updateTip && res.tip && descEl) {
       descEl.value = res.tip;
       pillAiFields.add('tip');
+      flashField(descEl);
     }
     pillTouchedFields.clear();
-    setState({ studioDirty: true });
-    flashStudioStatus(regenerate ? 'Regenerated with Qwen 4B' : 'Completed with Qwen 4B');
+    markPillDirty();
+    flashStudioStatus(regenerate ? `Regenerated with ${llmName}` : `Completed with ${llmName}`);
   } catch (err) {
-    showToast(`Qwen 4B autocomplete failed: ${err.message}`, 'err', 4000);
+    showToast(`${llmName} autocomplete failed: ${err.message}`, 'err', 4000);
   } finally {
+    setState({ studioLlmBusy: false });
+    renderHeaderBusyDots();
     if (btn) btn.disabled = false;
     nameEl?.classList.remove('fs-ai-generating');
     snipEl?.classList.remove('fs-ai-generating');
@@ -688,7 +747,7 @@ function populateSliderForm(sl) {
     if (el) el.value = v ?? '';
   };
 
-  setState({ studioDirty: false });
+  clearSliderDirty();
 
   if (!sl) {
     activeSliderId = null;
@@ -786,6 +845,7 @@ async function saveSliderFromForm() {
 }
 
 async function autoSaveSliderDraft({ keepalive = false } = {}) {
+  if (!sliderDirty) return null;
   const minVal = Number(document.getElementById('sl-edit-min')?.value);
   const maxVal = Number(document.getElementById('sl-edit-max')?.value);
   const stepVal = Number(document.getElementById('sl-edit-step')?.value);
@@ -793,7 +853,7 @@ async function autoSaveSliderDraft({ keepalive = false } = {}) {
   const vals = computeScaleVals(minVal, maxVal, stepVal);
   const label = (document.getElementById('sl-edit-name')?.value || '').trim();
   // Publish only valid complete drafts (label + working scale)
-  if (!label || !vals.length) return;
+  if (!label || !vals.length) return null;
   const allSteps = readStepsFromDOM();
   const validKeys = new Set(vals.map((v) => stepKey(v)));
   const cleanSteps = {};
@@ -817,7 +877,10 @@ async function autoSaveSliderDraft({ keepalive = false } = {}) {
   // Skip when the form content already equals the saved slider — no phantom saves
   if (activeSliderId) {
     const existing = slidersData.find((s) => s.id === activeSliderId);
-    if (sliderPayloadEquals(existing, candidate)) return null;
+    if (sliderPayloadEquals(existing, candidate)) {
+      clearSliderDirty();
+      return null;
+    }
   }
 
   const payload = candidate;
@@ -830,12 +893,16 @@ async function autoSaveSliderDraft({ keepalive = false } = {}) {
     return null;
   }
   const wasTarget = activeSliderId;
+  const seqAtStart = sliderEditSeq;
   try {
     const res = await apiFetch(url, { method, json: payload });
     slidersData = res.items || slidersData;
     if (res.item && activeSliderId === wasTarget) activeSliderId = res.item.id;
     renderSlidersList();
-    setState({ studioDirty: false });
+    if (sliderEditSeq === seqAtStart) {
+      sliderDirty = false;
+      syncStudioDirty();
+    }
     return payload.label;
   } catch (err) {
     console.warn('[studio auto-save slider]', err);
@@ -853,18 +920,14 @@ function shortSaveName(val) {
 export async function flushStudioDrafts({ keepalive = false, notify = false } = {}) {
   // Called when leaving the Studio tab / hiding the page: publish valid drafts so
   // Qwen Edit chips (which read from the server) reflect the latest edits immediately.
-  if (!state.studioDirty) return;
+  if (!pillDirty && !sliderDirty) return;
   if (keepalive) {
     autoSavePillDraft({ keepalive: true });
     autoSaveSliderDraft({ keepalive: true });
     return;
   }
   const [pillLabel, slLabel] = await Promise.all([autoSavePillDraft(), autoSaveSliderDraft()]);
-  if (!pillLabel && !slLabel) {
-    // Both forms were unchanged or invalid — nothing left unsaved
-    setState({ studioDirty: false });
-    return;
-  }
+  if (!pillLabel && !slLabel) return;
   const parts = [];
   if (pillLabel) parts.push(`Prompt pill "${shortSaveName(pillLabel)}"`);
   if (slLabel) parts.push(`Slider "${shortSaveName(slLabel)}"`);
@@ -899,33 +962,51 @@ async function autocompleteSliderForm() {
     uc: (ucEl?.value || '').trim(),
   };
 
+  const llmName = getLlmDisplayName();
   const btn = document.getElementById('btn-slider-complete');
   if (btn) btn.disabled = true;
-  showToast('Completing slider steps with Qwen 4B…', 'info', 2500);
+  showToast(`Completing slider steps with ${llmName}…`, 'info', 2500);
   // Mirror backend scope: only empty steps (except neutral default) and empty tip/lock/uc get filled
   const slVals = computeScaleVals(payload.min, payload.max, payload.step);
   const slDefKey = stepKey(slVals.reduce((best, cur) => (Math.abs(cur - payload.default) < Math.abs(best - payload.default) ? cur : best), slVals[0] ?? 0));
   if (slVals.some((v) => stepKey(v) !== slDefKey && !payload.steps[stepKey(v)])) {
-    setFieldBusy(document.getElementById('sl-steps-container'), true, 'Steps · Qwen 4B…');
+    setFieldBusy(document.getElementById('sl-steps-container'), true, `Steps · ${llmName}…`);
   }
-  if (!payload.tip) setFieldBusy(tipEl, true, 'Tooltip · Qwen 4B…');
-  if (!payload.lock) setFieldBusy(lockEl, true, 'Lock · Qwen 4B…');
-  if (!payload.uc) setFieldBusy(ucEl, true, 'Avoid · Qwen 4B…');
+  if (!payload.tip) setFieldBusy(tipEl, true, `Tooltip · ${llmName}…`);
+  if (!payload.lock) setFieldBusy(lockEl, true, `Lock · ${llmName}…`);
+  if (!payload.uc) setFieldBusy(ucEl, true, `Avoid · ${llmName}…`);
+  setState({ studioLlmBusy: true });
+  renderHeaderBusyDots();
   try {
     const res = await apiFetch('/api/sliders/autocomplete', { method: 'POST', json: payload });
     if (res.unchanged) {
       showToast('All steps and fields are already filled', 'info', 2500);
       return;
     }
-    if (!payload.tip && res.tip && tipEl) tipEl.value = res.tip;
-    if (!payload.lock && res.lock && lockEl) lockEl.value = res.lock;
-    if (!payload.uc && res.uc && ucEl) ucEl.value = res.uc;
-    if (res.steps) renderSliderStepsEditor(res.steps);
+    if (!payload.tip && res.tip && tipEl) {
+      tipEl.value = res.tip;
+      flashField(tipEl);
+    }
+    if (!payload.lock && res.lock && lockEl) {
+      lockEl.value = res.lock;
+      flashField(lockEl);
+    }
+    if (!payload.uc && res.uc && ucEl) {
+      ucEl.value = res.uc;
+      flashField(ucEl);
+    }
+    if (res.steps) {
+      renderSliderStepsEditor(res.steps);
+      flashField(document.getElementById('sl-steps-container'));
+    }
     updateDriftBadge();
-    flashStudioStatus('Slider completed with Qwen 4B');
+    markSliderDirty();
+    flashStudioStatus(`Slider completed with ${llmName}`);
   } catch (err) {
-    showToast(`Qwen 4B autocomplete failed: ${err.message}`, 'err', 4000);
+    showToast(`${llmName} autocomplete failed: ${err.message}`, 'err', 4000);
   } finally {
+    setState({ studioLlmBusy: false });
+    renderHeaderBusyDots();
     if (btn) btn.disabled = false;
     setFieldBusy(document.getElementById('sl-steps-container'), false);
     setFieldBusy(tipEl, false);
@@ -952,7 +1033,12 @@ async function refreshExportPreview() {
     const data = await apiFetch(`/api/pack/export?pills=${incPills}&sliders=${incSliders}&hidden=${incHidden}`);
     const jsonStr = JSON.stringify(data, null, 2);
     const preview = document.getElementById('exp-json-preview');
-    if (preview) preview.textContent = jsonStr;
+    if (preview) {
+      preview.textContent = jsonStr;
+      preview.classList.remove('fs-tab-fade');
+      void preview.offsetWidth;
+      preview.classList.add('fs-tab-fade');
+    }
     const kb = (new Blob([jsonStr]).size / 1024).toFixed(1);
     const sizeBadge = document.getElementById('exp-size-badge');
     if (sizeBadge) sizeBadge.textContent = `${kb} KB`;
@@ -1027,21 +1113,23 @@ export async function loadStudioData() {
     slidersData = sRes.items || [];
     syncCategoryDatalists();
 
-    if (!studioInitializedData || !state.studioDirty) {
+    if (!studioInitializedData || !pillDirty) {
       if (activePillId !== null && !pillsData.some((p) => p.id === activePillId)) {
         activePillId = pillsData[0]?.id || null;
       } else if (!studioInitializedData && activePillId === null) {
         activePillId = pillsData[0]?.id || null;
       }
+      populatePillForm(pillsData.find((p) => p.id === activePillId) || null);
+    }
+    if (!studioInitializedData || !sliderDirty) {
       if (activeSliderId !== null && !slidersData.some((s) => s.id === activeSliderId)) {
         activeSliderId = slidersData[0]?.id || null;
       } else if (!studioInitializedData && activeSliderId === null) {
         activeSliderId = slidersData[0]?.id || null;
       }
-      populatePillForm(pillsData.find((p) => p.id === activePillId) || null);
       populateSliderForm(slidersData.find((s) => s.id === activeSliderId) || null);
-      studioInitializedData = true;
     }
+    studioInitializedData = true;
 
     renderPillsList();
     renderSlidersList();
@@ -1066,20 +1154,41 @@ export async function handleStudioAction(action, el, ev) {
       const pLbl = document.getElementById('pill-sort-label');
       if (pLbl) pLbl.textContent = pillSortMode === 'name' ? 'Sort: Name' : 'Sort: Order';
       renderPillsList();
+      const listEl = document.getElementById('studio-pills-list');
+      if (listEl) {
+        listEl.classList.remove('studio-anim-in');
+        void listEl.offsetWidth;
+        listEl.classList.add('studio-anim-in');
+      }
       return;
     }
 
-    case 'pill-cat-filter':
+    case 'pill-cat-filter': {
       pillCatFilter = el.dataset.cat || 'all';
       selectedPillIds.clear();
       renderPillsList();
+      const listEl = document.getElementById('studio-pills-list');
+      if (listEl) {
+        listEl.classList.remove('studio-anim-in');
+        void listEl.offsetWidth;
+        listEl.classList.add('studio-anim-in');
+      }
       return;
+    }
 
     case 'pill-select-row':
       if (ev?.target?.closest('[data-stop="1"]') || ev?.target?.closest('button')) return;
       flushStudioDrafts({ notify: true });
       populatePillForm(pillsData.find((p) => p.id === el.dataset.id) || null);
       renderPillsList();
+      {
+        const card = document.getElementById('pill-edit-name')?.closest('.fs-card');
+        if (card) {
+          card.classList.remove('fs-tab-fade');
+          void card.offsetWidth;
+          card.classList.add('fs-tab-fade');
+        }
+      }
       return;
 
     case 'pill-toggle-vis': {
@@ -1192,6 +1301,12 @@ export async function handleStudioAction(action, el, ev) {
       const sLbl = document.getElementById('slider-sort-label');
       if (sLbl) sLbl.textContent = sliderSortMode === 'name' ? 'Sort: Name' : 'Sort: Order';
       renderSlidersList();
+      const listEl = document.getElementById('studio-sliders-list');
+      if (listEl) {
+        listEl.classList.remove('studio-anim-in');
+        void listEl.offsetWidth;
+        listEl.classList.add('studio-anim-in');
+      }
       return;
     }
 
@@ -1200,6 +1315,14 @@ export async function handleStudioAction(action, el, ev) {
       flushStudioDrafts({ notify: true });
       populateSliderForm(slidersData.find((s) => s.id === el.dataset.id) || null);
       renderSlidersList();
+      {
+        const card = document.getElementById('sl-edit-name')?.closest('.fs-card');
+        if (card) {
+          card.classList.remove('fs-tab-fade');
+          void card.offsetWidth;
+          card.classList.add('fs-tab-fade');
+        }
+      }
       return;
 
     case 'slider-toggle-vis': {
@@ -1460,8 +1583,8 @@ export function initStudio() {
   });
 
   for (const id of ['pill-edit-name', 'pill-edit-cat', 'pill-edit-group', 'pill-edit-snippet', 'pill-edit-desc', 'pill-edit-visible']) {
-    document.getElementById(id)?.addEventListener('input', () => setState({ studioDirty: true }));
-    document.getElementById(id)?.addEventListener('change', () => setState({ studioDirty: true }));
+    document.getElementById(id)?.addEventListener('input', markPillDirty);
+    document.getElementById(id)?.addEventListener('change', markPillDirty);
   }
   for (const [elId, fieldKey] of [
     ['pill-edit-name', 'label'],
@@ -1474,8 +1597,8 @@ export function initStudio() {
     });
   }
   for (const id of ['sl-edit-name', 'sl-edit-cat', 'sl-edit-tip', 'sl-edit-lock', 'sl-edit-uc', 'sl-edit-visible']) {
-    document.getElementById(id)?.addEventListener('input', () => setState({ studioDirty: true }));
-    document.getElementById(id)?.addEventListener('change', () => setState({ studioDirty: true }));
+    document.getElementById(id)?.addEventListener('input', markSliderDirty);
+    document.getElementById(id)?.addEventListener('change', markSliderDirty);
   }
   document.getElementById('sl-steps-container')?.addEventListener('input', (e) => {
     const k = e.target?.dataset?.stepKey;
@@ -1483,13 +1606,13 @@ export function initStudio() {
       const val = (e.target.value || '').trim();
       if (val) sliderStepDrafts[k] = val;
       else delete sliderStepDrafts[k];
-      setState({ studioDirty: true });
+      markSliderDirty();
     }
   });
 
   for (const id of ['sl-edit-min', 'sl-edit-max', 'sl-edit-step', 'sl-edit-default']) {
     document.getElementById(id)?.addEventListener('input', () => {
-      setState({ studioDirty: true });
+      markSliderDirty();
       renderSliderStepsEditor();
     });
   }
@@ -1504,7 +1627,8 @@ export function initStudio() {
 
   window.addEventListener('pagehide', () => flushStudioDrafts({ keepalive: true }));
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'hidden') flushStudioDrafts({ keepalive: true });
+    // Page stays alive on tab switch: flush normally so response binds new ids
+    if (document.visibilityState === 'hidden') flushStudioDrafts();
   });
 
   const dz = document.getElementById('imp-dropzone');

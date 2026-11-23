@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import mimetypes
 import os
+import re
 import subprocess
 import sys
 import urllib.parse
@@ -82,6 +83,37 @@ def check_llm_online(base_url: str | None = None, timeout: float = 1.5) -> bool:
             return r.status == 200
     except Exception:
         return False
+
+
+def _clean_llm_model_name(raw: str) -> str:
+    """Turn a GGUF path or OpenAI model id into a concise UI display name."""
+    s = (raw or "").strip().replace("\\", "/")
+    if "/" in s:
+        s = s.rsplit("/", 1)[-1]
+    s = re.sub(r"\.(gguf|safetensors|bin|pt)$", "", s, flags=re.IGNORECASE)
+    # Strip trailing quantization tags like -Q4_K_M, _IQ4_XS, -FP16, -BF16
+    s = re.sub(r"[-_](?:I?Q\d+(?:_[A-Z0-9]+)*|F(?:P)?16|BF16|F32)$", "", s, flags=re.IGNORECASE)
+    return s.strip()
+
+
+def get_llm_model_name(base_url: str | None = None, timeout: float = 1.5) -> str:
+    """Query OpenAI-compatible /v1/models on the LLM sidecar and return a clean model name."""
+    url = (base_url or cfg.llm_url()).rstrip("/")
+    try:
+        out = api(f"{url}/v1/models", timeout=timeout)
+        if not isinstance(out, dict):
+            return ""
+        raw = ""
+        data = out.get("data")
+        if isinstance(data, list) and data and isinstance(data[0], dict):
+            raw = str(data[0].get("id") or "")
+        if not raw:
+            models = out.get("models")
+            if isinstance(models, list) and models and isinstance(models[0], dict):
+                raw = str(models[0].get("name") or models[0].get("model") or "")
+        return _clean_llm_model_name(raw)
+    except Exception:
+        return ""
 
 
 def _vram_from_comfy(base_url: str | None = None, timeout: float = 1.5) -> dict[str, Any] | None:
@@ -205,7 +237,7 @@ def list_loras() -> list[str]:
     return sorted(files)
 
 
-def upload_image(path: str) -> str:
+def upload_image(path: str, timeout: float = 20.0) -> str:
     """Upload a local image file to ComfyUI and return the filename for LoadImage."""
     name = f"edit_{uuid.uuid4().hex[:8]}{os.path.splitext(path)[1] or '.png'}"
     mime = mimetypes.guess_type(path)[0] or "image/png"
@@ -223,7 +255,7 @@ def upload_image(path: str) -> str:
         method="POST",
         headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
     )
-    with urllib.request.urlopen(req, timeout=120) as r:
+    with urllib.request.urlopen(req, timeout=timeout) as r:
         resp = json.loads(r.read().decode("utf-8"))
     if isinstance(resp, dict) and resp.get("name"):
         return str(resp["name"])

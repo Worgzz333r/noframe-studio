@@ -700,7 +700,11 @@ class JobQueue:
             else:
                 was_recovered = True
                 # Reset the timer at recovery so the downtime between restarts is not counted into the render time
-                ctx["generation_started_at"] = time.time()
+                now_ts = time.time()
+                ctx["generation_started_at"] = now_ts
+                with self._lock:
+                    job["started_at"] = now_ts
+                self._emit("queue_state", self.snapshot())
                 ws = self._open_ws()
 
             result = self._monitor_until_done(ctx, ws, was_recovered=was_recovered)

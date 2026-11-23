@@ -68,10 +68,12 @@ def _count_history_records() -> tuple[int, float]:
 def collect_system_stats() -> dict[str, Any]:
     comfy_on = comfy.check_comfy_online()
     llm_on = comfy.check_llm_online()
+    llm_model = comfy.get_llm_model_name() if llm_on else ""
     vram = comfy.get_gpu_vram_stats(comfy_online=comfy_on)
     return {
         "comfy_online": comfy_on,
         "llm_online": llm_on,
+        "llm_model": llm_model,
         "gpu_name": vram["gpu_name"],
         "vram_used_gb": vram["vram_used_gb"],
         "vram_total_gb": vram["vram_total_gb"],

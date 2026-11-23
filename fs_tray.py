@@ -274,15 +274,31 @@ def _port_alive(port: int, path: str = "/api/health") -> bool:
 def _kill_port(port: int) -> None:
     try:
         import psutil
+        targets = []
+        seen_pids = set()
         for conn in psutil.net_connections(kind="tcp"):
             if conn.status == psutil.CONN_LISTEN and conn.laddr.port == port and conn.pid:
+                if conn.pid in seen_pids:
+                    continue
+                seen_pids.add(conn.pid)
                 try:
                     p = psutil.Process(conn.pid)
-                    p.terminate()
-                    p.wait(timeout=8)
+                    targets.extend(p.children(recursive=True))
+                    targets.append(p)
                 except Exception:
-                    try: p.kill()
-                    except Exception: pass
+                    pass
+        for proc in targets:
+            try:
+                proc.terminate()
+            except Exception:
+                pass
+        if targets:
+            _, alive = psutil.wait_procs(targets, timeout=8)
+            for proc in alive:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
     except ImportError:
         subprocess.run(
             ["powershell", "-Command",
@@ -361,7 +377,7 @@ def _get_llm_dir() -> str:
 
 
 def _start_comfy() -> None:
-    if _port_alive(COMFY_PORT, "/queue"): return
+    if _port_alive(COMFY_PORT, "/queue") or _service_procs("comfy"): return
     cdir = _get_comfy_dir()
     with open(os.path.join(_logs(), "comfy_log.txt"), "a", encoding="utf-8") as lf:
         proc = subprocess.Popen(COMFY_CMD, cwd=cdir,
@@ -369,7 +385,7 @@ def _start_comfy() -> None:
     _job_assign_handle(int(proc._handle))     # смерть трею = смерть Comfy
 
 def _start_llm() -> None:
-    if _port_alive(LLM_PORT, "/health"): return
+    if _port_alive(LLM_PORT, "/health") or _service_procs("llm"): return
     ldir = _get_llm_dir()
     exe = os.path.join(ldir, "llama-server.exe")
     cmd = [exe,
@@ -381,18 +397,28 @@ def _start_llm() -> None:
             stdout=lf, stderr=subprocess.STDOUT, creationflags=NO_WINDOW)
     _job_assign_handle(int(proc._handle))     # смерть трею = смерть sidecar
 
-def _ui_procs() -> list:
-    """Процеси app_comfy.py, що живі зараз."""
+def _service_procs(key: str) -> list:
+    """Живі процеси сервісу ('ui' | 'comfy' | 'llm')."""
     try:
         import psutil
-        target = os.path.normcase(os.path.join(APP_DIR, "app_comfy.py"))
+        ui_target = os.path.normcase(os.path.join(APP_DIR, "app_comfy.py"))
+        llm_norm = os.path.normcase(_get_llm_dir()).lower()
         out = []
-        for p in psutil.process_iter(["cmdline"]):
+        for p in psutil.process_iter(["name", "cmdline"]):
             try:
-                for a in (p.info["cmdline"] or []):
-                    if os.path.normcase(a) == target:
+                name = (p.info["name"] or "").lower()
+                args = p.info["cmdline"] or []
+                if key == "ui":
+                    if any(os.path.normcase(a) == ui_target for a in args):
                         out.append(p)
-                        break
+                elif key == "comfy" and name.startswith("python"):
+                    cl = " ".join(args).lower()
+                    if "main.py" in cl and "--port" in cl and str(COMFY_PORT) in cl:
+                        out.append(p)
+                elif key == "llm" and name == "llama-server.exe":
+                    cl = " ".join(args).lower()
+                    if llm_norm in cl or f"--port {LLM_PORT}" in cl or f"--port={LLM_PORT}" in cl:
+                        out.append(p)
             except Exception:
                 continue
         return out
@@ -400,9 +426,14 @@ def _ui_procs() -> list:
         return []
 
 
+def _ui_procs() -> list:
+    """Процеси app_comfy.py, що живі зараз."""
+    return _service_procs("ui")
+
+
 def _ui_proc_alive() -> bool:
     """Чи вже працює процес app_comfy (може стартувати довго, порт ще ні)."""
-    return bool(_ui_procs())
+    return bool(_service_procs("ui"))
 
 
 def _open_ui_in_browser() -> None:
@@ -632,7 +663,6 @@ class TrayPopup:
             except Exception: pass
         w.bind("<Button-1>", self._on_global_click)
         w.focus_force()
-        w.bind("<FocusOut>", lambda e: self.hide())
         w.bind("<Escape>", lambda e: self.hide())
 
     def hide(self):
@@ -693,7 +723,7 @@ class TrayPopup:
         svcs = self.services()   # ОДИН знімок станів: рядки і лейбл узгоджені
 
         # Заголовок (стриманий, нативний)
-        tk.Label(self.body, text="Filthy Studios", bg=C["bg"], fg=C["muted"],
+        tk.Label(self.body, text="NoFrame Studio", bg=C["bg"], fg=C["muted"],
                  font=(FF, 9), anchor="w", padx=_S(18), pady=_S(5)
                  ).pack(fill="x")
 
@@ -926,8 +956,8 @@ class FSTray:
         alive = _port_alive(port, path) if path else _port_alive(port)
         if alive:
             return "on"
-        # 2. СТАРТУЄ — жовтий до підйому порту
-        if now - last_start < _WAIT_SECS:
+        # 2. СТАРТУЄ або ПІДВИСАЄ (порт таймаутить, але процес живий) — жовтий
+        if now - last_start < _WAIT_SECS or _service_procs(key):
             return "wait"
         return "off"
 
@@ -971,16 +1001,13 @@ class FSTray:
 
     def _spawn_clean(self, i):
         key, _, port, path, fn = SERVICES[i]
-        for _ in range(40):                    # до 10с на звільнення порту
+        for _ in range(40):                    # до 10с на звільнення порту й процесу
             alive = _port_alive(port, path) if path else _port_alive(port)
-            if not alive:
+            if not alive and not _service_procs(key):
                 break
             time.sleep(0.25)
-        if key == "ui":
-            for _ in range(40):                # і поки старий процес не зникне
-                if not _ui_proc_alive():
-                    break
-                time.sleep(0.25)
+        with self._state_lock:
+            self._last_start[key] = time.time()
         fn()
 
     def _cb_stop(self, i):
@@ -1008,6 +1035,7 @@ class FSTray:
             _kill_port(port)
             with self._state_lock:
                 self._last_stop[key] = 0.0
+                self._last_start[key] = time.time()
             self._spawn_clean(i)
         threading.Thread(target=_do, daemon=True).start()
 
@@ -1183,12 +1211,12 @@ class FSTray:
         # мінімальним — тільки фолбек.
         icon_img = _make_tray_icon(self.states)
         self._icon = _FSIcon(
-            "filthy_studios",
+            "noframe_studio",
             icon_img,
-            "Filthy Studios",
+            "NoFrame Studio",
             menu=pystray.Menu(
                 pystray.MenuItem(
-                    "Відкрити Filthy Studios",
+                    "Відкрити NoFrame Studio",
                     lambda icon, item: threading.Thread(target=_open_ui_in_browser, daemon=True).start(),
                     default=True),
                 pystray.Menu.SEPARATOR,

@@ -16,7 +16,8 @@ export const state = {
   canvasHasMask: false,
   canvasDims: { w: 0, h: 0 },
   sseConnected: false,
-  editStatus: 'idle', // idle | enhancing | queued | running | done | error
+  editStatus: 'idle', // idle | enhancing | warming | queued | running | done | error
+  studioLlmBusy: false,
   queueExpanded: false,
   queue: {
     running: false,
@@ -30,6 +31,7 @@ export const state = {
   system: {
     comfy_online: null,
     llm_online: null,
+    llm_model: '',
     gpu_name: '',
     vram_used_gb: null,
     vram_total_gb: null,
@@ -37,6 +39,10 @@ export const state = {
   guideOpen: false,
   guideTab: 'workflow',
 };
+
+export function getLlmDisplayName() {
+  return (state.system?.llm_model || '').trim() || 'LLM';
+}
 
 export function hasUnsavedWork() {
   return Boolean(
