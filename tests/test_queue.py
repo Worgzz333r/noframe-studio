@@ -160,7 +160,7 @@ class TestPipeline(_SandboxMixin, unittest.TestCase):
              mock.patch("fs.core.enhancer.enhance_prompt") as m_enh, \
              mock.patch.object(comfy, "submit_prompt", side_effect=_fake_submit):
 
-            # Rule 3a: final_prompt non-empty -> skips enhance_prompt
+            # Rule 3a: final_prompt non-empty -> skips enhance_prompt and deterministically syncs active pills & sliders
             ctx = pipeline.prepare_and_submit(
                 {
                     "params": {
@@ -182,7 +182,7 @@ class TestPipeline(_SandboxMixin, unittest.TestCase):
             self.assertEqual(ctx["negative_prompt"], "distorted anatomy")
             self.assertEqual(captured_wf[-1]["20"]["inputs"]["negative_prompt"], "distorted anatomy")
 
-            # Rule 3b: both prompt and final_prompt empty -> skips enhance_prompt
+            # Rule 3b: prompt/final_prompt empty + auto_enhance=True + pill -> skips LLM and assembles pill deterministically
             ctx2 = pipeline.prepare_and_submit(
                 {
                     "params": {
@@ -199,6 +199,27 @@ class TestPipeline(_SandboxMixin, unittest.TestCase):
             )
             m_enh.assert_not_called()
             self.assertEqual(ctx2["prompt"], "35mm film grain")
+
+            # Rule 3c: non-empty prompt + auto_enhance=True + pill -> enhances ONLY prompt, then appends pill
+            m_enh.reset_mock()
+            m_enh.return_value = "cinematic analog frame"
+            ctx3 = pipeline.prepare_and_submit(
+                {
+                    "params": {
+                        "prompt": "make dramatic",
+                        "final_prompt": "",
+                        "auto_enhance": True,
+                        "pills": ["p_film"],
+                        "sliders": {},
+                        "seed": 44,
+                    },
+                    "files": {},
+                    "staging_dir": str(self._tmp / "s3"),
+                }
+            )
+            m_enh.assert_called_once()
+            self.assertNotIn("active_modifiers", m_enh.call_args.kwargs)
+            self.assertEqual(ctx3["prompt"], "cinematic analog frame, 35mm film grain")
 
     def test_check_and_finish_checks_status_before_outputs(self) -> None:
         ctx = {"prompt_id": "pid_err"}

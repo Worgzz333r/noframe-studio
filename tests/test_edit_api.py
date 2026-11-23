@@ -100,8 +100,9 @@ class TestEditAndQueueAPI(unittest.TestCase):
             )
             self.assertEqual(r.status_code, 200)
             self.assertEqual(r.json()["final_prompt"], "detailed portrait, 35mm grain")
-            # Mask path was passed through to enhance_prompt
+            # Mask path was passed through to enhance_prompt, and pill was NOT passed into LLM
             self.assertIsNotNone(m_enh.call_args.kwargs.get("mask_path"))
+            self.assertNotIn("active_modifiers", m_enh.call_args.kwargs)
 
             # Mismatched mask -> 400
             r_bad = self.client.post(
@@ -232,6 +233,55 @@ class TestEditAndQueueAPI(unittest.TestCase):
         q_res = self.client.get("/api/queue", headers={"Host": "127.0.0.1:7860"})
         self.assertEqual(q_res.status_code, 200)
         self.assertEqual(q_res.json()["items"], [])
+
+    def test_modular_enhance_isolates_pills_from_llm_and_assembles_deterministically(self) -> None:
+        img = _png_bytes((128, 128), (40, 60, 80))
+        pills = [{"id": "p1", "label": "oiled up", "text": "glossy skin with visible oil sheen", "hidden": False}]
+
+        with mock.patch(
+            "fs.core.enhancer.enhance_prompt",
+            return_value="Keep her face and pose intact, warm sunset light.",
+        ) as m_enh, \
+             mock.patch("fs.core.pills.load", return_value=pills), \
+             mock.patch("fs.core.sliders.load", return_value=[]):
+            # 1) Non-empty prompt + pill: LLM enhances only prompt, pill appended deterministically once
+            r1 = self.client.post(
+                "/api/enhance",
+                headers=HEADERS,
+                data={"params": json.dumps({"prompt": "warm sunset light", "pills": ["p1"]})},
+                files={"image": ("image.png", img, "image/png")},
+            )
+            self.assertEqual(r1.status_code, 200)
+            self.assertEqual(
+                r1.json()["final_prompt"],
+                "Keep her face and pose intact, warm sunset light, glossy skin with visible oil sheen",
+            )
+            self.assertNotIn("active_modifiers", m_enh.call_args.kwargs)
+
+            # 2) Empty prompt + pill + image: LLM skipped, neutral preservation + pill snippet
+            m_enh.reset_mock()
+            r2 = self.client.post(
+                "/api/enhance",
+                headers=HEADERS,
+                data={"params": json.dumps({"prompt": "", "pills": ["p1"]})},
+                files={"image": ("image.png", img, "image/png")},
+            )
+            self.assertEqual(r2.status_code, 200)
+            m_enh.assert_not_called()
+            fp2 = r2.json()["final_prompt"]
+            self.assertIn("Keep the person's facial identity", fp2)
+            self.assertTrue(fp2.endswith(", glossy skin with visible oil sheen"))
+            self.assertEqual(fp2.count("glossy skin with visible oil sheen"), 1)
+
+            # 3) Empty prompt + pill + no image (t2i): LLM skipped, pure pill snippet returned
+            r3 = self.client.post(
+                "/api/enhance",
+                headers=HEADERS,
+                data={"params": json.dumps({"prompt": "", "pills": ["p1"]})},
+            )
+            self.assertEqual(r3.status_code, 200)
+            m_enh.assert_not_called()
+            self.assertEqual(r3.json()["final_prompt"], "glossy skin with visible oil sheen")
 
 
 if __name__ == "__main__":

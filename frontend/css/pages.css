@@ -38,19 +38,28 @@
       opacity: 0.9;
     }
 
-    /* Comparison Pick Mode States (Clean badges only — Pick A = Lime, Pick B = Cyan, no outline frame) */
+    /* Comparison Pick Mode States (Pick A = Lime, Pick B = Cyan) */
     #lib-gallery-grid .lib-card.cmp-pick-a,
     #lib-gallery-grid .lib-card.cmp-pick-b {
       opacity: 1;
+      outline-offset: -2px;
+      border-color: transparent !important;
+      box-shadow: none !important;
+    }
+    #lib-gallery-grid .lib-card.cmp-pick-a {
+      outline: 2px solid var(--fs-acc) !important;
+    }
+    #lib-gallery-grid .lib-card.cmp-pick-b {
+      outline: 2px solid #38bdf8 !important;
     }
     .lib-card.cmp-pick-a .lib-check {
-      background: var(--fs-acc);
-      color: var(--fs-acc-ink);
+      background: var(--fs-acc) !important;
+      color: var(--fs-acc-ink) !important;
       font-weight: 800;
     }
     .lib-card.cmp-pick-b .lib-check {
-      background: #38bdf8;
-      color: #0c1524;
+      background: #38bdf8 !important;
+      color: #0c1524 !important;
       font-weight: 800;
     }
 
@@ -477,6 +486,13 @@
     }
 
 
+    html[data-init-tab="studio"] #page-qwen,
+    html[data-init-tab="library"] #page-qwen,
+    html[data-init-tab="settings"] #page-qwen { display: none !important; }
+    html[data-init-tab="studio"] #page-studio { display: block !important; }
+    html[data-init-tab="library"] #page-library { display: grid !important; }
+    html[data-init-tab="settings"] #page-settings { display: grid !important; }
+
     /* ========================================================
        PERMANENT GENERATION QUEUE (NOFRAME STUDIO)
        2 SIMPLE STATES: COMPACT PILL <--> EXPANDED DRAWER
@@ -484,7 +500,7 @@
     #qv3-stack-wrapper {
       position: fixed;
       bottom: 16px;
-      left: 20px;
+      right: 20px;
       z-index: 60;
       width: 244px;
       font-family: Inter, sans-serif;

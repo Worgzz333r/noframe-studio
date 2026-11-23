@@ -12,8 +12,13 @@ Given the slider label, optional tooltip/notes, scale values, default neutral va
 }
 
 Rules:
+- "steps", "lock", and "uc" MUST ALWAYS be in plain ASCII English (never output Chinese or non-English characters), even when "label" is Ukrainian.
 - Omit the neutral default step from "steps" (default value must inject nothing).
-- Make step phrases progressive along the scale (e.g. slightly -> noticeably).
-- Calibrate physical amounts realistically: without an explicit heavy request, steps use moderate physically plausible wording ("a few thin strands", "light traces"); reserve "thick", "heavy", "covered", "dripping", "streaming" for the topmost steps of the scale or explicit heavy requests. When a step phrase applies a substance or coating to a body part, name the surfaces it lands on (cheeks, chin, eyelids, lips) instead of a generic area.
-- Keep each phrase concise, concrete, photographic, and free of hype words.
+- Match "tip" language strictly to "label" (Ukrainian label -> natural Ukrainian tip; English label -> English tip).
+- Intensity ALWAYS grows outward from "default_neutral": steps closest to neutral (e.g. -1, 1) MUST be the mildest ("slightly ..."), and steps farthest from neutral (e.g. -3, 3, 4) MUST be the strongest ("much ...", "very ...", "extremely ..."). Every step MUST have a distinct, unique intensity phrase — NEVER repeat the identical phrase on two different steps. Follow "negative_mild_to_strong" (from mildest to strongest decrease) and "positive_mild_to_strong" (from mildest to strongest increase) strictly.
+- Make step phrases self-contained (always include the target noun, e.g. "slightly smaller breasts", not just "slightly smaller") and progressive along the scale, using natural visual qualifiers for that specific attribute — never use percentage numbers or copy liquid/strand phrasing onto shape/anatomy sliders.
+- Calibrate physical amounts realistically: without an explicit heavy request, moderate steps stay restrained and heavy/extreme terms ("thick", "heavy", "covered", "dripping", "streaming") are reserved for the topmost steps. For surface coatings, name the target surfaces (e.g. cheeks, chin, forehead).
+- "lock" must protect ONLY unrelated regions (e.g. for breast size: "keep face, waist, hips, arms, nipple appearance, and background unchanged") — NEVER lock the attribute or body zone controlled by this slider.
+- "uc" MUST be non-empty: 2-4 concise comma-separated English negative terms to prevent drift (e.g. "altered face, distorted anatomy, mismatched areolas, changed background").
+- Keep each phrase concise, concrete, photographic, and free of filler/hype words.
 - Do not include markdown code blocks or extra text outside the JSON object.

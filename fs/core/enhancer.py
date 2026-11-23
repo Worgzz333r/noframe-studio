@@ -84,45 +84,6 @@ def slider_uc(defs: list[dict[str, Any]], vals: dict[str, Any] | list[Any]) -> l
     return out
 
 
-def collect_active_modifier_topics(
-    pill_defs: list[dict[str, Any]] | None,
-    pill_ids: list[str] | None,
-    slider_defs: list[dict[str, Any]] | None,
-    slider_vals: dict[str, Any] | list[Any] | None,
-) -> list[str]:
-    """Collect short pill/slider labels (NOT full snippets) so the LLM avoids conflicting with them without paraphrasing them."""
-    topics: list[str] = []
-    wanted = set(pill_ids or [])
-    for p in pill_defs or []:
-        if p.get("id") in wanted and not p.get("hidden"):
-            lbl = str(p.get("label") or "").strip()
-            if lbl and lbl not in topics:
-                topics.append(lbl)
-    for sl, _v in sl_mod.active_sliders(slider_defs or [], slider_vals or {}):
-        lbl = str(sl.get("label") or "").strip()
-        if lbl and lbl not in topics:
-            topics.append(lbl)
-    return topics
-
-
-def collect_active_modifiers(
-    pill_texts: list[str] | None,
-    slider_defs: list[dict[str, Any]] | None,
-    slider_vals: dict[str, Any] | list[Any] | None,
-) -> list[str]:
-    """Collect active pill snippets and active slider step phrases for LLM context."""
-    mods: list[str] = []
-    for t in pill_texts or []:
-        s = str(t or "").strip()
-        if s and s not in mods:
-            mods.append(s)
-    for sl, v in sl_mod.active_sliders(slider_defs or [], slider_vals or {}):
-        step_txt = str((sl.get("steps") or {}).get(sl_mod._key(v)) or "").strip()
-        if step_txt and step_txt not in mods:
-            mods.append(step_txt)
-    return mods
-
-
 def strip_addons(
     prompt: str,
     pill_defs: list[dict[str, Any]] | None = None,
@@ -161,6 +122,25 @@ def strip_addons(
             text = new_text
     text = re.sub(r"\s*,\s*,\s*", ", ", text)
     return text.strip(" ,;")
+
+
+def assemble_prompt(
+    base_prompt: str,
+    pill_texts: list[str] | None,
+    slider_defs: list[dict[str, Any]],
+    slider_vals: dict[str, Any] | list[Any],
+    *,
+    has_image: bool = True,
+) -> str:
+    """Deterministically assemble [Base/Enhanced Prompt] + [Active Pills] + [Active Sliders]."""
+    clean_base = strip_addons((base_prompt or "").strip(), None, None)
+    has_pills = any(str(t or "").strip() for t in (pill_texts or []))
+    has_sliders = bool(sl_mod.active_sliders(slider_defs, slider_vals))
+    if not clean_base and (has_pills or has_sliders) and has_image:
+        clean_base = "Keep the person's facial identity, pose, lighting, and background unchanged"
+    out = apply_pills(clean_base, pill_texts)
+    out = apply_sliders(out, slider_defs, slider_vals)
+    return out
 
 
 def ensure_sidecar() -> None:
@@ -295,17 +275,21 @@ def complete_pill(
         "seed": random.randint(1, 2**31 - 1),
         "stream": False,
     }
-    out = comfy.api(f"{config.llm_url()}/v1/chat/completions", body, timeout=120)
-    raw = _extract_choice_content(out)
-    filled = _parse_complete_pill(raw)
-    gen_snippet = filled.get("snippet", "")
-    # If t_in was empty OR caller asked to regenerate/enrich a draft snippet, use the LLM-enriched snippet
-    if regenerate or not t_in:
-        new_snippet = gen_snippet or t_in
-    else:
-        new_snippet = t_in
-    if not new_snippet or len(new_snippet) > 300:
-        raise RuntimeError("модель повернула не сніпет — спробуй переформулювати")
+    for attempt in range(2):
+        body["seed"] = random.randint(1, 2**31 - 1)
+        out = comfy.api(f"{config.llm_url()}/v1/chat/completions", body, timeout=120)
+        raw = _extract_choice_content(out)
+        filled = _parse_complete_pill(raw)
+        gen_snippet = filled.get("snippet", "")
+        # If t_in was empty OR caller asked to regenerate/enrich a draft snippet, use the LLM-enriched snippet
+        if regenerate or not t_in:
+            new_snippet = gen_snippet or t_in
+        else:
+            new_snippet = t_in
+        if new_snippet and not re.search(r"[\u4e00-\u9fff]", new_snippet):
+            break
+    if not new_snippet or len(new_snippet) > 300 or re.search(r"[\u4e00-\u9fff]", new_snippet):
+        raise RuntimeError("модель повернула некоректний сніпет — спробуй переформулювати")
     return {
         "label": l_in or filled.get("label", ""),
         "text": new_snippet,
@@ -333,7 +317,10 @@ def complete_slider(
     if not vals:
         raise ValueError("некоректна шкала слайдера")
 
-    def_key = sl_mod._key(min(vals, key=lambda v: abs(v - float(default))))
+    def_num = min(vals, key=lambda v: abs(v - float(default)))
+    def_key = sl_mod._key(def_num)
+    neg_mild_to_strong = [sl_mod._key(v) for v in sorted((v for v in vals if v < def_num), reverse=True)]
+    pos_mild_to_strong = [sl_mod._key(v) for v in sorted((v for v in vals if v > def_num))]
     existing_steps = {
         str(k): str(v).strip() for k, v in (steps or {}).items() if str(v or "").strip()
     }
@@ -364,6 +351,8 @@ def complete_slider(
         "tip": tip_in,
         "scale_values": [sl_mod._key(v) for v in vals],
         "default_neutral": def_key,
+        "negative_mild_to_strong": neg_mild_to_strong,
+        "positive_mild_to_strong": pos_mild_to_strong,
         "existing_steps": existing_steps,
         "existing_lock": lock_in,
         "existing_uc": uc_in,
@@ -379,16 +368,30 @@ def complete_slider(
         "seed": random.randint(1, 2**31 - 1),
         "stream": False,
     }
-    out = comfy.api(f"{config.llm_url()}/v1/chat/completions", body, timeout=120)
-    raw = _strip_think(_extract_choice_content(out))
-    # Strip accidental markdown fences
-    raw = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw, flags=re.S).strip()
-    try:
-        parsed = json.loads(raw)
-    except ValueError as exc:
-        raise RuntimeError(f"модель повернула невалідний JSON: {exc}")
-    if not isinstance(parsed, dict):
-        raise RuntimeError("модель повернула не JSON-об'єкт")
+    parsed: dict[str, Any] = {}
+    for attempt in range(2):
+        body["seed"] = random.randint(1, 2**31 - 1)
+        out = comfy.api(f"{config.llm_url()}/v1/chat/completions", body, timeout=120)
+        raw = _strip_think(_extract_choice_content(out))
+        # Strip accidental markdown fences
+        raw = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw, flags=re.S).strip()
+        try:
+            candidate = json.loads(raw)
+        except ValueError as exc:
+            if attempt == 0:
+                continue
+            raise RuntimeError(f"модель повернула невалідний JSON: {exc}")
+        if not isinstance(candidate, dict):
+            if attempt == 0:
+                continue
+            raise RuntimeError("модель повернула не JSON-об'єкт")
+        eng_blob = " ".join(
+            [str(candidate.get("lock") or ""), str(candidate.get("uc") or "")]
+            + [str(v) for v in (candidate.get("steps") or {}).values()]
+        )
+        parsed = candidate
+        if not re.search(r"[\u4e00-\u9fff]", eng_blob):
+            break
 
     merged_steps = dict(existing_steps)
     gen_steps = parsed.get("steps") if isinstance(parsed.get("steps"), dict) else {}
@@ -410,7 +413,6 @@ def enhance_prompt(
     image_path: str | list[str] | None = None,
     keep_style: bool = False,
     mask_path: str | None = None,
-    active_modifiers: list[str] | None = None,
 ) -> str:
     """Expand short user edit instruction into a detailed photographic prompt using Qwen3-VL 4B."""
     ensure_sidecar()
@@ -481,25 +483,11 @@ def enhance_prompt(
         system = f.read()
 
     instr = (prompt or "").strip()
-    mods = [str(m).strip() for m in (active_modifiers or []) if str(m or "").strip()]
     if instr:
         hint = (
             "\n\nUser instruction (follow it exactly; add only photographic detail "
             "around it, no changes it does not mention): "
             + instr
-        )
-        if mods:
-            hint += (
-                "\nExcluded attributes handled by separate modifiers appended later "
-                "(do NOT describe, edit, lock, or mention these topics at all — neither their current state nor any new state): "
-                + ", ".join(mods)
-            )
-    elif mods:
-        hint = (
-            "\n\nUser instruction: (no manual text — separate modifiers for these topics will be appended after your output: "
-            + ", ".join(mods)
-            + ". Write a concise preservation prompt keeping the person's identity, proportions, pose, clothing, lighting, "
-            "and background from the base image intact, while OMITTING and NOT mentioning or describing those excluded topics at all)."
         )
     else:
         hint = (

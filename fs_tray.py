@@ -54,7 +54,17 @@ LLM_PORT   = 8081
 UI_PORT    = 7860
 NO_WINDOW  = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
-COMFY_CMD = [VENV_PYC, "main.py", "--port", str(COMFY_PORT), "--cache-none"]
+COMFY_CMD = [
+    VENV_PYC,
+    "main.py",
+    "--port",
+    str(COMFY_PORT),
+    "--cache-none",
+    "--disable-cuda-malloc",
+    "--disable-async-offload",
+    "--reserve-vram",
+    "1.5",
+]
 LLM_EXE   = os.path.join(LLM_DIR, "llama-server.exe")
 LLM_CMD   = [LLM_EXE,
              "-m",       os.path.join(LLM_DIR, "models", "Qwen3-VL-4B-Q4_K_M.gguf"),

@@ -7,7 +7,7 @@ from fastapi import APIRouter, Query
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel
 
-from fs.core import history, pipeline, queue as queue_core
+from fs.core import history, pills as pills_mod, pipeline, queue as queue_core, sliders as sliders_mod
 
 router = APIRouter(tags=["library"])
 
@@ -38,6 +38,21 @@ def get_library_detail(gen_id: str):
     detail = history.get_record_detail(gen_id)
     if not detail:
         return JSONResponse({"error": "not_found"}, status_code=404)
+    p = detail.get("params") or {}
+    pill_ids = p.get("pill_ids") or p.get("pills") or []
+    sliders_map = p.get("sliders") or {}
+    if pill_ids:
+        p_map = {item["id"]: item.get("label") or item["id"] for item in pills_mod.load()}
+        detail["pill_labels"] = [p_map.get(pid, pid) for pid in pill_ids]
+    else:
+        detail["pill_labels"] = []
+    if isinstance(sliders_map, dict) and sliders_map:
+        s_map = {item["id"]: item.get("label") or item["id"] for item in sliders_mod.load()}
+        detail["slider_items"] = [
+            {"id": k, "label": s_map.get(k, k), "value": v} for k, v in sliders_map.items()
+        ]
+    else:
+        detail["slider_items"] = []
     return detail
 
 

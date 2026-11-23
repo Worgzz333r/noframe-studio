@@ -146,13 +146,27 @@ function updateModeButtons() {
   const hintBar = document.getElementById('lib-cmp-hint-bar');
   const hintTxt = document.getElementById('lib-cmp-hint-text');
   if (hintBar) hintBar.classList.toggle('is-visible', cmpPickMode);
-  if (hintTxt) hintTxt.textContent = `Pick 2 to compare (${cmpPickedIds.length}/2)`;
+  if (hintTxt) {
+    if (cmpPickedIds.length === 1) {
+      const a = items.find((x) => x.id === cmpPickedIds[0]);
+      hintTxt.textContent = a
+        ? `Picked 1 of 2: GEN #${a.seq} — click a second thumbnail to compare`
+        : 'Pick 2 to compare (1/2)';
+    } else if (cmpPickedIds.length >= 2) {
+      const a = items.find((x) => x.id === cmpPickedIds[0]);
+      const b = items.find((x) => x.id === cmpPickedIds[1]);
+      hintTxt.textContent = a && b ? `Comparing GEN #${a.seq} vs GEN #${b.seq}…` : 'Opening compare…';
+    } else {
+      hintTxt.textContent = 'Pick 2 to compare (0/2) — click any thumbnail';
+    }
+  }
 }
 
 function renderCardHTML(it) {
   const isActive = it.id === activeId;
   const isSelected = selectedIds.has(it.id);
   const pickIdx = cmpPickedIds.indexOf(it.id);
+  const checkGlyph = pickIdx === 0 ? 'A' : pickIdx === 1 ? 'B' : '✓';
   const cls = [
     'lib-card group relative aspect-square rounded-lg overflow-hidden cursor-pointer transition-all bg-[var(--fs-card-2)]',
     isActive ? 'active' : '',
@@ -170,7 +184,7 @@ function renderCardHTML(it) {
         <svg class="ico-bm-filled w-3 h-3 pointer-events-none" viewBox="0 0 24 24" fill="currentColor"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path></svg>
       </button>
       <img src="${esc(it.thumb_url)}" loading="lazy" decoding="async" alt="GEN #${esc(it.seq)}" class="w-full h-full object-cover">
-      <span class="lib-check absolute top-1.5 right-1.5 w-4 h-4 rounded bg-[var(--fs-acc)] text-[var(--fs-acc-ink)] flex items-center justify-center font-bold text-[10px] shadow">✓</span>
+      <span class="lib-check absolute top-1.5 right-1.5 w-4 h-4 rounded bg-[var(--fs-acc)] text-[var(--fs-acc-ink)] flex items-center justify-center font-bold text-[10px] shadow">${checkGlyph}</span>
     </div>
   `;
 }
@@ -331,9 +345,19 @@ function renderInspector(detail) {
     const upsc = p.upscale ? (p.upscale_method || 'lanczos') : 'Off';
     const resStr = detail.width && detail.height ? `${detail.width} × ${detail.height} px` : (p.resolution || '—');
 
-    const pillsArr = Array.isArray(p.pills) ? p.pills : [];
-    const slidersMap = p.sliders && typeof p.sliders === 'object' ? p.sliders : {};
-    const sliderEntries = Object.entries(slidersMap);
+    const pillsArr = Array.isArray(detail.pill_labels)
+      ? detail.pill_labels
+      : Array.isArray(p.pill_ids)
+        ? p.pill_ids
+        : Array.isArray(p.pills)
+          ? p.pills
+          : [];
+    const sliderItems = Array.isArray(detail.slider_items)
+      ? detail.slider_items
+      : Object.entries(p.sliders && typeof p.sliders === 'object' ? p.sliders : {}).map(([k, v]) => ({
+          label: k,
+          value: v,
+        }));
 
     const pillsHtml = pillsArr.length
       ? `
@@ -348,20 +372,20 @@ function renderInspector(detail) {
         </div>`
       : '';
 
-    const slidersHtml = sliderEntries.length
+    const slidersHtml = sliderItems.length
       ? `
         <div class="pt-2 border-t border-[var(--fs-line-0)]">
           <div class="flex items-center justify-between text-[11px] font-semibold text-[var(--fs-text-hi)] mb-1.5">
             <span>Applied Sliders</span>
-            <span class="text-[10px] text-[var(--fs-mut)]">${sliderEntries.length} tuned</span>
+            <span class="text-[10px] text-[var(--fs-mut)]">${sliderItems.length} tuned</span>
           </div>
           <div class="flex flex-wrap gap-1.5">
-            ${sliderEntries
+            ${sliderItems
               .map(
-                ([k, v]) => `
+                (sl) => `
               <span class="px-2 py-0.5 rounded-md bg-[var(--fs-btn-ghost)] text-[10.5px] border border-[var(--fs-line-2)] flex items-center gap-1.5">
-                <span class="text-[var(--fs-mut)]">${esc(k)}:</span>
-                <span class="font-bold text-amber-300 font-mono">${esc(v)}</span>
+                <span class="text-[var(--fs-mut)]">${esc(sl.label)}:</span>
+                <span class="font-bold text-amber-300 font-mono">${esc(sl.value)}</span>
               </span>`
               )
               .join('')}
@@ -714,18 +738,27 @@ export async function handleLibraryAction(action, el, ev) {
 
       if (cmpPickMode) {
         const idx = cmpPickedIds.indexOf(id);
-        if (idx >= 0) cmpPickedIds.splice(idx, 1);
-        else cmpPickedIds.push(id);
+        if (idx >= 0) {
+          if (cmpPickedIds.length >= 2) return;
+          cmpPickedIds.splice(idx, 1);
+          renderGalleryGrid();
+          return;
+        }
+        if (cmpPickedIds.length >= 2) return;
+        cmpPickedIds.push(id);
         renderGalleryGrid();
         if (cmpPickedIds.length === 2) {
-          const a = items.find((x) => x.id === cmpPickedIds[0]);
-          const b = items.find((x) => x.id === cmpPickedIds[1]);
-          cmpPickMode = false;
-          cmpPickedIds = [];
-          renderGalleryGrid();
-          if (a && b) {
-            openPairCompare(a.out_url, `GEN #${a.seq}`, b.out_url, `GEN #${b.seq}`);
-          }
+          const [idA, idB] = cmpPickedIds;
+          const a = items.find((x) => x.id === idA);
+          const b = items.find((x) => x.id === idB);
+          setTimeout(() => {
+            cmpPickMode = false;
+            cmpPickedIds = [];
+            renderGalleryGrid();
+            if (a && b) {
+              openPairCompare(a.out_url, `GEN #${a.seq}`, b.out_url, `GEN #${b.seq}`);
+            }
+          }, 220);
         }
         return;
       }

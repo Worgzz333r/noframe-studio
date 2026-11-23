@@ -62,6 +62,7 @@ const refs = {
 
 let sourceGenId = null;
 let lastResult = null; // { genId, outUrl, rawUrl, refUrl, seed, elapsedS }
+let prevCanvasSnapshot = null; // { hadImage, imageBlob, maskBlob, sourceGenId } for Undo Result -> Canvas
 let enhancing = false;
 let submitting = false;
 let finalPromptManuallyEdited = false;
@@ -112,6 +113,10 @@ function updateAdvSliderFill(inputEl) {
   inputEl.style.setProperty('--p', `${Math.max(0, Math.min(100, pct))}%`);
 }
 
+function escapeRegex(s) {
+  return String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
 function stripAddonsFromText(rawText) {
   let text = String(rawText || '').trim();
   if (!text) return '';
@@ -131,40 +136,29 @@ function stripAddonsFromText(rawText) {
   addons.sort((a, b) => b.length - a.length);
   if (!addons.length) return text;
 
-  let changed = true;
-  while (changed && text) {
-    changed = false;
-    for (const ad of addons) {
-      const tail = `, ${ad}`;
-      const head = `${ad}, `;
-      if (text.endsWith(tail)) {
-        text = text.slice(0, -tail.length).trim();
-        changed = true;
-      } else if (text.includes(tail)) {
-        text = text.replace(tail, '').trim();
-        changed = true;
-      } else if (text.startsWith(head)) {
-        text = text.slice(head.length).trim();
-        changed = true;
-      } else if (text === ad) {
-        text = '';
-        changed = true;
-      }
+  for (const ad of addons) {
+    const pat = new RegExp(`(?:^|[,;.]\\s*)${escapeRegex(ad)}(?=$|[,;.])`, 'gi');
+    let next = text.replace(pat, '');
+    while (next !== text) {
+      text = next;
+      next = text.replace(pat, '');
     }
   }
-  return text.replace(/^[,\s]+|[,\s]+$/g, '');
+  return text.replace(/\s*,\s*,\s*/g, ', ').replace(/^[\s,;]+|[\s,;]+$/g, '');
 }
 
 function applyActiveAddonsToText(baseText) {
-  let prompt = String(baseText || '').trim();
+  const prompt = String(baseText || '').trim();
+  const promptLow = prompt.toLowerCase();
   const seen = new Set();
   const parts = [];
 
   for (const p of pillDefs) {
     if (p.hidden || !activePillIds.has(p.id)) continue;
     const s = String(p.text || '').trim();
-    if (!s || seen.has(s) || prompt.includes(s)) continue;
-    seen.add(s);
+    const sLow = s.toLowerCase();
+    if (!s || seen.has(sLow) || promptLow.includes(sLow)) continue;
+    seen.add(sLow);
     parts.push(s);
   }
 
@@ -174,20 +168,23 @@ function applyActiveAddonsToText(baseText) {
     const curVal = sliderValues[sl.id] !== undefined ? Number(sliderValues[sl.id]) : defVal;
     if (Math.abs(curVal - defVal) < 1e-6) continue;
     const stepText = String((sl.steps || {})[sliderKey(curVal)] || '').trim();
-    if (stepText && !seen.has(stepText) && !prompt.includes(stepText)) {
-      seen.add(stepText);
+    const stepLow = stepText.toLowerCase();
+    if (stepText && !seen.has(stepLow) && !promptLow.includes(stepLow)) {
+      seen.add(stepLow);
       parts.push(stepText);
     }
     const lockText = String(sl.lock || '').trim();
-    if (lockText && !seen.has(lockText) && !prompt.includes(lockText)) {
-      seen.add(lockText);
+    const lockLow = lockText.toLowerCase();
+    if (lockText && !seen.has(lockLow) && !promptLow.includes(lockLow)) {
+      seen.add(lockLow);
       parts.push(lockText);
     }
   }
 
   if (!parts.length) return prompt;
-  if (!prompt) return parts.join(', ');
-  return `${prompt}, ${parts.join(', ')}`;
+  const base = prompt.replace(/[\s,.]+$/g, '');
+  if (!base) return parts.join(', ');
+  return `${base}, ${parts.join(', ')}`;
 }
 
 function syncAddonsInFinalPrompt() {
@@ -376,16 +373,13 @@ function renderPills() {
     groups.get(cat).push(p);
   }
 
-  const checkSvg =
-    '<svg class="w-3 h-3 text-[var(--fs-acc)] flex-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12l5 5l10 -10"/></svg>';
-
   let html = '';
   for (const [cat, list] of groups.entries()) {
     html += `<div><div class="text-[10px] text-[var(--fs-mut)] uppercase font-semibold mb-1.5 tracking-wider">${esc(cat)}</div><div class="flex flex-wrap gap-1.5">`;
     for (const p of list) {
       const on = activePillIds.has(p.id);
       const tipAttr = p.tip ? ` data-tip="${esc(p.tip)}"` : '';
-      html += `<button type="button" class="chip${on ? ' active' : ''}" data-action="edit-toggle-pill" data-pill-id="${esc(p.id)}"${tipAttr}>${on ? checkSvg : ''}${esc(p.label)}</button>`;
+      html += `<button type="button" class="chip${on ? ' active' : ''}" data-action="edit-toggle-pill" data-pill-id="${esc(p.id)}"${tipAttr}>${esc(p.label)}</button>`;
     }
     html += `</div></div>`;
   }
@@ -846,7 +840,7 @@ function renderResultPreview() {
       img.classList.add('hidden');
     }
     if (empty) empty.classList.remove('hidden');
-    if (btnToCanvas) btnToCanvas.disabled = true;
+    syncResultToCanvasBtn();
     if (btnCmp) btnCmp.disabled = true;
     if (seedDisp) {
       seedDisp.textContent = '—';
@@ -864,7 +858,7 @@ function renderResultPreview() {
     img.classList.add('fs-anim-img');
   }
   if (empty) empty.classList.add('hidden');
-  if (btnToCanvas) btnToCanvas.disabled = false;
+  syncResultToCanvasBtn();
   if (btnCmp) btnCmp.disabled = false;
   if (seedDisp) {
     seedDisp.textContent = String(lastResult.seed ?? '—');
@@ -972,6 +966,7 @@ export function onEditQueueState(q) {
 
 export function onEditJobDone(ev) {
   if (!ev || !ev.out_url) return;
+  prevCanvasSnapshot = null;
   lastResult = {
     genId: ev.gen_id,
     outUrl: ev.out_url,
@@ -1118,14 +1113,78 @@ export async function triggerGenerate() {
 
 /* ---------------- Cross-Tab Loaders (Library & Queue -> Editor) ---------------- */
 
-export async function sendImageToCanvas(url, { sourceId = null, toastMsg = null } = {}) {
+const ICON_RESULT_TO_CANVAS =
+  '<svg class="w-3.5 h-3.5 text-[var(--fs-acc)] shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 13l-4 -4l4 -4m-4 4h11a4 4 0 0 1 4 4v2"/></svg><span class="truncate">Result → Canvas</span>';
+const ICON_UNDO_CANVAS =
+  '<svg class="w-3.5 h-3.5 text-amber-300 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7v6h6"/><path d="M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13"/></svg><span class="truncate">Undo</span>';
+
+function syncResultToCanvasBtn() {
+  const btn = document.getElementById('btn-result-to-canvas');
+  if (!btn) return;
+  if (prevCanvasSnapshot) {
+    btn.disabled = false;
+    btn.title = 'Undo Result → Canvas (restore previous canvas & mask)';
+    btn.innerHTML = ICON_UNDO_CANVAS;
+  } else {
+    btn.disabled = !(lastResult && lastResult.outUrl);
+    btn.title = 'Send Result to Canvas';
+    btn.innerHTML = ICON_RESULT_TO_CANVAS;
+  }
+}
+
+export async function undoSendImageToCanvas() {
+  if (!prevCanvasSnapshot) return;
+  const snap = prevCanvasSnapshot;
+  prevCanvasSnapshot = null;
+  syncResultToCanvasBtn();
+  try {
+    if (snap.hadImage && snap.imageBlob) {
+      await loadCanvasImage(snap.imageBlob, {
+        maskSource: snap.maskBlob || null,
+        resetMask: true,
+        persist: true,
+      });
+    } else {
+      clearCanvasAll({ persist: true });
+    }
+    sourceGenId = snap.sourceGenId ?? null;
+    updateAccordionSummaries();
+    updateResolutionPreview();
+    showToast('Previous canvas restored', 'ok', 2000);
+  } catch (err) {
+    prevCanvasSnapshot = snap;
+    syncResultToCanvasBtn();
+    showToast(`Failed to restore previous canvas: ${err.message}`, 'err', 3200);
+  }
+}
+
+export async function sendImageToCanvas(url, { sourceId = null, toastMsg = null, enableResultUndo = false } = {}) {
   if (!url) {
     showToast('No image available to send', 'warn', 2200);
     return;
   }
   tabSwitchFn?.('qwen');
+  let snapshot = null;
+  if (enableResultUndo) {
+    const cv = getCanvasState();
+    snapshot = { hadImage: false, imageBlob: null, maskBlob: null, sourceGenId };
+    if (cv.hasImage) {
+      try {
+        const { image, mask } = await exportCanvasBlobs();
+        if (image) {
+          snapshot = { hadImage: true, imageBlob: image, maskBlob: mask || null, sourceGenId };
+        }
+      } catch (err) {
+        console.warn('[canvas snapshot before sendImageToCanvas]', err);
+      }
+    }
+  }
   try {
     await loadCanvasImage(url, { resetMask: true, persist: true });
+    if (enableResultUndo) {
+      prevCanvasSnapshot = snapshot;
+      syncResultToCanvasBtn();
+    }
     sourceGenId = sourceId;
     updateAccordionSummaries();
     updateResolutionPreview();
@@ -1135,16 +1194,16 @@ export async function sendImageToCanvas(url, { sourceId = null, toastMsg = null 
   }
 }
 
-function applyParamsToEditor(params, { promptRaw = '', finalPrompt = '' } = {}) {
+function applyParamsToEditor(params, { promptRaw = '', finalPrompt = '', preserveFinal = false } = {}) {
   const pIn = document.getElementById('prompt-input');
   const fIn = document.getElementById('final-prompt');
   const trimmedRaw = (promptRaw || '').trim();
   const trimmedFinal = (finalPrompt || '').trim();
   if (pIn) pIn.value = trimmedRaw || trimmedFinal;
   if (fIn) {
-    // Do not auto-populate Final Prompt when loading a record that had a raw instruction,
-    // otherwise it permanently overrides Instruction, Auto-enhance, and deselected Pills/Sliders.
-    fIn.value = !trimmedRaw && trimmedFinal ? trimmedFinal : '';
+    // For Library records with raw instruction, do not auto-populate Final Prompt so it doesn't
+    // override Instruction/Auto-enhance. For Queue jobs, preserve Final Prompt as submitted/resolved.
+    fIn.value = preserveFinal ? trimmedFinal : (!trimmedRaw && trimmedFinal ? trimmedFinal : '');
   }
   syncClearButtons();
 
@@ -1229,7 +1288,8 @@ export async function loadQueueJobInEditor(jobId) {
 
     applyParamsToEditor(params, {
       promptRaw: params.prompt || '',
-      finalPrompt: params.final_prompt || '',
+      finalPrompt: params.final_prompt || data.ctx_prompt || '',
+      preserveFinal: true,
     });
 
     if (urls.image) {
@@ -1341,10 +1401,13 @@ export async function handleEditAction(action, el, ev) {
       await triggerGenerate();
       return;
     case 'edit-result-to-canvas':
-      if (lastResult?.outUrl) {
+      if (prevCanvasSnapshot) {
+        await undoSendImageToCanvas();
+      } else if (lastResult?.outUrl) {
         await sendImageToCanvas(lastResult.outUrl, {
           sourceId: lastResult.genId,
           toastMsg: 'Result sent to canvas',
+          enableResultUndo: true,
         });
       }
       return;

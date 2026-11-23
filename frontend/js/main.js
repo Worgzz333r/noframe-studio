@@ -43,9 +43,10 @@ function updateTabSlider(btnEl) {
   slider.style.width = `${btnEl.offsetWidth}px`;
 }
 
-export function switchTab(tabKey) {
+export function switchTab(tabKey, { animate = true } = {}) {
   if (!TAB_PAGES[tabKey]) return;
   closeAllDropdowns();
+  delete document.documentElement.dataset.initTab;
 
   const prevTab = state.activeTab;
   if (prevTab === 'qwen' && tabKey !== 'qwen') {
@@ -62,7 +63,7 @@ export function switchTab(tabKey) {
     if (page) {
       page.style.display = active ? cfg.display : 'none';
       page.classList.toggle('tab-active', active);
-      if (active && prevTab !== tabKey) {
+      if (active && animate && prevTab !== tabKey) {
         page.classList.remove('fs-tab-fade');
         void page.offsetWidth;
         page.classList.add('fs-tab-fade');
@@ -75,6 +76,19 @@ export function switchTab(tabKey) {
     }
   }
   setState({ activeTab: tabKey });
+  try {
+    const curHash = (location.hash || '').replace(/^#/, '');
+    if (tabKey === 'qwen') {
+      if (curHash) history.replaceState(null, '', location.pathname + location.search);
+    } else if (tabKey === 'studio') {
+      const sub = curHash.startsWith('studio/') ? curHash.split('/')[1] : '';
+      const nextHash = sub && ['pills', 'sliders', 'export'].includes(sub) ? `#studio/${sub}` : '#studio';
+      if (location.hash !== nextHash) history.replaceState(null, '', nextHash);
+    } else {
+      const nextHash = `#${tabKey}`;
+      if (location.hash !== nextHash) history.replaceState(null, '', nextHash);
+    }
+  } catch (_) {}
   if (tabKey === 'qwen' && prevTab !== 'qwen') {
     const shouldReloadSettings = prevTab === 'settings' || state.settingsResetPending;
     if (state.settingsResetPending) setState({ settingsResetPending: false });
@@ -249,6 +263,7 @@ function bindDelegatedActions() {
       case 'pill-save':
       case 'pill-delete-one':
       case 'pill-autocomplete':
+      case 'pill-toggle-lock':
       case 'pills-bulk-vis':
       case 'pills-bulk-del':
       case 'slider-sort':
@@ -259,6 +274,7 @@ function bindDelegatedActions() {
       case 'slider-save':
       case 'slider-delete-one':
       case 'slider-autocomplete':
+      case 'slider-toggle-lock':
       case 'slider-toggle-drift':
       case 'sliders-bulk-vis':
       case 'sliders-bulk-del':
@@ -431,7 +447,6 @@ function init() {
     onStudioSubtab: switchStudioSubtab,
   });
   bindDelegatedActions();
-  switchTab('qwen');
   initSettings();
   initStudio();
   initLibrary();
@@ -439,6 +454,9 @@ function init() {
   initCanvas();
   initEdit();
   initQueue();
+
+  const hashTab = (location.hash || '').replace(/^#/, '').split('/')[0];
+  switchTab(TAB_PAGES[hashTab] ? hashTab : 'qwen', { animate: false });
 
   connectSSE({
     onQueueState: (q) => {

@@ -830,7 +830,7 @@ class JobQueue:
             if should_poll_now or (now - last_poll >= self._poll_interval):
                 last_poll = now
                 try:
-                    res = pipeline.check_and_finish(ctx)
+                    res = pipeline.check_and_finish(ctx, timeout=8.0)
                     consecutive_finish_errors = 0
                     if res is not None:
                         return res
@@ -842,7 +842,12 @@ class JobQueue:
                     # Distinguish transient HTTP errors vs repeated post-processing failures
                     consecutive_finish_errors += 1
                     print(f"[QUEUE] check_and_finish attempt {consecutive_finish_errors} failed: {exc}", flush=True)
-                    if consecutive_finish_errors >= 5:
+                    if consecutive_finish_errors >= 4:
+                        msg = str(exc)
+                        if "timed out" in msg.lower():
+                            raise RuntimeError(
+                                "ComfyUI stopped responding (CUDA/VRAM freeze) — restart ComfyUI from tray"
+                            )
                         raise RuntimeError(f"Failed to finish generation: {exc}")
 
                 if self._stop_requested:

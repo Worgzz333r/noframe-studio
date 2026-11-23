@@ -199,6 +199,7 @@ def get_queue_job(job_id: str):
         "job_id": detail["job_id"],
         "status": detail["status"],
         "params": detail["params"],
+        "ctx_prompt": (detail.get("ctx") or {}).get("prompt") or "",
         "urls": urls,
     }
 

@@ -267,18 +267,20 @@ def enhance_edit_prompt(
     s_defs = sliders_mod.load()
     clean_pill_ids = [pid for pid in (pill_ids or []) if isinstance(pid, str)]
     active_pill_texts = pills_mod.active_texts(p_defs, clean_pill_ids)
-    active_mods = enhancer.collect_active_modifier_topics(p_defs, clean_pill_ids, s_defs, slider_vals or {})
 
     try:
         clean_final = enhancer.strip_addons((final_prompt or "").strip(), p_defs, s_defs)
         src_text = clean_final or enhancer.strip_addons((prompt or "").strip(), p_defs, s_defs)
-        enhanced = enhancer.enhance_prompt(
-            src_text,
-            image_path=image_paths or None,
-            keep_style=bool(keep_style),
-            mask_path=bin_mask,
-            active_modifiers=active_mods or None,
-        )
+        if src_text:
+            enhanced = enhancer.enhance_prompt(
+                src_text,
+                image_path=image_paths or None,
+                keep_style=bool(keep_style),
+                mask_path=bin_mask,
+            )
+            enhanced = enhancer.strip_addons(enhanced, p_defs, s_defs)
+        else:
+            enhanced = ""
     finally:
         if tmp_mask and os.path.isfile(tmp_mask):
             try:
@@ -286,10 +288,13 @@ def enhance_edit_prompt(
             except OSError:
                 pass
 
-    enhanced = enhancer.strip_addons(enhanced, p_defs, s_defs)
-    result = enhancer.apply_pills(enhanced, active_pill_texts)
-    result = enhancer.apply_sliders(result, s_defs, slider_vals or {})
-    return result
+    return enhancer.assemble_prompt(
+        enhanced,
+        active_pill_texts,
+        s_defs,
+        slider_vals or {},
+        has_image=bool(image_paths),
+    )
 
 
 def prepare_and_submit(
@@ -403,30 +408,36 @@ def prepare_and_submit(
     pill_ids = [pid for pid in (params.get("pills") or []) if isinstance(pid, str)]
     slider_vals = params.get("sliders") or {}
     active_pill_texts = pills_mod.active_texts(p_defs, pill_ids)
-    active_mods = enhancer.collect_active_modifier_topics(p_defs, pill_ids, s_defs, slider_vals)
 
-    # Rule 3: Final Prompt wins (skips enhance); both empty also skips enhance
+    # Modular assembly:
+    # 1. Final Prompt wins as base (skips 4B enhance) -> deterministically sync active pills & sliders.
+    # 2. Else if Auto-enhance & non-empty raw Prompt -> 4B enhances ONLY raw Prompt -> assemble pills & sliders.
+    # 3. Else -> assemble raw Prompt (or neutral preservation if image + modifiers) + pills & sliders.
     prompt_raw = str(params.get("prompt") or "")
     final_prompt_in = str(params.get("final_prompt") or "")
     if final_prompt_in.strip():
-        prompt = enhancer.strip_addons(final_prompt_in.strip(), p_defs, s_defs)
+        base_prompt = enhancer.strip_addons(final_prompt_in.strip(), p_defs, s_defs)
     elif auto_enhance and prompt_raw.strip():
         if on_phase:
             on_phase("Enhancing prompt")
         _check_abort()
-        prompt = enhancer.enhance_prompt(
-            prompt_raw.strip(),
+        base_prompt = enhancer.enhance_prompt(
+            enhancer.strip_addons(prompt_raw.strip(), p_defs, s_defs) or prompt_raw.strip(),
             image_path=work_paths or None,
             mask_path=work_mask_path,
-            active_modifiers=active_mods or None,
         )
         _check_abort()
+        base_prompt = enhancer.strip_addons(base_prompt, p_defs, s_defs)
     else:
-        prompt = prompt_raw.strip()
+        base_prompt = enhancer.strip_addons(prompt_raw.strip(), p_defs, s_defs)
 
-    prompt = enhancer.strip_addons(prompt, p_defs, s_defs)
-    prompt = enhancer.apply_pills(prompt, active_pill_texts)
-    prompt = enhancer.apply_sliders(prompt, s_defs, slider_vals)
+    prompt = enhancer.assemble_prompt(
+        base_prompt,
+        active_pill_texts,
+        s_defs,
+        slider_vals,
+        has_image=bool(work_paths),
+    )
     negative_prompt = ", ".join(enhancer.slider_uc(s_defs, slider_vals))
 
     active_slider_map = {sl["id"]: v for sl, v in sliders_mod.active_sliders(s_defs, slider_vals)}
@@ -508,6 +519,7 @@ def prepare_and_submit(
 def check_and_finish(
     ctx: dict[str, Any],
     history_entry: dict[str, Any] | None = None,
+    timeout: float = 15.0,
 ) -> dict[str, Any] | None:
     """Non-blocking check & finalize of a submitted prompt_id.
 
@@ -519,7 +531,7 @@ def check_and_finish(
         raise RuntimeError("Missing prompt_id in execution context")
 
     if history_entry is None:
-        hist = comfy.get_history(prompt_id)
+        hist = comfy.get_history(prompt_id, timeout=timeout)
         entry = hist.get(prompt_id) or {}
     else:
         entry = history_entry
