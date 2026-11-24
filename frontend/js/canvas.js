@@ -360,6 +360,8 @@ function updateButtonsAndBadges() {
   const hasAnyPaint = S.hasMask || S.maskPixels > 0;
   if (els.btnUndo) els.btnUndo.disabled = !S.undo.length;
   if (els.btnRedo) els.btnRedo.disabled = !S.redo.length;
+  if (els.btnGrow) els.btnGrow.disabled = !hasAnyPaint;
+  if (els.btnShrink) els.btnShrink.disabled = !hasAnyPaint;
   if (els.btnInvert) els.btnInvert.disabled = !S.hasImg;
   if (els.btnClear) {
     els.btnClear.disabled = !S.hasImg;
@@ -548,8 +550,14 @@ function lassoPreview() {
 }
 
 /**
- * Iterative 4-connected BFS flood-fill on base image RGB within tolerance.
- * Alt+click subtracts the matched region from the mask.
+ * Smart Magic Wand:
+ * 1. Robust seed sampling: average 3x3 patch around click point to reject single-pixel noise/grain.
+ * 2. Perceptual color space: weighted YCbCr separating Luminance from Chrominance.
+ *    Smooth lighting transitions & natural shadows don't break selection, while real color differences stop it.
+ * 3. 4-connected BFS flood fill with bounding-box tracking.
+ * 4. Morphological hole filling: closes isolated 1-2px noise gaps & JPEG compression artifacts.
+ * 5. Anti-aliased edge smoothing + subpixel grow: 3x3 box coverage feathering produces soft,
+ *    halo-free borders ideal for AI inpainting without harsh 1-bit staircases.
  */
 function magicWandAt(x, y, subtract = false) {
   if (!S.hasImg || !S.w || !S.h) return;
@@ -566,13 +574,37 @@ function magicWandAt(x, y, subtract = false) {
   const maskImg = mctx.getImageData(0, 0, w, h);
   const md = maskImg.data;
 
-  const startIdx = iy * w + ix;
-  const seedOff = startIdx * 4;
-  const sr = baseData[seedOff];
-  const sg = baseData[seedOff + 1];
-  const sb = baseData[seedOff + 2];
-  const maxDistSq = 3 * S.tolerance * S.tolerance;
+  // 1. Robust seed color sampling (average 3x3 window around click point)
+  let srSum = 0;
+  let sgSum = 0;
+  let sbSum = 0;
+  let sCount = 0;
+  for (let dy = -1; dy <= 1; dy++) {
+    const sy = iy + dy;
+    if (sy < 0 || sy >= h) continue;
+    const srow = sy * w;
+    for (let dx = -1; dx <= 1; dx++) {
+      const sx = ix + dx;
+      if (sx < 0 || sx >= w) continue;
+      const soff = (srow + sx) * 4;
+      srSum += baseData[soff];
+      sgSum += baseData[soff + 1];
+      sbSum += baseData[soff + 2];
+      sCount++;
+    }
+  }
+  const sr = Math.round(srSum / sCount);
+  const sg = Math.round(sgSum / sCount);
+  const sb = Math.round(sbSum / sCount);
 
+  // Convert seed to YCbCr
+  const sy = 0.299 * sr + 0.587 * sg + 0.114 * sb;
+  const scb = -0.168736 * sr - 0.331264 * sg + 0.5 * sb;
+  const scr = 0.5 * sr - 0.418688 * sg - 0.081312 * sb;
+  const maxDistSq = S.tolerance * S.tolerance;
+
+  // 2. BFS flood fill with bounding-box tracking
+  const startIdx = iy * w + ix;
   const visited = new Uint8Array(total);
   const queue = new Int32Array(total);
   let head = 0;
@@ -580,81 +612,186 @@ function magicWandAt(x, y, subtract = false) {
   visited[startIdx] = 1;
   queue[tail++] = startIdx;
 
-  const [mr, mg, mb] = MASK_RGB;
+  let minX = ix;
+  let maxX = ix;
+  let minY = iy;
+  let maxY = iy;
+
+  function tryVisit(nIdx) {
+    if (visited[nIdx]) return;
+    const no = nIdx * 4;
+    const r = baseData[no];
+    const g = baseData[no + 1];
+    const b = baseData[no + 2];
+    const ny = 0.299 * r + 0.587 * g + 0.114 * b;
+    const ncb = -0.168736 * r - 0.331264 * g + 0.5 * b;
+    const ncr = 0.5 * r - 0.418688 * g - 0.081312 * b;
+    const dy = ny - sy;
+    const dcb = ncb - scb;
+    const dcr = ncr - scr;
+    if (0.4 * (dy * dy) + 2.0 * (dcb * dcb + dcr * dcr) <= maxDistSq) {
+      visited[nIdx] = 1;
+      queue[tail++] = nIdx;
+    }
+  }
 
   while (head < tail) {
     const idx = queue[head++];
-    const off = idx * 4;
-    if (subtract) {
-      md[off] = 0;
-      md[off + 1] = 0;
-      md[off + 2] = 0;
-      md[off + 3] = 0;
-    } else {
-      md[off] = mr;
-      md[off + 1] = mg;
-      md[off + 2] = mb;
-      md[off + 3] = 255;
-    }
-
     const px = idx % w;
     const py = (idx - px) / w;
 
-    if (px > 0) {
-      const nIdx = idx - 1;
-      if (!visited[nIdx]) {
-        const no = nIdx * 4;
-        const dr = baseData[no] - sr;
-        const dg = baseData[no + 1] - sg;
-        const db = baseData[no + 2] - sb;
-        if (dr * dr + dg * dg + db * db <= maxDistSq) {
-          visited[nIdx] = 1;
-          queue[tail++] = nIdx;
-        }
+    if (px < minX) minX = px;
+    if (px > maxX) maxX = px;
+    if (py < minY) minY = py;
+    if (py > maxY) maxY = py;
+
+    if (px > 0) tryVisit(idx - 1);
+    if (px + 1 < w) tryVisit(idx + 1);
+    if (py > 0) tryVisit(idx - w);
+    if (py + 1 < h) tryVisit(idx + w);
+  }
+
+  // 3. Morphological hole filling within bounding box
+  const bMinX = Math.max(0, minX - 2);
+  const bMaxX = Math.min(w - 1, maxX + 2);
+  const bMinY = Math.max(0, minY - 2);
+  const bMaxY = Math.min(h - 1, maxY + 2);
+
+  const stage1 = new Uint8Array(visited);
+  for (let y = bMinY; y <= bMaxY; y++) {
+    const row = y * w;
+    for (let x = bMinX; x <= bMaxX; x++) {
+      const idx = row + x;
+      if (visited[idx]) continue;
+      let neighbors = 0;
+      if (x > 0 && visited[idx - 1]) neighbors++;
+      if (x + 1 < w && visited[idx + 1]) neighbors++;
+      if (y > 0 && visited[idx - w]) neighbors++;
+      if (y + 1 < h && visited[idx + w]) neighbors++;
+      if (x > 0 && y > 0 && visited[idx - w - 1]) neighbors++;
+      if (x + 1 < w && y > 0 && visited[idx - w + 1]) neighbors++;
+      if (x > 0 && y + 1 < h && visited[idx + w - 1]) neighbors++;
+      if (x + 1 < w && y + 1 < h && visited[idx + w + 1]) neighbors++;
+      if (neighbors >= 5) {
+        stage1[idx] = 1;
       }
     }
-    if (px + 1 < w) {
-      const nIdx = idx + 1;
-      if (!visited[nIdx]) {
-        const no = nIdx * 4;
-        const dr = baseData[no] - sr;
-        const dg = baseData[no + 1] - sg;
-        const db = baseData[no + 2] - sb;
-        if (dr * dr + dg * dg + db * db <= maxDistSq) {
-          visited[nIdx] = 1;
-          queue[tail++] = nIdx;
+  }
+
+  // 4. Anti-aliasing with 3x3 subpixel box coverage & clean compositing
+  const [mr, mg, mb] = MASK_RGB;
+
+  for (let y = bMinY; y <= bMaxY; y++) {
+    const row = y * w;
+    for (let x = bMinX; x <= bMaxX; x++) {
+      let sum = 0;
+      for (let dy = -1; dy <= 1; dy++) {
+        const ny = y + dy;
+        if (ny < 0 || ny >= h) continue;
+        const nrow = ny * w;
+        for (let dx = -1; dx <= 1; dx++) {
+          const nx = x + dx;
+          if (nx < 0 || nx >= w) continue;
+          if (stage1[nrow + nx]) sum++;
         }
       }
-    }
-    if (py > 0) {
-      const nIdx = idx - w;
-      if (!visited[nIdx]) {
-        const no = nIdx * 4;
-        const dr = baseData[no] - sr;
-        const dg = baseData[no + 1] - sg;
-        const db = baseData[no + 2] - sb;
-        if (dr * dr + dg * dg + db * db <= maxDistSq) {
-          visited[nIdx] = 1;
-          queue[tail++] = nIdx;
+      const inside = stage1[row + x];
+      if (!inside && sum < 3) continue;
+
+      const alpha = sum === 9 ? 255 : Math.max(inside ? 128 : 0, Math.round(((sum - 2) / 7) * 255));
+      const off = (row + x) * 4;
+
+      if (subtract) {
+        const curA = md[off + 3];
+        const newA = Math.max(0, curA - alpha);
+        md[off + 3] = newA;
+        if (newA === 0) {
+          md[off] = 0;
+          md[off + 1] = 0;
+          md[off + 2] = 0;
         }
-      }
-    }
-    if (py + 1 < h) {
-      const nIdx = idx + w;
-      if (!visited[nIdx]) {
-        const no = nIdx * 4;
-        const dr = baseData[no] - sr;
-        const dg = baseData[no + 1] - sg;
-        const db = baseData[no + 2] - sb;
-        if (dr * dr + dg * dg + db * db <= maxDistSq) {
-          visited[nIdx] = 1;
-          queue[tail++] = nIdx;
-        }
+      } else {
+        md[off] = mr;
+        md[off + 1] = mg;
+        md[off + 2] = mb;
+        md[off + 3] = Math.max(md[off + 3], alpha);
       }
     }
   }
 
   mctx.putImageData(maskImg, 0, 0);
+  commitMaskChange();
+}
+
+export function morphMask(radius = 2) {
+  if (!S.hasImg || !S.w || !S.h || !radius) return;
+  if (S.drawing) cancelActiveStroke();
+  const w = S.w;
+  const h = S.h;
+  const img = mctx.getImageData(0, 0, w, h);
+  const d = img.data;
+  const total = w * h;
+  const srcA = new Uint8Array(total);
+  let anyActive = false;
+  for (let i = 0; i < total; i++) {
+    const a = d[i * 4 + 3];
+    srcA[i] = a;
+    if (a > ALPHA_THRESHOLD) anyActive = true;
+  }
+  if (!anyActive) return;
+
+  snap();
+  const grow = radius > 0;
+  const r = Math.min(8, Math.max(1, Math.abs(Math.round(radius))));
+  const tmp = new Uint8Array(total);
+  const out = new Uint8Array(total);
+
+  // Separable 1D horizontal pass (max for grow, min for shrink)
+  for (let y = 0; y < h; y++) {
+    const row = y * w;
+    for (let x = 0; x < w; x++) {
+      let best = grow ? 0 : 255;
+      const x0 = Math.max(0, x - r);
+      const x1 = Math.min(w - 1, x + r);
+      for (let nx = x0; nx <= x1; nx++) {
+        const v = srcA[row + nx];
+        if (grow ? v > best : v < best) best = v;
+      }
+      tmp[row + x] = best;
+    }
+  }
+  // Separable 1D vertical pass
+  for (let y = 0; y < h; y++) {
+    const row = y * w;
+    const y0 = Math.max(0, y - r);
+    const y1 = Math.min(h - 1, y + r);
+    for (let x = 0; x < w; x++) {
+      let best = grow ? 0 : 255;
+      for (let ny = y0; ny <= y1; ny++) {
+        const v = tmp[ny * w + x];
+        if (grow ? v > best : v < best) best = v;
+      }
+      out[row + x] = best;
+    }
+  }
+
+  const [mr, mg, mb] = MASK_RGB;
+  for (let i = 0; i < total; i++) {
+    const off = i * 4;
+    const a = out[i];
+    if (a > 0) {
+      d[off] = mr;
+      d[off + 1] = mg;
+      d[off + 2] = mb;
+      d[off + 3] = a;
+    } else {
+      d[off] = 0;
+      d[off + 1] = 0;
+      d[off + 2] = 0;
+      d[off + 3] = 0;
+    }
+  }
+  mctx.putImageData(img, 0, 0);
   commitMaskChange();
 }
 
@@ -858,6 +995,9 @@ async function handleClearButton() {
   });
   if (ok) {
     clearCanvasAll();
+    if (isCanvasFullscreen()) {
+      exitCanvasFullscreen();
+    }
   }
 }
 
@@ -1018,6 +1158,12 @@ export function handleCanvasAction(action, el) {
     case 'mc-tool':
       setTool(el.dataset.tool);
       return;
+    case 'mc-grow':
+      morphMask(2);
+      return;
+    case 'mc-shrink':
+      morphMask(-2);
+      return;
     case 'mc-invert':
       invertMask();
       return;
@@ -1136,6 +1282,13 @@ export function handleCanvasKey(ev) {
   }
   if (code === 'KeyI' || k === 'i') {
     if (S.hasImg) invertMask();
+    return true;
+  }
+  if (code === 'KeyH' || k === 'h') {
+    if (S.hasImg && els.mask && !S.peeking) {
+      S.peeking = true;
+      els.mask.style.opacity = '0';
+    }
     return true;
   }
   if (code === 'BracketLeft' || ev.key === '[') {
@@ -1343,6 +1496,10 @@ function bindEvents() {
       if (!S.pan) stage.classList.remove('pan');
       cursorUpdate();
     }
+    if (e.code === 'KeyH' && S.peeking) {
+      S.peeking = false;
+      if (els?.mask) els.mask.style.opacity = '';
+    }
   });
 
   window.addEventListener('blur', () => {
@@ -1350,6 +1507,10 @@ function bindEvents() {
       S.space = false;
       if (!S.pan) stage.classList.remove('pan');
       cursorUpdate();
+    }
+    if (S.peeking) {
+      S.peeking = false;
+      if (els?.mask) els.mask.style.opacity = '';
     }
   });
 
@@ -1434,6 +1595,8 @@ export function initCanvas() {
     dimsBadge: document.getElementById('mc-dims-badge'),
     statusDot: document.getElementById('mask-status-dot'),
     statusBadge: document.getElementById('mask-status-badge'),
+    btnGrow: document.getElementById('tool-grow'),
+    btnShrink: document.getElementById('tool-shrink'),
     btnInvert: document.getElementById('tool-invert'),
     btnClear: document.getElementById('mc-btn-clear'),
     btnUndo: document.getElementById('mc-btn-undo'),

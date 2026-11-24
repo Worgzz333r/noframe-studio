@@ -229,6 +229,8 @@ function bindDelegatedActions() {
       case 'edit-generate':
       case 'edit-result-to-canvas':
       case 'edit-result-compare':
+      case 'edit-result-copy-img':
+      case 'edit-result-reveal':
       case 'edit-result-view':
       case 'edit-copy-seed':
       case 'edit-reuse-seed':
@@ -315,6 +317,8 @@ function bindDelegatedActions() {
       case 'lib-send-out':
       case 'lib-load-editor':
       case 'lib-regenerate':
+      case 'lib-copy-img':
+      case 'lib-reveal':
         runSafeAction(handleLibraryAction(action, actionEl, ev));
         break;
 
@@ -323,6 +327,10 @@ function bindDelegatedActions() {
       case 'viewer-backdrop':
       case 'viewer-mode':
       case 'viewer-stage':
+      case 'viewer-cmp-source':
+      case 'viewer-zoom-in':
+      case 'viewer-zoom-out':
+      case 'viewer-zoom-reset':
       case 'viewer-prev':
       case 'viewer-next':
         runSafeAction(handleViewerAction(action, actionEl, ev));
@@ -331,6 +339,8 @@ function bindDelegatedActions() {
       // Mask Canvas Editor
       case 'mc-open':
       case 'mc-tool':
+      case 'mc-grow':
+      case 'mc-shrink':
       case 'mc-invert':
       case 'mc-clear':
       case 'mc-undo':

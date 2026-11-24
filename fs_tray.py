@@ -7,12 +7,12 @@ Filthy Studios — системний трей-менеджер сервісів
 """
 
 from __future__ import annotations
-import os, sys, time, json, queue, secrets, threading, webbrowser, subprocess, ctypes, ctypes.wintypes
+import os, sys, time, json, queue, secrets, threading, webbrowser, subprocess, ctypes, ctypes.wintypes, atexit
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import tkinter as tk
 from tkinter import filedialog
 from urllib.parse import urlparse
-from urllib.request import urlopen
+from urllib.request import urlopen, Request
 import pystray
 from PIL import Image, ImageDraw, ImageTk
 
@@ -48,6 +48,7 @@ except Exception:
 
 _IPC_PORT = 0
 _IPC_TOKEN = ""
+IPC_FILE_PATH = os.path.join(APP_DIR, "logs", "tray_ipc.json")
 
 COMFY_PORT = 8188
 LLM_PORT   = 8081
@@ -255,6 +256,110 @@ def tray_mutex_acquire():
     return h
 
 
+def _write_ipc_file(port: int, token: str) -> None:
+    """Атомарний запис координат IPC для виявлення активного трею іншими процесами."""
+    try:
+        os.makedirs(os.path.dirname(IPC_FILE_PATH), exist_ok=True)
+        tmp = IPC_FILE_PATH + f".tmp.{os.getpid()}"
+        payload = {
+            "pid": os.getpid(),
+            "port": port,
+            "token": token,
+            "time": time.time(),
+        }
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(payload, f)
+        os.replace(tmp, IPC_FILE_PATH)
+    except Exception:
+        pass
+
+
+def _cleanup_ipc_file() -> None:
+    """Видалити IPC-файл при завершенні роботи трею (тільки якщо цей процес є його власником)."""
+    try:
+        if os.path.isfile(IPC_FILE_PATH):
+            with open(IPC_FILE_PATH, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if data.get("pid") == os.getpid():
+                os.remove(IPC_FILE_PATH)
+    except Exception:
+        pass
+
+
+def _force_cleanup_ipc_file() -> None:
+    """Примусово видалити IPC-файл (наприклад, при ліквідації завислих процесів)."""
+    try:
+        if os.path.isfile(IPC_FILE_PATH):
+            os.remove(IPC_FILE_PATH)
+    except Exception:
+        pass
+
+
+atexit.register(_cleanup_ipc_file)
+
+
+def _try_activate_existing_instance(open_browser: bool = True) -> bool:
+    """Якщо трей вже працює, надіслати IPC-сигнал на активацію замість мертвого MessageBox."""
+    if not os.path.isfile(IPC_FILE_PATH):
+        return False
+    try:
+        with open(IPC_FILE_PATH, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        port = int(data.get("port") or 0)
+        token = str(data.get("token") or "")
+        pid = int(data.get("pid") or 0)
+        if not port or not token:
+            return False
+
+        if pid:
+            try:
+                import psutil
+                if not psutil.pid_exists(pid):
+                    _force_cleanup_ipc_file()
+                    return False
+            except Exception:
+                pass
+
+        payload = json.dumps({"open_browser": bool(open_browser)}).encode("utf-8")
+        req = Request(
+            f"http://127.0.0.1:{port}/activate",
+            data=payload,
+            headers={
+                "Content-Type": "application/json",
+                "X-FS-Token": token,
+            },
+            method="POST",
+        )
+        with urlopen(req, timeout=3.0) as resp:
+            if resp.status == 200:
+                print(f"[FS] Трей вже запущений (PID {pid}). Надіслано сигнал активації.", flush=True)
+                return True
+    except Exception:
+        pass
+    return False
+
+
+def _kill_stale_tray_instances() -> None:
+    """Зупинити застарілі або завислі процеси fs_tray.py перед перезапуском."""
+    try:
+        import psutil
+        skip_pids = {os.getpid(), os.getppid()}
+        for p in psutil.process_iter(["pid", "name", "cmdline"]):
+            try:
+                if p.pid in skip_pids:
+                    continue
+                name = (p.info.get("name") or "").lower()
+                cmdline = p.info.get("cmdline") or []
+                cmd_str = " ".join(cmdline).lower()
+                if ("python" in name or "pythonw" in name) and "fs_tray.py" in cmd_str:
+                    p.kill()
+            except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
+                pass
+    except Exception:
+        pass
+    _force_cleanup_ipc_file()
+
+
 def _S(px: int) -> int:
     """CSS-пікселі макета → фізичні пікселі екрана (DPI-скейл)."""
     return max(1, round(px * SCALE))
@@ -352,9 +457,34 @@ def _focus_ui_window(exact_only: bool = False) -> bool:
         if exact_only and hits[0][0] != 0:
             return False
         hwnd = hits[0][1]
-        if user32.IsIconic(hwnd):
-            user32.ShowWindow(hwnd, 9)   # SW_RESTORE
-        user32.SetForegroundWindow(hwnd)
+        u32 = ctypes.WinDLL("user32")
+        u32.IsIconic.argtypes = (ctypes.c_void_p,)
+        u32.ShowWindow.argtypes = (ctypes.c_void_p, ctypes.c_int)
+        u32.GetForegroundWindow.restype = ctypes.c_void_p
+        u32.GetWindowThreadProcessId.argtypes = (ctypes.c_void_p, ctypes.c_void_p)
+        u32.GetWindowThreadProcessId.restype = ctypes.c_uint32
+        u32.AttachThreadInput.argtypes = (ctypes.c_uint32, ctypes.c_uint32, ctypes.c_int)
+        u32.SetForegroundWindow.argtypes = (ctypes.c_void_p,)
+        u32.BringWindowToTop.argtypes = (ctypes.c_void_p,)
+
+        if u32.IsIconic(hwnd):
+            u32.ShowWindow(hwnd, 9)   # SW_RESTORE
+        else:
+            u32.ShowWindow(hwnd, 5)   # SW_SHOW
+        fg = u32.GetForegroundWindow()
+        fg_tid = u32.GetWindowThreadProcessId(fg, None) if fg else 0
+        tgt_tid = u32.GetWindowThreadProcessId(hwnd, None)
+        if fg_tid and tgt_tid and fg_tid != tgt_tid:
+            attached = bool(u32.AttachThreadInput(fg_tid, tgt_tid, 1))
+            try:
+                u32.SetForegroundWindow(hwnd)
+                u32.BringWindowToTop(hwnd)
+            finally:
+                if attached:
+                    u32.AttachThreadInput(fg_tid, tgt_tid, 0)
+        else:
+            u32.SetForegroundWindow(hwnd)
+            u32.BringWindowToTop(hwnd)
         return True
     except Exception:
         return False
@@ -925,6 +1055,7 @@ class FSTray:
         self._last_stop  = {key: 0.0 for key, *_ in SERVICES}
         self._icon: "pystray.Icon | None" = None
         self._running  = True
+        self._quitting = False
         self._popup    = TrayPopup(root, self._svc_list, self._callbacks())
         self.root.after(50, self._drain_tk_queue)
 
@@ -942,7 +1073,7 @@ class FSTray:
                     pass
         except queue.Empty:
             pass
-        if self._running or not self._tk_queue.empty():
+        if self._running or self._quitting or not self._tk_queue.empty():
             try:
                 self.root.after(50, self._drain_tk_queue)
             except Exception:
@@ -1080,6 +1211,8 @@ class FSTray:
     def _quit(self) -> None:
         self._popup.hide()
         self._running = False
+        self._quitting = True
+        _cleanup_ipc_file()
         if self._icon:
             try: self._icon.stop()
             except Exception: pass
@@ -1088,6 +1221,9 @@ class FSTray:
                 try: _kill_port(port)
                 except Exception: pass
             self._enqueue_tk(self.root.quit)
+            self._quitting = False
+            time.sleep(1.5)
+            os._exit(0)
         threading.Thread(target=_shutdown, daemon=True).start()
 
     # Фоновий моніторинг портів
@@ -1136,6 +1272,12 @@ class FSTray:
                     except Exception:
                         body = {}
 
+                if self.path == "/activate":
+                    open_browser = bool(body.get("open_browser", True))
+                    tray._enqueue_tk(tray._activate_from_external, open_browser)
+                    self._send(200, {"ok": True, "action": "activated"})
+                    return
+
                 if self.path == "/browse-dir":
                     initial = str(body.get("initial_dir") or APP_DIR)
                     ev = threading.Event()
@@ -1175,15 +1317,19 @@ class FSTray:
         _IPC_PORT = srv.server_address[1]
         _IPC_TOKEN = token
         self._ipc_server = srv
+        _write_ipc_file(_IPC_PORT, _IPC_TOKEN)
         threading.Thread(target=srv.serve_forever, daemon=True).start()
 
-    def run(self) -> None:
-        self._start_ipc_server()
-        # Адопція сиріт: сервіси, що живуть без трею (запущені з консолі / до
-        # краху попереднього трею), привʼязуються до нашого job — далі «нема
-        # трея — нема проги» діє і для них
-        _adopt_orphans()
-        # Початковий знімок, потім ДОСПАВНИТИ МЕРТВІ з урахуванням auto_start_*
+    def _activate_from_external(self, open_browser: bool = True) -> None:
+        """Викликається з IPC при спробі повторного запуску застосунку (не блокує Tk mainloop)."""
+        threading.Thread(
+            target=self._ensure_services_running,
+            args=(open_browser,),
+            daemon=True,
+        ).start()
+
+    def _ensure_services_running(self, open_browser: bool = False) -> None:
+        """Підняти вимкнені сервіси (UI, ComfyUI, LLM) та за потреби сфокусувати/відкрити браузер."""
         self._poll_states()
         auto_comfy = True
         auto_llm = True
@@ -1195,6 +1341,7 @@ class FSTray:
             except Exception:
                 pass
         dead = []
+        ui_was_dead = False
         for i, st in enumerate(self.states):
             if st != "off":
                 continue
@@ -1203,16 +1350,29 @@ class FSTray:
                 continue
             if key == "llm" and not auto_llm:
                 continue
+            if key == "ui":
+                ui_was_dead = True
             dead.append(i)
         if dead:
-            for i, _ in [(i, None) for i in dead]:
-                key, *_ = SERVICES[i]
-                self._last_start[key] = time.time()
-                self.states[i] = "wait"
+            with self._state_lock:
+                for i in dead:
+                    key = SERVICES[i][0]
+                    self._last_start[key] = time.time()
+                    self.states[i] = "wait"
             self._refresh_ui_now()
             for i in dead:
-                threading.Thread(target=self._spawn_clean, args=(i,),
-                                 daemon=True).start()
+                threading.Thread(target=self._spawn_clean, args=(i,), daemon=True).start()
+        if open_browser and not ui_was_dead:
+            threading.Thread(target=_open_ui_in_browser, daemon=True).start()
+
+    def run(self) -> None:
+        self._start_ipc_server()
+        # Адопція сиріт: сервіси, що живуть без трею (запущені з консолі / до
+        # краху попереднього трею), привʼязуються до нашого job — далі «нема
+        # трея — нема проги» діє і для них
+        _adopt_orphans()
+        # Початковий знімок, потім ДОСПАВНИТИ МЕРТВІ з урахуванням auto_start_*
+        self._ensure_services_running(open_browser=False)
         # Моніторинг
         threading.Thread(target=self._monitor, daemon=True).start()
 
@@ -1247,12 +1407,48 @@ if __name__ == "__main__":
     # Atomic single-instance: acquire named mutex once without TOCTOU race
     _tray_mutex = tray_mutex_acquire()
     if _k32 and not _tray_mutex:
+        from_bat = os.environ.get("FS_STARTUP_BROWSER") == "1"
+        # 1. Якщо UI вже працює на порті 7860 — не показуємо діалогів і не дублюємо вкладку,
+        # якщо запуск із start_studio.bat (який сам уже відкрив startup.html).
+        if _port_alive(UI_PORT):
+            if not from_bat:
+                _open_ui_in_browser()
+            _try_activate_existing_instance(open_browser=False)
+            sys.exit(0)
+
+        # 2. Якщо UI не працює (наприклад, сервіси зупинені у треї) — будимо трей через IPC
+        if _try_activate_existing_instance(open_browser=not from_bat):
+            sys.exit(0)
+
+        # 3. Якщо і UI не відповідає, і трей не відповідає на IPC (реальне зависання процесу)
+        if os.environ.get("FS_NO_POPUP") == "1":
+            sys.exit(0)
+
+        restart = False
         try:
-            ctypes.windll.user32.MessageBoxW(
-                0, "NoFrame Studio: трей вже запущений.", "NoFrame Studio", 0x40)
+            # 0x24 = MB_ICONQUESTION (0x20) | MB_YESNO (0x04)
+            res = ctypes.windll.user32.MessageBoxW(
+                0,
+                "NoFrame Studio вже запущений у фоні, але не відповідає на сигнал активації.\n\n"
+                "Завершити старий процес трею та перезапустити?",
+                "NoFrame Studio",
+                0x24,
+            )
+            restart = (res == 6)  # IDYES == 6
         except Exception:
             pass
-        sys.exit(0)
+
+        if restart:
+            _kill_stale_tray_instances()
+            for _ in range(5):
+                time.sleep(0.2)
+                _tray_mutex = tray_mutex_acquire()
+                if _tray_mutex:
+                    break
+            if not _tray_mutex:
+                sys.exit(1)
+        else:
+            sys.exit(0)
     _job_create()                        # «нема трея — нема проги» на рівні ОС
     os.makedirs(os.path.join(APP_DIR, "logs"), exist_ok=True)
     if sys.platform == "win32":

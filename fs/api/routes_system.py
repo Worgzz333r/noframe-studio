@@ -6,6 +6,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 import urllib.request
 from pathlib import Path
 from typing import Any
@@ -14,9 +15,16 @@ from fastapi import APIRouter
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
-from fs.core import comfy, config, history
+from fs.core import comfy, config, history, queue as queue_core
 
 router = APIRouter(prefix="/api", tags=["system"])
+
+_HIST_STATS_CACHE: dict[str, Any] = {"dir": "", "ts": 0.0, "val": (0, 0.0)}
+_HIST_STATS_TTL = 10.0
+
+
+def _invalidate_history_stats_cache() -> None:
+    _HIST_STATS_CACHE["ts"] = 0.0
 
 
 def _tray_ipc_config() -> tuple[str | None, str | None]:
@@ -41,8 +49,13 @@ def _call_tray_ipc(path: str, payload: dict[str, Any] | None = None, timeout: fl
 
 
 def _count_history_records() -> tuple[int, float]:
-    """Count lines in history.jsonl and compute total history folder size in MB."""
-    hdir = Path(config.history_dir())
+    """Count lines in history.jsonl and compute total history folder size in MB (10s TTL cache)."""
+    hdir_str = config.history_dir()
+    now = time.monotonic()
+    if _HIST_STATS_CACHE["dir"] == hdir_str and (now - _HIST_STATS_CACHE["ts"]) < _HIST_STATS_TTL:
+        return _HIST_STATS_CACHE["val"]
+
+    hdir = Path(hdir_str)
     jsonl = hdir / "history.jsonl"
     count = 0
     if jsonl.is_file():
@@ -62,7 +75,11 @@ def _count_history_records() -> tuple[int, float]:
                         pass
         except Exception:
             pass
-    return count, round(total_bytes / (1024 * 1024), 1)
+    val = (count, round(total_bytes / (1024 * 1024), 1))
+    _HIST_STATS_CACHE["dir"] = hdir_str
+    _HIST_STATS_CACHE["ts"] = now
+    _HIST_STATS_CACHE["val"] = val
+    return val
 
 
 def collect_system_stats() -> dict[str, Any]:
@@ -204,6 +221,20 @@ class ConfigUpdateBody(BaseModel):
 @router.put("/config")
 def put_config(body: ConfigUpdateBody):
     patch = body.model_dump(exclude_none=True, exclude={"confirm"})
+    if "output_dir" in patch:
+        new_out = str(patch["output_dir"]).strip()
+        cur_out = str(config.history_dir()).strip()
+        if new_out and os.path.normcase(os.path.abspath(new_out)) != os.path.normcase(os.path.abspath(cur_out)):
+            snap = queue_core.get_queue().snapshot()
+            if snap.get("running") or snap.get("current_job") or (snap.get("items") or []):
+                return JSONResponse(
+                    {
+                        "ok": False,
+                        "error": "queue_active",
+                        "message": "Cannot change Output / History directory while generation queue is active. Wait or stop the queue first.",
+                    },
+                    status_code=409,
+                )
     if "history_limit" in patch:
         new_lim = int(patch["history_limit"])
         non_bm_count = history.count_non_bookmarked()
@@ -221,6 +252,7 @@ def put_config(body: ConfigUpdateBody):
     trimmed = 0
     if "history_limit" in patch and int(patch["history_limit"]) > 0:
         trimmed = history.apply_retention(int(patch["history_limit"]))
+    _invalidate_history_stats_cache()
     return {"ok": True, "config": updated, "trimmed": trimmed}
 
 

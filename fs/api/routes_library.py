@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import mimetypes
+import os
+import subprocess
+import sys
 from fastapi import APIRouter, Query
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel
@@ -23,6 +26,7 @@ def get_library(
     bookmarked: int = Query(0),
     model: str = Query("all"),
     lora: str = Query("all"),
+    q: str = Query(""),
 ):
     return history.list_records(
         offset=offset,
@@ -30,6 +34,7 @@ def get_library(
         bookmarked_only=bool(bookmarked),
         model_filter=model,
         lora_filter=lora,
+        query=q,
     )
 
 
@@ -82,6 +87,18 @@ def post_library_regenerate(gen_id: str):
         return JSONResponse({"error": str(exc)}, status_code=400)
     except Exception as exc:
         return JSONResponse({"error": str(exc)}, status_code=500)
+
+
+@router.post("/api/library/{gen_id}/reveal")
+def post_library_reveal(gen_id: str, kind: str = Query("out")):
+    if kind not in ("out", "raw", "ref", "mask"):
+        return JSONResponse({"error": "invalid_kind"}, status_code=400)
+    path = history.resolve_media_path(gen_id, kind)
+    if not path:
+        return JSONResponse({"error": "not_found"}, status_code=404)
+    if sys.platform == "win32":
+        subprocess.Popen(["explorer", f"/select,{os.path.normpath(path)}"])
+    return {"ok": True, "path": path}
 
 
 @router.post("/api/library/delete")

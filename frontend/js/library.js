@@ -2,7 +2,7 @@
  * NoFrame Studio — Library tab (Gallery, Filters, Infinite Scroll, HUD Inspector, Compare Pick-2, Delete Modal).
  */
 import { apiFetch } from './api.js';
-import { closeAllDropdowns, esc, showToast, formatDuration } from './dom.js';
+import { closeAllDropdowns, esc, showToast, formatDuration, copyImageUrlToClipboard } from './dom.js';
 import { openLightbox, openPairCompare, isViewerOpen, getViewerMode } from './viewer.js';
 import { sendImageToCanvas, loadRecordInEditor } from './edit.js';
 
@@ -19,6 +19,8 @@ const PAGE_SIZE = 40;
 let filterBookmarked = false;
 let filterModel = 'all';
 let filterLora = 'all';
+let filterQuery = '';
+let searchDebounceTimer = null;
 let gridCols = 4;
 
 let activeId = null;
@@ -38,7 +40,7 @@ let pendingDeleteIds = [];
 let sentinelObserver = null;
 
 function isAnyFilterActive() {
-  return filterBookmarked || filterModel !== 'all' || filterLora !== 'all';
+  return filterBookmarked || filterModel !== 'all' || filterLora !== 'all' || Boolean(filterQuery.trim());
 }
 
 function updateFilterUI() {
@@ -264,6 +266,8 @@ function renderInspector(detail) {
   const modelEl = document.getElementById('hist-meta-model');
   const genEl = document.getElementById('hist-meta-gen');
   const favBtn = document.getElementById('hist-fav-toggle-btn');
+  const copyImgBtn = document.getElementById('hist-copy-img-btn');
+  const revealBtn = document.getElementById('hist-reveal-btn');
 
   if (!detail) {
     activeId = null;
@@ -274,6 +278,8 @@ function renderInspector(detail) {
     }
     if (genEl) genEl.textContent = '—';
     if (favBtn) favBtn.disabled = true;
+    if (copyImgBtn) copyImgBtn.disabled = true;
+    if (revealBtn) revealBtn.disabled = true;
     const hero = document.getElementById('hist-hero-img');
     if (hero) hero.removeAttribute('src');
     for (const [figId, imgId] of [
@@ -297,6 +303,8 @@ function renderInspector(detail) {
   }
 
   if (favBtn) favBtn.disabled = false;
+  if (copyImgBtn) copyImgBtn.disabled = false;
+  if (revealBtn) revealBtn.disabled = false;
   setInspectorButtonsDisabled(false, detail);
 
   const p = detail.params || {};
@@ -544,6 +552,9 @@ async function fetchLibraryPage(reset = false) {
     model: filterModel,
     lora: filterLora,
   });
+  if (filterQuery.trim()) {
+    qs.set('q', filterQuery.trim());
+  }
 
   try {
     const res = await apiFetch(`/api/library?${qs.toString()}`);
@@ -712,6 +723,11 @@ export async function handleLibraryAction(action, el, ev) {
       filterBookmarked = false;
       filterModel = 'all';
       filterLora = 'all';
+      filterQuery = '';
+      {
+        const sIn = document.getElementById('lib-search-input');
+        if (sIn) sIn.value = '';
+      }
       return fetchLibraryPage(true);
 
     case 'lib-card-fav':
@@ -957,6 +973,30 @@ export async function handleLibraryAction(action, el, ev) {
       return;
     }
 
+    case 'lib-copy-img': {
+      const url = activeDetail?.urls?.[activeStage] || activeDetail?.urls?.out;
+      if (!url) {
+        showToast('No image available to copy', 'warn', 2000);
+        return;
+      }
+      try {
+        await copyImageUrlToClipboard(url);
+        showToast('Image copied to clipboard', 'ok', 1800);
+      } catch (err) {
+        showToast(`Copy failed: ${err.message}`, 'err', 2600);
+      }
+      return;
+    }
+
+    case 'lib-reveal': {
+      if (!activeDetail?.id) return;
+      const kind = activeDetail?.urls?.[activeStage] ? activeStage : 'out';
+      await apiFetch(`/api/library/${encodeURIComponent(activeDetail.id)}/reveal?kind=${encodeURIComponent(kind)}`, {
+        method: 'POST',
+      });
+      return;
+    }
+
     default:
       return;
   }
@@ -1022,6 +1062,30 @@ export function handleLibraryKey(ev) {
 }
 
 export function initLibrary() {
+  const searchEl = document.getElementById('lib-search-input');
+  if (searchEl) {
+    searchEl.addEventListener('input', () => {
+      filterQuery = searchEl.value || '';
+      clearTimeout(searchDebounceTimer);
+      searchDebounceTimer = setTimeout(() => {
+        fetchLibraryPage(true);
+      }, 220);
+    });
+    searchEl.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Escape') {
+        if (searchEl.value) {
+          ev.stopPropagation();
+          searchEl.value = '';
+          filterQuery = '';
+          clearTimeout(searchDebounceTimer);
+          fetchLibraryPage(true);
+        } else {
+          searchEl.blur();
+        }
+      }
+    });
+  }
+
   const sentinel = document.getElementById('lib-scroll-sentinel');
   const grid = document.getElementById('lib-gallery-grid');
   if (sentinel && grid && 'IntersectionObserver' in window) {

@@ -72,13 +72,13 @@
       align-items: center;
       justify-content: center;
       padding: 16px;
-      background: rgba(7, 7, 10, 0.78);
-      backdrop-filter: blur(10px);
-      -webkit-backdrop-filter: blur(10px);
+      background: rgba(7, 7, 10, 0.42);
+      backdrop-filter: blur(3px);
+      -webkit-backdrop-filter: blur(3px);
       opacity: 0;
       visibility: hidden;
       pointer-events: none;
-      transition: opacity 0.18s ease, visibility 0.18s ease;
+      transition: opacity 0.14s ease, visibility 0.14s ease;
     }
     #delete-confirm-modal.is-open {
       opacity: 1;
@@ -87,13 +87,13 @@
     }
     #delete-confirm-card {
       width: 100%;
-      max-width: 380px;
+      max-width: 320px;
       background: var(--fs-card);
-      border: 1px solid var(--fs-line);
-      border-radius: 18px;
-      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04), 0 24px 64px rgba(0, 0, 0, 0.85);
-      transform: translateY(8px) scale(0.96);
-      transition: transform 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+      border: 1px solid var(--fs-line-2);
+      border-radius: 14px;
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05), 0 16px 40px rgba(0, 0, 0, 0.65);
+      transform: translateY(4px) scale(0.98);
+      transition: transform 0.16s cubic-bezier(0.16, 1, 0.3, 1);
       overflow: hidden;
     }
     #delete-confirm-modal.is-open #delete-confirm-card {
@@ -787,6 +787,57 @@
     .hud-strip:hover .hud-chevron {
       color: var(--fs-text-hi, #ffffff);
     }
+
+/* Library Search Field */
+.lib-search-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 100%;
+}
+.lib-search-icon {
+  position: absolute;
+  left: 11px;
+  width: 13px;
+  height: 13px;
+  color: var(--fs-mut);
+  pointer-events: none;
+  transition: color 0.15s ease;
+}
+.lib-search-input {
+  width: 100%;
+  height: 28px;
+  padding: 0 12px 0 30px;
+  border-radius: 9999px;
+  background: var(--fs-field);
+  border: 1px solid var(--fs-line);
+  color: var(--fs-text);
+  font-size: 11.5px;
+  font-family: inherit;
+  outline: none;
+  transition: border-color 0.16s ease, background-color 0.16s ease, box-shadow 0.16s ease;
+  -webkit-appearance: none;
+  appearance: none;
+}
+.lib-search-input::placeholder {
+  color: var(--fs-mut);
+  opacity: 0.8;
+}
+.lib-search-input:hover {
+  border-color: var(--fs-line-2);
+}
+.lib-search-input:focus {
+  border-color: var(--fs-acc);
+  background: var(--fs-card-2);
+  box-shadow: 0 0 0 2px rgba(163, 179, 80, 0.12);
+}
+.lib-search-wrap:focus-within .lib-search-icon {
+  color: var(--fs-acc);
+}
+.lib-search-input::-webkit-search-cancel-button {
+  -webkit-appearance: none;
+  appearance: none;
+}
 
 /* Modal Z-index layering scale (Viewer < Guide < Delete/Confirm < Toast) */
 #cmp-modal {

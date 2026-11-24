@@ -8,7 +8,7 @@
  */
 import { state, setState, getLlmDisplayName } from './state.js';
 import { apiFetch } from './api.js';
-import { esc, showToast, closeAllDropdowns, formatDuration } from './dom.js';
+import { esc, showToast, closeAllDropdowns, formatDuration, copyImageUrlToClipboard } from './dom.js';
 import { renderHeaderBusyDots } from './settings.js';
 import {
   exportCanvasBlobs,
@@ -830,6 +830,8 @@ function renderResultPreview() {
   const empty = document.getElementById('result-empty');
   const btnToCanvas = document.getElementById('btn-result-to-canvas');
   const btnCmp = document.getElementById('btn-result-compare');
+  const btnCopyImg = document.getElementById('btn-result-copy-img');
+  const btnReveal = document.getElementById('btn-result-reveal');
   const seedDisp = document.getElementById('used-seed-display');
   const copyBtn = document.getElementById('copy-seed-btn');
   const reuseBtn = document.getElementById('reuse-seed-btn');
@@ -842,6 +844,8 @@ function renderResultPreview() {
     if (empty) empty.classList.remove('hidden');
     syncResultToCanvasBtn();
     if (btnCmp) btnCmp.disabled = true;
+    if (btnCopyImg) btnCopyImg.disabled = true;
+    if (btnReveal) btnReveal.disabled = true;
     if (seedDisp) {
       seedDisp.textContent = '—';
       seedDisp.className = 'font-mono text-xs text-[var(--fs-mut)] font-semibold tracking-wider select-all';
@@ -860,6 +864,8 @@ function renderResultPreview() {
   if (empty) empty.classList.add('hidden');
   syncResultToCanvasBtn();
   if (btnCmp) btnCmp.disabled = false;
+  if (btnCopyImg) btnCopyImg.disabled = false;
+  if (btnReveal) btnReveal.disabled = !lastResult.genId;
   if (seedDisp) {
     seedDisp.textContent = String(lastResult.seed ?? '—');
     seedDisp.className = 'font-mono text-xs text-[var(--fs-acc)] font-semibold tracking-wider select-all';
@@ -1413,9 +1419,39 @@ export async function handleEditAction(action, el, ev) {
       return;
     case 'edit-result-compare':
       if (lastResult?.outUrl) {
-        const leftUrl = lastResult.refUrl || lastResult.rawUrl || lastResult.outUrl;
-        const leftLabel = lastResult.refUrl ? 'Reference' : lastResult.rawUrl ? 'Pre-upscale' : 'Result';
-        openPairCompare(leftUrl, leftLabel, lastResult.outUrl, 'Result');
+        if (lastResult.refUrl || lastResult.rawUrl) {
+          openLightbox(
+            {
+              id: lastResult.genId,
+              seq: lastResult.genId ? lastResult.genId.replace(/^gen_0*/, '').split('_')[0] : '—',
+              urls: {
+                out: lastResult.outUrl,
+                raw: lastResult.rawUrl || null,
+                ref: lastResult.refUrl || null,
+              },
+            },
+            'out',
+            'compare',
+            null
+          );
+        } else {
+          openPairCompare(lastResult.outUrl, 'Result', lastResult.outUrl, 'Result');
+        }
+      }
+      return;
+    case 'edit-result-copy-img':
+      if (lastResult?.outUrl) {
+        try {
+          await copyImageUrlToClipboard(lastResult.outUrl);
+          showToast('Image copied to clipboard', 'ok', 1800);
+        } catch (err) {
+          showToast(`Copy failed: ${err.message}`, 'err', 2600);
+        }
+      }
+      return;
+    case 'edit-result-reveal':
+      if (lastResult?.genId) {
+        await apiFetch(`/api/library/${encodeURIComponent(lastResult.genId)}/reveal?kind=out`, { method: 'POST' });
       }
       return;
     case 'edit-result-view':

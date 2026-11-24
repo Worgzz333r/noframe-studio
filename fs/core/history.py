@@ -400,8 +400,9 @@ def list_records(
     bookmarked_only: bool = False,
     model_filter: str = "all",
     lora_filter: str = "all",
+    query: str = "",
 ) -> dict[str, Any]:
-    """Return newest-first paginated Library listing with filter facets."""
+    """Return newest-first paginated Library listing with filter facets and optional text/seed search."""
     all_recs = [r for r in ensure_migrated() if r.get("out") and os.path.isfile(str(r["out"]))]
     total_all = len(all_recs)
     bookmarked_count = sum(1 for r in all_recs if r.get("bookmarked"))
@@ -415,12 +416,14 @@ def list_records(
         if lr:
             loras_set.add(lr)
 
+    q_low = (query or "").strip().lower()
     filtered: list[tuple[int, dict[str, Any]]] = []
     for idx, r in enumerate(all_recs):
         if bookmarked_only and not r.get("bookmarked"):
             continue
         p = r.get("params") or {}
-        if model_filter != "all" and _norm_model(p) != model_filter:
+        model_val = _norm_model(p)
+        if model_filter != "all" and model_val != model_filter:
             continue
         lr = _norm_lora(p.get("lora"))
         if lora_filter == "__none__":
@@ -428,6 +431,21 @@ def list_records(
                 continue
         elif lora_filter != "all" and lr != lora_filter:
             continue
+        if q_low:
+            haystack = " ".join(
+                str(x)
+                for x in (
+                    idx + 1,
+                    f"#{idx + 1}",
+                    r.get("prompt") or "",
+                    r.get("prompt_raw") or "",
+                    p.get("seed") if p.get("seed") is not None else "",
+                    model_val,
+                    lr or "",
+                )
+            ).lower()
+            if q_low not in haystack:
+                continue
         filtered.append((idx + 1, r))
 
     filtered.reverse()  # newest first

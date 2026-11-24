@@ -116,7 +116,13 @@
             </div>
 
             <div class="mc-group">
-              <button type="button" class="mc-t" id="tool-invert" data-action="mc-invert" title="Invert mask (I)" disabled>
+              <button type="button" class="mc-t" id="tool-grow" data-action="mc-grow" title="Grow mask (+2px)" disabled>
+                <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2"/><path d="M12 9v6M9 12h6"/></svg>
+              </button>
+              <button type="button" class="mc-t" id="tool-shrink" data-action="mc-shrink" title="Shrink mask (−2px)" disabled>
+                <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2"/><path d="M9 12h6"/></svg>
+              </button>
+              <button type="button" class="mc-t" id="tool-invert" data-action="mc-invert" title="Invert mask (I) · Hold H to peek" disabled>
                 <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24"><path d="M4 4h.01M8 4h.01M12 4h.01M16 4h.01M4 8h.01M4 12h.01M4 16h.01"/><rect x="8" y="8" width="12" height="12" rx="3"/></svg>
               </button>
               <button type="button" class="mc-t hover:!text-rose-400" id="mc-btn-clear" data-action="mc-clear" title="Clear mask" disabled>
@@ -599,8 +605,16 @@
     <!-- Right Column: Result & Actions (50% Equal Split, Sticky on Desktop) -->
     <div id="qwen-right-col" class="space-y-5 lg:sticky lg:top-4">
       <div class="fs-card space-y-4">
-        <div class="flex items-center justify-between pb-0.5">
+        <div class="flex items-center justify-between pb-0.5 gap-2">
           <p class="fs-sec !m-0">Result Preview</p>
+          <div class="flex items-center gap-1.5 shrink-0">
+            <button type="button" id="btn-result-copy-img" data-action="edit-result-copy-img" disabled class="w-7 h-7 rounded-md border border-[var(--fs-line)] bg-[var(--fs-field)] text-[var(--fs-mut)] hover:text-[var(--fs-acc)] hover:border-[var(--fs-acc)] transition-all flex items-center justify-center cursor-pointer shadow-sm disabled:opacity-40 disabled:pointer-events-none" title="Copy image to clipboard">
+              <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+            </button>
+            <button type="button" id="btn-result-reveal" data-action="edit-result-reveal" disabled class="w-7 h-7 rounded-md border border-[var(--fs-line)] bg-[var(--fs-field)] text-[var(--fs-mut)] hover:text-[var(--fs-acc)] hover:border-[var(--fs-acc)] transition-all flex items-center justify-center cursor-pointer shadow-sm disabled:opacity-40 disabled:pointer-events-none" title="Reveal file in Explorer">
+              <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+            </button>
+          </div>
         </div>
 
         <div class="relative w-full aspect-square bg-[var(--fs-bg)] border-[1.5px] border-solid border-[rgba(255,255,255,0.13)] hover:border-[var(--fs-acc)] transition-colors rounded-2xl flex flex-col items-center justify-center text-center p-6 overflow-hidden" id="result-box">
@@ -1185,6 +1199,12 @@
         </button>
       </div>
 
+      <!-- Search Row (prompt, seed, #seq, model, LoRA) -->
+      <div id="lib-search-wrap" class="lib-search-wrap">
+        <svg class="lib-search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+        <input id="lib-search-input" type="search" autocomplete="off" placeholder="Search prompt, seed, #id…" class="lib-search-input">
+      </div>
+
       <!-- Gallery Grid Wrapper (Hosts floating Compare Pick hint with zero layout shift) -->
       <div class="relative flex-1 min-h-0 flex flex-col">
       <!-- Gallery Grid (Adaptive desktop height with custom scroll) -->
@@ -1255,7 +1275,13 @@
             <span id="hist-meta-gen" class="shrink-0">—</span>
           </div>
         </div>
-        <div class="flex items-center shrink-0">
+        <div class="flex items-center gap-1.5 shrink-0">
+          <button type="button" id="hist-copy-img-btn" data-action="lib-copy-img" class="w-7 h-7 rounded-md border border-[var(--fs-line)] bg-[var(--fs-field)] text-[var(--fs-mut)] hover:text-[var(--fs-acc)] hover:border-[var(--fs-acc)] transition-all flex items-center justify-center cursor-pointer shadow-sm disabled:opacity-40 disabled:pointer-events-none" title="Copy active image to clipboard" disabled>
+            <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+          </button>
+          <button type="button" id="hist-reveal-btn" data-action="lib-reveal" class="w-7 h-7 rounded-md border border-[var(--fs-line)] bg-[var(--fs-field)] text-[var(--fs-mut)] hover:text-[var(--fs-acc)] hover:border-[var(--fs-acc)] transition-all flex items-center justify-center cursor-pointer shadow-sm disabled:opacity-40 disabled:pointer-events-none" title="Reveal active file in Explorer" disabled>
+            <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+          </button>
           <button type="button" id="hist-fav-toggle-btn" data-action="lib-toggle-current-fav" class="w-7 h-7 rounded-md border border-[var(--fs-line)] bg-[var(--fs-field)] text-[var(--fs-mut)] hover:text-[#fbbf24] hover:border-[#fbbf24]/70 transition-all flex items-center justify-center cursor-pointer shadow-sm disabled:opacity-40 disabled:pointer-events-none" title="Bookmark (B)" disabled>
             <span class="fav-icon flex items-center justify-center pointer-events-none">
               <svg class="ico-bm-outline w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path></svg>
@@ -1922,13 +1948,19 @@
         <!-- Compare mode clean labels (outside image, zero pixel obstruction) -->
         <div id="viewer-bar-compare" class="hidden items-center gap-2 px-3 py-1 rounded-lg bg-black/65 backdrop-blur-md border border-white/15 text-[11px] font-mono shadow-lg">
           <span id="cmp-flt-lbl-left" class="font-bold text-white">Reference</span>
+          <button type="button" id="cmp-left-src-toggle" data-action="viewer-cmp-source" class="hidden px-1.5 py-0.5 rounded bg-white/10 hover:bg-white/20 text-[10px] text-white/80 hover:text-white transition-colors cursor-pointer" title="Switch left compare source (Ref ↔ Pre-upscale)">⇄ Raw</button>
           <svg class="w-3.5 h-3.5 text-white/40 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m8 9-3 3 3 3m8-6 3 3-3 3"/></svg>
           <span id="cmp-flt-lbl-right" class="font-bold text-[var(--fs-acc)]">Result</span>
         </div>
       </div>
 
-      <!-- Right: Close Button -->
+      <!-- Right: Zoom Controls + Close Button -->
       <div class="justify-self-end flex items-center gap-2">
+        <div class="inline-flex items-center gap-0.5 p-0.5 rounded-lg bg-black/60 backdrop-blur-md border border-white/15 text-[11px] font-mono shadow-lg">
+          <button type="button" data-action="viewer-zoom-out" class="px-2 py-1 rounded-md text-white/75 hover:text-white hover:bg-white/10 transition-colors cursor-pointer" title="Zoom out (-)">−</button>
+          <button type="button" id="viewer-zoom-label" data-action="viewer-zoom-reset" class="px-2 py-1 rounded-md text-white/85 hover:text-white hover:bg-white/10 transition-colors cursor-pointer" title="Reset zoom (0 / Double-click)">100%</button>
+          <button type="button" data-action="viewer-zoom-in" class="px-2 py-1 rounded-md text-white/75 hover:text-white hover:bg-white/10 transition-colors cursor-pointer" title="Zoom in (+)">+</button>
+        </div>
         <button type="button" data-action="viewer-close" class="px-3 py-1.5 rounded-md bg-black/60 hover:bg-black/85 backdrop-blur-md border border-white/20 text-xs font-mono text-white/90 hover:text-white flex items-center gap-1.5 shadow-xl transition-all cursor-pointer group" title="Close (Esc)">
           <svg class="w-3.5 h-3.5 text-white/70 group-hover:text-white transition-colors" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M18 6 6 18M6 6l12 12"/></svg>
           <span>Close</span>
@@ -1947,11 +1979,13 @@
 
     <!-- Pure Unobstructed Photo Stage (Maximized in remaining viewport) -->
     <div class="relative my-auto w-[min(92vw,1320px)] h-[calc(100vh-76px)] touch-none select-none overflow-hidden rounded-none border border-white/10 shadow-[0_25px_60px_-15px_rgba(0,0,0,0.85)] bg-[#070709]" id="cmp-stage-slider">
-      <!-- Layer 2: Right/After Image (or Single Image in View mode) -->
-      <img id="cmp-img-right" class="w-full h-full object-contain pointer-events-none block select-none" alt="Right comparison image">
-      
-      <!-- Layer 1: Left/Before Image (Clipped, Compare mode only) -->
-      <img id="cmp-img-left" class="absolute inset-0 w-full h-full object-contain pointer-events-none select-none" style="clip-path: inset(0 50% 0 0);" alt="Left comparison image">
+      <div id="cmp-zoom-layer" class="relative w-full h-full">
+        <!-- Layer 2: Right/After Image (or Single Image in View mode) -->
+        <img id="cmp-img-right" class="w-full h-full object-contain pointer-events-none block select-none" alt="Right comparison image">
+        
+        <!-- Layer 1: Left/Before Image (Clipped, Compare mode only) -->
+        <img id="cmp-img-left" class="absolute inset-0 w-full h-full object-contain pointer-events-none select-none" style="clip-path: inset(0 50% 0 0);" alt="Left comparison image">
+      </div>
       
       <!-- Split Divider Line & Handle (Compare mode only, crisp hairline without glow) -->
       <div id="cmp-split-bar" class="absolute top-0 bottom-0 w-[1px] bg-white/80 pointer-events-none" style="left: 50%; box-shadow: 0 0 0 0.5px rgba(0,0,0,0.45);">
@@ -1964,67 +1998,39 @@
   </div>
 
   <!-- ================================================================= -->
-  <!-- DELETE CONFIRMATION MODAL (NoFrame Studio Style)                  -->
+  <!-- DELETE CONFIRMATION MODAL (Compact Minimalist Style)              -->
   <!-- ================================================================= -->
   <div id="delete-confirm-modal" role="dialog" aria-modal="true" aria-labelledby="del-modal-title" data-action="lib-delete-backdrop">
     <div id="delete-confirm-card">
-      <!-- Studio Header Strip -->
-      <div class="flex items-center justify-between px-5 py-3.5 border-b border-[var(--fs-line-0)]">
-        <div class="flex items-center gap-2">
-          <span class="w-1.5 h-1.5 rounded-full bg-[var(--fs-danger)]"></span>
-          <span class="text-[11px] font-semibold uppercase tracking-[0.08em] text-[var(--fs-danger)]">Confirm Deletion</span>
+      <div class="p-4 space-y-3">
+        <div class="space-y-1">
+          <div class="flex items-center justify-between gap-2">
+            <h3 id="del-modal-title" class="text-[13px] font-semibold text-[var(--fs-text-hi)] m-0">Remove this generation?</h3>
+            <span id="del-modal-badge" class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[var(--fs-card-2)] border border-[var(--fs-line)] text-[var(--fs-mut)] shrink-0">GEN #—</span>
+          </div>
+          <p id="del-modal-desc" class="text-[11.5px] text-[var(--fs-mut)] leading-relaxed m-0">Permanently deleted from Library.</p>
         </div>
-        <div class="flex items-center gap-2">
-          <span id="del-modal-badge" class="text-[10.5px] font-mono px-2 py-0.5 rounded-md bg-[var(--fs-card-2)] border border-[var(--fs-line)] text-[var(--fs-mid)]">GEN #—</span>
-          <button type="button" data-action="lib-delete-cancel" class="text-[var(--fs-mut)] hover:text-[var(--fs-text-hi)] transition-colors cursor-pointer p-0.5" title="Close (Esc)">
-            <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6 6 18M6 6l12 12"/></svg>
-          </button>
-        </div>
-      </div>
-
-      <!-- Body -->
-      <div class="p-5 space-y-4">
-        <div class="space-y-1.5">
-          <h3 id="del-modal-title" class="text-[14px] font-semibold text-[var(--fs-text-hi)] m-0">Remove this generation?</h3>
-          <p id="del-modal-desc" class="text-xs text-[var(--fs-mut)] leading-relaxed m-0">The rendered image and its saved parameters will be permanently deleted from Library.</p>
-        </div>
-
-        <div class="flex items-center justify-between px-3 py-2 rounded-xl bg-[var(--fs-field)] border border-[var(--fs-line-0)] text-[11px] font-mono text-[var(--fs-mut)]">
-          <span>This action cannot be undone</span>
-          <span class="text-[10px] opacity-70">ESC to cancel</span>
-        </div>
-
-        <!-- Symmetric Studio Action Row -->
-        <div class="grid grid-cols-2 gap-2.5 pt-0.5">
-          <button type="button" id="del-modal-cancel-btn" data-action="lib-delete-cancel" class="btn btn-md btn-secondary w-full text-xs">Cancel</button>
-          <button type="button" id="del-modal-confirm-btn" data-action="lib-delete-confirm" class="btn btn-md btn-danger w-full text-xs font-semibold">Delete Record</button>
+        <div class="grid grid-cols-2 gap-2 pt-0.5">
+          <button type="button" id="del-modal-cancel-btn" data-action="lib-delete-cancel" class="btn btn-sm btn-secondary w-full text-xs">Cancel</button>
+          <button type="button" id="del-modal-confirm-btn" data-action="lib-delete-confirm" class="btn btn-sm btn-danger w-full text-xs font-semibold">Delete</button>
         </div>
       </div>
     </div>
   </div>
 
   <!-- ================================================================= -->
-  <!-- REUSABLE CONFIRMATION MODAL (replaces native window.confirm)      -->
+  <!-- REUSABLE CONFIRMATION MODAL (Compact Minimalist Style)            -->
   <!-- ================================================================= -->
   <div id="fs-confirm-modal" role="dialog" aria-modal="true" aria-labelledby="fs-confirm-title">
     <div id="fs-confirm-card">
-      <div class="flex items-center justify-between px-5 py-3.5 border-b border-[var(--fs-line-0)]">
-        <div class="flex items-center gap-2">
-          <span id="fs-confirm-dot" class="w-1.5 h-1.5 rounded-full bg-[var(--fs-danger)]"></span>
-          <span id="fs-confirm-kicker" class="text-[11px] font-semibold uppercase tracking-[0.08em] text-[var(--fs-danger)]">Confirm Action</span>
+      <div class="p-4 space-y-3">
+        <div class="space-y-1">
+          <h3 id="fs-confirm-title" class="text-[13px] font-semibold text-[var(--fs-text-hi)] m-0">Are you sure?</h3>
+          <p id="fs-confirm-desc" class="text-[11.5px] text-[var(--fs-mut)] leading-relaxed m-0"></p>
         </div>
-        <button type="button" id="fs-confirm-close" class="text-[var(--fs-mut)] hover:text-[var(--fs-text-hi)] transition-colors cursor-pointer p-0.5" title="Cancel (Esc)">
-          <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6 6 18M6 6l12 12"/></svg>
-        </button>
-      </div>
-      <div class="p-5 space-y-4">
-        <div class="space-y-1.5">
-          <h3 id="fs-confirm-title" class="text-[14px] font-semibold text-[var(--fs-text-hi)] m-0">Are you sure?</h3>
-          <p id="fs-confirm-desc" class="text-xs text-[var(--fs-mut)] leading-relaxed m-0"></p>
-        </div>
-        <div class="grid grid-cols-2 gap-2.5 pt-0.5">
-          <button type="button" id="fs-confirm-cancel" class="btn btn-md btn-secondary w-full text-xs">Cancel</button>
-          <button type="button" id="fs-confirm-ok" class="btn btn-md btn-danger w-full text-xs font-semibold">Confirm</button>
+        <div class="grid grid-cols-2 gap-2 pt-0.5">
+          <button type="button" id="fs-confirm-cancel" class="btn btn-sm btn-secondary w-full text-xs">Cancel</button>
+          <button type="button" id="fs-confirm-ok" class="btn btn-sm btn-danger w-full text-xs font-semibold">Confirm</button>
         </div>
       </div>
     </div>

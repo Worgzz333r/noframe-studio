@@ -1,15 +1,26 @@
 /**
- * NoFrame Studio — Unified Fullscreen Lightbox & Split Compare Slider.
+ * NoFrame Studio — Unified Fullscreen Lightbox & Split Compare Slider
+ * with synchronized Zoom/Pan and Ref ↔ Pre-upscale compare source toggle.
  */
 
 let isOpen = false;
 let viewerMode = 'view'; // 'view' | 'compare'
 let isPairCompare = false;
 let currentStage = 'out'; // 'out' | 'raw' | 'ref'
+let cmpLeftSource = 'ref'; // 'ref' | 'raw'
 let currentDetail = null;
 let navCallback = null; // (delta: -1 | 1) => void
 let splitPct = 50;
-let dragging = false;
+let zoom = 1;
+let panX = 0;
+let panY = 0;
+let draggingSplit = false;
+let panning = false;
+let panStartX = 0;
+let panStartY = 0;
+let panOriginX = 0;
+let panOriginY = 0;
+let spaceHeld = false;
 let cachedEls = null;
 
 function getEls() {
@@ -24,12 +35,15 @@ function getEls() {
     barCompare: document.getElementById('viewer-bar-compare'),
     lblLeft: document.getElementById('cmp-flt-lbl-left'),
     lblRight: document.getElementById('cmp-flt-lbl-right'),
+    cmpSrcToggle: document.getElementById('cmp-left-src-toggle'),
+    zoomLabel: document.getElementById('viewer-zoom-label'),
     stageOut: document.getElementById('viewer-stage-out'),
     stageRaw: document.getElementById('viewer-stage-raw'),
     stageRef: document.getElementById('viewer-stage-ref'),
     navPrev: document.getElementById('viewer-nav-prev'),
     navNext: document.getElementById('viewer-nav-next'),
     stageSlider: document.getElementById('cmp-stage-slider'),
+    zoomLayer: document.getElementById('cmp-zoom-layer'),
     imgRight: document.getElementById('cmp-img-right'),
     imgLeft: document.getElementById('cmp-img-left'),
     splitBar: document.getElementById('cmp-split-bar'),
@@ -61,11 +75,85 @@ export function getViewerMode() {
   return viewerMode;
 }
 
+function clampPan() {
+  const { stageSlider } = getEls();
+  if (!stageSlider || zoom <= 1) {
+    panX = 0;
+    panY = 0;
+    return;
+  }
+  const maxX = ((zoom - 1) * stageSlider.clientWidth) / 2;
+  const maxY = ((zoom - 1) * stageSlider.clientHeight) / 2;
+  panX = Math.max(-maxX, Math.min(maxX, panX));
+  panY = Math.max(-maxY, Math.min(maxY, panY));
+}
+
+function applyTransformAndSplit() {
+  const { stageSlider, zoomLayer, imgLeft, splitBar, zoomLabel } = getEls();
+  clampPan();
+  if (zoomLayer) {
+    zoomLayer.style.transform = `translate(${panX}px, ${panY}px) scale(${zoom})`;
+  }
+  if (zoomLabel) {
+    zoomLabel.textContent = `${Math.round(zoom * 100)}%`;
+  }
+  if (splitBar) {
+    splitBar.style.left = `${splitPct}%`;
+  }
+  if (imgLeft) {
+    const stageW = stageSlider?.clientWidth || 1;
+    const panPct = (panX / stageW) * 100;
+    const localSplitPct = 50 + (splitPct - 50 - panPct) / zoom;
+    const clipRight = Math.max(0, Math.min(100, 100 - localSplitPct));
+    imgLeft.style.clipPath = `inset(0 ${clipRight}% 0 0)`;
+  }
+  updateStageCursor();
+}
+
+function updateStageCursor() {
+  const { stageSlider } = getEls();
+  if (!stageSlider) return;
+  const showCompare = isPairCompare || viewerMode === 'compare';
+  stageSlider.classList.toggle('cursor-ew-resize', showCompare && !spaceHeld && !panning);
+  if (panning) {
+    stageSlider.style.cursor = 'grabbing';
+  } else if (spaceHeld || (!showCompare && zoom > 1)) {
+    stageSlider.style.cursor = 'grab';
+  } else {
+    stageSlider.style.cursor = '';
+  }
+}
+
+function resetZoom() {
+  zoom = 1;
+  panX = 0;
+  panY = 0;
+  applyTransformAndSplit();
+}
+
+function setZoomAt(nextZoom, clientX = null, clientY = null) {
+  const clamped = Math.max(1, Math.min(6, Number(nextZoom) || 1));
+  const { stageSlider } = getEls();
+  if (stageSlider && clientX !== null && clientY !== null && clamped > 1) {
+    const rect = stageSlider.getBoundingClientRect();
+    const cx = clientX - (rect.left + rect.width / 2);
+    const cy = clientY - (rect.top + rect.height / 2);
+    const ratio = clamped / zoom;
+    panX = cx - (cx - panX) * ratio;
+    panY = cy - (cy - panY) * ratio;
+  }
+  zoom = clamped;
+  if (zoom <= 1.001) {
+    zoom = 1;
+    panX = 0;
+    panY = 0;
+  }
+  applyTransformAndSplit();
+}
+
 function setSplit(pct) {
   splitPct = Math.max(0, Math.min(100, pct));
-  const { imgLeft, splitBar } = getEls();
-  if (imgLeft) imgLeft.style.clipPath = `inset(0 ${100 - splitPct}% 0 0)`;
-  if (splitBar) splitBar.style.left = `${splitPct}%`;
+  applyTransformAndSplit();
 }
 
 function renderViewer() {
@@ -94,11 +182,10 @@ function renderViewer() {
 
   if (els.imgLeft) els.imgLeft.style.display = showCompare ? 'block' : 'none';
   if (els.splitBar) els.splitBar.style.display = showCompare ? 'block' : 'none';
-  if (els.stageSlider) {
-    els.stageSlider.classList.toggle('cursor-ew-resize', showCompare);
-  }
 
-  if (!isPairCompare && currentDetail) {
+  if (isPairCompare) {
+    if (els.cmpSrcToggle) els.cmpSrcToggle.classList.add('hidden');
+  } else if (currentDetail) {
     const urls = currentDetail.urls || {};
     if (els.genLabel) els.genLabel.textContent = `GEN #${currentDetail.seq || '—'}`;
     if (els.stageRaw) els.stageRaw.style.display = urls.raw ? 'inline-block' : 'none';
@@ -110,19 +197,31 @@ function renderViewer() {
     if (els.stageRaw) els.stageRaw.className = currentStage === 'raw' ? stageActive : stageIdle;
     if (els.stageRef) els.stageRef.className = currentStage === 'ref' ? stageActive : stageIdle;
 
+    const hasBoth = Boolean(urls.ref && urls.raw);
+    if (cmpLeftSource === 'raw' && !urls.raw) cmpLeftSource = 'ref';
+    if (cmpLeftSource === 'ref' && !urls.ref) cmpLeftSource = 'raw';
+
+    if (els.cmpSrcToggle) {
+      els.cmpSrcToggle.classList.toggle('hidden', !hasBoth);
+      if (hasBoth) {
+        els.cmpSrcToggle.textContent = cmpLeftSource === 'ref' ? '⇄ Raw' : '⇄ Ref';
+      }
+    }
+
     if (showCompare) {
-      const leftUrl = urls.ref || urls.raw || urls.out || '';
+      const useRaw = cmpLeftSource === 'raw' && urls.raw;
+      const leftUrl = useRaw ? urls.raw : (urls.ref || urls.raw || urls.out || '');
       const rightUrl = urls.out || '';
-      if (els.lblLeft) els.lblLeft.textContent = urls.ref ? 'Reference' : urls.raw ? 'Pre-upscale' : 'Result';
+      if (els.lblLeft) els.lblLeft.textContent = useRaw ? 'Pre-upscale' : (urls.ref ? 'Reference' : urls.raw ? 'Pre-upscale' : 'Result');
       if (els.lblRight) els.lblRight.textContent = 'Result';
       setImgUrl(els.imgLeft, leftUrl);
       setImgUrl(els.imgRight, rightUrl);
-      setSplit(splitPct);
     } else {
       const url = urls[currentStage] || urls.out || '';
       setImgUrl(els.imgRight, url);
     }
   }
+  applyTransformAndSplit();
 }
 
 export function openLightbox(detail, initialStage = 'out', initialMode = 'view', onNav = null) {
@@ -133,7 +232,13 @@ export function openLightbox(detail, initialStage = 'out', initialMode = 'view',
   viewerMode = initialMode === 'compare' && hasComparisonSource(detail) ? 'compare' : 'view';
   isPairCompare = false;
   navCallback = onNav;
-  if (!wasOpen) splitPct = 50;
+  if (!wasOpen) {
+    splitPct = 50;
+    cmpLeftSource = 'ref';
+  }
+  zoom = 1;
+  panX = 0;
+  panY = 0;
 
   const { modal } = getEls();
   if (!modal) return;
@@ -149,6 +254,9 @@ export function openPairCompare(leftUrl, leftLabel, rightUrl, rightLabel) {
   currentDetail = null;
   navCallback = null;
   splitPct = 50;
+  zoom = 1;
+  panX = 0;
+  panY = 0;
 
   const els = getEls();
   if (!els.modal) return;
@@ -161,11 +269,12 @@ export function openPairCompare(leftUrl, leftLabel, rightUrl, rightLabel) {
   els.modal.style.display = 'flex';
   isOpen = true;
   renderViewer();
-  setSplit(50);
 }
 
 export function closeViewer() {
-  dragging = false;
+  draggingSplit = false;
+  panning = false;
+  spaceHeld = false;
   const { modal } = getEls();
   if (!modal) return;
   modal.classList.add('hidden');
@@ -195,6 +304,20 @@ export function handleViewerAction(action, el, ev) {
       currentStage = el.dataset.stage || 'out';
       renderViewer();
       return;
+    case 'viewer-cmp-source':
+      if (isPairCompare || !currentDetail?.urls?.ref || !currentDetail?.urls?.raw) return;
+      cmpLeftSource = cmpLeftSource === 'ref' ? 'raw' : 'ref';
+      renderViewer();
+      return;
+    case 'viewer-zoom-in':
+      setZoomAt(zoom * 1.35);
+      return;
+    case 'viewer-zoom-out':
+      setZoomAt(zoom / 1.35);
+      return;
+    case 'viewer-zoom-reset':
+      resetZoom();
+      return;
     case 'viewer-prev':
       navCallback?.(-1);
       return;
@@ -210,6 +333,27 @@ export function handleViewerKey(ev) {
   if (!isOpen) return false;
   if (ev.key === 'Escape') {
     closeViewer();
+    return true;
+  }
+  if (ev.code === 'Space') {
+    ev.preventDefault();
+    spaceHeld = true;
+    updateStageCursor();
+    return true;
+  }
+  if (ev.key === '0' || ev.code === 'Digit0') {
+    ev.preventDefault();
+    resetZoom();
+    return true;
+  }
+  if (ev.key === '+' || ev.key === '=' || ev.code === 'Equal') {
+    ev.preventDefault();
+    setZoomAt(zoom * 1.35);
+    return true;
+  }
+  if (ev.key === '-' || ev.code === 'Minus') {
+    ev.preventDefault();
+    setZoomAt(zoom / 1.35);
     return true;
   }
   if (!isPairCompare) {
@@ -263,20 +407,66 @@ export function initViewer() {
     setSplit(pct);
   };
 
+  slider.addEventListener(
+    'wheel',
+    (e) => {
+      if (!isOpen) return;
+      e.preventDefault();
+      const factor = e.deltaY < 0 ? 1.18 : 1 / 1.18;
+      setZoomAt(zoom * factor, e.clientX, e.clientY);
+    },
+    { passive: false },
+  );
+
+  slider.addEventListener('dblclick', () => {
+    if (!isOpen) return;
+    if (zoom > 1.05) resetZoom();
+    else setZoomAt(2.2);
+  });
+
   slider.addEventListener('pointerdown', (e) => {
-    if (!isPairCompare && viewerMode !== 'compare') return;
-    dragging = true;
+    const showCompare = isPairCompare || viewerMode === 'compare';
+    const wantsPan = e.button === 1 || spaceHeld || (!showCompare && zoom > 1);
+    if (wantsPan && zoom > 1) {
+      e.preventDefault();
+      panning = true;
+      panStartX = e.clientX;
+      panStartY = e.clientY;
+      panOriginX = panX;
+      panOriginY = panY;
+      slider.setPointerCapture?.(e.pointerId);
+      updateStageCursor();
+      return;
+    }
+    if (!showCompare || e.button !== 0) return;
+    draggingSplit = true;
     slider.setPointerCapture?.(e.pointerId);
     updateFromClientX(e.clientX);
   });
+
   slider.addEventListener('pointermove', (e) => {
-    if (!dragging) return;
+    if (panning) {
+      panX = panOriginX + (e.clientX - panStartX);
+      panY = panOriginY + (e.clientY - panStartY);
+      applyTransformAndSplit();
+      return;
+    }
+    if (!draggingSplit) return;
     updateFromClientX(e.clientX);
   });
-  slider.addEventListener('pointerup', () => {
-    dragging = false;
-  });
-  slider.addEventListener('pointercancel', () => {
-    dragging = false;
+
+  const endPointer = () => {
+    draggingSplit = false;
+    panning = false;
+    updateStageCursor();
+  };
+  slider.addEventListener('pointerup', endPointer);
+  slider.addEventListener('pointercancel', endPointer);
+
+  window.addEventListener('keyup', (ev) => {
+    if (ev.code === 'Space' && spaceHeld) {
+      spaceHeld = false;
+      updateStageCursor();
+    }
   });
 }

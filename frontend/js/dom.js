@@ -123,7 +123,12 @@ let confirmModalBound = false;
 
 function resolveConfirmModal(result) {
   const modal = document.getElementById('fs-confirm-modal');
-  if (modal) modal.classList.remove('is-open');
+  if (modal) {
+    modal.classList.remove('is-open');
+    if (modal.parentElement && modal.parentElement !== document.body) {
+      document.body.appendChild(modal);
+    }
+  }
   const fn = activeConfirmResolver;
   activeConfirmResolver = null;
   if (fn) fn(Boolean(result));
@@ -197,8 +202,8 @@ export function showConfirmModal({
   if (okBtn) {
     okBtn.textContent = confirmLabel;
     okBtn.className = danger
-      ? 'btn btn-md btn-danger w-full text-xs font-semibold'
-      : 'btn btn-md btn-primary w-full text-xs font-semibold';
+      ? 'btn btn-sm btn-danger w-full text-xs font-semibold'
+      : 'btn btn-sm btn-primary w-full text-xs font-semibold';
   }
   if (cancelBtn) cancelBtn.textContent = cancelLabel;
   if (kickerEl) {
@@ -209,10 +214,41 @@ export function showConfirmModal({
     dotEl.style.background = danger ? 'var(--fs-danger)' : 'var(--fs-acc)';
   }
 
+  // Native Browser Fullscreen renders only descendants of fullscreenElement in the Top Layer.
+  // Reparent the confirm modal inside it while open so it never hides underneath fullscreen canvas.
+  const fsEl = document.fullscreenElement;
+  if (fsEl && !fsEl.contains(modal)) {
+    fsEl.appendChild(modal);
+  } else if (!fsEl && modal.parentElement !== document.body) {
+    document.body.appendChild(modal);
+  }
+
   modal.classList.add('is-open');
   setTimeout(() => okBtn?.focus(), 20);
 
   return new Promise((resolve) => {
     activeConfirmResolver = resolve;
   });
+}
+
+export async function copyImageUrlToClipboard(url) {
+  if (!url) throw new Error('No image available');
+  if (!navigator.clipboard?.write || typeof ClipboardItem === 'undefined') {
+    throw new Error('Image clipboard is not supported by this browser');
+  }
+  const resp = await fetch(url);
+  if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+  let blob = await resp.blob();
+  if (blob.type !== 'image/png') {
+    const bmp = await createImageBitmap(blob);
+    const cv = document.createElement('canvas');
+    cv.width = bmp.width;
+    cv.height = bmp.height;
+    cv.getContext('2d').drawImage(bmp, 0, 0);
+    bmp.close?.();
+    blob = await new Promise((res, rej) =>
+      cv.toBlob((b) => (b ? res(b) : rej(new Error('PNG encode failed'))), 'image/png'),
+    );
+  }
+  await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
 }

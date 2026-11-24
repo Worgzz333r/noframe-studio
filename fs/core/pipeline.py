@@ -560,12 +560,20 @@ def check_and_finish(
             print(f"[PIPELINE] raw render grab warning: {exc}", flush=True)
 
     stitched_path: str | None = None
+    stitched_raw_path: str | None = None
     final_out_path = out_dl
+    final_raw_path = raw_dl
     crop_ctx = ctx.get("crop_ctx")
     try:
         if crop_ctx:
             stitched_path = apply_crop_stitch(out_dl, crop_ctx)
             final_out_path = stitched_path
+            if raw_dl:
+                try:
+                    stitched_raw_path = apply_crop_stitch(raw_dl, crop_ctx)
+                    final_raw_path = stitched_raw_path
+                except Exception as exc:
+                    print(f"[PIPELINE] raw crop stitch warning: {exc}", flush=True)
 
         log_params = dict(ctx.get("log") or {})
         out_imgs = ((entry.get("outputs") or {}).get("23") or {}).get("images") or []
@@ -585,13 +593,13 @@ def check_and_finish(
             ref_path=ctx.get("original_ref_path"),
             out_path=final_out_path,
             prompt_raw=ctx.get("prompt_raw"),
-            raw_path=raw_dl,
+            raw_path=final_raw_path,
             mask_path=ctx.get("orig_mask_path"),
             ref_files=ctx.get("orig_ref_files"),
             source_gen_id=ctx.get("source_gen_id"),
         )
     finally:
-        for tmp_p in (out_dl, raw_dl, stitched_path):
+        for tmp_p in (out_dl, raw_dl, stitched_path, stitched_raw_path):
             if tmp_p and os.path.isfile(tmp_p):
                 try:
                     os.remove(tmp_p)

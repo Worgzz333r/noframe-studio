@@ -172,6 +172,46 @@ class TestAuditRegressions(unittest.TestCase):
         self.assertEqual(res, "clean in-memory result")
         self.assertFalse(leaked_tmp.is_file())
 
+    def test_library_search_by_prompt_and_seed(self) -> None:
+        out1 = self._tmp / "o1.png"
+        out2 = self._tmp / "o2.png"
+        out1.write_bytes(_img_bytes("PNG"))
+        out2.write_bytes(_img_bytes("PNG"))
+        history.log_generation(
+            tab="qwen",
+            prompt="neon cyberpunk alley at night",
+            prompt_raw="cyberpunk alley",
+            params={"seed": 11122, "model": "uc_int8"},
+            out_path=str(out1),
+        )
+        history.log_generation(
+            tab="qwen",
+            prompt="warm sunlit meadow portrait",
+            prompt_raw="sunlit meadow",
+            params={"seed": 77742, "model": "uc_int8"},
+            out_path=str(out2),
+        )
+        r1 = self.client.get("/api/library?q=cyberpunk", headers=HEADERS)
+        self.assertEqual(r1.status_code, 200)
+        self.assertEqual(r1.json()["total"], 1)
+        self.assertIn("cyberpunk", r1.json()["items"][0]["prompt_raw"].lower())
+
+        r2 = self.client.get("/api/library?q=77742", headers=HEADERS)
+        self.assertEqual(r2.status_code, 200)
+        self.assertEqual(r2.json()["total"], 1)
+        self.assertIn("meadow", r2.json()["items"][0]["prompt_raw"].lower())
+
+    def test_config_blocks_output_dir_change_while_queue_active(self) -> None:
+        self._q.enqueue({"prompt": "queued test job", "auto_enhance": False})
+        other_dir = str(self._tmp / "other_history")
+        r = self.client.put(
+            "/api/config",
+            headers=HEADERS,
+            json={"output_dir": other_dir},
+        )
+        self.assertEqual(r.status_code, 409)
+        self.assertEqual(r.json().get("error"), "queue_active")
+
 
 if __name__ == "__main__":
     unittest.main()
