@@ -54,6 +54,7 @@ COMFY_PORT = 8188
 LLM_PORT   = 8081
 UI_PORT    = 7860
 NO_WINDOW  = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+BG_WORKER_FLAGS = NO_WINDOW | getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)
 
 COMFY_CMD = [
     VENV_PYC,
@@ -521,7 +522,7 @@ def _start_comfy() -> None:
     cdir = _get_comfy_dir()
     with open(os.path.join(_logs(), "comfy_log.txt"), "a", encoding="utf-8") as lf:
         proc = subprocess.Popen(COMFY_CMD, cwd=cdir,
-            stdout=lf, stderr=subprocess.STDOUT, creationflags=NO_WINDOW)
+            stdout=lf, stderr=subprocess.STDOUT, creationflags=BG_WORKER_FLAGS)
     _job_assign_handle(int(proc._handle))     # смерть трею = смерть Comfy
 
 def _start_llm() -> None:
@@ -534,7 +535,7 @@ def _start_llm() -> None:
            "-ngl", "12", "--host", "127.0.0.1", "--port", str(LLM_PORT), "-c", "8192"]
     with open(os.path.join(_logs(), "llm_log.txt"), "a", encoding="utf-8") as lf:
         proc = subprocess.Popen(cmd, cwd=ldir,
-            stdout=lf, stderr=subprocess.STDOUT, creationflags=NO_WINDOW)
+            stdout=lf, stderr=subprocess.STDOUT, creationflags=BG_WORKER_FLAGS)
     _job_assign_handle(int(proc._handle))     # смерть трею = смерть sidecar
 
 def _service_procs(key: str) -> list:

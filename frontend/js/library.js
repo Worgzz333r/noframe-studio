@@ -209,7 +209,7 @@ function renderGalleryGrid() {
       const titleEl = document.getElementById('lib-empty-title');
       const descEl = document.getElementById('lib-empty-desc');
       const resetBtn = document.getElementById('lib-empty-reset-btn');
-      const hasAnyFilter = filterBookmarked || filterModel !== 'all' || filterLora !== 'all';
+      const hasAnyFilter = isAnyFilterActive();
       if (totalAll === 0 && !hasAnyFilter) {
         if (titleEl) titleEl.textContent = 'No generations yet';
         if (descEl) descEl.textContent = 'Generate an image in Qwen Edit to start building your Library';
@@ -238,6 +238,25 @@ function renderGalleryGrid() {
   if (spinEl) {
     spinEl.classList.toggle('hidden', !loadingPage);
     spinEl.classList.toggle('flex', loadingPage);
+  }
+  updateModeButtons();
+}
+
+function syncCardSelectionStates() {
+  const grid = document.getElementById('lib-gallery-grid');
+  if (grid) {
+    grid.querySelectorAll('.lib-card').forEach((card) => {
+      const cid = card.dataset.id;
+      const isSelected = selectedIds.has(cid);
+      const pickIdx = cmpPickedIds.indexOf(cid);
+      card.classList.toggle('is-selected', isSelected);
+      card.classList.toggle('cmp-pick-a', pickIdx === 0);
+      card.classList.toggle('cmp-pick-b', pickIdx === 1);
+      const chk = card.querySelector('.lib-check');
+      if (chk) {
+        chk.textContent = pickIdx === 0 ? 'A' : pickIdx === 1 ? 'B' : '✓';
+      }
+    });
   }
   updateModeButtons();
 }
@@ -622,12 +641,17 @@ async function toggleBookmarkById(genId) {
         if (items[0]) selectRecord(items[0].id);
         else renderInspector(null);
       }
-    } else if (activeDetail && activeDetail.id === genId) {
-      activeDetail.bookmarked = res.bookmarked;
-      renderInspector(activeDetail);
+      updateFilterUI();
+      renderGalleryGrid();
+    } else {
+      if (activeDetail && activeDetail.id === genId) {
+        activeDetail.bookmarked = res.bookmarked;
+        renderInspector(activeDetail);
+      }
+      const card = document.querySelector(`#lib-gallery-grid .lib-card[data-id="${CSS.escape(genId)}"]`);
+      if (card) card.classList.toggle('is-fav', Boolean(res.bookmarked));
+      updateFilterUI();
     }
-    updateFilterUI();
-    renderGalleryGrid();
   } catch (err) {
     showToast(`Bookmark failed: ${err.message}`, 'err', 3000);
   }
@@ -757,12 +781,12 @@ export async function handleLibraryAction(action, el, ev) {
         if (idx >= 0) {
           if (cmpPickedIds.length >= 2) return;
           cmpPickedIds.splice(idx, 1);
-          renderGalleryGrid();
+          syncCardSelectionStates();
           return;
         }
         if (cmpPickedIds.length >= 2) return;
         cmpPickedIds.push(id);
-        renderGalleryGrid();
+        syncCardSelectionStates();
         if (cmpPickedIds.length === 2) {
           const [idA, idB] = cmpPickedIds;
           const a = items.find((x) => x.id === idA);
@@ -770,7 +794,7 @@ export async function handleLibraryAction(action, el, ev) {
           setTimeout(() => {
             cmpPickMode = false;
             cmpPickedIds = [];
-            renderGalleryGrid();
+            syncCardSelectionStates();
             if (a && b) {
               openPairCompare(a.out_url, `GEN #${a.seq}`, b.out_url, `GEN #${b.seq}`);
             }
@@ -783,7 +807,7 @@ export async function handleLibraryAction(action, el, ev) {
         if (!selectMode) selectMode = true;
         if (selectedIds.has(id)) selectedIds.delete(id);
         else selectedIds.add(id);
-        renderGalleryGrid();
+        syncCardSelectionStates();
         return;
       }
 
@@ -797,7 +821,7 @@ export async function handleLibraryAction(action, el, ev) {
         cmpPickMode = false;
         cmpPickedIds = [];
       }
-      renderGalleryGrid();
+      syncCardSelectionStates();
       return;
 
     case 'lib-toggle-cmp2':
@@ -807,13 +831,13 @@ export async function handleLibraryAction(action, el, ev) {
         selectMode = false;
         selectedIds.clear();
       }
-      renderGalleryGrid();
+      syncCardSelectionStates();
       return;
 
     case 'lib-cancel-cmp2':
       cmpPickMode = false;
       cmpPickedIds = [];
-      renderGalleryGrid();
+      syncCardSelectionStates();
       return;
 
     case 'lib-delete-open': {
