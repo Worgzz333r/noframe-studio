@@ -180,28 +180,89 @@ class TestAuditRegressions(unittest.TestCase):
         self.assertNotIn("Mask boundary", t2i_sys)
         self.assertNotIn('"observed"', t2i_sys)
 
-        mask_sys = enhancer.build_enhancer_system_prompt(has_image=True, has_mask=True, has_refs=True, mode="strict")
-        bal_sys = enhancer.build_enhancer_system_prompt(has_image=True, mode="balanced")
-        rich_sys = enhancer.build_enhancer_system_prompt(has_image=True, mode="rich")
+        mask_sys = enhancer.build_enhancer_system_prompt(
+            has_image=True,
+            has_mask=True,
+            has_refs=True,
+            mode="strict",
+            instruction="wearing bikini top and bikini bottom, no other clothes",
+        )
+        bal_sys = enhancer.build_enhancer_system_prompt(
+            has_image=True,
+            mode="balanced",
+            instruction="replace all her clothes with a matte black string bikini",
+        )
+        rich_sys = enhancer.build_enhancer_system_prompt(
+            has_image=True,
+            mode="rich",
+            instruction="change jacket to linen top",
+        )
+        nudity_sys = enhancer.build_enhancer_system_prompt(
+            has_image=True,
+            mode="strict",
+            instruction="naked",
+            infer_breast_size=True,
+        )
+        nudity_no_size_sys = enhancer.build_enhancer_system_prompt(
+            has_image=True,
+            mode="strict",
+            instruction="naked",
+            infer_breast_size=False,
+        )
+        uk_nudity_sys = enhancer.build_enhancer_system_prompt(
+            has_image=True,
+            mode="balanced",
+            instruction="роздягни",
+        )
         self.assertIn("Style (Strict)", mask_sys)
         self.assertIn("Mask boundary", mask_sys)
         self.assertIn("Visual references", mask_sys)
         self.assertIn('"observed"', mask_sys)
         self.assertIn("NEVER lock or add unrequested preservation claims", mask_sys)
-        self.assertIn("remove ALL clothing for full nudity", mask_sys)
+        self.assertIn("NEVER write 'nude'", mask_sys)
+        self.assertNotIn("Nudity / clothing removal:", mask_sys)
+        self.assertNotIn("Nudity / clothing removal:", bal_sys)
+        self.assertIn("Nudity / clothing removal:", nudity_sys)
+        self.assertIn("Inspect the visible chest contour", nudity_sys)
+        self.assertIn("Do NOT state a specific breast size", nudity_no_size_sys)
+        self.assertIn("Nudity / clothing removal:", uk_nudity_sys)
+
+        from fs.core import pipeline as _pl
+        s_defs = [{"id": "sb", "label": "Breast Size", "cat": "Breasts", "min": -2, "max": 2, "step": 1, "default": 0, "steps": {"-1": "smaller breasts", "1": "larger breasts"}, "hidden": False}]
+        self.assertFalse(_pl._has_active_breast_slider(s_defs, {"sb": 0}))
+        self.assertTrue(_pl._has_active_breast_slider(s_defs, {"sb": -1}))
         self.assertNotIn("If the instruction is empty", mask_sys)
         ex1_strict = json.loads(mask_sys.split("Example 1:\n", 1)[1].split("\nExample 2:", 1)[0])
         ex1_bal = json.loads(bal_sys.split("Example 1:\n", 1)[1].split("\nExample 2:", 1)[0])
         ex1_rich = json.loads(rich_sys.split("Example 1:\n", 1)[1].split("\nExample 2:", 1)[0])
         self.assertNotEqual(ex1_strict["prompt"], ex1_bal["prompt"])
         self.assertNotEqual(ex1_bal["prompt"], ex1_rich["prompt"])
-        self.assertIn("fully nude", ex1_strict["prompt"])
-        self.assertIn("fully nude", ex1_bal["prompt"])
-        self.assertIn("fully nude", ex1_rich["prompt"])
+        for ex1 in (ex1_strict, ex1_bal, ex1_rich):
+            self.assertNotIn("fully nude", ex1["prompt"].lower())
+            self.assertNotIn("swimwear", ex1["prompt"].lower())
+            self.assertNotIn("bikini", ex1["prompt"].lower())
         self.assertGreater(len(ex1_rich["prompt"]), len(ex1_bal["prompt"]))
         self.assertGreater(len(ex1_bal["prompt"]), len(ex1_strict["prompt"]))
         ex2_json = json.loads(mask_sys.split("Example 2:\n", 1)[1])
         self.assertNotIn("grey hoodie", ex2_json["prompt"])
+
+        # Nudity instructions get tailored anatomy + size Example 1 without bikini contamination
+        n_bal = enhancer.build_enhancer_system_prompt(has_image=True, mode="balanced", instruction="naked", infer_breast_size=True)
+        n_rich = enhancer.build_enhancer_system_prompt(has_image=True, mode="rich", instruction="naked", infer_breast_size=True)
+        ex1_n_strict = json.loads(nudity_sys.split("Example 1:\n", 1)[1].split("\nExample 2:", 1)[0])
+        ex1_n_no_size = json.loads(nudity_no_size_sys.split("Example 1:\n", 1)[1].split("\nExample 2:", 1)[0])
+        ex1_n_bal = json.loads(n_bal.split("Example 1:\n", 1)[1].split("\nExample 2:", 1)[0])
+        ex1_n_rich = json.loads(n_rich.split("Example 1:\n", 1)[1].split("\nExample 2:", 1)[0])
+        for nex in (ex1_n_strict, ex1_n_bal, ex1_n_rich):
+            self.assertIn("fully nude", nex["prompt"])
+            self.assertIn("nipples", nex["prompt"])
+            self.assertIn("medium-full", nex["prompt"])
+            self.assertNotIn("bikini", nex["prompt"].lower())
+        self.assertIn("fully nude", ex1_n_no_size["prompt"])
+        self.assertIn("nipples", ex1_n_no_size["prompt"])
+        self.assertNotIn("medium-full", ex1_n_no_size["prompt"])
+        self.assertGreater(len(ex1_n_rich["prompt"]), len(ex1_n_bal["prompt"]))
+        self.assertGreater(len(ex1_n_bal["prompt"]), len(ex1_n_strict["prompt"]))
 
         # 2. JSON {observed, prompt} parser + malformed/truncated JSON fallbacks + plain text fallback
         self.assertEqual(

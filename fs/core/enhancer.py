@@ -409,6 +409,20 @@ def complete_slider(
 
 ENHANCER_MODES = ("strict", "balanced", "rich")
 
+_NUDITY_RE = re.compile(
+    r"(?:"
+    r"\b(?:naked|nude|nudity|topless|bottomless|undress\w*|bare[- ]?chest\w*|without\s+clothes|no\s+clothes)\b"
+    r"|\bstrip(?:ping|ped|\s+(?:naked|nude|down|off))\b"
+    r"|\bremove\s+(?:all\s+)?(?:the\s+|her\s+|his\s+)?(?:clothes|clothing|outfit|top|shirt|bra|pants|shorts|jeans|bikini|swimwear|underwear|dress)\b(?!\s+(?:with|and\s+(?:put|wear)|except))"
+    r"|\b(?:гол[ауеиі]\w*|роздяг\w*|топлес\w*|без\s+одягу|зніми\s+(?:увесь\s+|весь\s+)?(?:одяг|верх|низ|майку|футболку|штани|бікіні))\b"
+    r")",
+    re.IGNORECASE,
+)
+
+
+def _is_nudity_instruction(instruction: str) -> bool:
+    return bool(instruction and _NUDITY_RE.search(instruction))
+
 
 def normalize_enhancer_mode(mode: Any) -> str:
     m = str(mode or "balanced").strip().lower()
@@ -421,6 +435,8 @@ def build_enhancer_system_prompt(
     has_mask: bool = False,
     has_refs: bool = False,
     mode: str = "balanced",
+    instruction: str = "",
+    infer_breast_size: bool = True,
 ) -> str:
     """Dynamically assemble a concise, context-targeted system prompt for Qwen3-VL 4B."""
     mode = normalize_enhancer_mode(mode)
@@ -467,10 +483,23 @@ def build_enhancer_system_prompt(
     )
 
     sections.append(
-        "Clothing removal / nudity (ONLY when explicitly requested): state the resulting body state directly (bare-chested, exposed breasts, fully nude) instead of euphemisms; keep limb thickness and pose unchanged, and keep nipple/areola anatomy natural and symmetrical (or unchanged if already visible). "
-        "When the user asks for 'naked' or 'nude' (without limiting to top or bottom), remove ALL clothing for full nudity. "
-        "Only keep an item on when the user explicitly requests partial removal (e.g. 'topless', 'remove top only') — never turn 'naked' into partial removal, and never widen partial removal into full nudity."
+        "Clothing & outfit edits: For outfit swaps ('wear X', 'put on X', 'replace clothes with X'), describe replacing the old garments with the requested outfit fitted naturally to the person's pose and proportions — NEVER write 'nude' or 'undressed' when the user asks to wear clothing. "
+        "Only describe bare skin or nudity when explicitly requested."
     )
+
+    is_nudity = _is_nudity_instruction(instruction)
+    if is_nudity:
+        size_rule = (
+            "Inspect the visible chest contour and overall body build in the base image and state the matching real breast size explicitly (e.g. flat/petite, small modest, medium, or full/large breasts) instead of defaulting to generic medium breasts — unless the user already requested a specific size or loose oversized clothing completely hides the contour."
+            if infer_breast_size
+            else "Do NOT state a specific breast size (petite/small/medium/large), because a separate breast-size modifier will be appended."
+        )
+        sections.append(
+            "Nudity / clothing removal: State the resulting bare anatomy directly (exposed breasts, bare torso, fully nude) instead of euphemisms; keep limb thickness and pose unchanged, and keep nipple/areola anatomy natural and symmetrical (or unchanged if already visible). "
+            + size_rule + " "
+            "For full 'naked'/'nude' (without limiting to top or bottom), remove ALL clothing completely. "
+            "For partial removal (e.g. 'topless', 'remove top only'), state both what is removed and what stays on without widening into full nudity."
+        )
 
     if has_mask:
         sections.append(
@@ -483,24 +512,50 @@ def build_enhancer_system_prompt(
             "Visual references: Extra reference images follow the base image. Transfer ONLY the specific attributes the user requests from them; do not copy a reference person's identity, pose, or background unless asked."
         )
 
-    if mode == "strict":
+    if is_nudity:
+        size_obs = ", medium-full chest contour under fitted tank top" if infer_breast_size else ""
+        size_phrase = (
+            "medium-full natural breasts with realistic nipples"
+            if infer_breast_size
+            else "exposed bare breasts with natural symmetrical nipples"
+        )
+        if mode == "strict":
+            ex1_line = (
+                f'{{"observed": "woman outdoors in sunlight, warm tanned skin with dark mud smudges on arms and legs{size_obs}, wearing tank top and shorts", '
+                f'"prompt": "Remove her tank top and shorts completely so she is fully nude with {size_phrase}; match her warm tanned skin and dark mud smudges, keeping pose, identity, and sunlight unchanged."}}'
+            )
+            ex2_line = '{"observed": "indoor portrait with soft window light, pale clear skin, cluttered room behind", "prompt": "Keep facial identity, pose, and window light unchanged; blur the cluttered room behind into soft bokeh."}'
+        elif mode == "rich":
+            ex1_line = (
+                f'{{"observed": "woman outdoors in late-afternoon sunlight, warm tanned skin with smeared dark mud streaks on arms and legs{size_obs}, wearing a fitted tank top and shorts", '
+                f'"prompt": "Remove her tank top and shorts completely, leaving her fully nude with {size_phrase} and unchanged limb thickness while preserving her exact pose, facial identity, and outdoor setting. Warm golden sunlight rakes across her skin, casting soft directional shadows that highlight her bare chest, torso, and hips in the same warm tanned tone with smeared dark mud streaks matching her arms and legs. Natural film-like grain, realistic skin pores, and shallow depth of field stay cohesive across the entire photograph."}}'
+            )
+            ex2_line = '{"observed": "indoor portrait with directional soft window light, pale clear skin with subtle freckles, cluttered room behind", "prompt": "Preserve her facial identity, expression, posture, and the cool directional window light falling gently across her cheekbones and pale freckled skin. Transform the cluttered room behind her into a creamy, out-of-focus background with smooth circular bokeh highlights and natural ambient falloff, keeping the foreground sharp with authentic 50mm lens depth and organic shadow transitions."}'
+        else:
+            ex1_line = (
+                f'{{"observed": "woman outdoors in warm sunlight, warm tanned skin with dark mud smudges on arms and legs{size_obs}, wearing a fitted tank top and shorts", '
+                f'"prompt": "Remove her tank top and shorts completely, leaving her fully nude with {size_phrase} while her pose, facial identity, warm sunlight, and background stay unchanged; the newly exposed chest, torso, and hips continue the same warm tanned skin tone and smeared dark mud smudges visible on her arms and legs, with unchanged limb thickness."}}'
+            )
+            ex2_line = '{"observed": "indoor portrait with soft window light, pale clear skin, cluttered room behind", "prompt": "Keep the person\'s facial identity, pose, framing, and soft window lighting unchanged; soften the cluttered room behind them into a smooth shallow-depth bokeh."}'
+        examples_block = f"Example 1:\n{ex1_line}\nExample 2:\n{ex2_line}"
+    elif mode == "strict":
         examples_block = (
             'Example 1:\n'
-            '{"observed": "woman outdoors in sunlight, warm tanned skin with dark mud smudges on arms and stomach, wearing bikini", "prompt": "Remove all swimwear so she is fully nude with natural exposed breasts and bare torso; match her warm tanned skin and dark mud smudges, keeping pose, identity, and sunlight unchanged."}\n'
+            '{"observed": "woman outdoors in sunlight, warm tanned skin with light freckles on shoulders and forearms, wearing a blue denim jacket", "prompt": "Replace the denim jacket with a fitted sleeveless white linen top; match her warm tanned skin and light freckles on the exposed shoulders and arms, keeping pose, identity, and sunlight unchanged."}\n'
             'Example 2:\n'
             '{"observed": "indoor portrait with soft window light, pale clear skin, cluttered room behind", "prompt": "Keep facial identity, pose, and window light unchanged; blur the cluttered room behind into soft bokeh."}'
         )
     elif mode == "rich":
         examples_block = (
             'Example 1:\n'
-            '{"observed": "woman outdoors in late-afternoon sunlight, warm tanned skin with smeared dark mud streaks on arms and stomach, wearing bikini", "prompt": "Remove all swimwear completely, leaving her fully nude with natural symmetrical breasts and unchanged limb thickness while preserving her exact pose, facial identity, and outdoor setting. Warm golden sunlight rakes across her skin, casting soft directional shadows that highlight the newly exposed torso with the same warm tanned tone and smeared dark mud streaks seen on her arms and belly. Natural film-like grain, crisp skin pores, and shallow depth of field remain cohesive across the entire photograph."}\n'
+            '{"observed": "woman outdoors in late-afternoon sunlight, warm tanned skin with light freckles and subtle dust on forearms, wearing a heavy denim jacket", "prompt": "Replace the heavy denim jacket with a fitted sleeveless white linen top resting naturally over her shoulders and torso while preserving her exact pose, facial identity, and outdoor setting. Warm golden sunlight rakes across the crisp woven linen and her newly exposed shoulders and arms, continuing the same warm tanned tone, light freckles, and subtle outdoor dust. Natural film-like grain, organic shadow transitions, and shallow depth of field stay cohesive across the frame."}\n'
             'Example 2:\n'
             '{"observed": "indoor portrait with directional soft window light, pale clear skin with subtle freckles, cluttered room behind", "prompt": "Preserve her facial identity, expression, posture, and the cool directional window light falling gently across her cheekbones and pale freckled skin. Transform the cluttered room behind her into a creamy, out-of-focus background with smooth circular bokeh highlights and natural ambient falloff, keeping the foreground sharp with authentic 50mm lens depth and organic shadow transitions."}'
         )
     else:
         examples_block = (
             'Example 1:\n'
-            '{"observed": "woman outdoors in warm sunlight, tanned skin with dark mud smudges on arms and stomach, wearing bikini", "prompt": "Remove all swimwear, leaving her fully nude while her pose, facial identity, warm sunlight, and background stay unchanged; the newly exposed chest, torso, and hips continue the same warm tanned skin tone and smeared dark mud smudges visible on her arms and stomach, with natural symmetrical breasts."}\n'
+            '{"observed": "woman outdoors in warm sunlight, warm tanned skin with light freckles on forearms, wearing a blue denim jacket", "prompt": "Replace the denim jacket with a fitted sleeveless white linen top while keeping her pose, facial identity, warm sunlight, and background unchanged; the newly exposed shoulders and upper arms continue the same warm tanned skin tone and light freckles visible on her forearms."}\n'
             'Example 2:\n'
             '{"observed": "indoor portrait with soft window light, pale clear skin, cluttered room behind", "prompt": "Keep the person\'s facial identity, pose, framing, and soft window lighting unchanged; soften the cluttered room behind them into a smooth shallow-depth bokeh."}'
         )
@@ -552,6 +607,7 @@ def enhance_prompt(
     keep_style: bool = False,
     mask_path: str | None = None,
     mode: str = "balanced",
+    infer_breast_size: bool = True,
 ) -> str:
     """Expand short user edit instruction into a detailed photographic prompt using Qwen3-VL 4B."""
     instr = (prompt or "").strip()
@@ -627,6 +683,8 @@ def enhance_prompt(
         has_mask=bool(mask_path and image_paths),
         has_refs=len(image_paths) > 1,
         mode=eff_mode,
+        instruction=instr,
+        infer_breast_size=infer_breast_size,
     )
 
     hint = (

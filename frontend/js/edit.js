@@ -1197,7 +1197,7 @@ export async function triggerEnhance() {
     const res = await apiFetch('/api/enhance', { method: 'POST', body: fd });
     const fIn = document.getElementById('final-prompt');
     if (fIn && res?.final_prompt !== undefined) {
-      fIn.value = res.final_prompt;
+      fIn.value = applyActiveAddonsToText(stripAddonsFromText(res.final_prompt));
       finalPromptManuallyEdited = false;
       syncClearButtons();
     }

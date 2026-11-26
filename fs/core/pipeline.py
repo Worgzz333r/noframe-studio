@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import random
+import re
 import tempfile
 import time
 import uuid
@@ -289,6 +290,20 @@ def apply_crop_stitch(
     return stitched
 
 
+def _has_active_breast_slider(s_defs: list[dict[str, Any]], slider_vals: Any) -> bool:
+    """Return True if any non-default active slider controls breast/chest/bust size."""
+    for sl, v in sliders_mod.active_sliders(s_defs, slider_vals):
+        steps = sl.get("steps") or {}
+        step_txt = str(steps.get(sliders_mod._key(v), "") or "")
+        hay = " ".join(
+            str(x or "")
+            for x in (sl.get("label"), sl.get("cat"), sl.get("tip"), step_txt)
+        )
+        if re.search(r"(?:breast|chest|bust|груд|бюст)", hay, re.I):
+            return True
+    return False
+
+
 def enhance_edit_prompt(
     prompt: str = "",
     final_prompt: str = "",
@@ -328,6 +343,7 @@ def enhance_edit_prompt(
                 keep_style=bool(keep_style),
                 mask_path=bin_mask,
                 mode=enhancer_mode,
+                infer_breast_size=not _has_active_breast_slider(s_defs, slider_vals),
             )
             enhanced = enhancer.strip_addons(enhanced, p_defs, s_defs)
         else:
@@ -488,6 +504,7 @@ def prepare_and_submit(
             image_path=image_paths or None,
             mask_path=mask_path,
             mode=enhancer_mode,
+            infer_breast_size=not _has_active_breast_slider(s_defs, slider_vals),
         )
         _check_abort()
         base_prompt = enhancer.strip_addons(base_prompt, p_defs, s_defs)
