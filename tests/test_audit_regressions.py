@@ -172,6 +172,76 @@ class TestAuditRegressions(unittest.TestCase):
         self.assertEqual(res, "clean in-memory result")
         self.assertFalse(leaked_tmp.is_file())
 
+    def test_modular_enhancer_modes_and_observed_json_parser(self) -> None:
+        # 1. Context-modular system prompt selection & pill isolation
+        t2i_sys = enhancer.build_enhancer_system_prompt(has_image=False, mode="rich")
+        self.assertIn("Text-to-Image mode", t2i_sys)
+        self.assertIn("Style (Rich)", t2i_sys)
+        self.assertNotIn("Mask boundary", t2i_sys)
+        self.assertNotIn('"observed"', t2i_sys)
+
+        mask_sys = enhancer.build_enhancer_system_prompt(has_image=True, has_mask=True, has_refs=True, mode="strict")
+        bal_sys = enhancer.build_enhancer_system_prompt(has_image=True, mode="balanced")
+        rich_sys = enhancer.build_enhancer_system_prompt(has_image=True, mode="rich")
+        self.assertIn("Style (Strict)", mask_sys)
+        self.assertIn("Mask boundary", mask_sys)
+        self.assertIn("Visual references", mask_sys)
+        self.assertIn('"observed"', mask_sys)
+        self.assertIn("NEVER lock or add unrequested preservation claims", mask_sys)
+        self.assertIn("remove ALL clothing for full nudity", mask_sys)
+        self.assertNotIn("If the instruction is empty", mask_sys)
+        ex1_strict = json.loads(mask_sys.split("Example 1:\n", 1)[1].split("\nExample 2:", 1)[0])
+        ex1_bal = json.loads(bal_sys.split("Example 1:\n", 1)[1].split("\nExample 2:", 1)[0])
+        ex1_rich = json.loads(rich_sys.split("Example 1:\n", 1)[1].split("\nExample 2:", 1)[0])
+        self.assertNotEqual(ex1_strict["prompt"], ex1_bal["prompt"])
+        self.assertNotEqual(ex1_bal["prompt"], ex1_rich["prompt"])
+        self.assertIn("fully nude", ex1_strict["prompt"])
+        self.assertIn("fully nude", ex1_bal["prompt"])
+        self.assertIn("fully nude", ex1_rich["prompt"])
+        self.assertGreater(len(ex1_rich["prompt"]), len(ex1_bal["prompt"]))
+        self.assertGreater(len(ex1_bal["prompt"]), len(ex1_strict["prompt"]))
+        ex2_json = json.loads(mask_sys.split("Example 2:\n", 1)[1])
+        self.assertNotIn("grey hoodie", ex2_json["prompt"])
+
+        # 2. JSON {observed, prompt} parser + malformed/truncated JSON fallbacks + plain text fallback
+        self.assertEqual(
+            enhancer._parse_enhancer_output('{"observed": "tanned muddy skin", "prompt": "remove top seamlessly"}'),
+            "remove top seamlessly",
+        )
+        self.assertEqual(
+            enhancer._parse_enhancer_output('{"observed": "mud", "prompt": "clean edit with \\"quotes\\""'),
+            'clean edit with "quotes"',
+        )
+        self.assertEqual(
+            enhancer._parse_enhancer_output('{"observed": "mud", "prompt": "Remove only the top, leaving her upper body'),
+            "Remove only the top, leaving her upper body",
+        )
+        self.assertEqual(enhancer._parse_enhancer_output('{"observed": "tanned muddy skin'), "")
+        self.assertEqual(enhancer._parse_enhancer_output('{"observed": "tanned muddy skin", "prompt": ""}'), "")
+        self.assertEqual(
+            enhancer._parse_enhancer_output("<think>hmm</think>Plain English prompt."),
+            "Plain English prompt.",
+        )
+
+        # 3. Empty prompt raises ValueError before touching sidecar; truncated JSON triggers retry
+        with mock.patch("fs.core.enhancer.ensure_sidecar") as m_sidecar:
+            with self.assertRaises(ValueError):
+                enhancer.enhance_prompt("   ")
+            m_sidecar.assert_not_called()
+
+        responses = iter(
+            [
+                {"choices": [{"message": {"content": '{"observed": "truncated before prompt'}}]},
+                {"choices": [{"message": {"content": '{"observed": "portrait", "prompt": "retried valid prompt"}'}}]},
+            ]
+        )
+        with mock.patch("fs.core.enhancer.ensure_sidecar"), mock.patch(
+            "fs.core.comfy.api", side_effect=lambda *_a, **_kw: next(responses)
+        ) as m_api:
+            out = enhancer.enhance_prompt("blur background")
+        self.assertEqual(out, "retried valid prompt")
+        self.assertEqual(m_api.call_count, 2)
+
     def test_library_search_by_prompt_and_seed(self) -> None:
         out1 = self._tmp / "o1.png"
         out2 = self._tmp / "o2.png"
@@ -211,6 +281,31 @@ class TestAuditRegressions(unittest.TestCase):
         )
         self.assertEqual(r.status_code, 409)
         self.assertEqual(r.json().get("error"), "queue_active")
+
+    def test_prepare_masked_qwen_crop_aligns_bottom_edge_to_multiple_of_32(self) -> None:
+        from PIL import Image, ImageDraw
+        from fs.core import pipeline
+
+        img_p = self._tmp / "wide_odd_h.png"
+        msk_p = self._tmp / "wide_odd_mask.png"
+        Image.new("RGB", (640, 429), (120, 120, 120)).save(img_p, "PNG")
+        msk = Image.new("L", (640, 429), 0)
+        ImageDraw.Draw(msk).rectangle((220, 320, 340, 428), fill=255)
+        msk.save(msk_p, "PNG")
+
+        ctx = pipeline.prepare_masked_qwen_crop(
+            str(img_p),
+            str(msk_p),
+            resolution="1024",
+            upscale=True,
+            work_dir=self._tmp,
+        )
+        self.assertIsNotNone(ctx)
+        x0, y0, x1, y1 = ctx["crop_box"]
+        self.assertEqual((x1 - x0) % 32, 0)
+        self.assertEqual((y1 - y0) % 32, 0)
+        self.assertGreaterEqual(x1 - x0, 256)
+        self.assertGreaterEqual(y1 - y0, 256)
 
 
 if __name__ == "__main__":

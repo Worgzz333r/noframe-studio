@@ -34,16 +34,19 @@ DEFAULT_APP_CONFIG: dict[str, Any] = {
 
 DEFAULT_UI_SETTINGS: dict[str, Any] = {
     "auto_enhance": True,
+    "enhancer_mode": "balanced",
     "upscale": False,
     "upscale_method": "lanczos",
     "model": "uc_int8",
     "lora": "",
     "lora_strength": 0.7,
-    "resolution": "auto",
+    "resolution": "1024",
     "seed": -1,
     "steps": 25,
+    "cfg": 1.0,
     "denoise": 0.90,
     "feathering": 4.0,
+    "mask_crop": False,
     "pills": [],
     "sliders": {},
     "locale": "en",
@@ -222,12 +225,26 @@ def save_format() -> str:
 # ── UI settings v2 (ui_settings_v2.json) ─────────────────────────────────────
 
 def _sanitize_ui_setting(key: str, val: Any, fallback: Any) -> Any:
-    if key in ("auto_enhance", "upscale"):
+    if key in ("auto_enhance", "upscale", "mask_crop"):
         return _coerce_value(val, fallback)
     if key == "upscale_method":
         s = str(val or "").strip().lower()
         return "ultrasharp" if s in ("ultrasharp", "4x-ultrasharp") else "lanczos"
-    if key in ("model", "lora", "resolution", "locale"):
+    if key == "enhancer_mode":
+        s = str(val or "").strip().lower()
+        return s if s in ("strict", "balanced", "rich") else "balanced"
+    if key == "resolution":
+        s = str(val or "").strip().lower()
+        if s in ("", "auto", "авто"):
+            return "1024"
+        if s == "original":
+            return "original"
+        try:
+            n = max(256, min(2048, round(float(s) / 32) * 32))
+            return str(n)
+        except (TypeError, ValueError):
+            return str(fallback)
+    if key in ("model", "lora", "locale"):
         return str(val or "").strip() if val is not None else str(fallback)
     if key == "seed":
         try:
@@ -243,6 +260,11 @@ def _sanitize_ui_setting(key: str, val: Any, fallback: Any) -> Any:
     if key == "denoise":
         try:
             return round(max(0.05, min(1.0, float(val))), 3)
+        except (TypeError, ValueError):
+            return float(fallback)
+    if key == "cfg":
+        try:
+            return round(max(1.0, min(5.0, float(val))), 2)
         except (TypeError, ValueError):
             return float(fallback)
     if key == "lora_strength":

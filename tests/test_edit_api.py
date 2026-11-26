@@ -186,7 +186,7 @@ class TestEditAndQueueAPI(unittest.TestCase):
         rec_t2i = history_core.log_generation(
             tab="qwen",
             prompt="sunset mountains",
-            params={"steps": 18, "seed": 55, "model": "uc_int8"},
+            params={"steps": 18, "seed": 55, "model": "uc_int8", "enhancer_mode": "strict"},
             ref_path=None,
             out_path=str(out_p),
         )
@@ -196,6 +196,7 @@ class TestEditAndQueueAPI(unittest.TestCase):
         det = self._q.get_job_detail(jid)
         self.assertIsNone(det["files"]["image"])
         self.assertEqual(det["params"]["seed"], -1)
+        self.assertEqual(det["params"]["enhancer_mode"], "strict")
         self.assertEqual(det["params"]["source_gen_id"], rec_t2i["id"])
 
         # Missing ref record -> 409 source_missing

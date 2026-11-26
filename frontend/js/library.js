@@ -4,7 +4,7 @@
 import { apiFetch } from './api.js';
 import { closeAllDropdowns, esc, showToast, formatDuration, copyImageUrlToClipboard } from './dom.js';
 import { openLightbox, openPairCompare, isViewerOpen, getViewerMode } from './viewer.js';
-import { sendImageToCanvas, loadRecordInEditor } from './edit.js';
+import { sendImageToCanvas, sendMaskToCanvas, loadRecordInEditor } from './edit.js';
 
 let items = [];
 let totalFiltered = 0;
@@ -272,6 +272,8 @@ function setInspectorButtonsDisabled(disabled, detail = null) {
       btn.disabled = !urls.ref;
     } else if (act === 'lib-open-compare') {
       btn.disabled = !canCompare;
+    } else if (act === 'lib-send-mask') {
+      btn.disabled = !urls.mask;
     } else {
       btn.disabled = false;
     }
@@ -366,6 +368,9 @@ function renderInspector(detail) {
   if (hudBox) {
     const seed = p.seed ?? '—';
     const steps = p.steps ?? '—';
+    const cfgNum = p.cfg != null ? Number(p.cfg) : 1.0;
+    const cfgStr = Number.isFinite(cfgNum) ? cfgNum.toFixed(1) : '1.0';
+    const hasCustomCfg = Number.isFinite(cfgNum) && cfgNum > 1.0 + 1e-6;
     const den = p.denoise != null ? Number(p.denoise).toFixed(2) : '—';
     const loraShort = p.lora ? String(p.lora).replace(/\.safetensors$/i, '') : 'None';
     const loraStr = p.lora && p.lora_strength != null ? `${loraShort} (${p.lora_strength})` : loraShort;
@@ -431,7 +436,7 @@ function renderInspector(detail) {
         <div class="flex items-center gap-0.5 text-[var(--fs-text-hi)] shrink-0">
           <span class="font-bold">${esc(steps)}</span><span class="text-[var(--fs-mut)] text-[9.5px]">st</span>
           <span class="text-[var(--fs-mut)] mx-0.5">·</span>
-          <span class="font-bold">${esc(den)}</span><span class="text-[var(--fs-mut)] text-[9.5px]">den</span>
+          <span class="font-bold">${esc(den)}</span><span class="text-[var(--fs-mut)] text-[9.5px]">den</span>${hasCustomCfg ? `<span class="text-[var(--fs-mut)] mx-0.5">·</span><span class="font-bold text-amber-300">${esc(cfgStr)}</span><span class="text-[var(--fs-mut)] text-[9.5px]">cfg</span>` : ''}
         </div>
         <span class="hud-sep"></span>
         <div class="flex items-center gap-1 min-w-0 truncate shrink" title="${esc(loraStr)}">
@@ -449,6 +454,7 @@ function renderInspector(detail) {
       <div id="hud-drawer" class="${wasOpen ? '' : 'is-collapsed'} max-h-[175px] overflow-y-auto p-3 pr-2 text-xs font-mono text-[var(--fs-mut)] space-y-2 select-text">
         <div class="space-y-1.5">
           <div class="flex justify-between items-start gap-2"><span class="shrink-0">Resolution:</span> <span class="text-white text-right">${esc(resStr)}</span></div>
+          <div class="flex justify-between items-start gap-2"><span class="shrink-0">CFG Scale:</span> <span class="${hasCustomCfg ? 'text-amber-300' : 'text-white'} text-right">${esc(cfgStr)}</span></div>
           <div class="flex justify-between items-start gap-2"><span class="shrink-0">Generation time:</span> <span class="text-white text-right">${esc(formatDuration(p.generation_time_s))}</span></div>
           <div class="flex justify-between items-start gap-2"><span class="shrink-0">Upscaler:</span> <span class="text-emerald-400 text-right">${esc(upsc)}</span></div>
           <div class="flex justify-between items-start gap-2"><span class="shrink-0">Full LoRA:</span> <span class="text-rose-300 text-right">${esc(loraStr)}</span></div>
@@ -948,6 +954,17 @@ export async function handleLibraryAction(action, el, ev) {
       await sendImageToCanvas(activeDetail.urls.out, {
         sourceId: activeDetail.id,
         toastMsg: 'Result sent to canvas',
+      });
+      return;
+
+    case 'lib-send-mask':
+      if (!activeDetail?.urls?.mask) {
+        showToast('This generation has no saved mask', 'warn', 2200);
+        return;
+      }
+      await sendMaskToCanvas(activeDetail.urls.mask, {
+        fallbackImageUrl: activeDetail.urls.ref || activeDetail.urls.out || null,
+        sourceId: activeDetail.id,
       });
       return;
 

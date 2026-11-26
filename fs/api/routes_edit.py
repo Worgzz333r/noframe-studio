@@ -116,6 +116,7 @@ def _run_enhance_sync(p: dict[str, Any], file_bytes: dict[str, bytes | None]) ->
             pill_ids=pill_ids,
             slider_vals=slider_vals,
             work_dir=tmp_dir,
+            enhancer_mode=str(p.get("enhancer_mode") or "balanced"),
         )
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)

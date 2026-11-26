@@ -235,6 +235,8 @@ function bindDelegatedActions() {
       case 'edit-copy-seed':
       case 'edit-reuse-seed':
       case 'edit-random-seed':
+      case 'edit-copy-last-prompt':
+      case 'edit-last-prompt-to-final':
         runSafeAction(handleEditAction(action, actionEl, ev));
         break;
 
@@ -315,6 +317,7 @@ function bindDelegatedActions() {
       case 'lib-copy-prompt':
       case 'lib-send-ref':
       case 'lib-send-out':
+      case 'lib-send-mask':
       case 'lib-load-editor':
       case 'lib-regenerate':
       case 'lib-copy-img':

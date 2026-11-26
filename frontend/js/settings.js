@@ -111,8 +111,18 @@ export function renderSystemStats(stats) {
   const comfyPort = extractPortLabel(stats.comfy_url || currentConfig?.comfy_url, '8188');
   const llmPort = extractPortLabel(stats.llm_url || currentConfig?.llm_url, '8081');
 
-  if (stats.llm_model !== undefined && state.system) {
-    state.system.llm_model = stats.llm_model || '';
+  if (state.system) {
+    setState({
+      system: {
+        ...state.system,
+        comfy_online: stats.comfy_online ?? state.system.comfy_online,
+        llm_online: stats.llm_online ?? state.system.llm_online,
+        llm_model: stats.llm_model !== undefined ? (stats.llm_model || '') : state.system.llm_model,
+        gpu_name: stats.gpu_name ?? state.system.gpu_name,
+        vram_used_gb: stats.vram_used_gb !== undefined ? stats.vram_used_gb : state.system.vram_used_gb,
+        vram_total_gb: stats.vram_total_gb !== undefined ? stats.vram_total_gb : state.system.vram_total_gb,
+      },
+    });
   }
   const llmName = getLlmDisplayName();
 

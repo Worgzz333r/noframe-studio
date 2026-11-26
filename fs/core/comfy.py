@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import mimetypes
 import os
 import re
@@ -262,16 +263,62 @@ def upload_image(path: str, timeout: float = 20.0) -> str:
     return name
 
 
-def fit_size(image_path: str, max_side: int = 1024, multiple: int = 16, min_side: int = 256) -> tuple[int, int]:
-    """Compute target render dimensions keeping aspect ratio, <= max_side, multiple of 16."""
+def fit_dimensions(
+    src_w: int,
+    src_h: int,
+    resolution: Any = "1024",
+    multiple: int = 32,
+    min_side: int = 256,
+    original_max_side: int = 2048,
+) -> tuple[int, int]:
+    """Compute target render dimensions (area-based MP presets or capped original) aligned to multiple of 32."""
+    raw = str(resolution or "1024").strip().lower()
+    if src_w <= 0 or src_h <= 0:
+        if raw in ("", "auto", "авто", "original"):
+            target = 1024
+        else:
+            try:
+                target = int(float(raw))
+            except (TypeError, ValueError):
+                target = 1024
+        side = max(min_side, min(original_max_side, round(target / multiple) * multiple))
+        return side, side
+
+    if raw == "original":
+        scale = min(1.0, original_max_side / max(src_w, src_h))
+        rw = max(min_side, round(src_w * scale / multiple) * multiple)
+        rh = max(min_side, round(src_h * scale / multiple) * multiple)
+        return rw, rh
+
+    if raw in ("", "auto", "авто"):
+        target = 1024
+    else:
+        try:
+            target = int(float(raw))
+        except (TypeError, ValueError):
+            target = 1024
+    target = max(min_side, min(original_max_side, target))
+    scale = min(1.0, math.sqrt((target * target) / (src_w * src_h)))
+    rw = max(min_side, round(src_w * scale / multiple) * multiple)
+    rh = max(min_side, round(src_h * scale / multiple) * multiple)
+    return rw, rh
+
+
+def fit_size(
+    image_path: str,
+    resolution: Any = "1024",
+    multiple: int = 32,
+    min_side: int = 256,
+    *,
+    max_side: int | None = None,
+) -> tuple[int, int]:
+    """Compute target render dimensions for an image file using fit_dimensions()."""
     from PIL import Image
 
+    eff_res = max_side if max_side is not None else resolution
     with Image.open(image_path) as im:
         w, h = im.size
-    scale = min(1.0, max_side / max(w, h))
-    w = max(min_side, round(w * scale / multiple) * multiple)
-    h = max(min_side, round(h * scale / multiple) * multiple)
-    return w, h
+    return fit_dimensions(w, h, eff_res, multiple=multiple, min_side=min_side)
 
 
 def build_qwen_workflow(
@@ -291,9 +338,12 @@ def build_qwen_workflow(
     upscale_method: str = "lanczos",
     model: str = "uc_int8",
     negative_prompt: str = "",
+    ref_sizes: list[tuple[int, int]] | None = None,
 ) -> dict[str, Any]:
     """Build Qwen Image 2.1 ComfyUI workflow graph (edit / t2i, optional LoRA, mask, upscale)."""
     _ = model  # Single active model: uc_int8
+    width = max(256, round(int(width) / 32) * 32)
+    height = max(256, round(int(height) / 32) * 32)
     model_src = ["3", 0]
     wf: dict[str, Any] = {
         "1": {"class_type": "CLIPLoader", "inputs": {"clip_name": QWEN_CLIP, "type": "qwen_image"}},
@@ -311,50 +361,53 @@ def build_qwen_workflow(
         }
         model_src = ["3b", 0]
     wf["4"] = {
-        "class_type": "ModelSamplingAuraFlow",
-        "inputs": {"model": model_src, "shift": 3.1},
+        "class_type": "QwenImage21Cache",
+        "inputs": {"model": model_src, "device": "auto", "dtype": "int8"},
     }
 
     imgs = list(image_names or [])[:3]
     if imgs:
         for i, name in enumerate(imgs):
+            if i == 0:
+                rw, rh = width, height
+            elif ref_sizes and i < len(ref_sizes) and ref_sizes[i]:
+                rw = max(256, round(int(ref_sizes[i][0]) / 32) * 32)
+                rh = max(256, round(int(ref_sizes[i][1]) / 32) * 32)
+            else:
+                rw, rh = width, height
             wf[str(10 + i)] = {"class_type": "LoadImage", "inputs": {"image": name}}
             wf[str(15 + i)] = {
                 "class_type": "ImageScale",
                 "inputs": {
                     "image": [str(10 + i), 0],
                     "upscale_method": "lanczos",
-                    "width": int(width),
-                    "height": int(height),
+                    "width": rw,
+                    "height": rh,
                     "crop": "disabled",
                 },
             }
+        enc_inputs: dict[str, Any] = {
+            "clip": ["1", 0],
+            "prompt": prompt,
+            "negative_prompt": negative_prompt or "",
+            "vae": ["2", 0],
+            "resolution": 0,
+        }
+        for i in range(len(imgs)):
+            enc_inputs[f"images.image_{i + 1}"] = [str(15 + i), 0]
         wf["20"] = {
-            "class_type": "TextEncodeQwenImageEditPlus",
-            "inputs": {
-                "clip": ["1", 0],
-                "prompt": prompt,
-                "vae": ["2", 0],
-                "image1": ["15", 0],
-            },
+            "class_type": "TextEncodeQwenImage21",
+            "inputs": enc_inputs,
         }
-        for i in range(1, len(imgs)):
-            wf["20"]["inputs"][f"image{i + 1}"] = [str(15 + i), 0]
-        wf["25"] = {
-            "class_type": "VAEEncode",
-            "inputs": {"pixels": ["15", 0], "vae": ["2", 0]},
-        }
-        latent = ["25", 0]
-        positive, negative = ["20", 0], ["26", 0]
-        wf["26"] = {
-            "class_type": "TextEncodeQwenImageEditPlus",
-            "inputs": {
-                "clip": ["1", 0],
-                "prompt": negative_prompt or "",
-                "vae": ["2", 0],
-                "image1": ["15", 0],
-            },
-        }
+        positive, negative = ["20", 0], ["20", 1]
+        if float(denoise) >= 1.0:
+            latent = ["20", 2]
+        else:
+            wf["25"] = {
+                "class_type": "VAEEncode",
+                "inputs": {"pixels": ["15", 0], "vae": ["2", 0]},
+            }
+            latent = ["25", 0]
     else:
         wf["20"] = {
             "class_type": "TextEncodeQwenImage21",
@@ -389,16 +442,18 @@ def build_qwen_workflow(
 
     if mask_name and imgs:
         blur_radius = max(
-            1,
-            min(31, round(max(width, height) * max(1.0, min(6.0, float(mask_feather_pct))) / 200)),
+            2,
+            min(24, round(max(width, height) * max(1.0, min(6.0, float(mask_feather_pct))) / 250)),
         )
-        grow_px = max(4, round(blur_radius * 0.5))
+        # Expand by full blur_radius BEFORE blurring so 100% of the user-painted mask
+        # stays at 1.0 (full edit coverage) while the 1->0 feather sits outside it.
+        grow_px = blur_radius
         wf["30"] = {"class_type": "LoadImage", "inputs": {"image": mask_name}}
         wf["31"] = {
             "class_type": "ImageScale",
             "inputs": {
                 "image": ["30", 0],
-                "upscale_method": "lanczos",
+                "upscale_method": "bilinear",
                 "width": int(width),
                 "height": int(height),
                 "crop": "disabled",

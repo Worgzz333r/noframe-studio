@@ -10,16 +10,30 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable
 
-from PIL import Image, ImageFile
+from PIL import Image, ImageFile, ImageFilter
 
 from fs.core import comfy, enhancer, history as history_core, pills as pills_mod, sliders as sliders_mod
 
 ImageFile.LOAD_TRUNCATED_IMAGES = True
 
 AUTO_MAX_SIDE = 1024
-RESOLUTION_PRESETS = ("auto", "1536", "1280", "1024", "896", "768", "640")
+RESOLUTION_PRESETS = ("768", "1024", "1280", "1536", "original")
 MASK_ALPHA_THRESHOLD = 8
 MASK_MIN_PIXELS = 100
+
+
+def normalize_resolution(resolution: Any) -> str:
+    """Normalize resolution preset ('auto' -> '1024', 'original', or numeric string)."""
+    raw = str(resolution or "1024").strip().lower()
+    if raw in ("", "auto", "авто"):
+        return "1024"
+    if raw == "original":
+        return "original"
+    try:
+        n = max(256, min(2048, int(round(float(raw) / 32) * 32)))
+        return str(n)
+    except (TypeError, ValueError):
+        return "1024"
 
 
 class JobInterruptedError(RuntimeError):
@@ -90,73 +104,67 @@ def resolve_inputs(
 
 
 def resolve_max_side(resolution: Any, image_paths: list[str] | None = None) -> int:
-    """Resolve resolution preset ('auto' / 'авто' / numeric) to a valid multiple-of-16 max_side."""
-    raw = str(resolution or "auto").strip().lower()
-    if raw in ("", "auto", "авто"):
-        src_size = None
+    """Backwards-compatible helper returning the resolved target dimension for a resolution preset."""
+    norm = normalize_resolution(resolution)
+    if norm == "original":
         if image_paths and os.path.isfile(image_paths[0]):
             with Image.open(image_paths[0]) as im:
-                src_size = im.size
-        longer = max(src_size) if src_size else AUTO_MAX_SIDE
-        max_side_i = min(longer, AUTO_MAX_SIDE)
-    else:
-        try:
-            max_side_i = int(float(raw))
-        except (TypeError, ValueError):
-            max_side_i = AUTO_MAX_SIDE
-    max_side_i = max(256, min(2560, int(round(max_side_i / 16) * 16)))
-    return max_side_i
+                return max(256, min(2048, int(round(min(max(im.size), 2048) / 32) * 32)))
+        return 1024
+    return int(norm)
 
 
 def compute_resolution_preview(
     source_size: tuple[int, int] | None,
-    resolution: Any = "auto",
+    resolution: Any = "1024",
 ) -> dict[str, Any]:
-    """Calculate live render preview dimensions for UI display."""
-    raw = str(resolution or "auto").strip().lower()
+    """Calculate live area-based render preview dimensions for UI display."""
+    norm = normalize_resolution(resolution)
     if not source_size or source_size[0] <= 0 or source_size[1] <= 0:
-        side = AUTO_MAX_SIDE if raw in ("", "auto", "авто") else resolve_max_side(raw, None)
+        rw, rh = comfy.fit_dimensions(0, 0, norm)
+        mp = round((rw * rh) / 1_000_000, 2)
         return {
             "source_w": 0,
             "source_h": 0,
-            "render_w": side,
-            "render_h": side,
-            "text": f"Source: — → Qwen render: {side} × {side} px (t2i)",
+            "render_w": rw,
+            "render_h": rh,
+            "megapixels": mp,
+            "text": f"Source: — → Qwen render: {rw} × {rh} px ({mp:.2f} MP, t2i)",
         }
 
     sw, sh = int(source_size[0]), int(source_size[1])
-    if raw in ("", "auto", "авто"):
-        max_side = min(max(sw, sh), AUTO_MAX_SIDE)
-    else:
-        max_side = resolve_max_side(raw, None)
-    scale = min(1.0, max_side / max(sw, sh))
-    rw = max(256, round(sw * scale / 16) * 16)
-    rh = max(256, round(sh * scale / 16) * 16)
+    rw, rh = comfy.fit_dimensions(sw, sh, norm)
+    mp = round((rw * rh) / 1_000_000, 2)
     return {
         "source_w": sw,
         "source_h": sh,
         "render_w": rw,
         "render_h": rh,
-        "text": f"Source: {sw} × {sh} px → Qwen render: {rw} × {rh} px",
+        "megapixels": mp,
+        "text": f"Source: {sw} × {sh} px → Qwen render: {rw} × {rh} px ({mp:.2f} MP)",
     }
 
 
 def prepare_masked_qwen_crop(
     image_path: str,
     mask_path: str,
-    max_side: int,
-    upscale: bool,
+    resolution: Any = "1024",
+    upscale: bool = False,
     work_dir: str | Path | None = None,
+    feathering: float = 4.0,
+    *,
+    max_side: int | None = None,
 ) -> dict[str, Any] | None:
     """Prepare a local crop around the mask bbox and persist work_image for crash-safe stitching.
 
     Pixels outside the masked area never pass through the diffusion model: after local
     generation, the crop is pasted back onto work_image via apply_crop_stitch().
     """
+    eff_res = max_side if max_side is not None else resolution
     with Image.open(image_path) as src:
         original = src.convert("RGB")
 
-    work_size = original.size if upscale else comfy.fit_size(image_path, max_side=max_side)
+    work_size = original.size if upscale else comfy.fit_size(image_path, resolution=eff_res)
     if original.size != work_size:
         original = original.resize(work_size, Image.Resampling.LANCZOS)
 
@@ -172,20 +180,42 @@ def prepare_masked_qwen_crop(
     width, height = work_size
     margin = max(64, round(max(width, height) * 0.18))
     left, top, right, bottom = bbox
-    x0 = max(0, ((left - margin) // 16) * 16)
-    y0 = max(0, ((top - margin) // 16) * 16)
-    x1 = min(width, ((right + margin + 15) // 16) * 16)
-    y1 = min(height, ((bottom + margin + 15) // 16) * 16)
+    x0 = max(0, ((left - margin) // 32) * 32)
+    y0 = max(0, ((top - margin) // 32) * 32)
+    x1 = min(width, ((right + margin + 31) // 32) * 32)
+    y1 = min(height, ((bottom + margin + 31) // 32) * 32)
 
     min_crop = min(256, width, height)
     for axis in (0, 1):
         lo, hi, limit = (x0, x1, width) if axis == 0 else (y0, y1, height)
         if hi - lo < min_crop:
             center = (lo + hi) // 2
-            lo = max(0, ((center - min_crop // 2) // 16) * 16)
-            hi = min(limit, ((lo + min_crop + 15) // 16) * 16)
+            lo = max(0, ((center - min_crop // 2) // 32) * 32)
+            hi = min(limit, ((lo + min_crop + 31) // 32) * 32)
             if hi == limit and hi - lo < min_crop:
                 lo = max(0, hi - min_crop)
+            if axis == 0:
+                x0, x1 = lo, hi
+            else:
+                y0, y1 = lo, hi
+
+    for axis in (0, 1):
+        lo, hi, limit = (x0, x1, width) if axis == 0 else (y0, y1, height)
+        span = hi - lo
+        if limit >= 256 and span >= 256 and (span % 32) != 0:
+            target_span = ((span + 31) // 32) * 32
+            if target_span <= limit:
+                if lo + target_span <= limit:
+                    hi = lo + target_span
+                elif hi - target_span >= 0:
+                    lo = hi - target_span
+                else:
+                    lo = max(0, (limit - target_span) // 2)
+                    hi = lo + target_span
+            else:
+                target_span = (limit // 32) * 32
+                lo = max(0, min(lo, limit - target_span))
+                hi = lo + target_span
             if axis == 0:
                 x0, x1 = lo, hi
             else:
@@ -207,6 +237,7 @@ def prepare_masked_qwen_crop(
         "crop_mask_path": crop_mask_path,
         "crop_box": [int(x0), int(y0), int(x1), int(y1)],
         "work_image_path": work_image_path,
+        "feathering": float(feathering),
     }
 
 
@@ -215,7 +246,7 @@ def apply_crop_stitch(
     crop_ctx: dict[str, Any],
     out_dir: str | Path | None = None,
 ) -> str:
-    """Paste the rendered masked crop back into work_image pixel-perfectly."""
+    """Composite the rendered masked crop back into work_image using a soft mask so unmasked pixels stay untouched."""
     crop_box = tuple(int(v) for v in crop_ctx["crop_box"])
     wip = crop_ctx.get("work_image_path")
     if not wip or not os.path.isfile(wip):
@@ -226,12 +257,30 @@ def apply_crop_stitch(
         work_image = base_im.convert("RGB").copy()
 
     x0, y0, x1, y1 = crop_box
+    target_size = (x1 - x0, y1 - y0)
     with Image.open(rendered_path) as rendered:
         rendered = rendered.convert("RGB")
-        target_size = (x1 - x0, y1 - y0)
         if rendered.size != target_size:
             rendered = rendered.resize(target_size, Image.Resampling.LANCZOS)
-        work_image.paste(rendered, (x0, y0))
+
+        cmp_mask_path = crop_ctx.get("crop_mask_path")
+        if cmp_mask_path and os.path.isfile(cmp_mask_path):
+            with Image.open(cmp_mask_path) as cm:
+                soft_mask = cm.convert("L")
+            if soft_mask.size != target_size:
+                soft_mask = soft_mask.resize(target_size, Image.Resampling.BILINEAR)
+            try:
+                pct = max(1.0, min(6.0, float(crop_ctx.get("feathering", 4.0))))
+            except (TypeError, ValueError):
+                pct = 4.0
+            blur_r = max(2, min(24, round(max(target_size) * pct / 250)))
+            expand_r = max(3.0, min(32.0, blur_r * 1.5))
+            soft_mask = soft_mask.filter(ImageFilter.GaussianBlur(radius=expand_r))
+            soft_mask = soft_mask.point(lambda v: 255 if v > 8 else 0)
+            soft_mask = soft_mask.filter(ImageFilter.GaussianBlur(radius=max(1.5, blur_r * 0.5)))
+            work_image.paste(rendered, (x0, y0), soft_mask)
+        else:
+            work_image.paste(rendered, (x0, y0))
 
     target_dir = Path(out_dir) if out_dir else Path(tempfile.gettempdir())
     target_dir.mkdir(parents=True, exist_ok=True)
@@ -251,6 +300,7 @@ def enhance_edit_prompt(
     pill_ids: list[str] | None = None,
     slider_vals: dict[str, Any] | list[Any] | None = None,
     work_dir: str | Path | None = None,
+    enhancer_mode: str = "balanced",
 ) -> str:
     """Rule 2: Enhance Final Prompt (if non-empty) else Prompt, passing mask, then append pills & sliders."""
     image_paths, eff_mask = resolve_inputs(image_path, mask_path, ref2_path, ref3_path)
@@ -277,6 +327,7 @@ def enhance_edit_prompt(
                 image_path=image_paths or None,
                 keep_style=bool(keep_style),
                 mask_path=bin_mask,
+                mode=enhancer_mode,
             )
             enhanced = enhancer.strip_addons(enhanced, p_defs, s_defs)
         else:
@@ -365,6 +416,11 @@ def prepare_and_submit(
     except (TypeError, ValueError):
         feathering = 4.0
 
+    try:
+        cfg_scale = round(max(1.0, min(5.0, float(params.get("cfg", 1.0)))), 2)
+    except (TypeError, ValueError):
+        cfg_scale = 1.0
+
     upscale_flag = bool(params.get("upscale", False))
     upscale_method = str(params.get("upscale_method") or "lanczos").strip().lower()
     if upscale_method not in ("lanczos", "ultrasharp"):
@@ -373,8 +429,9 @@ def prepare_and_submit(
     model = str(params.get("model") or "uc_int8").strip() or "uc_int8"
     lora_name = _norm_lora(params.get("lora"))
     auto_enhance = bool(params.get("auto_enhance", True))
-    use_mask_crop = bool(params.get("mask_crop", True))
-    max_side = resolve_max_side(params.get("resolution", "auto"), image_paths)
+    enhancer_mode = enhancer.normalize_enhancer_mode(params.get("enhancer_mode", "balanced"))
+    use_mask_crop = bool(params.get("mask_crop", False))
+    res_preset = normalize_resolution(params.get("resolution", "1024"))
 
     # Local masked crop (stores work_image inside staging_dir for restart safety)
     crop_ctx: dict[str, Any] | None = None
@@ -384,23 +441,28 @@ def prepare_and_submit(
         crop_ctx = prepare_masked_qwen_crop(
             image_paths[0],
             mask_path,
-            max_side=max_side,
+            resolution=res_preset,
             upscale=upscale_flag,
             work_dir=staging_dir,
+            feathering=feathering,
         )
         if crop_ctx:
             work_mask_path = crop_ctx["crop_mask_path"]
             work_paths = [crop_ctx["crop_path"]] + image_paths[1:]
 
-    # Target render size + upscale size
+    # Target render size + per-ref sizes + upscale size
     up_size: tuple[int, int] | None = None
+    ref_sizes: list[tuple[int, int]] | None = None
     if work_paths:
-        width, height = comfy.fit_size(work_paths[0], max_side=max_side)
+        width, height = comfy.fit_size(work_paths[0], resolution=res_preset)
+        ref_sizes = [(width, height)] + [
+            comfy.fit_size(p, resolution=res_preset) for p in work_paths[1:]
+        ]
         if upscale_flag:
             with Image.open(work_paths[0]) as ref_im:
                 up_size = ref_im.size
     else:
-        width = height = max_side
+        width, height = comfy.fit_dimensions(0, 0, res_preset)
 
     # Fresh pills & sliders definitions (idempotent positive + reconstructed negative UC)
     p_defs = pills_mod.load()
@@ -423,8 +485,9 @@ def prepare_and_submit(
         _check_abort()
         base_prompt = enhancer.enhance_prompt(
             enhancer.strip_addons(prompt_raw.strip(), p_defs, s_defs) or prompt_raw.strip(),
-            image_path=work_paths or None,
-            mask_path=work_mask_path,
+            image_path=image_paths or None,
+            mask_path=mask_path,
+            mode=enhancer_mode,
         )
         _check_abort()
         base_prompt = enhancer.strip_addons(base_prompt, p_defs, s_defs)
@@ -459,6 +522,7 @@ def prepare_and_submit(
         prompt=prompt,
         seed=seed,
         steps=steps,
+        cfg_scale=cfg_scale,
         width=width,
         height=height,
         lora=lora_name,
@@ -470,6 +534,7 @@ def prepare_and_submit(
         upscale_method=upscale_method,
         model=model,
         negative_prompt=negative_prompt,
+        ref_sizes=ref_sizes,
     )
 
     if on_phase:
@@ -496,17 +561,19 @@ def prepare_and_submit(
         "source_gen_id": source_gen_id,
         "log": {
             "steps": steps,
+            "cfg": cfg_scale,
             "seed": seed,
             "denoise": denoise,
             "lora": lora_name,
             "lora_strength": lora_strength,
             "enhance": auto_enhance,
+            "enhancer_mode": enhancer_mode,
             "pill_ids": pill_ids,
             "sliders": active_slider_map,
             "mask": bool(mask_name),
             "mask_crop": bool(crop_ctx),
-            "max_side": max_side,
-            "resolution": str(params.get("resolution") or "auto"),
+            "max_side": max(width, height),
+            "resolution": res_preset,
             "feathering": feathering,
             "upscale": bool(up_size),
             "upscale_method": upscale_method if up_size else "off",
@@ -640,7 +707,8 @@ def build_regenerate_spec(gen_id: str) -> tuple[dict[str, Any], dict[str, str | 
         "prompt": rec.get("prompt_raw") or rec.get("prompt") or "",
         "final_prompt": rec.get("prompt") or "",
         "auto_enhance": False,
-        "mask_crop": bool(norm.get("mask_crop", True)),
+        "enhancer_mode": enhancer.normalize_enhancer_mode(norm.get("enhancer_mode", "balanced")),
+        "mask_crop": bool(norm.get("mask_crop", False)),
         "upscale": bool(norm.get("upscale", False)),
         "upscale_method": norm.get("upscale_method") if norm.get("upscale") else "lanczos",
         "pills": list(norm.get("pill_ids") or []),
@@ -648,9 +716,10 @@ def build_regenerate_spec(gen_id: str) -> tuple[dict[str, Any], dict[str, str | 
         "model": norm.get("model") or "uc_int8",
         "lora": norm.get("lora"),
         "lora_strength": float(norm.get("lora_strength", 1.0)),
-        "resolution": str(norm.get("resolution") or norm.get("max_side") or "auto"),
+        "resolution": normalize_resolution(norm.get("resolution") or norm.get("max_side") or "1024"),
         "seed": -1,  # always roll a new seed
         "steps": int(norm.get("steps", 25)),
+        "cfg": float(norm.get("cfg", 1.0)),
         "denoise": float(norm.get("denoise", 1.0)),
         "feathering": float(norm.get("feathering", 4.0)),
         "source_gen_id": rec["id"],

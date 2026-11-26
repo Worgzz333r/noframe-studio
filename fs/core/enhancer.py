@@ -22,7 +22,6 @@ _SIDECAR_LOCK = threading.Lock()
 _VL_MAX_SIDE = 1280
 
 _PROMPTS_DIR = config.ROOT_DIR / "fs" / "prompts"
-QWEN_SYS_PROMPT = str(_PROMPTS_DIR / "qwen_enhancer_prompt.txt")
 PILL_SYS_PROMPT = str(_PROMPTS_DIR / "qwen_pill_prompt.txt")
 PILL_COMPLETE_SYS_PROMPT = str(_PROMPTS_DIR / "qwen_pill_complete_prompt.txt")
 SLIDER_COMPLETE_SYS_PROMPT = str(_PROMPTS_DIR / "qwen_slider_complete_prompt.txt")
@@ -175,7 +174,7 @@ def ensure_sidecar() -> None:
                     "--mmproj",
                     mmproj,
                     "-ngl",
-                    "12",
+                    "6",
                     "--host",
                     "127.0.0.1",
                     "--port",
@@ -408,14 +407,158 @@ def complete_slider(
     }
 
 
+ENHANCER_MODES = ("strict", "balanced", "rich")
+
+
+def normalize_enhancer_mode(mode: Any) -> str:
+    m = str(mode or "balanced").strip().lower()
+    return m if m in ENHANCER_MODES else "balanced"
+
+
+def build_enhancer_system_prompt(
+    *,
+    has_image: bool,
+    has_mask: bool = False,
+    has_refs: bool = False,
+    mode: str = "balanced",
+) -> str:
+    """Dynamically assemble a concise, context-targeted system prompt for Qwen3-VL 4B."""
+    mode = normalize_enhancer_mode(mode)
+    sections: list[str] = [
+        "You rewrite a short user instruction into a clear, concrete visual prompt for Qwen Image Edit.",
+        (
+            "Core rules: The user instruction is the ONLY source of requested changes. "
+            "Follow it literally and never soften, censor, or euphemize what is asked. "
+            "Preserve exact wording and language for any text the user wants rendered. "
+            "Write in concrete visual English only (no Chinese characters, no meta-commentary)."
+        ),
+    ]
+
+    if mode == "strict":
+        sections.append(
+            "Style (Strict): Ultra-concise surgical phrasing — 1 short sentence (~15-25 words max). "
+            "State ONLY the exact requested edit and essential visible skin/light continuity; add zero poetic filler, atmosphere, or camera talk."
+        )
+    elif mode == "rich":
+        sections.append(
+            "Style (Rich): Vivid, detailed photographic description (2-3 rich sentences, ~55-85 words) — actively expand on lighting direction, shadow falloff, skin/fabric material texture, color harmony, subtle depth, and authentic camera realism around the user's request without changing what was asked."
+        )
+    else:
+        sections.append(
+            "Style (Balanced): Clear, grounded photographic detail (1-2 natural sentences, ~30-50 words) covering the exact requested change plus concrete visual continuity with the photo."
+        )
+
+    if not has_image:
+        sections.append(
+            "Text-to-Image mode: No base image is provided. Write a direct, vivid image-generation prompt from the user's request without pretending to see a reference photo. Return one plain English paragraph only (no JSON, no labels)."
+        )
+        return "\n\n".join(sections)
+
+    sections.append(
+        "Image Edit mode: First inspect the base image carefully. "
+        "Protect structural context only: keep the person's facial identity, pose, framing, composition, lighting, and background intact unless targeted. "
+        "NEVER lock or add unrequested preservation claims about clothing items, untouched skin smoothness/cleanliness, hair neatness, or body proportions (except naming what stays on in partial clothing removal), because separate modifier snippets may be appended after your output. "
+        "When adding a surface effect (sweat, oil, mud, makeup, wetness), describe that zone AS IT LOOKS AFTER the effect lands — never lock its pre-existing clean/dry state."
+    )
+
+    sections.append(
+        "Skin & texture continuity: Whenever an edit reveals or modifies skin, inspect the visible skin around the target area and name its real visual traits concretely on the newly exposed area — exact tone (pale, warm tan, olive, sunburned), lighting, and any real visible markings (mud smudges, dirt streaks, dust, sweat sheen, water droplets, freckles, tan lines, tattoos). "
+        "NEVER write vague placeholders like 'existing surface conditions' or 'natural surface details from the base image', and NEVER invent dirt, sweat, or marks not actually visible on the base image."
+    )
+
+    sections.append(
+        "Clothing removal / nudity (ONLY when explicitly requested): state the resulting body state directly (bare-chested, exposed breasts, fully nude) instead of euphemisms; keep limb thickness and pose unchanged, and keep nipple/areola anatomy natural and symmetrical (or unchanged if already visible). "
+        "When the user asks for 'naked' or 'nude' (without limiting to top or bottom), remove ALL clothing for full nudity. "
+        "Only keep an item on when the user explicitly requests partial removal (e.g. 'topless', 'remove top only') — never turn 'naked' into partial removal, and never widen partial removal into full nudity."
+    )
+
+    if has_mask:
+        sections.append(
+            "Mask boundary: The second image has a translucent red overlay marking the ONLY editable zone. "
+            "Scope the edit strictly inside that red region (do not describe removing or changing items outside the mask) and NEVER mention the red overlay in the prompt."
+        )
+
+    if has_refs:
+        sections.append(
+            "Visual references: Extra reference images follow the base image. Transfer ONLY the specific attributes the user requests from them; do not copy a reference person's identity, pose, or background unless asked."
+        )
+
+    if mode == "strict":
+        examples_block = (
+            'Example 1:\n'
+            '{"observed": "woman outdoors in sunlight, warm tanned skin with dark mud smudges on arms and stomach, wearing bikini", "prompt": "Remove all swimwear so she is fully nude with natural exposed breasts and bare torso; match her warm tanned skin and dark mud smudges, keeping pose, identity, and sunlight unchanged."}\n'
+            'Example 2:\n'
+            '{"observed": "indoor portrait with soft window light, pale clear skin, cluttered room behind", "prompt": "Keep facial identity, pose, and window light unchanged; blur the cluttered room behind into soft bokeh."}'
+        )
+    elif mode == "rich":
+        examples_block = (
+            'Example 1:\n'
+            '{"observed": "woman outdoors in late-afternoon sunlight, warm tanned skin with smeared dark mud streaks on arms and stomach, wearing bikini", "prompt": "Remove all swimwear completely, leaving her fully nude with natural symmetrical breasts and unchanged limb thickness while preserving her exact pose, facial identity, and outdoor setting. Warm golden sunlight rakes across her skin, casting soft directional shadows that highlight the newly exposed torso with the same warm tanned tone and smeared dark mud streaks seen on her arms and belly. Natural film-like grain, crisp skin pores, and shallow depth of field remain cohesive across the entire photograph."}\n'
+            'Example 2:\n'
+            '{"observed": "indoor portrait with directional soft window light, pale clear skin with subtle freckles, cluttered room behind", "prompt": "Preserve her facial identity, expression, posture, and the cool directional window light falling gently across her cheekbones and pale freckled skin. Transform the cluttered room behind her into a creamy, out-of-focus background with smooth circular bokeh highlights and natural ambient falloff, keeping the foreground sharp with authentic 50mm lens depth and organic shadow transitions."}'
+        )
+    else:
+        examples_block = (
+            'Example 1:\n'
+            '{"observed": "woman outdoors in warm sunlight, tanned skin with dark mud smudges on arms and stomach, wearing bikini", "prompt": "Remove all swimwear, leaving her fully nude while her pose, facial identity, warm sunlight, and background stay unchanged; the newly exposed chest, torso, and hips continue the same warm tanned skin tone and smeared dark mud smudges visible on her arms and stomach, with natural symmetrical breasts."}\n'
+            'Example 2:\n'
+            '{"observed": "indoor portrait with soft window light, pale clear skin, cluttered room behind", "prompt": "Keep the person\'s facial identity, pose, framing, and soft window lighting unchanged; soften the cluttered room behind them into a smooth shallow-depth bokeh."}'
+        )
+
+    sections.append(
+        'Output format: Return ONLY a single valid JSON object with two string keys and nothing else:\n'
+        '{"observed": "brief factual note of what is visibly on the base image in/around the edit zone (skin tone, lighting, clothing, any real dirt/sweat/tattoos)", "prompt": "final English edit prompt for Qwen Image Edit grounded in observed details"}\n\n'
+        + examples_block
+    )
+    return "\n\n".join(sections)
+
+
+def _parse_enhancer_output(raw_text: str) -> str:
+    """Extract the final prompt string from JSON ({observed, prompt}) or plain-text fallback."""
+    text = _strip_think(raw_text or "")
+    text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text, flags=re.S).strip()
+    if not text:
+        return ""
+    if text.startswith("{"):
+        try:
+            parsed = json.loads(text)
+            if isinstance(parsed, dict):
+                val = str(parsed.get("prompt") or parsed.get("rewritten_prompt") or "").strip()
+                if val:
+                    return val
+        except ValueError:
+            # Regex fallback if 4B produced slightly malformed/truncated JSON
+            m = re.search(r'"(?:prompt|rewritten_prompt)"\s*:\s*"((?:\\.|[^"\\])*)"', text, flags=re.S)
+            if m:
+                try:
+                    return json.loads(f'"{m.group(1)}"').strip()
+                except ValueError:
+                    return m.group(1).replace('\\"', '"').replace("\\n", " ").strip()
+            m_trunc = re.search(r'"(?:prompt|rewritten_prompt)"\s*:\s*"((?:\\.|[^"\\])+)$', text, flags=re.S)
+            if m_trunc:
+                raw_val = m_trunc.group(1).rstrip("\\")
+                try:
+                    val = json.loads(f'"{raw_val}"')
+                except ValueError:
+                    val = raw_val.replace('\\"', '"').replace("\\n", " ")
+                return val.strip().rstrip(",").strip()
+        return ""
+    return text
+
+
 def enhance_prompt(
     prompt: str,
     image_path: str | list[str] | None = None,
     keep_style: bool = False,
     mask_path: str | None = None,
+    mode: str = "balanced",
 ) -> str:
     """Expand short user edit instruction into a detailed photographic prompt using Qwen3-VL 4B."""
+    instr = (prompt or "").strip()
+    if not instr:
+        raise ValueError("prompt instruction must not be empty")
     ensure_sidecar()
+    eff_mode = normalize_enhancer_mode(mode)
     image_paths = [
         p
         for p in ((image_path if isinstance(image_path, (list, tuple)) else [image_path]) or [])
@@ -464,7 +607,7 @@ def enhance_prompt(
         content.append(
             {
                 "type": "text",
-                "text": "This next image is a preview of the editable area. The translucent red region is the mask; keep the edit inside it when the request is local.",
+                "text": "This next image is a preview of the editable area. The translucent red region is the mask; keep the edit strictly inside it.",
             }
         )
         content.append(
@@ -479,47 +622,39 @@ def enhance_prompt(
         )
         add_image(p, lbl)
 
-    with open(QWEN_SYS_PROMPT, encoding="utf-8") as f:
-        system = f.read()
+    system = build_enhancer_system_prompt(
+        has_image=bool(image_paths),
+        has_mask=bool(mask_path and image_paths),
+        has_refs=len(image_paths) > 1,
+        mode=eff_mode,
+    )
 
-    instr = (prompt or "").strip()
-    if instr:
-        hint = (
-            "\n\nUser instruction (follow it exactly; add only photographic detail "
-            "around it, no changes it does not mention): "
-            + instr
-        )
-    else:
-        hint = (
-            "\n\nUser instruction (follow it exactly; add only photographic detail "
-            "around it, no changes it does not mention): "
-            "(empty — describe the base image as it is; do not invent any edit)"
-        )
+    hint = (
+        "\n\nUser instruction (follow it literally; no unrequested changes): "
+        + instr
+    )
     if keep_style:
         hint += "\nPreserve the source photo's lighting, colors, and photographic look."
 
+    temp_map = {"strict": 0.15, "balanced": 0.35, "rich": 0.65}
     body = {
         "messages": [
             {"role": "system", "content": system},
             {"role": "user", "content": content + [{"type": "text", "text": hint}]},
         ],
-        "temperature": 0.35,
-        "max_tokens": 450,
-        # Random seed per request (see complete_pill) — same instruction no longer
-        # replays the exact same enhanced prompt word-for-word
+        "temperature": temp_map.get(eff_mode, 0.35),
+        "max_tokens": 550 if image_paths else 450,
         "seed": random.randint(1, 2**31 - 1),
         "stream": False,
     }
-    out = comfy.api(f"{config.llm_url()}/v1/chat/completions", body, timeout=300)
-    text = _strip_think(_extract_choice_content(out))
-    text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text, flags=re.S).strip()
-    if text.startswith("{"):
-        try:
-            parsed = json.loads(text)
-            if isinstance(parsed, dict):
-                text = str(parsed.get("rewritten_prompt") or "").strip()
-        except ValueError:
-            pass
+
+    text = ""
+    for attempt in range(2):
+        body["seed"] = random.randint(1, 2**31 - 1)
+        out = comfy.api(f"{config.llm_url()}/v1/chat/completions", body, timeout=300)
+        text = _parse_enhancer_output(_extract_choice_content(out))
+        if text and not re.search(r"[\u4e00-\u9fff]", text):
+            break
     if not text:
         raise RuntimeError("enhancer повернув порожній промпт")
     return text

@@ -388,20 +388,38 @@
               <!-- Row 2: Resolution & Upscale Method -->
               <div class="grid grid-cols-2 gap-2">
                 <div class="space-y-1">
-                  <label class="text-[11px] text-[var(--fs-text)] font-medium">Resolution Preset</label>
+                  <label class="text-[11px] text-[var(--fs-text)] font-medium flex items-center gap-1.5">
+                    Resolution Preset
+                    <span class="fs-info-tip" data-tip="Area-based scaling (~MP) preserves aspect ratio at Qwen 2.1 native multiple-of-32 grids without upscaling small photos. Recommended badge adapts to your GPU VRAM.">
+                      <svg class="w-3.5 h-3.5 text-[var(--fs-mut)] hover:text-[var(--fs-acc)] transition-colors cursor-help" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="16" x2="12" y2="12"></line><line x1="12" y1="8" x2="12.01" y2="8"></line></svg>
+                    </span>
+                  </label>
                   <div class="custom-select">
                     <div class="select-btn py-1 px-2 text-xs" data-action="toggle-dropdown" data-menu="select-res-menu">
-                      <span id="selected-res-text" class="truncate">Auto (1024 max)</span>
+                      <span id="selected-res-text" class="truncate">Balanced (1.0 MP)</span>
                       <svg class="w-3 h-3 text-[var(--fs-mut)]" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M19 9l-7 7-7-7"/></svg>
                     </div>
                     <div class="select-menu" id="select-res-menu">
-                      <div class="select-opt selected" data-action="edit-select-opt" data-field="resolution" data-value="auto">Auto (Original / 1024 max)</div>
-                      <div class="select-opt" data-action="edit-select-opt" data-field="resolution" data-value="1536">1536</div>
-                      <div class="select-opt" data-action="edit-select-opt" data-field="resolution" data-value="1280">1280</div>
-                      <div class="select-opt" data-action="edit-select-opt" data-field="resolution" data-value="1024">1024</div>
-                      <div class="select-opt" data-action="edit-select-opt" data-field="resolution" data-value="896">896</div>
-                      <div class="select-opt" data-action="edit-select-opt" data-field="resolution" data-value="768">768</div>
-                      <div class="select-opt" data-action="edit-select-opt" data-field="resolution" data-value="640">640</div>
+                      <div class="select-opt fs-res-opt" data-action="edit-select-opt" data-field="resolution" data-value="768">
+                        <div class="fs-res-row"><span class="fs-res-title">Fast · 0.6 MP</span><span class="fs-res-badge" data-res-badge="768"></span></div>
+                        <div class="fs-res-sub">Quick drafts &amp; prompt tests</div>
+                      </div>
+                      <div class="select-opt fs-res-opt selected" data-action="edit-select-opt" data-field="resolution" data-value="1024">
+                        <div class="fs-res-row"><span class="fs-res-title">Balanced · 1.0 MP</span><span class="fs-res-badge" data-res-badge="1024"></span></div>
+                        <div class="fs-res-sub">Qwen 2.1 native standard</div>
+                      </div>
+                      <div class="select-opt fs-res-opt" data-action="edit-select-opt" data-field="resolution" data-value="1280">
+                        <div class="fs-res-row"><span class="fs-res-title">High Detail · 1.6 MP</span><span class="fs-res-badge" data-res-badge="1280"></span></div>
+                        <div class="fs-res-sub">Small faces, hands &amp; fine skin detail</div>
+                      </div>
+                      <div class="select-opt fs-res-opt" data-action="edit-select-opt" data-field="resolution" data-value="1536">
+                        <div class="fs-res-row"><span class="fs-res-title">Ultra Detail · 2.4 MP</span><span class="fs-res-badge" data-res-badge="1536"></span></div>
+                        <div class="fs-res-sub">Max detail for close-ups</div>
+                      </div>
+                      <div class="select-opt fs-res-opt" data-action="edit-select-opt" data-field="resolution" data-value="original">
+                        <div class="fs-res-row"><span class="fs-res-title">Original · ≤2048px</span><span class="fs-res-badge" data-res-badge="original"></span></div>
+                        <div class="fs-res-sub">No downscale for medium photos</div>
+                      </div>
                     </div>
                   </div>
                 </div>
@@ -421,12 +439,45 @@
                 </div>
               </div>
 
-              <div id="res-preview-text" class="text-[11px] font-mono text-[var(--fs-mut)] px-0.5">Source: — → Qwen render: Auto (1024 max)</div>
+              <div id="res-preview-text" class="text-[11px] font-mono text-[var(--fs-mut)] px-0.5">Source: — → Qwen render: 1024 × 1024 px (1.05 MP, t2i)</div>
 
-              <!-- Row 3: Seed -->
-              <div class="space-y-1">
-                <label class="text-[11px] text-[var(--fs-text)] font-medium block">Seed (-1 = random)</label>
-                <input id="input-seed" type="text" autocomplete="off" value="-1" class="w-full bg-[var(--fs-field)] border border-[var(--fs-line-2)] focus:border-[var(--fs-acc)] rounded-lg py-1 px-2.5 text-xs text-[var(--fs-text)] font-mono outline-none">
+              <!-- Row 3: Enhancer Mode & Seed -->
+              <div class="grid grid-cols-2 gap-2">
+                <div class="space-y-1">
+                  <label class="text-[11px] text-[var(--fs-text)] font-medium flex items-center gap-1.5">
+                    Enhancer Mode
+                    <span class="fs-info-tip" data-tip="Strict: minimal surgical edit (best for masks). Balanced: default photographic detail. Rich: vivid scene &amp; lighting detail (great for t2i).">
+                      <svg class="w-3.5 h-3.5 text-[var(--fs-mut)] hover:text-[var(--fs-acc)] transition-colors cursor-help" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="16" x2="12" y2="12"></line><line x1="12" y1="8" x2="12.01" y2="8"></line></svg>
+                    </span>
+                  </label>
+                  <div class="custom-select">
+                    <div class="select-btn py-1 px-2 text-xs" data-action="toggle-dropdown" data-menu="select-enhancer-mode-menu">
+                      <span id="selected-enhancer-mode-text" class="truncate">Balanced</span>
+                      <svg class="w-3 h-3 text-[var(--fs-mut)]" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M19 9l-7 7-7-7"/></svg>
+                    </div>
+                    <div class="select-menu" id="select-enhancer-mode-menu">
+                      <div class="select-opt" data-action="edit-select-opt" data-field="enhancer_mode" data-value="strict">Strict (surgical)</div>
+                      <div class="select-opt selected" data-action="edit-select-opt" data-field="enhancer_mode" data-value="balanced">Balanced (default)</div>
+                      <div class="select-opt" data-action="edit-select-opt" data-field="enhancer_mode" data-value="rich">Rich (vivid detail)</div>
+                    </div>
+                  </div>
+                </div>
+
+                <div class="space-y-1">
+                  <label class="text-[11px] text-[var(--fs-text)] font-medium block">Seed (-1 = random)</label>
+                  <input id="input-seed" type="text" autocomplete="off" value="-1" class="w-full bg-[var(--fs-field)] border border-[var(--fs-line-2)] focus:border-[var(--fs-acc)] rounded-lg py-1 px-2.5 text-xs text-[var(--fs-text)] font-mono outline-none">
+                </div>
+              </div>
+
+              <!-- Local Mask Crop toggle -->
+              <div class="pt-0.5 flex items-center justify-between gap-2">
+                <label class="flex items-center gap-2 cursor-pointer select-none text-[11px] text-[var(--fs-text)] hover:text-[var(--fs-text-hi)] transition-colors">
+                  <input type="checkbox" id="q-mask-crop" class="fs-check">
+                  <span>Local mask crop</span>
+                  <span class="fs-info-tip" data-tip="Off (recommended): full-frame context for seamless seams and lighting. On: zoom into the masked region for fine details on high-res photos.">
+                    <svg class="w-3.5 h-3.5 text-[var(--fs-mut)] hover:text-[var(--fs-acc)] transition-colors cursor-help" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="16" x2="12" y2="12"></line><line x1="12" y1="8" x2="12.01" y2="8"></line></svg>
+                  </span>
+                </label>
               </div>
 
               <!-- Advanced Sliders -->
@@ -513,6 +564,36 @@
                       <div class="fs-tick" style="left: 94.4%" title="38"></div>
                       <div class="fs-tick" style="left: 97.2%" title="39"></div>
                       <div class="fs-tick major" style="left: 100.0%" title="40 (max)"></div>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- CFG Scale -->
+                <div class="space-y-0.5">
+                  <div class="flex justify-between items-center text-[11px]">
+                    <span class="text-[var(--fs-text)] flex items-center gap-1.5">
+                      CFG scale
+                      <span class="fs-info-tip" data-tip="1.0 (default): fastest Qwen 2.1 native path (skips negative pass). 2.0–4.0: activates Slider Avoid (UC) and tighter prompt adherence, ~2× slower.">
+                        <svg class="w-3.5 h-3.5 text-[var(--fs-mut)] hover:text-[var(--fs-acc)] transition-colors cursor-help" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="16" x2="12" y2="12"></line><line x1="12" y1="8" x2="12.01" y2="8"></line></svg>
+                      </span>
+                    </span>
+                    <span class="flex items-center gap-1.5">
+                      <span class="text-[10px] font-mono text-[var(--fs-mut)]" id="cfg-hint">Fast native · UC off</span>
+                      <span class="text-[var(--fs-acc)] font-mono" id="val-cfg">1.0</span>
+                    </span>
+                  </div>
+                  <div class="slider-box">
+                    <input id="slider-cfg" type="range" min="1.0" max="5.0" step="0.5" value="1.0">
+                    <div class="fs-ticks fs-ticks-pos">
+                      <div class="fs-tick major" style="left: 0.0%" title="1.0 (default)"></div>
+                      <div class="fs-tick" style="left: 12.5%" title="1.5"></div>
+                      <div class="fs-tick major" style="left: 25.0%" title="2.0"></div>
+                      <div class="fs-tick" style="left: 37.5%" title="2.5"></div>
+                      <div class="fs-tick major" style="left: 50.0%" title="3.0 (UC active)"></div>
+                      <div class="fs-tick" style="left: 62.5%" title="3.5"></div>
+                      <div class="fs-tick major" style="left: 75.0%" title="4.0"></div>
+                      <div class="fs-tick" style="left: 87.5%" title="4.5"></div>
+                      <div class="fs-tick major" style="left: 100.0%" title="5.0 (max)"></div>
                     </div>
                   </div>
                 </div>
@@ -628,7 +709,7 @@
         </div>
 
         <div class="grid grid-cols-2 gap-3">
-          <button type="button" id="btn-enhance" data-action="edit-enhance" class="btn btn-lg btn-secondary w-full flex items-center justify-center gap-2">
+          <button type="button" id="btn-enhance" data-action="edit-enhance" disabled class="btn btn-lg btn-secondary w-full flex items-center justify-center gap-2 disabled:opacity-40 disabled:cursor-not-allowed" title="Enter a prompt instruction first">
             <svg class="w-4 h-4 text-[var(--fs-acc)] flex-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/></svg>
             <span id="btn-enhance-label">Enhance Prompt</span>
           </button>
@@ -671,6 +752,24 @@
               Reuse
             </button>
           </div>
+        </div>
+
+        <!-- Used Prompt Meta Box -->
+        <div id="last-prompt-box" class="bg-[var(--fs-field)] border border-[rgba(255,255,255,0.06)] rounded-xl px-3 py-2 space-y-1.5 text-xs" style="display:none;">
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-[11px] text-[var(--fs-mut)] font-medium">Used prompt</span>
+            <div class="flex items-center gap-2.5 shrink-0">
+              <button type="button" id="copy-last-prompt-btn" data-action="edit-copy-last-prompt" disabled class="text-[11px] text-[var(--fs-mut)] hover:text-[var(--fs-acc)] flex items-center gap-1 transition-colors disabled:opacity-40 disabled:pointer-events-none" title="Copy used prompt to clipboard">
+                <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>
+                <span id="copy-last-prompt-status">Copy</span>
+              </button>
+              <span class="text-[var(--fs-line-2)] text-[10px]">·</span>
+              <button type="button" id="use-last-prompt-btn" data-action="edit-last-prompt-to-final" disabled class="text-[11px] text-[var(--fs-mut)] hover:text-[var(--fs-acc)] transition-colors disabled:opacity-40 disabled:pointer-events-none" title="Copy this prompt into Final Prompt to tweak it">
+                → Final
+              </button>
+            </div>
+          </div>
+          <div id="last-prompt-text" class="text-[11px] font-mono text-[var(--fs-text)] leading-relaxed max-h-24 overflow-y-auto select-text break-words"></div>
         </div>
       </div>
     </div>
@@ -1358,10 +1457,16 @@
           <svg class="w-3.5 h-3.5 text-[var(--fs-acc)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 8h.01"/><path d="M10 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v8"/><path d="M3 16l5-5c.928-.893 2.072-.893 3 0l3 3"/><path d="M14 14l1-1c.67-.644 1.45-.822 2.18-.536"/><path d="M19 22.5a4.75 4.75 0 0 1 3.5-3.5a4.75 4.75 0 0 1-3.5-3.5a4.75 4.75 0 0 1-3.5 3.5a4.75 4.75 0 0 1 3.5 3.5"/></svg>
           <span>Result → Canvas</span>
         </button>
-        <button type="button" data-action="lib-open-compare" class="btn btn-sm btn-secondary flex items-center justify-center gap-2 text-xs py-2" title="Open comparison slider (C)">
-          <svg class="w-3.5 h-3.5 text-[var(--fs-acc)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v20"/><path d="M14 20h-8a2 2 0 0 1-2-2v-12a2 2 0 0 1 2-2h8"/><path d="M20 6a2 2 0 0 0-2-2"/><path d="M18 20a2 2 0 0 0 2-2"/><path d="M20 10v4"/></svg>
-          <span>Compare</span>
-        </button>
+        <div class="flex items-center gap-1.5 min-w-0">
+          <button type="button" data-action="lib-open-compare" class="btn btn-sm btn-secondary flex-1 min-w-0 flex items-center justify-center gap-1.5 text-xs py-2" title="Open comparison slider (C)">
+            <svg class="w-3.5 h-3.5 text-[var(--fs-acc)] shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2v20"/><path d="M14 20h-8a2 2 0 0 1-2-2v-12a2 2 0 0 1 2-2h8"/><path d="M20 6a2 2 0 0 0-2-2"/><path d="M18 20a2 2 0 0 0 2-2"/><path d="M20 10v4"/></svg>
+            <span class="truncate">Compare</span>
+          </button>
+          <button type="button" id="btn-lib-send-mask" data-action="lib-send-mask" disabled class="btn btn-sm btn-secondary shrink-0 px-2.5 flex items-center justify-center gap-1.5 text-xs py-2 hover:border-[var(--fs-acc)] hover:text-[var(--fs-acc)] transition-colors disabled:opacity-40 disabled:pointer-events-none" title="Apply this generation's mask onto current canvas (keeps your current image)">
+            <svg class="w-3.5 h-3.5 text-[var(--fs-acc)] shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="12" cy="12" r="4"/></svg>
+            <span>Mask</span>
+          </button>
+        </div>
         <div class="flex items-center gap-1.5 min-w-0">
           <button type="button" data-action="lib-load-editor" class="btn btn-sm btn-primary flex-1 min-w-0 flex items-center justify-center gap-1.5 text-xs py-2" title="Load reference, prompt, pills, sliders &amp; settings into Qwen Edit">
             <svg class="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h4l10.5 -10.5a2.828 2.828 0 1 0 -4 -4l-10.5 10.5v4"/><path d="M13.5 6.5l4 4"/></svg>

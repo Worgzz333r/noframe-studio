@@ -6,32 +6,47 @@
  * live resolution preview, Enhance Prompt, Generate with Qwen (lossless PNG Blobs),
  * Result Preview / Compare / Result -> Canvas, and Load from Library / Queue.
  */
-import { state, setState, getLlmDisplayName } from './state.js';
+import { state, setState, subscribe, getLlmDisplayName } from './state.js';
 import { apiFetch } from './api.js';
 import { esc, showToast, closeAllDropdowns, formatDuration, copyImageUrlToClipboard } from './dom.js';
 import { renderHeaderBusyDots } from './settings.js';
 import {
   exportCanvasBlobs,
   loadCanvasImage,
+  loadCanvasMask,
   clearCanvasAll,
   getCanvasState,
   onCanvasChange,
 } from './canvas.js';
 import { openLightbox, openPairCompare } from './viewer.js';
 
-const AUTO_MAX_SIDE = 1024;
 const RES_LABELS = {
-  auto: 'Auto (1024 max)',
-  '1536': '1536',
-  '1280': '1280',
-  '1024': '1024',
-  '896': '896',
-  '768': '768',
-  '640': '640',
+  '768': 'Fast (0.6 MP)',
+  '1024': 'Balanced (1.0 MP)',
+  auto: 'Balanced (1.0 MP)',
+  '1280': 'High Detail (1.6 MP)',
+  '1536': 'Ultra Detail (2.4 MP)',
+  original: 'Original (≤2048)',
 };
+
+function normalizeResolutionPreset(val) {
+  const raw = String(val ?? '1024').trim().toLowerCase();
+  if (!raw || raw === 'auto' || raw === 'авто') return '1024';
+  if (raw === 'original') return 'original';
+  const num = Number(raw);
+  if (Number.isFinite(num) && num > 0) {
+    return String(Math.max(256, Math.min(2048, Math.round(num / 32) * 32)));
+  }
+  return '1024';
+}
 const UPSCALE_LABELS = {
   lanczos: 'Lanczos',
   ultrasharp: '4x-UltraSharp',
+};
+const ENHANCER_MODE_LABELS = {
+  strict: 'Strict',
+  balanced: 'Balanced',
+  rich: 'Rich',
 };
 
 let pillDefs = [];
@@ -43,16 +58,19 @@ let activePillIds = new Set();
 let sliderValues = {}; // { slider_id: number }
 let currentSettings = {
   auto_enhance: true,
+  enhancer_mode: 'balanced',
   upscale: false,
   upscale_method: 'lanczos',
   model: 'uc_int8',
   lora: '',
   lora_strength: 0.7,
-  resolution: 'auto',
+  resolution: '1024',
   seed: -1,
   steps: 25,
+  cfg: 1.0,
   denoise: 0.9,
   feathering: 4.0,
+  mask_crop: false,
 };
 
 const refs = {
@@ -62,6 +80,7 @@ const refs = {
 
 let sourceGenId = null;
 let lastResult = null; // { genId, outUrl, rawUrl, refUrl, seed, elapsedS }
+let lastUsedPrompt = '';
 let prevCanvasSnapshot = null; // { hadImage, imageBlob, maskBlob, sourceGenId } for Undo Result -> Canvas
 let enhancing = false;
 let submitting = false;
@@ -264,20 +283,53 @@ function updateAccordionSummaries() {
   }
   if (advBadge) {
     const parts = [];
-    if (seedLocked) parts.push(`🔒 Seed ${seedVal}`);
+    if (seedLocked) parts.push(`Seed ${seedVal}`);
     if (currentSettings.lora) {
       const shortLora = String(currentSettings.lora).replace(/\.safetensors$/i, '');
       parts.push(`LoRA: ${shortLora}`);
     }
     parts.push(`${Math.round(Number(currentSettings.steps ?? 25))} st`);
+    const cfgVal = Number(currentSettings.cfg ?? 1.0);
+    if (cfgVal > 1.0 + 1e-6) parts.push(`CFG ${formatNum(cfgVal, 1)}`);
     parts.push(`${formatNum(currentSettings.denoise ?? 0.9, 2)} den`);
-    advBadge.textContent = parts.join(' · ');
+    advBadge.textContent = '';
+    if (seedLocked) {
+      advBadge.insertAdjacentHTML(
+        'beforeend',
+        '<svg class="w-2.5 h-2.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><circle cx="12" cy="16" r="1.2" fill="currentColor" stroke="none"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>'
+      );
+    }
+    const textSpan = document.createElement('span');
+    textSpan.className = 'truncate';
+    textSpan.textContent = parts.join(' · ');
+    advBadge.appendChild(textSpan);
     advBadge.className = seedLocked
       ? 'fs-acc-summary is-warn'
       : currentSettings.lora
         ? 'fs-acc-summary is-active'
         : 'fs-acc-summary';
   }
+}
+
+function getEffectiveEnhanceFinal(promptText, finalRaw) {
+  const pTrim = (promptText || '').trim();
+  if (finalPromptManuallyEdited || !pTrim) {
+    return stripAddonsFromText(finalRaw || '').trim();
+  }
+  return '';
+}
+
+function syncEnhanceButtonState() {
+  const btn = document.getElementById('btn-enhance');
+  if (!btn) return;
+  const pText = (document.getElementById('prompt-input')?.value || '').trim();
+  const fRaw = document.getElementById('final-prompt')?.value || '';
+  const fEff = getEffectiveEnhanceFinal(pText, fRaw);
+  const hasPrompt = Boolean(pText || fEff);
+  btn.disabled = enhancing || !hasPrompt;
+  btn.title = hasPrompt
+    ? `Enhance prompt with ${getLlmDisplayName()}`
+    : 'Enter a prompt instruction first';
 }
 
 function syncClearButtons() {
@@ -291,12 +343,71 @@ function syncClearButtons() {
   const fHasText = Boolean(fIn?.value.trim());
   if (fIn && fBtn) fBtn.style.display = fHasText ? 'inline-block' : 'none';
 
+  syncEnhanceButtonState();
+
   setState({
     editDirty: Boolean(pHasText || fHasText || refs.ref2.blob || refs.ref3.blob),
   });
 }
 
-/* ---------------- Resolution Preview ---------------- */
+/* ---------------- Resolution Preview & VRAM Badges ---------------- */
+
+function computeRenderDims(sw, sh, resVal) {
+  const norm = normalizeResolutionPreset(resVal);
+  const multiple = 32;
+  const minSide = 256;
+  const maxOriginalSide = 2048;
+
+  if (!sw || !sh) {
+    const target = norm === 'original' ? 1024 : Number(norm) || 1024;
+    const side = Math.max(minSide, Math.min(maxOriginalSide, Math.round(target / multiple) * multiple));
+    return { w: side, h: side };
+  }
+
+  let scale = 1;
+  if (norm === 'original') {
+    scale = Math.min(1, maxOriginalSide / Math.max(sw, sh));
+  } else {
+    const target = Math.max(minSide, Math.min(maxOriginalSide, Number(norm) || 1024));
+    scale = Math.min(1, Math.sqrt((target * target) / (sw * sh)));
+  }
+  const rw = Math.max(minSide, Math.round((sw * scale) / multiple) * multiple);
+  const rh = Math.max(minSide, Math.round((sh * scale) / multiple) * multiple);
+  return { w: rw, h: rh };
+}
+
+let lastVramBadgeKey = null;
+
+function syncResolutionVramBadges(vramTotalGb) {
+  const hasNum = typeof vramTotalGb === 'number' && Number.isFinite(vramTotalGb) && vramTotalGb > 0;
+  const vram = hasNum ? vramTotalGb : 8;
+  const tierKey = !hasNum ? 'unknown' : vram <= 10 ? `low-${Math.round(vram)}` : vram < 20 ? 'mid' : 'high';
+  if (tierKey === lastVramBadgeKey) return;
+  lastVramBadgeKey = tierKey;
+
+  const cfg =
+    vram <= 10
+      ? {
+          '1024': { cls: 'is-rec', text: 'Recommended' },
+          '1536': { cls: 'is-warn', text: `Heavy · ${Math.round(vram)} GB` },
+          original: { cls: 'is-warn', text: `Heavy · ${Math.round(vram)} GB` },
+        }
+      : vram < 20
+        ? {
+            '1280': { cls: 'is-rec', text: 'Recommended' },
+            '1536': { cls: 'is-note', text: 'Slower' },
+          }
+        : {
+            '1280': { cls: 'is-rec', text: 'Recommended' },
+          };
+
+  document.querySelectorAll('#select-res-menu [data-res-badge]').forEach((badge) => {
+    const key = badge.dataset.resBadge;
+    const spec = cfg[key];
+    badge.className = spec ? `fs-res-badge ${spec.cls}` : 'fs-res-badge';
+    badge.textContent = spec ? spec.text : '';
+  });
+}
 
 export function updateResolutionPreview() {
   const el = document.getElementById('res-preview-text');
@@ -319,22 +430,15 @@ export function updateResolutionPreview() {
     srcLabel = ' (Ref 3)';
   }
 
-  const res = String(currentSettings.resolution || 'auto').toLowerCase();
+  const { w: rw, h: rh } = computeRenderDims(sw, sh, currentSettings.resolution);
+  const mp = ((rw * rh) / 1_000_000).toFixed(2);
   if (!sw || !sh) {
-    const side = res === 'auto' ? AUTO_MAX_SIDE : Math.max(256, Math.round((Number(res) || AUTO_MAX_SIDE) / 16) * 16);
-    el.textContent = `Source: — → Qwen render: ${side} × ${side} px (t2i)`;
+    el.textContent = `Source: — → Qwen render: ${rw} × ${rh} px (${mp} MP, t2i)`;
     return;
   }
 
-  const maxSide =
-    res === 'auto'
-      ? Math.min(Math.max(sw, sh), AUTO_MAX_SIDE)
-      : Math.max(256, Math.round((Number(res) || AUTO_MAX_SIDE) / 16) * 16);
-  const scale = Math.min(1, maxSide / Math.max(sw, sh));
-  const rw = Math.max(256, Math.round((sw * scale) / 16) * 16);
-  const rh = Math.max(256, Math.round((sh * scale) / 16) * 16);
   const upNote = currentSettings.upscale ? ` → upscale ${sw} × ${sh}` : '';
-  el.textContent = `Source${srcLabel}: ${sw} × ${sh} px → Qwen render: ${rw} × ${rh} px${upNote}`;
+  el.textContent = `Source${srcLabel}: ${sw} × ${sh} px → Qwen render: ${rw} × ${rh} px (${mp} MP)${upNote}`;
 }
 
 /* ---------------- Pills & Sliders Rendering ---------------- */
@@ -560,8 +664,10 @@ function renderModelsAndLoras() {
 function syncSettingsToDOM() {
   const autoEl = document.getElementById('q-auto-enhance');
   const upsEl = document.getElementById('q-upscale');
+  const cropEl = document.getElementById('q-mask-crop');
   if (autoEl) autoEl.checked = Boolean(currentSettings.auto_enhance);
   if (upsEl) upsEl.checked = Boolean(currentSettings.upscale);
+  if (cropEl) cropEl.checked = Boolean(currentSettings.mask_crop);
 
   // Model label
   const mObj = modelDefs.find((m) => m.id === currentSettings.model) || modelDefs[0];
@@ -584,14 +690,20 @@ function syncSettingsToDOM() {
   }
 
   // Resolution label
-  const resVal = String(currentSettings.resolution || 'auto');
+  const resVal = normalizeResolutionPreset(currentSettings.resolution);
+  currentSettings.resolution = resVal;
   const rTxt = document.getElementById('selected-res-text');
-  if (rTxt) rTxt.textContent = RES_LABELS[resVal] || resVal;
+  if (rTxt) rTxt.textContent = RES_LABELS[resVal] || `${resVal} px`;
 
   // Upscale method label
   const uVal = String(currentSettings.upscale_method || 'lanczos').toLowerCase();
   const uTxt = document.getElementById('selected-upscale-text');
   if (uTxt) uTxt.textContent = UPSCALE_LABELS[uVal] || 'Lanczos';
+
+  // Enhancer mode label
+  const emVal = String(currentSettings.enhancer_mode || 'balanced').toLowerCase();
+  const emTxt = document.getElementById('selected-enhancer-mode-text');
+  if (emTxt) emTxt.textContent = ENHANCER_MODE_LABELS[emVal] || 'Balanced';
 
   // Mark selected options in menus
   for (const [menuId, val] of [
@@ -599,6 +711,7 @@ function syncSettingsToDOM() {
     ['select-lora-menu', loraVal],
     ['select-res-menu', resVal],
     ['select-upscale-menu', uVal],
+    ['select-enhancer-mode-menu', emVal],
   ]) {
     document.querySelectorAll(`#${menuId} .select-opt`).forEach((opt) => {
       opt.classList.toggle('selected', (opt.dataset.value ?? '') === String(val ?? ''));
@@ -624,6 +737,17 @@ function syncSettingsToDOM() {
     updateAdvSliderFill(stEl);
   }
   if (stVal) stVal.textContent = String(Math.round(currentSettings.steps));
+
+  const cfgNum = Math.max(1.0, Math.min(5.0, Number(currentSettings.cfg ?? 1.0) || 1.0));
+  currentSettings.cfg = cfgNum;
+  const cfgEl = document.getElementById('slider-cfg');
+  const cfgValEl = document.getElementById('val-cfg');
+  if (cfgEl) {
+    cfgEl.value = String(cfgNum);
+    updateAdvSliderFill(cfgEl);
+  }
+  if (cfgValEl) cfgValEl.textContent = formatNum(cfgNum, 1);
+  syncCfgHint(cfgNum);
 
   const lsEl = document.getElementById('slider-lora-s');
   const lsVal = document.getElementById('val-lora-s');
@@ -939,11 +1063,37 @@ function isAmberQueuePhase(q, phase, pct) {
   return false;
 }
 
+function syncCfgHint(cfgVal) {
+  const hint = document.getElementById('cfg-hint');
+  if (!hint) return;
+  const isHigh = Number(cfgVal) > 1.0 + 1e-6;
+  hint.textContent = isHigh ? 'UC active · ~2× slower' : 'Fast native · UC off';
+  hint.className = isHigh
+    ? 'text-[10px] font-mono text-amber-300'
+    : 'text-[10px] font-mono text-[var(--fs-mut)]';
+}
+
+function renderLastPromptBox() {
+  const box = document.getElementById('last-prompt-box');
+  const txtEl = document.getElementById('last-prompt-text');
+  const copyBtn = document.getElementById('copy-last-prompt-btn');
+  const useBtn = document.getElementById('use-last-prompt-btn');
+  const hasPrompt = Boolean(lastUsedPrompt && lastUsedPrompt.trim());
+  if (box) box.style.display = hasPrompt ? '' : 'none';
+  if (txtEl) txtEl.textContent = hasPrompt ? lastUsedPrompt : '';
+  if (copyBtn) copyBtn.disabled = !hasPrompt;
+  if (useBtn) useBtn.disabled = !hasPrompt;
+}
+
 export function onEditQueueState(q) {
   if (enhancing) return;
   if (!q) return;
 
   if (q.running && q.current_job) {
+    if (q.current_job.prompt && q.current_job.prompt !== lastUsedPrompt) {
+      lastUsedPrompt = q.current_job.prompt;
+      renderLastPromptBox();
+    }
     const pct = Math.round(q.progress_pct || 0);
     const phase = q.phase || 'Generating';
     const amber = isAmberQueuePhase(q, phase, pct);
@@ -981,6 +1131,10 @@ export function onEditJobDone(ev) {
     seed: ev.seed,
     elapsedS: ev.elapsed_s ?? 0,
   };
+  if (ev.prompt) {
+    lastUsedPrompt = ev.prompt;
+    renderLastPromptBox();
+  }
   renderResultPreview();
   if (!state.queue?.running) {
     renderStatusRow('done', `Ready · ${lastResult.elapsedS}s`, '');
@@ -1014,6 +1168,13 @@ async function buildFormData(paramsObj) {
 
 export async function triggerEnhance() {
   if (enhancing) return;
+  const promptText = document.getElementById('prompt-input')?.value || '';
+  const finalRaw = document.getElementById('final-prompt')?.value || '';
+  const effectiveFinal = getEffectiveEnhanceFinal(promptText, finalRaw);
+  if (!promptText.trim() && !effectiveFinal) {
+    syncEnhanceButtonState();
+    return;
+  }
   enhancing = true;
 
   const btn = document.getElementById('btn-enhance');
@@ -1025,12 +1186,10 @@ export async function triggerEnhance() {
   renderStatusRow('enhancing', `Enhancing prompt with ${getLlmDisplayName()}…`, '');
 
   try {
-    const promptText = document.getElementById('prompt-input')?.value || '';
-    const finalRaw = document.getElementById('final-prompt')?.value || '';
-    const effectiveFinal = finalPromptManuallyEdited ? stripAddonsFromText(finalRaw) : '';
     const params = {
       prompt: promptText,
       final_prompt: effectiveFinal,
+      enhancer_mode: currentSettings.enhancer_mode || 'balanced',
       pills: Array.from(activePillIds),
       sliders: { ...sliderValues },
     };
@@ -1056,9 +1215,9 @@ export async function triggerEnhance() {
     showToast(`Enhance failed: ${err.message}`, 'err', 4000);
   } finally {
     enhancing = false;
-    if (btn) btn.disabled = false;
     if (lbl) lbl.textContent = 'Enhance Prompt';
     if (fWrap) fWrap.classList.remove('is-enhancing');
+    syncEnhanceButtonState();
   }
 }
 
@@ -1084,7 +1243,8 @@ export async function triggerGenerate() {
       prompt: promptText,
       final_prompt: finalText,
       auto_enhance: Boolean(currentSettings.auto_enhance),
-      mask_crop: true,
+      enhancer_mode: currentSettings.enhancer_mode || 'balanced',
+      mask_crop: Boolean(currentSettings.mask_crop),
       upscale: Boolean(currentSettings.upscale),
       upscale_method: currentSettings.upscale_method || 'lanczos',
       pills: Array.from(activePillIds),
@@ -1092,9 +1252,10 @@ export async function triggerGenerate() {
       model: currentSettings.model || 'uc_int8',
       lora: currentSettings.lora || null,
       lora_strength: Number(currentSettings.lora_strength ?? 0.7),
-      resolution: String(currentSettings.resolution || 'auto'),
+      resolution: normalizeResolutionPreset(currentSettings.resolution),
       seed: seedNum,
       steps: Math.round(Number(currentSettings.steps ?? 25)),
+      cfg: Number(currentSettings.cfg ?? 1.0),
       denoise: Number(currentSettings.denoise ?? 0.9),
       feathering: Number(currentSettings.feathering ?? 4.0),
       source_gen_id: sourceGenId,
@@ -1200,17 +1361,44 @@ export async function sendImageToCanvas(url, { sourceId = null, toastMsg = null,
   }
 }
 
+export async function sendMaskToCanvas(
+  maskUrl,
+  { fallbackImageUrl = null, sourceId = null, toastMsg = 'Mask applied to canvas' } = {}
+) {
+  if (!maskUrl) {
+    showToast('This generation has no saved mask', 'warn', 2200);
+    return;
+  }
+  const cv = getCanvasState();
+  tabSwitchFn?.('qwen');
+  try {
+    if (cv.hasImage) {
+      await loadCanvasMask(maskUrl, { persist: true });
+      if (toastMsg) showToast(toastMsg, 'ok', 2200);
+    } else if (fallbackImageUrl) {
+      await loadCanvasImage(fallbackImageUrl, { maskSource: maskUrl, resetMask: true, persist: true });
+      sourceGenId = sourceId;
+      updateAccordionSummaries();
+      updateResolutionPreview();
+      showToast('Canvas was empty — loaded image + mask', 'ok', 2400);
+    } else {
+      showToast('Load an image on canvas first', 'warn', 2400);
+    }
+  } catch (err) {
+    showToast(`Failed to apply mask: ${err.message}`, 'err', 3200);
+  }
+}
+
 function applyParamsToEditor(params, { promptRaw = '', finalPrompt = '', preserveFinal = false } = {}) {
   const pIn = document.getElementById('prompt-input');
   const fIn = document.getElementById('final-prompt');
   const trimmedRaw = (promptRaw || '').trim();
   const trimmedFinal = (finalPrompt || '').trim();
-  if (pIn) pIn.value = trimmedRaw || trimmedFinal;
+  if (pIn) pIn.value = trimmedRaw || (preserveFinal ? '' : trimmedFinal);
   if (fIn) {
-    // For Library records with raw instruction, do not auto-populate Final Prompt so it doesn't
-    // override Instruction/Auto-enhance. For Queue jobs, preserve Final Prompt as submitted/resolved.
     fIn.value = preserveFinal ? trimmedFinal : (!trimmedRaw && trimmedFinal ? trimmedFinal : '');
   }
+  finalPromptManuallyEdited = false;
   syncClearButtons();
 
   const p = params || {};
@@ -1224,12 +1412,17 @@ function applyParamsToEditor(params, { promptRaw = '', finalPrompt = '', preserv
   const rawLora = p.lora && !String(p.lora).startsWith('(') ? String(p.lora) : '';
   currentSettings.lora = rawLora && (!loraList.length || loraList.includes(rawLora)) ? rawLora : '';
   if (p.lora_strength !== undefined) currentSettings.lora_strength = Number(p.lora_strength);
-  if (p.resolution) currentSettings.resolution = String(p.resolution);
-  else if (p.max_side) currentSettings.resolution = String(p.max_side);
+  if (p.resolution) currentSettings.resolution = normalizeResolutionPreset(p.resolution);
+  else if (p.max_side) currentSettings.resolution = normalizeResolutionPreset(p.max_side);
   if (p.seed !== undefined) currentSettings.seed = Number(p.seed);
   if (p.steps !== undefined) currentSettings.steps = Number(p.steps);
+  if (p.cfg !== undefined) currentSettings.cfg = Number(p.cfg);
   if (p.denoise !== undefined) currentSettings.denoise = Number(p.denoise);
   if (p.feathering !== undefined) currentSettings.feathering = Number(p.feathering);
+  if (p.mask_crop !== undefined) currentSettings.mask_crop = Boolean(p.mask_crop);
+  if (p.enhancer_mode && ENHANCER_MODE_LABELS[String(p.enhancer_mode).toLowerCase()]) {
+    currentSettings.enhancer_mode = String(p.enhancer_mode).toLowerCase();
+  }
 
   activePillIds = new Set(Array.isArray(p.pills) ? p.pills : Array.isArray(p.pill_ids) ? p.pill_ids : []);
   sliderValues = {};
@@ -1254,8 +1447,9 @@ export async function loadRecordInEditor(detail) {
   sourceGenId = detail.id || null;
 
   applyParamsToEditor(detail.params || {}, {
-    promptRaw: detail.prompt_raw || detail.prompt || '',
+    promptRaw: detail.prompt_raw || '',
     finalPrompt: detail.prompt || '',
+    preserveFinal: true,
   });
 
   if (urls.ref) {
@@ -1509,6 +1703,34 @@ export async function handleEditAction(action, el, ev) {
       scheduleSettingsSave();
       showToast('Seed unlocked (Random -1)', 'info', 1800);
       return;
+    case 'edit-copy-last-prompt':
+      if (lastUsedPrompt && lastUsedPrompt.trim()) {
+        try {
+          await navigator.clipboard.writeText(lastUsedPrompt);
+          const st = document.getElementById('copy-last-prompt-status');
+          if (st) {
+            st.textContent = 'Copied!';
+            setTimeout(() => {
+              st.textContent = 'Copy';
+            }, 1500);
+          }
+        } catch {
+          showToast('Clipboard access denied', 'err', 2200);
+        }
+      }
+      return;
+    case 'edit-last-prompt-to-final':
+      if (lastUsedPrompt && lastUsedPrompt.trim()) {
+        const fIn = document.getElementById('final-prompt');
+        if (fIn) {
+          fIn.value = lastUsedPrompt;
+          finalPromptManuallyEdited = true;
+          syncClearButtons();
+          fIn.focus();
+          showToast('Copied to Final Prompt', 'ok', 2000);
+        }
+      }
+      return;
     default:
       return;
   }
@@ -1546,6 +1768,10 @@ function bindStaticInputs() {
     updateResolutionPreview();
     scheduleSettingsSave();
   });
+  document.getElementById('q-mask-crop')?.addEventListener('change', (e) => {
+    currentSettings.mask_crop = e.target.checked;
+    scheduleSettingsSave();
+  });
 
   document.getElementById('input-seed')?.addEventListener('change', (e) => {
     const v = Number(e.target.value);
@@ -1559,6 +1785,7 @@ function bindStaticInputs() {
   const advBindings = [
     ['slider-denoise', 'denoise', 'val-denoise', (v) => formatNum(v, 2)],
     ['slider-steps', 'steps', 'val-steps', (v) => String(Math.round(v))],
+    ['slider-cfg', 'cfg', 'val-cfg', (v) => formatNum(v, 1)],
     ['slider-lora-s', 'lora_strength', 'val-lora-s', (v) => formatNum(v, 2)],
     ['slider-feather', 'feathering', 'val-feather', (v) => `${formatNum(v, 1)}%`],
   ];
@@ -1571,6 +1798,7 @@ function bindStaticInputs() {
       updateAdvSliderFill(inp);
       const vEl = document.getElementById(valId);
       if (vEl) vEl.textContent = fmt(currentSettings[key]);
+      if (key === 'cfg') syncCfgHint(currentSettings[key]);
       updateAccordionSummaries();
       scheduleSettingsSave();
     });
@@ -1662,6 +1890,7 @@ export async function refreshEditCatalogs({ reloadSettings = false } = {}) {
       for (const k of Object.keys(currentSettings)) {
         if (s[k] !== undefined) currentSettings[k] = s[k];
       }
+      currentSettings.resolution = normalizeResolutionPreset(currentSettings.resolution);
       activePillIds = new Set(Array.isArray(s.pills) ? s.pills : []);
       sliderValues = s.sliders && typeof s.sliders === 'object' ? { ...s.sliders } : {};
       hydrated = true;
@@ -1677,6 +1906,12 @@ export async function refreshEditCatalogs({ reloadSettings = false } = {}) {
 
 export function initEdit() {
   bindStaticInputs();
+  syncResolutionVramBadges(state.system?.vram_total_gb);
+  subscribe((_s, patch) => {
+    if (patch.system !== undefined) {
+      syncResolutionVramBadges(state.system?.vram_total_gb);
+    }
+  });
   renderResultPreview();
   renderStatusRow('idle', 'Idle — ready to generate', '');
   syncClearButtons();

@@ -12,14 +12,14 @@
 | `app_comfy.py` | Entrypoint Uvicorn на `127.0.0.1:7860`, UTF-8 stdout/stderr, tray mutex/Windows Job guard (`FS_ALLOW_NO_TRAY=1` для dev/тестів) |
 | `fs_tray.py` | Системний трей (власник Windows Job `FilthyStudiosJob` + локальний IPC `FS_TRAY_PORT`/`FS_TRAY_TOKEN` для керування сервісами й діалогу Browse) |
 | `fs/core/config.py` | `ROOT_DIR`, `app_config.json` (`reload_config` + атомарний запис), `ui_settings_v2.json` |
-| `fs/core/comfy.py` | ComfyUI HTTP/WS клієнт (`submit_prompt`, `get_history`, `get_comfy_queue`, `comfy_ws_url`, `NODE_PHASES`), VRAM без `torch`, `free_vram()`, `list_loras()`, `build_qwen_workflow()` |
-| `fs/core/enhancer.py` | Qwen3-VL 4B sidecar клієнт (`-c 8192`), `enhance_prompt`, `complete_pill`, `complete_slider`, `apply_pills`, `apply_sliders`, `slider_uc` |
+| `fs/core/comfy.py` | ComfyUI HTTP/WS клієнт (`submit_prompt`, `get_history`, `get_comfy_queue`, `comfy_ws_url`, `NODE_PHASES`), VRAM без `torch`, `free_vram()`, `list_loras()`, `fit_dimensions()` (за площею, кратність 32), `build_qwen_workflow()` (`TextEncodeQwenImage21` + `QwenImage21Cache`) |
+| `fs/core/enhancer.py` | Qwen3-VL 4B sidecar клієнт (`-c 8192`), `build_enhancer_system_prompt`, `enhancer_mode` (`strict`/`balanced`/`rich`), `enhance_prompt`, `complete_pill`, `complete_slider`, `apply_pills`, `apply_sliders`, `slider_uc` |
 | `fs/core/pipeline.py` | `validate_mask_dimensions`, `mask_to_binary`, `resolve_inputs`, `prepare_masked_qwen_crop`, `apply_crop_stitch`, `enhance_edit_prompt`, `prepare_and_submit`, `check_and_finish`, `build_regenerate_spec` |
 | `fs/core/queue.py` | Двошарова персистентна черга `JobQueue` (`fs_jobs.json`, depth=1 у ComfyUI, WS-прогрес + HTTP fallback, чесна пауза, `stop_all` скидає `paused`, crash recovery) |
 | `fs/core/history.py` | `history.jsonl` (міграція `id`/`bookmarked`/`source_gen_id`), `Keep last N` із захистом закладок і спільних файлів, ліниві WebP-мініатюри, `scan_orphans`/`import_orphans`, `cleanup_temp_and_logs` |
 | `fs/core/pills.py` | CRUD `pills.json` (без ліміту кількості, `RLock` + атомарний запис) |
 | `fs/core/sliders.py` | CRUD `sliders.json` (словникова адресація `{id: val}`, `RLock` + атомарний запис) |
-| `fs/prompts/*.txt` | Системні промпти Qwen3-VL 4B (`qwen_enhancer_prompt.txt`, `qwen_pill_prompt.txt`, `qwen_pill_complete_prompt.txt`, `qwen_slider_complete_prompt.txt`) |
+| `fs/prompts/*.txt` | Системні промпти Qwen3-VL 4B (`qwen_pill_prompt.txt`, `qwen_pill_complete_prompt.txt`, `qwen_slider_complete_prompt.txt`) |
 | `fs/api/app.py` | FastAPI app, Host/Origin CSRF middleware, thread-safe `broadcast_event()` (`call_soon_threadsafe`), SSE `/api/events`, легкий `lifespan` (<50 мс) |
 | `fs/api/routes_*.py` | `routes_edit.py`, `routes_library.py`, `routes_studio.py`, `routes_system.py` |
 | `frontend/index.html` | Чиста розмітка 4 вкладок + модалки + Queue Pill/Drawer (0 inline `onclick`, 0 зовнішніх CDN) |
@@ -49,7 +49,7 @@
    - `build_qwen_workflow()` і `NODE_PHASES` синхронізовані та покриті golden-тестом `tests/test_workflow.py`.
 7. **Три правила пріоритету промптів і референсів:**
    - Порожній канвас + `Ref 2` → `Ref 2` стає базовим кадром, `Ref 3` — першим референсом, маска скидається.
-   - `Enhance Prompt` бере `Final Prompt` (якщо непорожній), інакше `Prompt`, передає маску в Qwen VL та ідемпотентно додає пігулки й слайдери.
+   - `Enhance Prompt` перегенерує з `Prompt` (`Instruction`), якщо `Final Prompt` не редагувався вручну, і бере `Final Prompt`, якщо його правили вручну або коли `Prompt` порожній; передає маску в Qwen VL та ідемпотентно додає пігулки й слайдери.
    - `Generate`: при непорожньому `Final Prompt` або коли обидва поля порожні — `auto_enhance` пропускається.
 8. **Захист даних користувача:**
    - `history/` і `history.jsonl` — ніколи не видаляти записи без явного запиту користувача; `bookmarked: true` захищені від ротації `Keep last N`; спільні файли перевіряються перед видаленням; `Regenerate` не підмінює `out` замість відсутнього `ref` (`t2i` з `ref=None` лишається `t2i`, видалений `ref` повертає `409 source_missing`).
@@ -65,11 +65,11 @@
 2. **Синхронізація пігулок/слайдерів із `Final Prompt` (`frontend/js/edit.js` та `fs/core/enhancer.py`):**
    - Коли `Final Prompt` (`#final-prompt`) заповнений, вмикання/вимикання пігулок і рух слайдерів у `edit.js` викликають `syncAddonsInFinalPrompt()`, яка спочатку вичищає (`stripAddonsFromText`) усі відомі сніпети пігулок і фрази/lock слайдерів, а потім додає активні (`applyActiveAddonsToText`).
    - На бекенді `enhancer.strip_addons()` обов'язково викликається перед передачею тексту в `Qwen3-VL 4B`, щоб вимкнені пігулки не «запікалися» повторно у відповіді LLM.
-   - Активні модифікатори передаються в `enhancer.enhance_prompt(..., active_modifiers=...)` як контекст (щоб LLM не описувала з базового фото атрибути, які суперечать пігулкам), але самі сніпети завжди додаються детерміновано через `apply_pills()` та `apply_sliders()`.
+   - `enhancer.enhance_prompt()` працює ізольовано лише з базовою інструкцією (системний промпт забороняє фіксувати нецільовий одяг, гладкість/чистоту шкіри, зачіску чи пропорції тіла), а активні пігулки й слайдери завжди додаються детерміновано після LLM через `assemble_prompt()` (`apply_pills()` та `apply_sliders()`).
 3. **`Load in Editor` з Library (`applyParamsToEditor` у `frontend/js/edit.js`):**
-   - Ніколи не записуй розширений `detail.prompt` у поле `#final-prompt`, якщо в запису є `prompt_raw` (`Instruction`), інакше завантажений запис назавжди перекриє поле `Instruction`, `Auto-enhance` та вимкнення пігулок/слайдерів.
+   - Заповнює обидва поля: `#prompt-input` (`detail.prompt_raw || ''`) і `#final-prompt` (`detail.prompt || ''`, через `preserveFinal: true`) зі скиданням `finalPromptManuallyEdited = false`. Щоб повернутися до перегенерації через `Auto-enhance`, користувач очищає `#final-prompt` кнопкою `Clear`.
 4. **Слайдери в Qwen Edit (`frontend/css/components.css` та `frontend/js/edit.js`):**
-   - Слайдери в `Advanced Settings` (`#slider-denoise`, `#slider-steps`, `#slider-lora-s`, `#slider-feather`) мають ліве акцентне заповнення через CSS-змінну `--p` (`updateAdvSliderFill()`), селектор `.slider-box input[type=range]:not(.edit-mod-slider)`.
+   - Слайдери в `Advanced Settings` (`#slider-denoise`, `#slider-steps`, `#slider-cfg`, `#slider-lora-s`, `#slider-feather`) мають ліве акцентне заповнення через CSS-змінну `--p` (`updateAdvSliderFill()`), селектор `.slider-box input[type=range]:not(.edit-mod-slider)`.
    - Модифікаторні слайдери `.edit-mod-slider` (біполярні відносно нейтрального значення) **не повинні** мати лівого заповнення.
 5. **Акордеони на вкладці Qwen Edit (`frontend/index.html`):**
    - Усі 4 акордеони (`#wrap-pills`, `#wrap-sliders`, `#wrap-refs`, `#wrap-adv`) за замовчуванням у HTML мають бути **згорнутими** (без класів `open` / `open settled`). Чекбокс `Keep style` повністю видалений з проєкту — не повертати його.
@@ -102,3 +102,19 @@ $pyFiles = @("app_comfy.py", "fs_tray.py") + (Get-ChildItem fs/api/*.py, fs/core
 # 4. Синтаксис усіх JS-модулів
 Get-ChildItem frontend/js/*.js, frontend/js/locales/*.js | ForEach-Object { node --check $_.FullName }
 ```
+
+---
+
+## 5. План / Roadmap
+
+### Qwen Inpainting ControlNet (безшовна маска на рівні нейромережі)
+* **Мета:** справжній нейромережевий inpainting без артефактів і з точним продовженням текстури/патерну шкіри (тон, бруд, піт, засмага, світло) на межі маски замість простого pixel-composite після декодування.
+* **Модель:** `Qwen-Image-InstantX-ControlNet-Inpainting` (~2–3 ГБ на диску + додаткова VRAM під час семплінгу; при нестачі VRAM ComfyUI робитиме offload у RAM зі сповільненням ~30–60%).
+* **Що треба перевірити й продумати перед впровадженням:**
+  1. Сумісність обраного ControlNet із `qwen-image-2.1-UC-Q6_K-int8` та наявність потрібних нод у локальному `D:\AI\ComfyUI`.
+  2. Інтерфейс у `Qwen Edit` / `Advanced Settings`: перемикач режиму маски (`Standard` vs `ControlNet Inpaint`), слайдер сили (`strength`), fallback на стандартний режим, якщо файл ControlNet не встановлено.
+  3. Відображення статусу моделі в `Settings` (чи знайдено файл у `ComfyUI/models/controlnet/`).
+
+### VRAM-моніторинг та попередження перед генерацією
+* **Мета:** перед стартом генерації оцінювати залишок вільної VRAM і, якщо сторонні процеси займають критичний обсяг на 8 ГБ GPU, показувати м'яке попередження з переліком топ-споживачів VRAM (без примусового закриття чужих програм).
+* **Технічна примітка:** на Windows WDDM `nvidia-smi` повертає `[N/A]` для пам'яті окремих процесів, тому для точного списку споживачів варто використовувати Windows PDH (`\GPU Process Memory(*)\Dedicated Usage`).

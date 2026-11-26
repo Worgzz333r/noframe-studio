@@ -65,13 +65,13 @@ COMFY_CMD = [
     "--disable-cuda-malloc",
     "--disable-async-offload",
     "--reserve-vram",
-    "1.5",
+    "2.5",
 ]
 LLM_EXE   = os.path.join(LLM_DIR, "llama-server.exe")
 LLM_CMD   = [LLM_EXE,
              "-m",       os.path.join(LLM_DIR, "models", "Qwen3-VL-4B-Q4_K_M.gguf"),
              "--mmproj", os.path.join(LLM_DIR, "models", "mmproj-F16.gguf"),
-             "-ngl", "12", "--host", "127.0.0.1", "--port", str(LLM_PORT), "-c", "8192"]
+             "-ngl", "6", "--host", "127.0.0.1", "--port", str(LLM_PORT), "-c", "8192"]
 UI_CMD    = [VENV_PYC, os.path.join(APP_DIR, "app_comfy.py")]
 
 # ── Design tokens (нейтральний сірий — без кольорового відтінку) ─────────────
@@ -98,6 +98,7 @@ SCALE = 1.0   # dpi/96, виставляється у __main__ після ств
 # трею — смерть трею (крах / кілл / «Вийти») вбиває все дерево СИЛАМИ ОС.
 # «Нема трея — нема проги» гарантоване навіть при kill -9, а не логікою коду.
 _JOB_HANDLE = None
+_TRAY_MUTEX_HANDLE = None
 TRAY_MUTEX_NAME = "FilthyStudiosTrayMutex"
 TRAY_JOB_NAME = "FilthyStudiosJob"      # іменований: прямі запуски самопривʼязуються
 ERROR_ALREADY_EXISTS = 183
@@ -255,6 +256,23 @@ def tray_mutex_acquire():
         _k32.CloseHandle(h)
         return None
     return h
+
+
+def _release_os_handles() -> None:
+    """Звільнити Windows Job Object та Named Mutex перед перезапуском трею."""
+    global _JOB_HANDLE, _TRAY_MUTEX_HANDLE
+    if not _k32:
+        _JOB_HANDLE = None
+        _TRAY_MUTEX_HANDLE = None
+        return
+    for attr in ("_JOB_HANDLE", "_TRAY_MUTEX_HANDLE"):
+        h = globals().get(attr)
+        if h:
+            try:
+                _k32.CloseHandle(h)
+            except Exception:
+                pass
+            globals()[attr] = None
 
 
 def _write_ipc_file(port: int, token: str) -> None:
@@ -423,6 +441,47 @@ def _kill_port(port: int) -> None:
             creationflags=NO_WINDOW, timeout=10)
 
 
+def _kill_service(key: str, port: int) -> None:
+    """Зупинити сервіс за портом, а якщо залишились завислі процеси без порту — добити їх."""
+    _kill_port(port)
+    leftovers = _service_procs(key)
+    if not leftovers:
+        return
+    try:
+        import psutil
+        targets = []
+        seen_pids = set()
+        for p in leftovers:
+            try:
+                for ch in p.children(recursive=True):
+                    if ch.pid not in seen_pids:
+                        seen_pids.add(ch.pid)
+                        targets.append(ch)
+            except Exception:
+                pass
+            if p.pid not in seen_pids:
+                seen_pids.add(p.pid)
+                targets.append(p)
+        for proc in targets:
+            try:
+                proc.terminate()
+            except Exception:
+                pass
+        if targets:
+            _, alive = psutil.wait_procs(targets, timeout=5)
+            for proc in alive:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+    except ImportError:
+        for proc in leftovers:
+            try:
+                proc.terminate()
+            except Exception:
+                pass
+
+
 # ── Підняти існуюче вікно браузера з вкладкою UI ────────────────────────────
 def _focus_ui_window(exact_only: bool = False) -> bool:
     """Шукає вікно браузера з відкритою вкладкою UI (за заголовком сторінки
@@ -532,7 +591,7 @@ def _start_llm() -> None:
     cmd = [exe,
            "-m",       os.path.join(ldir, "models", "Qwen3-VL-4B-Q4_K_M.gguf"),
            "--mmproj", os.path.join(ldir, "models", "mmproj-F16.gguf"),
-           "-ngl", "12", "--host", "127.0.0.1", "--port", str(LLM_PORT), "-c", "8192"]
+           "-ngl", "6", "--host", "127.0.0.1", "--port", str(LLM_PORT), "-c", "8192"]
     with open(os.path.join(_logs(), "llm_log.txt"), "a", encoding="utf-8") as lf:
         proc = subprocess.Popen(cmd, cwd=ldir,
             stdout=lf, stderr=subprocess.STDOUT, creationflags=BG_WORKER_FLAGS)
@@ -884,6 +943,9 @@ class TrayPopup:
         stop_fn = self.cb["stop_all"] if running else self.cb["start_all"]
         self._item(stop_txt, stop_fn)
 
+        # Повний перезапуск (сервіси + сам трей)
+        self._item("Повний перезапуск", self.cb["restart_all"], right_icon="restart")
+
         self._sep()
 
         # Вийти з червоним делікатним ховером
@@ -910,14 +972,15 @@ class TrayPopup:
         # Мікро-кнопки дій
         acts = tk.Frame(row, bg=C["bg"])
         acts.pack(side="right", padx=(0, _S(16)))
-        off, wait = s["state"] == "off", s["state"] == "wait"
+        off = s["state"] == "off"
+        stopping = bool(s.get("stopping"))
         if off:
             Icon(acts, "play", lambda: self.cb["start"](i),
                  hover_fg=C["accent"]).pack(side="left", padx=1)
         else:
-            Icon(acts, "stop", lambda: self.cb["stop"](i), disabled=wait,
+            Icon(acts, "stop", lambda: self.cb["stop"](i), disabled=stopping,
                  hover_fg=C["accent"]).pack(side="left", padx=1)
-            Icon(acts, "restart", lambda: self.cb["restart"](i), disabled=wait,
+            Icon(acts, "restart", lambda: self.cb["restart"](i), disabled=stopping,
                  hover_fg=C["accent"]).pack(side="left", padx=1)
 
     def _item(self, text, command, right_icon=None, danger=False):
@@ -1082,10 +1145,18 @@ class FSTray:
 
     # -- стани ---------------------------------------------------------------
     def _svc_list(self):
+        now = time.time()
         with self._state_lock:
             snap = list(self.states)
-        return [{"name": name, "state": st}
-                for (_, name, _, _, _), st in zip(SERVICES, snap)]
+            stops = dict(self._last_stop)
+        return [
+            {
+                "name": name,
+                "state": st,
+                "stopping": (now - stops.get(key, 0.0)) < _STOP_SECS,
+            }
+            for (key, name, _, _, _), st in zip(SERVICES, snap)
+        ]
 
     def _state(self, key, port, path):
         now = time.time()
@@ -1119,6 +1190,7 @@ class FSTray:
             "open_browser": lambda: threading.Thread(target=_open_ui_in_browser, daemon=True).start(),
             "start_all":    self._cb_start_all,
             "stop_all":     self._cb_stop_all,
+            "restart_all":  self._restart_full,
             "quit":         self._quit,
         }
 
@@ -1160,9 +1232,11 @@ class FSTray:
             self.states[i] = "wait"
         self._refresh_ui_now()
         def _do():
-            _kill_port(port)
-            with self._state_lock:
-                self._last_stop[key] = 0.0
+            try:
+                _kill_service(key, port)
+            finally:
+                with self._state_lock:
+                    self._last_stop[key] = 0.0
         threading.Thread(target=_do, daemon=True).start()
 
     def _cb_restart(self, i):
@@ -1174,10 +1248,12 @@ class FSTray:
             self.states[i] = "wait"
         self._refresh_ui_now()
         def _do():
-            _kill_port(port)
-            with self._state_lock:
-                self._last_stop[key] = 0.0
-                self._last_start[key] = time.time()
+            try:
+                _kill_service(key, port)
+            finally:
+                with self._state_lock:
+                    self._last_stop[key] = 0.0
+                    self._last_start[key] = time.time()
             self._spawn_clean(i)
         threading.Thread(target=_do, daemon=True).start()
 
@@ -1204,9 +1280,11 @@ class FSTray:
         for i in range(len(SERVICES)):
             key, _, port, _, _ = SERVICES[i]
             def _do(p=port, k=key):
-                _kill_port(p)
-                with self._state_lock:
-                    self._last_stop[k] = 0.0
+                try:
+                    _kill_service(k, p)
+                finally:
+                    with self._state_lock:
+                        self._last_stop[k] = 0.0
             threading.Thread(target=_do, daemon=True).start()
 
     def _quit(self) -> None:
@@ -1218,14 +1296,50 @@ class FSTray:
             try: self._icon.stop()
             except Exception: pass
         def _shutdown():
-            for _, _, port, _, _ in SERVICES:
-                try: _kill_port(port)
+            for key, _, port, _, _ in SERVICES:
+                try: _kill_service(key, port)
                 except Exception: pass
             self._enqueue_tk(self.root.quit)
             self._quitting = False
             time.sleep(1.5)
             os._exit(0)
         threading.Thread(target=_shutdown, daemon=True).start()
+
+    def _restart_full(self) -> None:
+        self._popup.hide()
+        self._running = False
+        self._quitting = True
+        _cleanup_ipc_file()
+        if self._icon:
+            try: self._icon.stop()
+            except Exception: pass
+        def _do_restart():
+            srv = getattr(self, "_ipc_server", None)
+            if srv is not None:
+                try: srv.shutdown()
+                except Exception: pass
+                try: srv.server_close()
+                except Exception: pass
+            for key, _, port, _, _ in SERVICES:
+                try: _kill_service(key, port)
+                except Exception: pass
+            _release_os_handles()
+            env = dict(os.environ, FS_RESTARTING="1")
+            flags = NO_WINDOW | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+            try:
+                subprocess.Popen(
+                    [sys.executable, os.path.abspath(__file__)],
+                    cwd=APP_DIR,
+                    env=env,
+                    creationflags=flags,
+                )
+            except Exception as exc:
+                print(f"[FS] Не вдалося перезапустити трей: {exc}", flush=True)
+            self._enqueue_tk(self.root.quit)
+            self._quitting = False
+            time.sleep(0.5)
+            os._exit(0)
+        threading.Thread(target=_do_restart, daemon=True).start()
 
     # Фоновий моніторинг портів
     def _monitor(self) -> None:
@@ -1391,6 +1505,7 @@ class FSTray:
                     lambda icon, item: threading.Thread(target=_open_ui_in_browser, daemon=True).start(),
                     default=True),
                 pystray.Menu.SEPARATOR,
+                pystray.MenuItem("Повний перезапуск", lambda icon, item: self._enqueue_tk(self._restart_full)),
                 pystray.MenuItem("Вийти", lambda icon, item: self._enqueue_tk(self._quit)),
             ),
         )
@@ -1405,8 +1520,16 @@ class FSTray:
 
 # ── Точка входу ─────────────────────────────────────────────────────────────
 if __name__ == "__main__":
+    restarting = os.environ.pop("FS_RESTARTING", "") == "1"
     # Atomic single-instance: acquire named mutex once without TOCTOU race
     _tray_mutex = tray_mutex_acquire()
+    if _k32 and not _tray_mutex and restarting:
+        for _ in range(25):
+            time.sleep(0.2)
+            _tray_mutex = tray_mutex_acquire()
+            if _tray_mutex:
+                break
+    _TRAY_MUTEX_HANDLE = _tray_mutex
     if _k32 and not _tray_mutex:
         from_bat = os.environ.get("FS_STARTUP_BROWSER") == "1"
         # 1. Якщо UI вже працює на порті 7860 — не показуємо діалогів і не дублюємо вкладку,
@@ -1446,6 +1569,7 @@ if __name__ == "__main__":
                 _tray_mutex = tray_mutex_acquire()
                 if _tray_mutex:
                     break
+            _TRAY_MUTEX_HANDLE = _tray_mutex
             if not _tray_mutex:
                 sys.exit(1)
         else:

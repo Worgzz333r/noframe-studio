@@ -14,6 +14,7 @@ from fs.core.comfy import (
     QWEN_UNET_UC_INT8,
     QWEN_VAE,
     build_qwen_workflow,
+    fit_dimensions,
 )
 
 
@@ -51,6 +52,7 @@ class TestWorkflowGolden(unittest.TestCase):
             prompt="replace jacket with red coat",
             seed=12345,
             steps=25,
+            cfg_scale=3.0,
             width=896,
             height=1024,
             lora="style_v1.safetensors",
@@ -63,18 +65,31 @@ class TestWorkflowGolden(unittest.TestCase):
             negative_prompt="distorted",
         )
         self._assert_all_nodes_mapped(wf)
-        # LoRA chain
+        # LoRA + QwenImage21Cache int8 chain
         self.assertEqual(wf["3b"]["class_type"], "LoraLoaderModelOnly")
         self.assertEqual(wf["3b"]["inputs"]["lora_name"], "style_v1.safetensors")
         self.assertEqual(wf["3b"]["inputs"]["strength_model"], 0.7)
+        self.assertEqual(wf["4"]["class_type"], "QwenImage21Cache")
         self.assertEqual(wf["4"]["inputs"]["model"], ["3b", 0])
-        # Multi-ref encoding
-        self.assertEqual(wf["20"]["class_type"], "TextEncodeQwenImageEditPlus")
-        self.assertEqual(wf["20"]["inputs"]["image1"], ["15", 0])
-        self.assertEqual(wf["20"]["inputs"]["image2"], ["16", 0])
-        self.assertEqual(wf["20"]["inputs"]["image3"], ["17", 0])
-        self.assertEqual(wf["26"]["inputs"]["prompt"], "distorted")
-        # Mask composite
+        self.assertEqual(wf["4"]["inputs"]["device"], "auto")
+        self.assertEqual(wf["4"]["inputs"]["dtype"], "int8")
+        # Multi-ref encoding via native TextEncodeQwenImage21
+        self.assertEqual(wf["20"]["class_type"], "TextEncodeQwenImage21")
+        self.assertEqual(wf["20"]["inputs"]["resolution"], 0)
+        self.assertEqual(wf["20"]["inputs"]["images.image_1"], ["15", 0])
+        self.assertEqual(wf["20"]["inputs"]["images.image_2"], ["16", 0])
+        self.assertEqual(wf["20"]["inputs"]["images.image_3"], ["17", 0])
+        self.assertEqual(wf["20"]["inputs"]["negative_prompt"], "distorted")
+        self.assertNotIn("26", wf)
+        self.assertEqual(wf["21"]["inputs"]["positive"], ["20", 0])
+        self.assertEqual(wf["21"]["inputs"]["negative"], ["20", 1])
+        self.assertEqual(wf["21"]["inputs"]["cfg"], 3.0)
+        # Mask pixel composite (no SetLatentNoiseMask/DifferentialDiffusion on Qwen Flow Matching)
+        self.assertNotIn("37", wf)
+        self.assertNotIn("38", wf)
+        self.assertEqual(wf["31"]["inputs"]["upscale_method"], "bilinear")
+        self.assertEqual(wf["21"]["inputs"]["model"], ["4", 0])
+        self.assertEqual(wf["21"]["inputs"]["latent_image"], ["25", 0])
         self.assertIn("40", wf)
         self.assertEqual(wf["40"]["class_type"], "ImageCompositeMasked")
         # Upscale UltraSharp + raw save
@@ -100,6 +115,43 @@ class TestWorkflowGolden(unittest.TestCase):
         self.assertIn("43", wf)
         self.assertEqual(wf["43"]["inputs"]["image"], ["22", 0])
         self.assertIn("24", wf)
+
+    def test_edit_denoise_full_skips_vae_encode_and_preserves_ref_aspect(self):
+        wf = build_qwen_workflow(
+            image_names=["base.png", "ref2.png"],
+            prompt="apply outfit",
+            seed=99,
+            width=1376,
+            height=768,
+            denoise=1.0,
+            ref_sizes=[(1376, 768), (768, 1344)],
+        )
+        self._assert_all_nodes_mapped(wf)
+        self.assertNotIn("25", wf)
+        self.assertEqual(wf["21"]["inputs"]["latent_image"], ["20", 2])
+        self.assertEqual(wf["15"]["inputs"]["width"], 1376)
+        self.assertEqual(wf["15"]["inputs"]["height"], 768)
+        self.assertEqual(wf["16"]["inputs"]["width"], 768)
+        self.assertEqual(wf["16"]["inputs"]["height"], 1344)
+
+    def test_fit_dimensions_area_presets_and_multiples_of_32(self):
+        # 16:9 high-res image (2560x1429) across all 5 presets
+        self.assertEqual(fit_dimensions(2560, 1429, "768"), (1024, 576))
+        self.assertEqual(fit_dimensions(2560, 1429, "1024"), (1376, 768))
+        self.assertEqual(fit_dimensions(2560, 1429, "auto"), (1376, 768))
+        self.assertEqual(fit_dimensions(2560, 1429, "1280"), (1728, 960))
+        self.assertEqual(fit_dimensions(2560, 1429, "1536"), (2048, 1152))
+        self.assertEqual(fit_dimensions(2560, 1429, "original"), (2048, 1152))
+        # Small image never upscales beyond source scale
+        self.assertEqual(fit_dimensions(800, 600, "1536"), (800, 608))
+        # t2i fallback (0x0)
+        self.assertEqual(fit_dimensions(0, 0, "1024"), (1024, 1024))
+        self.assertEqual(fit_dimensions(0, 0, "original"), (1024, 1024))
+        self.assertEqual(fit_dimensions(0, 0, "1280"), (1280, 1280))
+        for res in ("768", "1024", "1280", "1536", "original"):
+            w, h = fit_dimensions(2560, 1429, res)
+            self.assertEqual(w % 32, 0)
+            self.assertEqual(h % 32, 0)
 
 
 if __name__ == "__main__":
