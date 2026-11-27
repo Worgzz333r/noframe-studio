@@ -142,6 +142,32 @@ def _match_model_in_choices(choices: list[str], filename: str) -> bool:
     return any(os.path.basename(str(c).replace("\\", "/")).lower() == target for c in choices)
 
 
+def _python_has_torch(py_path: str) -> bool | None:
+    """Fast check whether py_path has PyTorch installed without importing torch."""
+    if not py_path or not os.path.isfile(py_path):
+        return False
+    p = Path(py_path)
+    for sp_root in (p.parent.parent, p.parent):
+        if (sp_root / "Lib" / "site-packages" / "torch").is_dir():
+            return True
+    try:
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
+        proc = subprocess.run(
+            [
+                py_path,
+                "-c",
+                "import importlib.util, sys; sys.exit(0 if importlib.util.find_spec('torch') is not None else 1)",
+            ],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=5,
+            creationflags=flags,
+        )
+        return proc.returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+
+
 def _find_model_file(base_dir: str, rel_folders: tuple[str, ...], filename: str) -> str | None:
     if not base_dir or not os.path.isdir(base_dir):
         return None
@@ -203,16 +229,31 @@ def collect_preflight() -> dict[str, Any]:
         }
     )
 
-    # 2. ComfyUI Python executable
+    # 2. ComfyUI Python executable + PyTorch check
     py_ok = bool(resolved_py and os.path.isfile(resolved_py))
+    if not py_ok:
+        py_status = "missing"
+        py_detail = f"Not found: {resolved_py or '(empty)'}"
+    else:
+        has_torch = _python_has_torch(resolved_py)
+        if has_torch is False and not comfy_on:
+            py_status = "missing"
+            py_detail = f"{resolved_py} ({py_source}) — PyTorch not installed; set ComfyUI Python in Advanced Launch Options"
+        elif has_torch is False and comfy_on:
+            py_status = "warn"
+            py_detail = f"{resolved_py} ({py_source}) — PyTorch not installed (ComfyUI is running externally; set ComfyUI Python for tray launch)"
+        else:
+            py_status = "ok"
+            py_detail = f"{resolved_py} ({py_source})"
+
     checks.append(
         {
             "id": "comfy_python",
             "group": "comfy",
             "label": "ComfyUI Python",
-            "status": "ok" if py_ok else "missing",
+            "status": py_status,
             "required": True,
-            "detail": f"{resolved_py} ({py_source})" if py_ok else f"Not found: {resolved_py or '(empty)'}",
+            "detail": py_detail,
         }
     )
 

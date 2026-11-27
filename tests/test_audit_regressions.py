@@ -533,6 +533,60 @@ class TestAuditRegressions(unittest.TestCase):
             self.assertEqual(by_id2["nodes_qwen21"]["status"], "ok")
             self.assertEqual(by_id2["model_ultrasharp"]["status"], "ok")
 
+    def test_preflight_flags_comfy_python_without_torch(self) -> None:
+        from fs.api import routes_system
+        from fs.core import comfy
+
+        cdir = self._tmp / "ComfyUI_notorch"
+        (cdir / "models" / "diffusion_models").mkdir(parents=True)
+        (cdir / "models" / "text_encoders").mkdir(parents=True)
+        (cdir / "models" / "vae").mkdir(parents=True)
+        (cdir / "main.py").write_text("", encoding="utf-8")
+        (cdir / "models" / "diffusion_models" / comfy.QWEN_UNET_UC_INT8).write_text("", encoding="utf-8")
+        (cdir / "models" / "text_encoders" / comfy.QWEN_CLIP).write_text("", encoding="utf-8")
+        (cdir / "models" / "vae" / comfy.QWEN_VAE).write_text("", encoding="utf-8")
+
+        py_exe = self._tmp / "ui_py" / "python.exe"
+        py_exe.parent.mkdir(parents=True, exist_ok=True)
+        py_exe.write_text("", encoding="utf-8")
+        self.client.put(
+            "/api/config",
+            headers=HEADERS,
+            json={"comfy_dir": str(cdir), "comfy_python": str(py_exe), "llm_dir": str(self._tmp / "no_llm")},
+        )
+
+        fake_info = {
+            "UNETLoader": {"UNETLoader": {"input": {"required": {"unet_name": [[comfy.QWEN_UNET_UC_INT8]]}}}},
+            "CLIPLoader": {"CLIPLoader": {"input": {"required": {"clip_name": [[comfy.QWEN_CLIP]]}}}},
+            "VAELoader": {"VAELoader": {"input": {"required": {"vae_name": [[comfy.QWEN_VAE]]}}}},
+            "TextEncodeQwenImage21": {"TextEncodeQwenImage21": {}},
+            "QwenImage21Cache": {"QwenImage21Cache": {}},
+        }
+
+        with mock.patch.object(routes_system, "_python_has_torch", return_value=False), mock.patch.object(
+            comfy, "check_llm_online", return_value=False
+        ):
+            with mock.patch.object(comfy, "check_comfy_online", return_value=False):
+                r_off = self.client.get("/api/system/preflight", headers=HEADERS)
+                self.assertEqual(r_off.status_code, 200)
+                d_off = r_off.json()
+                by_off = {c["id"]: c for c in d_off["checks"]}
+                self.assertEqual(by_off["comfy_python"]["status"], "missing")
+                self.assertIn("PyTorch", by_off["comfy_python"]["detail"])
+                self.assertFalse(d_off["summary"]["ready"])
+
+            with mock.patch.object(comfy, "check_comfy_online", return_value=True), mock.patch.object(
+                comfy, "get_object_info", side_effect=lambda name, **_kw: fake_info.get(name)
+            ):
+                r_on = self.client.get("/api/system/preflight", headers=HEADERS)
+                self.assertEqual(r_on.status_code, 200)
+                d_on = r_on.json()
+                by_on = {c["id"]: c for c in d_on["checks"]}
+                self.assertEqual(by_on["comfy_python"]["status"], "warn")
+                self.assertIn("PyTorch", by_on["comfy_python"]["detail"])
+                self.assertTrue(d_on["summary"]["ready"])
+                self.assertGreaterEqual(d_on["summary"]["warnings"], 1)
+
     def test_open_folder_logs_and_diagnostics_report(self) -> None:
         from fs.core import comfy
 
