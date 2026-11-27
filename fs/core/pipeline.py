@@ -6,6 +6,7 @@ import os
 import random
 import re
 import tempfile
+import threading
 import time
 import urllib.error
 import uuid
@@ -314,11 +315,10 @@ def apply_crop_stitch(
                 pct = max(1.0, min(6.0, float(crop_ctx.get("feathering", 4.0))))
             except (TypeError, ValueError):
                 pct = 4.0
-            blur_r = max(2, min(24, round(max(target_size) * pct / 250)))
-            expand_r = max(3.0, min(32.0, blur_r * 1.5))
-            soft_mask = soft_mask.filter(ImageFilter.GaussianBlur(radius=expand_r))
-            soft_mask = soft_mask.point(lambda v: 255 if v > 8 else 0)
-            soft_mask = soft_mask.filter(ImageFilter.GaussianBlur(radius=max(1.5, blur_r * 0.5)))
+            blur_r = max(2, min(28, round(max(target_size) * pct / 300)))
+            expand_px = max(1, min(14, round(blur_r * 0.5)))
+            soft_mask = soft_mask.filter(ImageFilter.MaxFilter(size=expand_px * 2 + 1))
+            soft_mask = soft_mask.filter(ImageFilter.GaussianBlur(radius=max(1.5, blur_r * 0.6)))
             work_image.paste(rendered, (x0, y0), soft_mask)
         else:
             work_image.paste(rendered, (x0, y0))
@@ -356,6 +356,7 @@ def enhance_edit_prompt(
     slider_vals: dict[str, Any] | list[Any] | None = None,
     work_dir: str | Path | None = None,
     enhancer_mode: str = "balanced",
+    cancel_event: threading.Event | None = None,
 ) -> str:
     """Rule 2: Enhance Final Prompt (if non-empty) else Prompt, passing mask, then append pills & sliders."""
     image_paths, eff_mask = resolve_inputs(image_path, mask_path, ref2_path, ref3_path)
@@ -377,14 +378,16 @@ def enhance_edit_prompt(
         clean_final = enhancer.strip_addons((final_prompt or "").strip(), p_defs, s_defs)
         src_text = clean_final or enhancer.strip_addons((prompt or "").strip(), p_defs, s_defs)
         if src_text:
-            enhanced = enhancer.enhance_prompt(
-                src_text,
-                image_path=image_paths or None,
-                keep_style=bool(keep_style),
-                mask_path=bin_mask,
-                mode=enhancer_mode,
-                infer_breast_size=not _has_active_breast_slider(s_defs, slider_vals),
-            )
+            enh_kwargs: dict[str, Any] = {
+                "image_path": image_paths or None,
+                "keep_style": bool(keep_style),
+                "mask_path": bin_mask,
+                "mode": enhancer_mode,
+                "infer_breast_size": not _has_active_breast_slider(s_defs, slider_vals),
+            }
+            if cancel_event is not None:
+                enh_kwargs["cancel_event"] = cancel_event
+            enhanced = enhancer.enhance_prompt(src_text, **enh_kwargs)
             enhanced = enhancer.strip_addons(enhanced, p_defs, s_defs)
         else:
             enhanced = ""
@@ -572,7 +575,11 @@ def prepare_and_submit(
             _check_abort()
             uploaded_names.append(comfy.upload_image(p, timeout=20.0))
         _check_abort()
-        mask_name = comfy.upload_image(work_mask_path, timeout=20.0) if work_mask_path else None
+        wf_mask_name = (
+            comfy.upload_image(work_mask_path, timeout=20.0)
+            if (work_mask_path and not crop_ctx)
+            else None
+        )
 
         _check_abort()
         wf = comfy.build_qwen_workflow(
@@ -586,7 +593,7 @@ def prepare_and_submit(
             lora=lora_name,
             lora_strength=lora_strength,
             denoise=denoise,
-            mask_name=mask_name,
+            mask_name=wf_mask_name,
             upscale=up_size,
             mask_feather_pct=feathering,
             upscale_method=upscale_method,
@@ -637,7 +644,7 @@ def prepare_and_submit(
             "enhancer_mode": enhancer_mode,
             "pill_ids": pill_ids,
             "sliders": active_slider_map,
-            "mask": bool(mask_name),
+            "mask": bool(orig_mask_path),
             "mask_crop": bool(crop_ctx),
             "max_side": max(width, height),
             "resolution": res_preset,

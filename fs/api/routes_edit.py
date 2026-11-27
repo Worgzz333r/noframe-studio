@@ -9,10 +9,11 @@ import mimetypes
 import os
 import shutil
 import tempfile
+import threading
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, File, Form, UploadFile
+from fastapi import APIRouter, File, Form, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
 from PIL import Image, UnidentifiedImageError
 from pydantic import BaseModel
@@ -79,7 +80,11 @@ async def _read_upload_bytes(up: UploadFile | None, slot: str) -> bytes | None:
     return await asyncio.to_thread(_validate_and_normalize_image_bytes, data, slot)
 
 
-def _run_enhance_sync(p: dict[str, Any], file_bytes: dict[str, bytes | None]) -> str:
+def _run_enhance_sync(
+    p: dict[str, Any],
+    file_bytes: dict[str, bytes | None],
+    cancel_event: threading.Event | None = None,
+) -> str:
     raw_pills = p.get("pills")
     if raw_pills is None:
         pill_ids: list[str] = []
@@ -106,18 +111,21 @@ def _run_enhance_sync(p: dict[str, Any], file_bytes: dict[str, bytes | None]) ->
                 dst.write_bytes(b)
                 saved[slot] = str(dst)
 
-        return pipeline.enhance_edit_prompt(
-            prompt=str(p.get("prompt") or ""),
-            final_prompt=str(p.get("final_prompt") or ""),
-            image_path=saved["image"],
-            mask_path=saved["mask"],
-            ref2_path=saved["ref2"],
-            ref3_path=saved["ref3"],
-            pill_ids=pill_ids,
-            slider_vals=slider_vals,
-            work_dir=tmp_dir,
-            enhancer_mode=str(p.get("enhancer_mode") or "balanced"),
-        )
+        enh_kwargs: dict[str, Any] = {
+            "prompt": str(p.get("prompt") or ""),
+            "final_prompt": str(p.get("final_prompt") or ""),
+            "image_path": saved["image"],
+            "mask_path": saved["mask"],
+            "ref2_path": saved["ref2"],
+            "ref3_path": saved["ref3"],
+            "pill_ids": pill_ids,
+            "slider_vals": slider_vals,
+            "work_dir": tmp_dir,
+            "enhancer_mode": str(p.get("enhancer_mode") or "balanced"),
+        }
+        if cancel_event is not None:
+            enh_kwargs["cancel_event"] = cancel_event
+        return pipeline.enhance_edit_prompt(**enh_kwargs)
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
@@ -132,12 +140,14 @@ def get_models():
 
 @router.post("/api/enhance")
 async def post_enhance(
+    request: Request,
     params: str = Form("{}"),
     image: UploadFile | None = File(None),
     mask: UploadFile | None = File(None),
     ref2: UploadFile | None = File(None),
     ref3: UploadFile | None = File(None),
 ):
+    cancel_event = threading.Event()
     try:
         p = _parse_params_json(params)
         file_bytes = {
@@ -146,8 +156,16 @@ async def post_enhance(
             "ref2": await _read_upload_bytes(ref2, "ref2"),
             "ref3": await _read_upload_bytes(ref3, "ref3"),
         }
-        final_prompt = await asyncio.to_thread(_run_enhance_sync, p, file_bytes)
+        task = asyncio.create_task(asyncio.to_thread(_run_enhance_sync, p, file_bytes, cancel_event))
+        while not task.done():
+            if await request.is_disconnected():
+                cancel_event.set()
+                break
+            await asyncio.sleep(0.12)
+        final_prompt = await task
         return {"final_prompt": final_prompt}
+    except enhancer.EnhanceCancelledError:
+        return JSONResponse({"cancelled": True, "error": "Enhance cancelled"}, status_code=499)
     except enhancer.SidecarOfflineError as exc:
         return JSONResponse({"code": "llm_offline", "error": str(exc)}, status_code=503)
     except ValueError as exc:

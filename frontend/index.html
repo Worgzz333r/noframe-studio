@@ -710,7 +710,8 @@
 
         <div class="grid grid-cols-2 gap-3">
           <button type="button" id="btn-enhance" data-action="edit-enhance" disabled class="btn btn-lg btn-secondary w-full flex items-center justify-center gap-2 disabled:opacity-40 disabled:cursor-not-allowed" title="Enter a prompt instruction first">
-            <svg class="w-4 h-4 text-[var(--fs-acc)] flex-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/></svg>
+            <svg id="btn-enhance-ico-spark" class="w-4 h-4 text-[var(--fs-acc)] flex-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5l1.8 5.2L19 12l-5.2 1.8L12 19l-1.8-5.2L5 12l5.2-1.8z"/></svg>
+            <svg id="btn-enhance-ico-cancel" class="w-4 h-4 flex-none hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
             <span id="btn-enhance-label">Enhance Prompt</span>
           </button>
           <button type="button" id="btn-generate" data-action="edit-generate" class="btn btn-lg btn-primary w-full flex items-center justify-center gap-2" title="Generate with Qwen (Ctrl+Enter)">

@@ -16,6 +16,8 @@ import { isViewerOpen } from './viewer.js';
 
 const MAXSIDE = 2560;
 const MAX_UNDO = 30;
+const MAX_PERSIST_HISTORY = 20;
+const MAX_PERSIST_RLE_WORDS = 500000;
 const ALPHA_THRESHOLD = 8;
 const MASK_MIN_PIXELS = 100;
 const MASK_RGB = [255, 45, 45];
@@ -23,7 +25,10 @@ const IDB_NAME = 'noframe_studio_db';
 const IDB_VERSION = 1;
 const IDB_STORE = 'session';
 const IDB_KEY = 'canvas_current';
-const PERSIST_DEBOUNCE_MS = 280;
+const IDB_IMG_KEY = 'canvas_image';
+const IDB_MASK_KEY = 'canvas_mask';
+const IMAGE_PERSIST_DEBOUNCE_MS = 250;
+const MASK_PERSIST_DEBOUNCE_MS = 900;
 
 const S = {
   tool: 'brush', // brush | eraser | lasso | wand
@@ -37,9 +42,15 @@ const S = {
   hasImg: false,
   hasMask: false,
   maskPixels: 0,
+  alpha: null, // Uint8Array(w * h) authoritative mask alpha
+  dirty: null, // { x0, y0, x1, y1 } active stroke bounding box
+  pendingSegs: [],
+  strokeRaf: 0,
+  cursorRaf: 0,
+  lassoRaf: 0,
   userZoomed: false,
   needsFit: false,
-  undo: [], // Uint8Array(w*h) alpha snapshots
+  undo: [], // { kind: 'patch', x, y, w, h, before, after } | { kind: 'full', before, after }
   redo: [],
   hover: false,
   rootHover: false,
@@ -53,9 +64,12 @@ const S = {
   pointerY: null,
   baseBlob: null, // cached PNG Blob of base canvas
   baseBlobPromise: null,
+  persistBlob: null, // original full-size image Blob (JPEG/WebP/PNG) for zero-lag IDB persistence
   loadSeq: 0,
-  persistSeq: 0,
-  persistTimer: null,
+  imgPersistSeq: 0,
+  imgPersistTimer: null,
+  maskPersistSeq: 0,
+  maskPersistTimer: null,
 };
 
 const changeListeners = new Set();
@@ -65,7 +79,11 @@ let bctx = null;
 let mctx = null;
 let lctx = null;
 let idbPromise = null;
+let cachedDb = null;
 let idbWriteChain = Promise.resolve();
+let cachedStageRect = null;
+let lastCursorDiam = -1;
+let lastCursorVisible = false;
 
 /* ---------------- IndexedDB Auto-Session ---------------- */
 
@@ -85,22 +103,27 @@ function openSessionDB() {
       };
       req.onsuccess = () => {
         const db = req.result;
+        cachedDb = db;
         db.onclose = () => {
+          if (cachedDb === db) cachedDb = null;
           idbPromise = null;
         };
         db.onversionchange = () => {
           db.close();
+          if (cachedDb === db) cachedDb = null;
           idbPromise = null;
         };
         resolve(db);
       };
       req.onerror = () => {
         console.warn('[canvas IDB open error]', req.error);
+        cachedDb = null;
         idbPromise = null;
         resolve(null);
       };
     } catch (err) {
       console.warn('[canvas IDB unavailable]', err);
+      cachedDb = null;
       idbPromise = null;
       resolve(null);
     }
@@ -163,31 +186,212 @@ async function idbDelete(key) {
   });
 }
 
-function schedulePersist() {
-  clearTimeout(S.persistTimer);
-  const seq = ++S.persistSeq;
-  S.persistTimer = setTimeout(() => {
+function toUint8Array(val) {
+  if (!val) return null;
+  if (val instanceof Uint8Array) return val;
+  if (ArrayBuffer.isView(val)) return new Uint8Array(val.buffer, val.byteOffset, val.byteLength);
+  if (val instanceof ArrayBuffer) return new Uint8Array(val);
+  return null;
+}
+
+function encodeAlphaRLE(alpha) {
+  if (!alpha || !alpha.length) return null;
+  const out = [];
+  let cur = alpha[0];
+  let run = 1;
+  for (let i = 1; i < alpha.length; i++) {
+    const v = alpha[i];
+    if (v === cur && run < 0x00ffffff) {
+      run++;
+    } else {
+      out.push(((cur << 24) | run) >>> 0);
+      cur = v;
+      run = 1;
+    }
+  }
+  out.push(((cur << 24) | run) >>> 0);
+  return new Uint32Array(out);
+}
+
+function decodeAlphaRLE(rle, expectedLen) {
+  if (!rle || !expectedLen) return null;
+  let words = null;
+  if (rle instanceof Uint32Array) {
+    words = rle;
+  } else if (rle instanceof ArrayBuffer && (rle.byteLength % 4) === 0) {
+    words = new Uint32Array(rle);
+  } else if (ArrayBuffer.isView(rle) && (rle.byteLength % 4) === 0) {
+    words = new Uint32Array(rle.buffer, rle.byteOffset, rle.byteLength / 4);
+  }
+  if (!words) return null;
+  const out = new Uint8Array(expectedLen);
+  let pos = 0;
+  for (let i = 0; i < words.length && pos < expectedLen; i++) {
+    const w = words[i];
+    const val = (w >>> 24) & 0xff;
+    const len = Math.min(w & 0x00ffffff, expectedLen - pos);
+    if (val > 0 && len > 0) {
+      out.fill(val, pos, pos + len);
+    }
+    pos += len;
+  }
+  return pos === expectedLen ? out : null;
+}
+
+function serializeHistoryEntry(entry) {
+  if (!entry) return null;
+  if (entry.kind === 'patch') {
+    const beforeRle = encodeAlphaRLE(entry.before);
+    const afterRle = encodeAlphaRLE(entry.after);
+    if (!beforeRle || !afterRle) return null;
+    return {
+      kind: 'patch',
+      x: entry.x,
+      y: entry.y,
+      w: entry.w,
+      h: entry.h,
+      beforeRle,
+      afterRle,
+    };
+  }
+  if (entry.kind === 'full') {
+    const beforeRle = encodeAlphaRLE(entry.before);
+    const afterRle = encodeAlphaRLE(entry.after);
+    if (!beforeRle || !afterRle) return null;
+    return {
+      kind: 'full',
+      beforeRle,
+      afterRle,
+    };
+  }
+  return null;
+}
+
+function serializeHistoryForIDB(undoStack, redoStack) {
+  let wordsUsed = 0;
+  const pickStack = (stack) => {
+    const picked = [];
+    if (!Array.isArray(stack) || !stack.length) return picked;
+    for (let i = stack.length - 1; i >= 0 && picked.length < MAX_PERSIST_HISTORY; i--) {
+      const ser = serializeHistoryEntry(stack[i]);
+      if (!ser) continue;
+      const wCount = ser.beforeRle.length + ser.afterRle.length;
+      if (wordsUsed + wCount > MAX_PERSIST_RLE_WORDS) break;
+      wordsUsed += wCount;
+      picked.push(ser);
+    }
+    picked.reverse();
+    return picked;
+  };
+  return {
+    undo: pickStack(undoStack),
+    redo: pickStack(redoStack),
+  };
+}
+
+function deserializeHistoryStack(arr, imgW, imgH) {
+  const out = [];
+  if (!Array.isArray(arr) || imgW <= 0 || imgH <= 0) return out;
+  for (let i = 0; i < arr.length; i++) {
+    const item = arr[i];
+    if (!item || typeof item !== 'object') continue;
+    if (item.kind === 'patch') {
+      const x = Number(item.x);
+      const y = Number(item.y);
+      const w = Number(item.w);
+      const h = Number(item.h);
+      if (
+        !Number.isInteger(x) ||
+        !Number.isInteger(y) ||
+        !Number.isInteger(w) ||
+        !Number.isInteger(h) ||
+        x < 0 ||
+        y < 0 ||
+        w <= 0 ||
+        h <= 0 ||
+        x + w > imgW ||
+        y + h > imgH
+      ) {
+        continue;
+      }
+      const before = decodeAlphaRLE(item.beforeRle, w * h);
+      const after = decodeAlphaRLE(item.afterRle, w * h);
+      if (before && after) {
+        out.push({ kind: 'patch', x, y, w, h, before, after });
+      }
+    } else if (item.kind === 'full') {
+      const before = decodeAlphaRLE(item.beforeRle, imgW * imgH);
+      const after = decodeAlphaRLE(item.afterRle, imgW * imgH);
+      if (before && after) {
+        out.push({ kind: 'full', before, after });
+      }
+    }
+  }
+  return out.slice(-MAX_UNDO);
+}
+
+function buildMaskPersistRecord() {
+  const maskRle = S.maskPixels > 0 && S.alpha ? encodeAlphaRLE(S.alpha) : null;
+  const hist = serializeHistoryForIDB(S.undo, S.redo);
+  return {
+    maskRle,
+    undo: hist.undo,
+    redo: hist.redo,
+    w: S.w,
+    h: S.h,
+    updatedAt: Date.now(),
+  };
+}
+
+function scheduleImagePersist() {
+  clearTimeout(S.imgPersistTimer);
+  const seq = ++S.imgPersistSeq;
+  S.imgPersistTimer = setTimeout(() => {
+    S.imgPersistTimer = null;
     idbWriteChain = idbWriteChain
       .then(async () => {
-        if (seq !== S.persistSeq) return;
+        if (seq !== S.imgPersistSeq) return;
         if (!S.hasImg || !S.w || !S.h) {
-          await idbDelete(IDB_KEY);
+          await Promise.all([idbDelete(IDB_IMG_KEY), idbDelete(IDB_MASK_KEY), idbDelete(IDB_KEY)]);
           return;
         }
-        const imageBlob = await exportImageBlob();
-        if (seq !== S.persistSeq || !imageBlob) return;
-        const maskBlob = S.hasMask ? await exportRawMaskBlob() : null;
-        if (seq !== S.persistSeq) return;
-        await idbPut(IDB_KEY, {
+        const imageBlob = S.persistBlob || (await exportImageBlob());
+        if (seq !== S.imgPersistSeq || !imageBlob) return;
+        await idbPut(IDB_IMG_KEY, {
           imageBlob,
-          maskBlob,
           w: S.w,
           h: S.h,
           updatedAt: Date.now(),
         });
+        await idbDelete(IDB_KEY);
       })
-      .catch((err) => console.warn('[canvas persist]', err));
-  }, PERSIST_DEBOUNCE_MS);
+      .catch((err) => console.warn('[canvas image persist]', err));
+  }, IMAGE_PERSIST_DEBOUNCE_MS);
+}
+
+function scheduleMaskPersist() {
+  clearTimeout(S.maskPersistTimer);
+  const seq = ++S.maskPersistSeq;
+  S.maskPersistTimer = setTimeout(() => {
+    S.maskPersistTimer = null;
+    if (S.drawing) {
+      scheduleMaskPersist();
+      return;
+    }
+    idbWriteChain = idbWriteChain
+      .then(async () => {
+        if (seq !== S.maskPersistSeq || !S.hasImg || !S.w || !S.h) return;
+        await idbPut(IDB_MASK_KEY, buildMaskPersistRecord());
+      })
+      .catch((err) => console.warn('[canvas mask persist]', err));
+  }, MASK_PERSIST_DEBOUNCE_MS);
+}
+
+function schedulePersist({ maskOnly = true } = {}) {
+  scheduleMaskPersist();
+  if (!maskOnly) {
+    scheduleImagePersist();
+  }
 }
 
 /* ---------------- Low-Level Helpers ---------------- */
@@ -231,22 +435,30 @@ function loadHtmlImage(source) {
   });
 }
 
-function captureAlpha() {
-  const data = mctx.getImageData(0, 0, S.w, S.h).data;
-  const alpha = new Uint8Array(S.w * S.h);
-  for (let i = 0, p = 3; i < alpha.length; i++, p += 4) {
-    alpha[i] = data[p];
+function markDirty(x0, y0, x1, y1) {
+  if (!S.w || !S.h) return;
+  const cx0 = Math.max(0, Math.floor(x0));
+  const cy0 = Math.max(0, Math.floor(y0));
+  const cx1 = Math.min(S.w, Math.ceil(x1));
+  const cy1 = Math.min(S.h, Math.ceil(y1));
+  if (cx1 <= cx0 || cy1 <= cy0) return;
+  if (!S.dirty) {
+    S.dirty = { x0: cx0, y0: cy0, x1: cx1, y1: cy1 };
+  } else {
+    if (cx0 < S.dirty.x0) S.dirty.x0 = cx0;
+    if (cy0 < S.dirty.y0) S.dirty.y0 = cy0;
+    if (cx1 > S.dirty.x1) S.dirty.x1 = cx1;
+    if (cy1 > S.dirty.y1) S.dirty.y1 = cy1;
   }
-  return alpha;
 }
 
-function restoreAlpha(alpha) {
-  if (!alpha || alpha.length !== S.w * S.h) return;
-  const img = mctx.createImageData(S.w, S.h);
+function restorePatchToCanvas(x, y, w, h, alphaSlice) {
+  if (!alphaSlice || w <= 0 || h <= 0) return;
+  const img = mctx.createImageData(w, h);
   const d = img.data;
   const [r, g, b] = MASK_RGB;
-  for (let i = 0, p = 0; i < alpha.length; i++, p += 4) {
-    const a = alpha[i];
+  for (let i = 0, p = 0; i < alphaSlice.length; i++, p += 4) {
+    const a = alphaSlice[i];
     if (a > 0) {
       d[p] = r;
       d[p + 1] = g;
@@ -254,6 +466,27 @@ function restoreAlpha(alpha) {
       d[p + 3] = a;
     }
   }
+  mctx.putImageData(img, x, y);
+}
+
+function restoreAlpha(alpha) {
+  if (!alpha || alpha.length !== S.w * S.h) return;
+  S.alpha = new Uint8Array(alpha);
+  let activeCount = 0;
+  const img = mctx.createImageData(S.w, S.h);
+  const d = img.data;
+  const [r, g, b] = MASK_RGB;
+  for (let i = 0, p = 0; i < S.alpha.length; i++, p += 4) {
+    const a = S.alpha[i];
+    if (a > ALPHA_THRESHOLD) activeCount++;
+    if (a > 0) {
+      d[p] = r;
+      d[p + 1] = g;
+      d[p + 2] = b;
+      d[p + 3] = a;
+    }
+  }
+  S.maskPixels = activeCount;
   mctx.putImageData(img, 0, 0);
 }
 
@@ -262,19 +495,7 @@ function computeHasMask() {
     S.maskPixels = 0;
     return false;
   }
-  const data = mctx.getImageData(0, 0, S.w, S.h).data;
-  let count = 0;
-  for (let i = 3; i < data.length; i += 4) {
-    if (data[i] > ALPHA_THRESHOLD) {
-      count++;
-      if (count >= MASK_MIN_PIXELS) {
-        S.maskPixels = count;
-        return true;
-      }
-    }
-  }
-  S.maskPixels = count;
-  return false;
+  return S.maskPixels >= MASK_MIN_PIXELS;
 }
 
 function emitChange() {
@@ -327,6 +548,33 @@ function setTolerance(v) {
 }
 
 function cancelActiveStroke() {
+  if (S.strokeRaf) {
+    cancelAnimationFrame(S.strokeRaf);
+    S.strokeRaf = 0;
+  }
+  if (S.cursorRaf) {
+    cancelAnimationFrame(S.cursorRaf);
+    S.cursorRaf = 0;
+  }
+  S.pendingSegs.length = 0;
+  if (S.lassoRaf) {
+    cancelAnimationFrame(S.lassoRaf);
+    S.lassoRaf = 0;
+  }
+  if (S.dirty && S.alpha) {
+    const { x0: bx, y0: by, x1, y1 } = S.dirty;
+    const bw = x1 - bx;
+    const bh = y1 - by;
+    if (bw > 0 && bh > 0) {
+      const patch = new Uint8Array(bw * bh);
+      for (let dy = 0; dy < bh; dy++) {
+        const srcRow = (by + dy) * S.w + bx;
+        patch.set(S.alpha.subarray(srcRow, srcRow + bw), dy * bw);
+      }
+      restorePatchToCanvas(bx, by, bw, bh, patch);
+    }
+    S.dirty = null;
+  }
   if (!S.drawing) return;
   S.drawing = false;
   S.last = null;
@@ -393,18 +641,24 @@ function updateButtonsAndBadges() {
   }
 }
 
+function refreshStageRect() {
+  cachedStageRect = els?.stage ? els.stage.getBoundingClientRect() : null;
+  return cachedStageRect;
+}
+
 function applyView() {
   if (!els) return;
   els.view.style.transform = `translate(${S.tx}px, ${S.ty}px) scale(${S.s})`;
   els.view.classList.toggle('is-pixelated', S.s >= 3);
   if (els.zoomVal) els.zoomVal.textContent = `${Math.round(S.s * 100)}%`;
+  refreshStageRect();
   cursorUpdate();
 }
 
 function fit() {
   if (!els || !S.hasImg || !S.w || !S.h) return;
-  const r = els.stage.getBoundingClientRect();
-  if (r.width < 10 || r.height < 10) {
+  const r = refreshStageRect();
+  if (!r || r.width < 10 || r.height < 10) {
     S.needsFit = true;
     return;
   }
@@ -428,16 +682,17 @@ function zoomAt(factor, cx, cy) {
 }
 
 function stageCenter() {
-  const r = els.stage.getBoundingClientRect();
+  const r = cachedStageRect || refreshStageRect();
+  if (!r) return [0, 0];
   return [r.width / 2, r.height / 2];
 }
 
 function toImg(ev) {
-  const r = els.mask.getBoundingClientRect();
-  if (!r.width || !r.height) return [0, 0];
+  const r = cachedStageRect || refreshStageRect();
+  if (!r || !S.s) return [0, 0];
   return [
-    ((ev.clientX - r.left) / r.width) * S.w,
-    ((ev.clientY - r.top) / r.height) * S.h,
+    (ev.clientX - r.left - S.tx) / S.s,
+    (ev.clientY - r.top - S.ty) / S.s,
   ];
 }
 
@@ -454,48 +709,145 @@ function cursorUpdate(ev) {
     !S.pan &&
     (S.tool === 'brush' || S.tool === 'eraser');
   if (!showBrush) {
-    els.cursor.style.display = 'none';
+    if (lastCursorVisible) {
+      els.cursor.style.display = 'none';
+      lastCursorVisible = false;
+    }
     return;
   }
-  const d = Math.max(4, S.size * S.s);
-  els.cursor.style.display = 'block';
-  els.cursor.style.width = `${d}px`;
-  els.cursor.style.height = `${d}px`;
-  if (S.pointerX !== null && S.pointerY !== null) {
-    const r = els.stage.getBoundingClientRect();
-    els.cursor.style.transform = `translate(${S.pointerX - r.left - d / 2}px, ${S.pointerY - r.top - d / 2}px)`;
+  if (!lastCursorVisible) {
+    els.cursor.style.display = 'block';
+    lastCursorVisible = true;
   }
+  const d = Math.max(4, S.size * S.s);
+  if (d !== lastCursorDiam) {
+    lastCursorDiam = d;
+    els.cursor.style.width = `${d}px`;
+    els.cursor.style.height = `${d}px`;
+  }
+  if (S.pointerX !== null && S.pointerY !== null) {
+    const r = cachedStageRect || refreshStageRect();
+    if (r) {
+      els.cursor.style.transform = `translate3d(${S.pointerX - r.left - d / 2}px, ${S.pointerY - r.top - d / 2}px, 0)`;
+    }
+  }
+}
+
+function scheduleCursorUpdate(ev) {
+  if (ev && typeof ev.clientX === 'number' && typeof ev.clientY === 'number') {
+    S.pointerX = ev.clientX;
+    S.pointerY = ev.clientY;
+  }
+  if (S.cursorRaf) return;
+  S.cursorRaf = requestAnimationFrame(() => {
+    S.cursorRaf = 0;
+    cursorUpdate();
+  });
 }
 
 /* ---------------- Undo / Redo & Commit ---------------- */
 
-function snap() {
-  if (!S.hasImg || !S.w || !S.h) return;
-  S.undo.push(captureAlpha());
+function pushUndoEntry(entry) {
+  S.undo.push(entry);
   if (S.undo.length > MAX_UNDO) S.undo.shift();
   S.redo = [];
-  updateButtonsAndBadges();
 }
 
-function commitMaskChange({ persist = true } = {}) {
+function commitMaskChange({ persist = true, maskOnly = true } = {}) {
   S.hasMask = computeHasMask();
   updateButtonsAndBadges();
   emitChange();
-  if (persist) schedulePersist();
+  if (persist) schedulePersist({ maskOnly });
+}
+
+function commitDirtyStroke() {
+  if (!S.dirty || !S.alpha) {
+    S.dirty = null;
+    commitMaskChange({ persist: true, maskOnly: true });
+    return;
+  }
+  const { x0: bx, y0: by, x1, y1 } = S.dirty;
+  S.dirty = null;
+  const bw = x1 - bx;
+  const bh = y1 - by;
+  if (bw <= 0 || bh <= 0) {
+    commitMaskChange({ persist: true, maskOnly: true });
+    return;
+  }
+  const patch = mctx.getImageData(bx, by, bw, bh).data;
+  const before = new Uint8Array(bw * bh);
+  const after = new Uint8Array(bw * bh);
+  let changed = false;
+
+  for (let dy = 0; dy < bh; dy++) {
+    const rowOff = (by + dy) * S.w + bx;
+    const pRow = dy * bw;
+    for (let dx = 0; dx < bw; dx++) {
+      const aIdx = rowOff + dx;
+      const pIdx = pRow + dx;
+      const oldA = S.alpha[aIdx];
+      const newA = patch[pIdx * 4 + 3];
+      before[pIdx] = oldA;
+      after[pIdx] = newA;
+      if (oldA !== newA) {
+        changed = true;
+        const wasOn = oldA > ALPHA_THRESHOLD;
+        const isOn = newA > ALPHA_THRESHOLD;
+        if (!wasOn && isOn) S.maskPixels++;
+        else if (wasOn && !isOn) S.maskPixels--;
+        S.alpha[aIdx] = newA;
+      }
+    }
+  }
+
+  if (changed) {
+    pushUndoEntry({ kind: 'patch', x: bx, y: by, w: bw, h: bh, before, after });
+  }
+  commitMaskChange({ persist: true, maskOnly: true });
+}
+
+function applyHistoryEntry(entry, useBefore) {
+  if (!entry || !S.alpha) return;
+  if (entry.kind === 'patch') {
+    const src = useBefore ? entry.before : entry.after;
+    const { x: bx, y: by, w: bw, h: bh } = entry;
+    for (let dy = 0; dy < bh; dy++) {
+      const rowOff = (by + dy) * S.w + bx;
+      const pRow = dy * bw;
+      for (let dx = 0; dx < bw; dx++) {
+        const aIdx = rowOff + dx;
+        const oldA = S.alpha[aIdx];
+        const newA = src[pRow + dx];
+        if (oldA !== newA) {
+          const wasOn = oldA > ALPHA_THRESHOLD;
+          const isOn = newA > ALPHA_THRESHOLD;
+          if (!wasOn && isOn) S.maskPixels++;
+          else if (wasOn && !isOn) S.maskPixels--;
+          S.alpha[aIdx] = newA;
+        }
+      }
+    }
+    restorePatchToCanvas(bx, by, bw, bh, src);
+  } else if (entry.kind === 'full') {
+    restoreAlpha(useBefore ? entry.before : entry.after);
+  }
 }
 
 function undo() {
   if (!S.hasImg || !S.undo.length) return;
-  S.redo.push(captureAlpha());
-  restoreAlpha(S.undo.pop());
-  commitMaskChange();
+  const entry = S.undo.pop();
+  applyHistoryEntry(entry, true);
+  S.redo.push(entry);
+  commitMaskChange({ persist: true, maskOnly: true });
 }
 
 function redo() {
   if (!S.hasImg || !S.redo.length) return;
-  S.undo.push(captureAlpha());
-  restoreAlpha(S.redo.pop());
-  commitMaskChange();
+  const entry = S.redo.pop();
+  applyHistoryEntry(entry, false);
+  S.undo.push(entry);
+  if (S.undo.length > MAX_UNDO) S.undo.shift();
+  commitMaskChange({ persist: true, maskOnly: true });
 }
 
 /* ---------------- Drawing Tools ---------------- */
@@ -508,9 +860,23 @@ function stamp(x, y) {
   mctx.arc(x, y, S.size / 2, 0, Math.PI * 2);
   mctx.fill();
   mctx.restore();
+  const pad = S.size / 2 + 2;
+  markDirty(x - pad, y - pad, x + pad, y + pad);
 }
 
-function seg(a, b) {
+function flushPendingSegs() {
+  if (S.strokeRaf) {
+    cancelAnimationFrame(S.strokeRaf);
+    S.strokeRaf = 0;
+  }
+  if (!S.pendingSegs.length || !S.last) return;
+  const pts = S.pendingSegs;
+  const start = S.last;
+  let minX = start[0];
+  let maxX = start[0];
+  let minY = start[1];
+  let maxY = start[1];
+
   mctx.save();
   mctx.globalCompositeOperation = S.tool === 'eraser' ? 'destination-out' : 'source-over';
   mctx.strokeStyle = '#ff2d2d';
@@ -518,10 +884,32 @@ function seg(a, b) {
   mctx.lineCap = 'round';
   mctx.lineJoin = 'round';
   mctx.beginPath();
-  mctx.moveTo(a[0], a[1]);
-  mctx.lineTo(b[0], b[1]);
+  mctx.moveTo(start[0], start[1]);
+  for (let i = 0; i < pts.length; i++) {
+    const p = pts[i];
+    if (p[0] < minX) minX = p[0];
+    if (p[0] > maxX) maxX = p[0];
+    if (p[1] < minY) minY = p[1];
+    if (p[1] > maxY) maxY = p[1];
+    mctx.lineTo(p[0], p[1]);
+  }
   mctx.stroke();
   mctx.restore();
+
+  const pad = S.size / 2 + 2;
+  markDirty(minX - pad, minY - pad, maxX + pad, maxY + pad);
+  S.last = pts[pts.length - 1];
+  S.pendingSegs.length = 0;
+}
+
+function scheduleLassoPreview() {
+  if (S.lassoRaf) return;
+  S.lassoRaf = requestAnimationFrame(() => {
+    S.lassoRaf = 0;
+    if (S.drawing && S.tool === 'lasso') {
+      lassoPreview();
+    }
+  });
 }
 
 function lassoPreview() {
@@ -560,12 +948,12 @@ function lassoPreview() {
  *    halo-free borders ideal for AI inpainting without harsh 1-bit staircases.
  */
 function magicWandAt(x, y, subtract = false) {
-  if (!S.hasImg || !S.w || !S.h) return;
+  if (!S.hasImg || !S.w || !S.h || !S.alpha) return;
   const ix = Math.floor(x);
   const iy = Math.floor(y);
   if (ix < 0 || iy < 0 || ix >= S.w || iy >= S.h) return;
 
-  snap();
+  const before = S.alpha.slice();
 
   const w = S.w;
   const h = S.h;
@@ -701,9 +1089,12 @@ function magicWandAt(x, y, subtract = false) {
       const alpha = sum === 9 ? 255 : Math.max(inside ? 128 : 0, Math.round(((sum - 2) / 7) * 255));
       const off = (row + x) * 4;
 
+      const aIdx = row + x;
+      const oldA = S.alpha[aIdx];
+      let newA = oldA;
+
       if (subtract) {
-        const curA = md[off + 3];
-        const newA = Math.max(0, curA - alpha);
+        newA = Math.max(0, oldA - alpha);
         md[off + 3] = newA;
         if (newA === 0) {
           md[off] = 0;
@@ -711,36 +1102,46 @@ function magicWandAt(x, y, subtract = false) {
           md[off + 2] = 0;
         }
       } else {
+        newA = Math.max(oldA, alpha);
         md[off] = mr;
         md[off + 1] = mg;
         md[off + 2] = mb;
-        md[off + 3] = Math.max(md[off + 3], alpha);
+        md[off + 3] = newA;
+      }
+      if (oldA !== newA) {
+        const wasOn = oldA > ALPHA_THRESHOLD;
+        const isOn = newA > ALPHA_THRESHOLD;
+        if (!wasOn && isOn) S.maskPixels++;
+        else if (wasOn && !isOn) S.maskPixels--;
+        S.alpha[aIdx] = newA;
       }
     }
   }
 
   mctx.putImageData(maskImg, 0, 0);
-  commitMaskChange();
+  pushUndoEntry({ kind: 'full', before, after: S.alpha.slice() });
+  commitMaskChange({ persist: true, maskOnly: true });
 }
 
 export function morphMask(radius = 2) {
-  if (!S.hasImg || !S.w || !S.h || !radius) return;
+  if (!S.hasImg || !S.w || !S.h || !S.alpha || !radius) return;
   if (S.drawing) cancelActiveStroke();
   const w = S.w;
   const h = S.h;
-  const img = mctx.getImageData(0, 0, w, h);
-  const d = img.data;
   const total = w * h;
-  const srcA = new Uint8Array(total);
-  let anyActive = false;
-  for (let i = 0; i < total; i++) {
-    const a = d[i * 4 + 3];
-    srcA[i] = a;
-    if (a > ALPHA_THRESHOLD) anyActive = true;
+  const srcA = S.alpha;
+  if (S.maskPixels === 0) {
+    let anyActive = false;
+    for (let i = 0; i < total; i++) {
+      if (srcA[i] > ALPHA_THRESHOLD) {
+        anyActive = true;
+        break;
+      }
+    }
+    if (!anyActive) return;
   }
-  if (!anyActive) return;
 
-  snap();
+  const before = srcA.slice();
   const grow = radius > 0;
   const r = Math.min(8, Math.max(1, Math.abs(Math.round(radius))));
   const tmp = new Uint8Array(total);
@@ -775,48 +1176,23 @@ export function morphMask(radius = 2) {
     }
   }
 
-  const [mr, mg, mb] = MASK_RGB;
-  for (let i = 0; i < total; i++) {
-    const off = i * 4;
-    const a = out[i];
-    if (a > 0) {
-      d[off] = mr;
-      d[off + 1] = mg;
-      d[off + 2] = mb;
-      d[off + 3] = a;
-    } else {
-      d[off] = 0;
-      d[off + 1] = 0;
-      d[off + 2] = 0;
-      d[off + 3] = 0;
-    }
-  }
-  mctx.putImageData(img, 0, 0);
-  commitMaskChange();
+  restoreAlpha(out);
+  pushUndoEntry({ kind: 'full', before, after: out.slice() });
+  commitMaskChange({ persist: true, maskOnly: true });
 }
 
 export function invertMask() {
-  if (!S.hasImg || !S.w || !S.h) return;
+  if (!S.hasImg || !S.w || !S.h || !S.alpha) return;
   if (S.drawing) cancelActiveStroke();
-  snap();
-  const img = mctx.getImageData(0, 0, S.w, S.h);
-  const d = img.data;
-  const [mr, mg, mb] = MASK_RGB;
-  for (let i = 0; i < d.length; i += 4) {
-    if (d[i + 3] > ALPHA_THRESHOLD) {
-      d[i] = 0;
-      d[i + 1] = 0;
-      d[i + 2] = 0;
-      d[i + 3] = 0;
-    } else {
-      d[i] = mr;
-      d[i + 1] = mg;
-      d[i + 2] = mb;
-      d[i + 3] = 255;
-    }
+  const total = S.w * S.h;
+  const before = S.alpha.slice();
+  const after = new Uint8Array(total);
+  for (let i = 0; i < total; i++) {
+    after[i] = before[i] > ALPHA_THRESHOLD ? 0 : 255;
   }
-  mctx.putImageData(img, 0, 0);
-  commitMaskChange();
+  restoreAlpha(after);
+  pushUndoEntry({ kind: 'full', before, after: after.slice() });
+  commitMaskChange({ persist: true, maskOnly: true });
 }
 
 /* ---------------- Image & Mask Loading ---------------- */
@@ -833,8 +1209,12 @@ async function applyMaskImageToLayer(maskSource) {
   const out = mctx.createImageData(S.w, S.h);
   const dst = out.data;
   const [mr, mg, mb] = MASK_RGB;
+  if (!S.alpha || S.alpha.length !== S.w * S.h) {
+    S.alpha = new Uint8Array(S.w * S.h);
+  }
+  let activeCount = 0;
 
-  for (let i = 0; i < src.length; i += 4) {
+  for (let i = 0, aIdx = 0; i < src.length; i += 4, aIdx++) {
     const r = src[i];
     const g = src[i + 1];
     const b = src[i + 2];
@@ -847,8 +1227,13 @@ async function applyMaskImageToLayer(maskSource) {
       dst[i + 1] = mg;
       dst[i + 2] = mb;
       dst[i + 3] = effAlpha;
+      S.alpha[aIdx] = effAlpha;
+      activeCount++;
+    } else {
+      S.alpha[aIdx] = 0;
     }
   }
+  S.maskPixels = activeCount;
   mctx.putImageData(out, 0, 0);
 }
 
@@ -858,7 +1243,7 @@ async function applyMaskImageToLayer(maskSource) {
  */
 export async function loadCanvasImage(
   source,
-  { maskSource = null, resetMask = true, persist = true } = {}
+  { maskSource = null, maskAlpha = null, undoHistory = null, redoHistory = null, resetMask = true, persist = true } = {}
 ) {
   if (!els) return null;
   const seq = ++S.loadSeq;
@@ -876,7 +1261,7 @@ export async function loadCanvasImage(
   const h = Math.max(1, Math.round(natH * k));
 
   const sameDims = S.hasImg && S.w === w && S.h === h;
-  const preservedAlpha = !resetMask && sameDims && S.hasMask ? captureAlpha() : null;
+  const preservedAlpha = !resetMask && sameDims && S.hasMask && S.alpha ? S.alpha.slice() : null;
 
   [els.base, els.mask, els.lasso].forEach((c) => {
     c.width = w;
@@ -890,8 +1275,12 @@ export async function loadCanvasImage(
   S.w = w;
   S.h = h;
   S.hasImg = true;
+  S.alpha = new Uint8Array(w * h);
+  S.maskPixels = 0;
+  S.dirty = null;
   S.baseBlob = null;
   S.baseBlobPromise = null;
+  S.persistBlob = null;
   S.undo = [];
   S.redo = [];
 
@@ -900,13 +1289,13 @@ export async function loadCanvasImage(
   mctx.clearRect(0, 0, w, h);
   lctx.clearRect(0, 0, w, h);
 
-  // Deduplicated single PNG encode for both export and IndexedDB persistence
-  S.baseBlobPromise = canvasToPngBlob(els.base).then((blob) => {
-    if (seq === S.loadSeq && S.hasImg) {
-      S.baseBlob = blob;
+  if (source instanceof Blob && w === natW && h === natH) {
+    S.persistBlob = source;
+    if (source.type === 'image/png') {
+      S.baseBlob = source;
+      S.baseBlobPromise = Promise.resolve(source);
     }
-    return blob;
-  });
+  }
 
   if (maskSource) {
     try {
@@ -915,40 +1304,69 @@ export async function loadCanvasImage(
       console.warn('[canvas load mask]', err);
     }
     if (seq !== S.loadSeq) return null;
+  } else if (maskAlpha && maskAlpha.length === w * h) {
+    restoreAlpha(maskAlpha);
   } else if (preservedAlpha) {
     restoreAlpha(preservedAlpha);
   }
 
+  if (Array.isArray(undoHistory) && undoHistory.length) {
+    S.undo = undoHistory.slice(-MAX_UNDO);
+  }
+  if (Array.isArray(redoHistory) && redoHistory.length) {
+    S.redo = redoHistory.slice(-MAX_UNDO);
+  }
+
   els.stage.classList.add('has');
   fit();
-  commitMaskChange({ persist });
+  commitMaskChange({ persist, maskOnly: false });
 
   return { w, h };
 }
 
 export async function loadCanvasMask(maskSource, { persist = true } = {}) {
-  if (!S.hasImg || !S.w || !S.h || !maskSource) return false;
-  snap();
+  if (!S.hasImg || !S.w || !S.h || !S.alpha || !maskSource) return false;
+  const before = S.alpha.slice();
   await applyMaskImageToLayer(maskSource);
-  commitMaskChange({ persist });
+  pushUndoEntry({ kind: 'full', before, after: S.alpha.slice() });
+  commitMaskChange({ persist, maskOnly: true });
   return true;
 }
 
 export function clearCanvasMask({ persist = true } = {}) {
-  if (!S.hasImg || !S.hasMask) return false;
-  snap();
+  if (!S.hasImg || !S.alpha || (!S.hasMask && S.maskPixels === 0)) return false;
+  const before = S.alpha.slice();
+  S.alpha.fill(0);
+  S.maskPixels = 0;
+  S.dirty = null;
   mctx.clearRect(0, 0, S.w, S.h);
   lctx.clearRect(0, 0, S.w, S.h);
-  commitMaskChange({ persist });
+  pushUndoEntry({ kind: 'full', before, after: new Uint8Array(S.w * S.h) });
+  commitMaskChange({ persist, maskOnly: true });
   return true;
 }
 
 export function clearCanvasAll({ persist = true } = {}) {
   if (!els) return;
   S.loadSeq++;
+  if (S.strokeRaf) {
+    cancelAnimationFrame(S.strokeRaf);
+    S.strokeRaf = 0;
+  }
+  if (S.cursorRaf) {
+    cancelAnimationFrame(S.cursorRaf);
+    S.cursorRaf = 0;
+  }
+  S.pendingSegs.length = 0;
+  if (S.lassoRaf) {
+    cancelAnimationFrame(S.lassoRaf);
+    S.lassoRaf = 0;
+  }
   S.hasImg = false;
   S.hasMask = false;
   S.maskPixels = 0;
+  S.alpha = null;
+  S.dirty = null;
   S.drawing = false;
   S.pan = null;
   S.last = null;
@@ -965,6 +1383,7 @@ export function clearCanvasAll({ persist = true } = {}) {
   S.pts = [];
   S.baseBlob = null;
   S.baseBlobPromise = null;
+  S.persistBlob = null;
 
   [els.base, els.mask, els.lasso].forEach((c) => {
     c.width = 0;
@@ -977,7 +1396,7 @@ export function clearCanvasAll({ persist = true } = {}) {
   cursorUpdate();
   updateButtonsAndBadges();
   emitChange();
-  if (persist) schedulePersist();
+  if (persist) schedulePersist({ maskOnly: false });
 }
 
 async function handleClearButton() {
@@ -1078,21 +1497,20 @@ function toggleFullscreen() {
 
 /* ---------------- Lossless PNG Blob Exports ---------------- */
 
-async function exportRawMaskBlob() {
-  if (!S.hasImg || !S.hasMask || !els?.mask) return null;
-  return canvasToPngBlob(els.mask);
-}
-
 export async function exportImageBlob() {
   if (!S.hasImg || !S.w || !S.h || !els?.base) return null;
   if (S.baseBlob) return S.baseBlob;
-  if (S.baseBlobPromise) {
-    const blob = await S.baseBlobPromise;
-    return S.hasImg ? blob : null;
+  if (!S.baseBlobPromise) {
+    const seq = S.loadSeq;
+    S.baseBlobPromise = canvasToPngBlob(els.base).then((blob) => {
+      if (seq === S.loadSeq && S.hasImg) {
+        S.baseBlob = blob;
+      }
+      return blob;
+    });
   }
-  const blob = await canvasToPngBlob(els.base);
-  if (S.hasImg) S.baseBlob = blob;
-  return blob;
+  const blob = await S.baseBlobPromise;
+  return S.hasImg ? blob : null;
 }
 
 /**
@@ -1100,24 +1518,31 @@ export async function exportImageBlob() {
  * Returns null if no mask pixels exist.
  */
 export async function exportMaskBlob() {
-  if (!S.hasImg || !S.w || !S.h) return null;
-  const src = mctx.getImageData(0, 0, S.w, S.h);
-  const p = src.data;
-  let active = 0;
-  for (let i = 0; i < p.length; i += 4) {
-    const on = p[i + 3] > ALPHA_THRESHOLD;
-    if (on) active++;
-    const v = on ? 255 : 0;
-    p[i] = v;
-    p[i + 1] = v;
-    p[i + 2] = v;
-    p[i + 3] = 255;
-  }
-  if (active < MASK_MIN_PIXELS) return null;
+  if (!S.hasImg || !S.w || !S.h || !S.alpha) return null;
+  const total = S.w * S.h;
   const off = document.createElement('canvas');
   off.width = S.w;
   off.height = S.h;
-  off.getContext('2d').putImageData(src, 0, 0);
+  const octx = off.getContext('2d');
+  const img = octx.createImageData(S.w, S.h);
+  const p = img.data;
+  const alpha = S.alpha;
+  let active = 0;
+  for (let i = 0, off4 = 0; i < total; i++, off4 += 4) {
+    const on = alpha[i] > ALPHA_THRESHOLD;
+    if (on) active++;
+    const v = on ? 255 : 0;
+    p[off4] = v;
+    p[off4 + 1] = v;
+    p[off4 + 2] = v;
+    p[off4 + 3] = 255;
+  }
+  if (active < MASK_MIN_PIXELS) {
+    off.width = 0;
+    off.height = 0;
+    return null;
+  }
+  octx.putImageData(img, 0, 0);
   const blob = await canvasToPngBlob(off);
   off.width = 0;
   off.height = 0;
@@ -1324,6 +1749,7 @@ function bindEvents() {
 
   stage.addEventListener('pointerenter', () => {
     S.hover = true;
+    refreshStageRect();
   });
   stage.addEventListener('pointerleave', () => {
     S.hover = false;
@@ -1331,7 +1757,10 @@ function bindEvents() {
   });
 
   stage.addEventListener('pointerdown', (e) => {
-    stage.focus({ preventScroll: true });
+    if (document.activeElement !== stage) {
+      stage.focus({ preventScroll: true });
+    }
+    refreshStageRect();
     if (!S.hasImg) {
       if (e.button === 0) fileInput.click();
       return;
@@ -1358,7 +1787,7 @@ function bindEvents() {
     try {
       stage.setPointerCapture(e.pointerId);
     } catch (_) {}
-    snap();
+    S.dirty = null;
     S.drawing = true;
     setState({ isDirty: true });
 
@@ -1373,7 +1802,7 @@ function bindEvents() {
 
   stage.addEventListener('pointermove', (e) => {
     S.hover = true;
-    cursorUpdate(e);
+    scheduleCursorUpdate(e);
     if (S.pan) {
       S.tx = S.pan.tx + (e.clientX - S.pan.x);
       S.ty = S.pan.ty + (e.clientY - S.pan.y);
@@ -1383,11 +1812,17 @@ function bindEvents() {
     if (!S.drawing) return;
     const p = toImg(e);
     if (S.tool === 'lasso') {
-      S.pts.push(p);
-      lassoPreview();
+      const prev = S.pts[S.pts.length - 1];
+      const minStep = Math.max(1.5, 2 / S.s);
+      if (!prev || Math.hypot(p[0] - prev[0], p[1] - prev[1]) >= minStep) {
+        S.pts.push(p);
+        scheduleLassoPreview();
+      }
     } else {
-      seg(S.last, p);
-      S.last = p;
+      S.pendingSegs.push(p);
+      if (!S.strokeRaf) {
+        S.strokeRaf = requestAnimationFrame(flushPendingSegs);
+      }
     }
   });
 
@@ -1407,21 +1842,38 @@ function bindEvents() {
       return;
     }
     if (!S.drawing) return;
+    if (S.tool !== 'lasso') {
+      flushPendingSegs();
+    }
     S.drawing = false;
 
     if (S.tool === 'lasso') {
+      if (S.lassoRaf) {
+        cancelAnimationFrame(S.lassoRaf);
+        S.lassoRaf = 0;
+      }
       const drewPolygon = S.pts.length > 2;
       if (drewPolygon) {
+        let minX = S.pts[0][0];
+        let maxX = minX;
+        let minY = S.pts[0][1];
+        let maxY = minY;
         mctx.save();
         mctx.globalCompositeOperation = S.lassoErase ? 'destination-out' : 'source-over';
         mctx.fillStyle = '#ff2d2d';
         mctx.beginPath();
-        S.pts.forEach((p, i) => (i ? mctx.lineTo(p[0], p[1]) : mctx.moveTo(p[0], p[1])));
+        S.pts.forEach((pt, i) => {
+          if (pt[0] < minX) minX = pt[0];
+          if (pt[0] > maxX) maxX = pt[0];
+          if (pt[1] < minY) minY = pt[1];
+          if (pt[1] > maxY) maxY = pt[1];
+          if (i) mctx.lineTo(pt[0], pt[1]);
+          else mctx.moveTo(pt[0], pt[1]);
+        });
         mctx.closePath();
         mctx.fill();
         mctx.restore();
-      } else if (S.undo.length) {
-        S.undo.pop();
+        markDirty(minX - 2, minY - 2, maxX + 2, maxY + 2);
       }
       S.pts = [];
       S.lassoErase = false;
@@ -1433,7 +1885,7 @@ function bindEvents() {
       }
     }
 
-    commitMaskChange();
+    commitDirtyStroke();
   }
 
   stage.addEventListener('pointerup', endDraw);
@@ -1545,15 +1997,85 @@ function bindEvents() {
 
   if (typeof ResizeObserver !== 'undefined') {
     new ResizeObserver(() => {
+      refreshStageRect();
       if (S.hasImg && (!S.userZoomed || S.needsFit)) {
         fit();
       }
     }).observe(stage);
   }
+  window.addEventListener('resize', refreshStageRect, { passive: true });
+  window.addEventListener('scroll', refreshStageRect, { passive: true });
+  window.addEventListener('pagehide', () => {
+    const hasPendingImg = Boolean(S.imgPersistTimer);
+    const hasPendingMask = Boolean(S.maskPersistTimer);
+    if (!hasPendingImg && !hasPendingMask) return;
+    if (S.imgPersistTimer) {
+      clearTimeout(S.imgPersistTimer);
+      S.imgPersistTimer = null;
+      S.imgPersistSeq++;
+    }
+    if (S.maskPersistTimer) {
+      clearTimeout(S.maskPersistTimer);
+      S.maskPersistTimer = null;
+      S.maskPersistSeq++;
+    }
+    if (!cachedDb) return;
+    try {
+      const tx = cachedDb.transaction(IDB_STORE, 'readwrite');
+      const store = tx.objectStore(IDB_STORE);
+      if (!S.hasImg || !S.w || !S.h) {
+        store.delete(IDB_IMG_KEY);
+        store.delete(IDB_MASK_KEY);
+        store.delete(IDB_KEY);
+        return;
+      }
+      const imgBlobToSave = S.persistBlob || S.baseBlob;
+      if (hasPendingImg && imgBlobToSave) {
+        store.put({ imageBlob: imgBlobToSave, w: S.w, h: S.h, updatedAt: Date.now() }, IDB_IMG_KEY);
+        store.delete(IDB_KEY);
+      }
+      if (hasPendingMask) {
+        store.put(buildMaskPersistRecord(), IDB_MASK_KEY);
+      }
+    } catch (_) {}
+  });
 }
 
 async function restoreSessionFromIDB() {
   const startSeq = S.loadSeq;
+  try {
+    const [imgRec, maskRec] = await Promise.all([idbGet(IDB_IMG_KEY), idbGet(IDB_MASK_KEY)]);
+    if (imgRec?.imageBlob) {
+      if (S.loadSeq !== startSeq) return;
+      const dimsOk = !maskRec?.w || (maskRec.w === imgRec.w && maskRec.h === imgRec.h);
+      const expectedLen = imgRec.w && imgRec.h ? imgRec.w * imgRec.h : 0;
+      const maskAlpha =
+        maskRec && dimsOk
+          ? (maskRec.maskRle
+              ? decodeAlphaRLE(maskRec.maskRle, expectedLen)
+              : toUint8Array(maskRec.maskAlpha))
+          : null;
+      const undoHistory =
+        maskRec && dimsOk && imgRec.w && imgRec.h
+          ? deserializeHistoryStack(maskRec.undo, imgRec.w, imgRec.h)
+          : null;
+      const redoHistory =
+        maskRec && dimsOk && imgRec.w && imgRec.h
+          ? deserializeHistoryStack(maskRec.redo, imgRec.w, imgRec.h)
+          : null;
+      await loadCanvasImage(imgRec.imageBlob, {
+        maskAlpha,
+        undoHistory,
+        redoHistory,
+        resetMask: true,
+        persist: false,
+      });
+      return;
+    }
+  } catch (err) {
+    console.warn('[canvas restore split session]', err);
+  }
+
   const saved = await idbGet(IDB_KEY);
   if (!saved || !saved.imageBlob || S.loadSeq !== startSeq) return;
   try {
@@ -1562,6 +2084,8 @@ async function restoreSessionFromIDB() {
       resetMask: true,
       persist: false,
     });
+    // Migrate legacy single-key record so subsequent mask-only edits preserve the base image
+    schedulePersist({ maskOnly: false });
   } catch (err) {
     console.warn('[canvas restore session]', err);
   }
@@ -1603,7 +2127,7 @@ export function initCanvas() {
     btnRedo: document.getElementById('mc-btn-redo'),
   };
 
-  bctx = base.getContext('2d', { willReadFrequently: true });
+  bctx = base.getContext('2d');
   mctx = mask.getContext('2d', { willReadFrequently: true });
   lctx = lasso.getContext('2d');
 

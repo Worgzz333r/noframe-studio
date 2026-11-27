@@ -676,6 +676,29 @@ class TestAuditRegressions(unittest.TestCase):
             with self.assertRaises(RuntimeError) as cm:
                 enhancer.enhance_prompt("make her wear something else")
         self.assertIn("refused", str(cm.exception).lower())
+        self.assertLess(len(str(cm.exception)), 90)
+
+    def test_enhance_prompt_cancel_event_and_499_endpoint(self) -> None:
+        import threading
+
+        ev = threading.Event()
+        ev.set()
+        with mock.patch("fs.core.enhancer.ensure_sidecar") as m_sc:
+            with self.assertRaises(enhancer.EnhanceCancelledError):
+                enhancer.enhance_prompt("add warm lighting", cancel_event=ev)
+            m_sc.assert_not_called()
+
+        with mock.patch(
+            "fs.core.pipeline.enhance_edit_prompt",
+            side_effect=enhancer.EnhanceCancelledError("Prompt enhance cancelled"),
+        ):
+            r_cancel = self.client.post(
+                "/api/enhance",
+                data={"params": json.dumps({"prompt": "add warm sunlight"})},
+                headers=HEADERS,
+            )
+            self.assertEqual(r_cancel.status_code, 499)
+            self.assertTrue(r_cancel.json().get("cancelled"))
 
     def test_ensure_sidecar_offline_raises_without_spawning(self) -> None:
         with mock.patch("fs.core.comfy.check_llm_online", return_value=False), mock.patch(

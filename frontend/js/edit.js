@@ -83,6 +83,7 @@ let lastResult = null; // { genId, outUrl, rawUrl, refUrl, seed, elapsedS }
 let lastUsedPrompt = '';
 let prevCanvasSnapshot = null; // { hadImage, imageBlob, maskBlob, sourceGenId } for Undo Result -> Canvas
 let enhancing = false;
+let enhanceAbortController = null;
 let submitting = false;
 let finalPromptManuallyEdited = false;
 let settingsSaveTimer = null;
@@ -322,14 +323,32 @@ function getEffectiveEnhanceFinal(promptText, finalRaw) {
 function syncEnhanceButtonState() {
   const btn = document.getElementById('btn-enhance');
   if (!btn) return;
+  const lbl = document.getElementById('btn-enhance-label');
+  const sparkIco = document.getElementById('btn-enhance-ico-spark');
+  const cancelIco = document.getElementById('btn-enhance-ico-cancel');
+  if (enhancing) {
+    btn.disabled = false;
+    btn.classList.remove('btn-secondary');
+    btn.classList.add('btn-danger');
+    btn.title = 'Cancel active prompt enhancement';
+    if (sparkIco) sparkIco.classList.add('hidden');
+    if (cancelIco) cancelIco.classList.remove('hidden');
+    if (lbl) lbl.textContent = 'Cancel Enhance';
+    return;
+  }
   const pText = (document.getElementById('prompt-input')?.value || '').trim();
   const fRaw = document.getElementById('final-prompt')?.value || '';
   const fEff = getEffectiveEnhanceFinal(pText, fRaw);
   const hasPrompt = Boolean(pText || fEff);
-  btn.disabled = enhancing || !hasPrompt;
+  btn.classList.remove('btn-danger');
+  btn.classList.add('btn-secondary');
+  btn.disabled = !hasPrompt;
   btn.title = hasPrompt
     ? `Enhance prompt with ${getLlmDisplayName()}`
     : 'Enter a prompt instruction first';
+  if (sparkIco) sparkIco.classList.remove('hidden');
+  if (cancelIco) cancelIco.classList.add('hidden');
+  if (lbl) lbl.textContent = 'Enhance Prompt';
 }
 
 function syncClearButtons() {
@@ -1194,8 +1213,17 @@ function applyEnhancedPromptResponse(res) {
   }
 }
 
+function cancelEnhance() {
+  if (enhanceAbortController) {
+    enhanceAbortController.abort();
+  }
+}
+
 export async function triggerEnhance() {
-  if (enhancing) return;
+  if (enhancing) {
+    cancelEnhance();
+    return;
+  }
   const promptText = document.getElementById('prompt-input')?.value || '';
   const finalRaw = document.getElementById('final-prompt')?.value || '';
   const effectiveFinal = getEffectiveEnhanceFinal(promptText, finalRaw);
@@ -1219,12 +1247,10 @@ export async function triggerEnhance() {
   }
 
   enhancing = true;
+  enhanceAbortController = new AbortController();
 
-  const btn = document.getElementById('btn-enhance');
-  const lbl = document.getElementById('btn-enhance-label');
   const fWrap = document.getElementById('final-prompt-wrap');
-  if (btn) btn.disabled = true;
-  if (lbl) lbl.textContent = 'Enhancing…';
+  syncEnhanceButtonState();
   if (fWrap) fWrap.classList.add('is-enhancing');
   renderStatusRow('enhancing', `Enhancing prompt with ${getLlmDisplayName()}…`, '');
 
@@ -1238,9 +1264,16 @@ export async function triggerEnhance() {
     };
     const fd = await buildFormData(params);
     try {
-      const res = await apiFetch('/api/enhance', { method: 'POST', body: fd });
+      const res = await apiFetch('/api/enhance', {
+        method: 'POST',
+        body: fd,
+        signal: enhanceAbortController.signal,
+      });
       applyEnhancedPromptResponse(res);
     } catch (err) {
+      if (err?.name === 'AbortError' || enhanceAbortController?.signal?.aborted) {
+        throw err;
+      }
       if (err.status === 503 && err.data?.code === 'llm_offline') {
         setState({ system: { ...state.system, llm_online: false } });
         renderHeaderBusyDots();
@@ -1251,9 +1284,14 @@ export async function triggerEnhance() {
           forcePrompt: true,
         });
         if (retryCheck.ready) {
+          enhanceAbortController = new AbortController();
           renderStatusRow('enhancing', `Enhancing prompt with ${getLlmDisplayName()}…`, '');
           const retryFd = await buildFormData(params);
-          const res = await apiFetch('/api/enhance', { method: 'POST', body: retryFd });
+          const res = await apiFetch('/api/enhance', {
+            method: 'POST',
+            body: retryFd,
+            signal: enhanceAbortController.signal,
+          });
           applyEnhancedPromptResponse(res);
         } else if (retryCheck.cancelled) {
           restoreIdleOrLastStatus();
@@ -1265,11 +1303,16 @@ export async function triggerEnhance() {
       throw err;
     }
   } catch (err) {
+    if (err?.name === 'AbortError' || enhanceAbortController?.signal?.aborted) {
+      restoreIdleOrLastStatus();
+      showToast('Enhance cancelled', 'info', 2000);
+      return;
+    }
     renderStatusRow('error', `Enhance failed: ${err.message}`, 'error');
     showToast(`Enhance failed: ${err.message}`, 'err', 4000);
   } finally {
+    enhanceAbortController = null;
     enhancing = false;
-    if (lbl) lbl.textContent = 'Enhance Prompt';
     if (fWrap) fWrap.classList.remove('is-enhancing');
     syncEnhanceButtonState();
   }

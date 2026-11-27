@@ -120,11 +120,11 @@ Get-ChildItem frontend/js/*.js, frontend/js/locales/*.js | ForEach-Object { node
 * **Технічна примітка:** на Windows WDDM `nvidia-smi` повертає `[N/A]` для пам'яті окремих процесів, тому для точного списку споживачів варто використовувати Windows PDH (`\GPU Process Memory(*)\Dedicated Usage`).
 
 ### План після тестування бети (2026-11-26)
-* **Uncensored / Abliterated LLM Sidecar GGUF:** замінити стоковий `Qwen3-VL-4B-Q4_K_M.gguf` на abliterated-збірку (наприклад `Huihui-Qwen3-VL-4B-Instruct-abliterated` + сумісний `mmproj`) через `Settings → Advanced Launch Options → LLM Model`; скоротити текст помилки відмови LLM у `fs/core/enhancer.py`, щоб не обрізався у статус-барі.
-* **Переривання `Enhance Prompt` (Cancel / Abort):** додати кнопку скасування активного покращення промпта (`AbortController` у `frontend/js/edit.js` + коректне переривання запиту до `llama-server`).
+* **Uncensored / Abliterated LLM Sidecar GGUF:** замінити стоковий `Qwen3-VL-4B-Q4_K_M.gguf` на abliterated-збірку (наприклад `Huihui-Qwen3-VL-4B-Instruct-abliterated` + сумісний `mmproj`) через `Settings → Advanced Launch Options → LLM Model` (короткий текст помилки відмови в `fs/core/enhancer.py` вже зроблено).
+* **[x] Переривання `Enhance Prompt` (Cancel / Abort):** кнопка `Cancel Enhance` через `AbortController` у `frontend/js/edit.js` + переривання HTTP-з'єднання до `llama-server` у `fs/core/enhancer.py` та `fs/api/routes_edit.py` (`499`).
 * **Magic Wand по контуру (edge-aware / сегментація):** поточний Wand робить лише колірний flood-fill і криво виділяє складні межі; дослідити edge-aware бар'єр (градієнт/контраст) або легку клік-сегментацію (GrabCut / MobileSAM).
-* **Стабільність результатів Masked Edit:** розібратися, чому перший прогін з маскою виходить якісно, а наступні погіршуються (перевірити вплив `QwenImage21Cache`, параметрів `denoise`/`mask_crop`/кропу та повторюваності).
+* **Стабільність результатів Masked Edit:** виправлено композитинг при `Upscale` (спочатку апскейлиться рендер, потім маска накладається на недоторканий оригінал `["10", 0]`), прибрано подвійний композитинг і надмірне роздування маски в `mask_crop`; за потреби додатково перевірити вплив `QwenImage21Cache` (`int8` vs `default`/`off`) на серійні запуски.
 * **Дотестити наступного разу (залишок чеклиста бети):**
   * [x] генерація без LLM Sidecar (`Stop` sidecar + вимкнений `Auto-enhance`);
   * [x] `Library` (`Bookmark`, `Load in Editor`, `Regenerate`);
-  * чистий smoke-тест у новій теці без `.venv` та конфігів (`setup.bat` → `start_studio.bat` / `noframe_studio.vbs` → `Environment Check` → `Load Starter Demo Pack` → 1 генерація → `Quit` і перевірка процесів).
+  * чистий smoke-тест у новій теці без `.venv` та конфігів (`setup.bat` автоматично перевірено; лишився опціональний живий запуск `start_studio.bat` → `Environment Check` → `Load Starter Demo Pack` → 1 генерація → `Quit`).

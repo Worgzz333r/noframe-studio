@@ -440,22 +440,54 @@ def build_qwen_workflow(
         "inputs": {"samples": ["21", 0], "vae": ["2", 0]},
     }
 
+    raw_img = ["22", 0]
+    edited_img = ["22", 0]
+    if upscale:
+        ref_w, ref_h = int(upscale[0]), int(upscale[1])
+        if str(upscale_method).lower() == "ultrasharp":
+            wf["41"] = {"class_type": "UpscaleModelLoader", "inputs": {"model_name": "4x-UltraSharp.pth"}}
+            wf["42"] = {
+                "class_type": "ImageUpscaleWithModel",
+                "inputs": {"upscale_model": ["41", 0], "image": edited_img},
+            }
+            image_to_scale = ["42", 0]
+        else:
+            image_to_scale = edited_img
+        wf["43"] = {
+            "class_type": "ImageScale",
+            "inputs": {
+                "image": image_to_scale,
+                "upscale_method": "lanczos",
+                "width": ref_w,
+                "height": ref_h,
+                "crop": "disabled",
+            },
+        }
+        edited_img = ["43", 0]
+
     if mask_name and imgs:
+        # Composite at full output resolution onto untouched original ["10", 0] when upscaling,
+        # so unmasked pixels never undergo a downscale->upscale roundtrip.
+        if upscale:
+            comp_w, comp_h = int(upscale[0]), int(upscale[1])
+            comp_dest = ["10", 0]
+        else:
+            comp_w, comp_h = int(width), int(height)
+            comp_dest = ["15", 0]
+
         blur_radius = max(
             2,
-            min(24, round(max(width, height) * max(1.0, min(6.0, float(mask_feather_pct))) / 250)),
+            min(32, round(max(comp_w, comp_h) * max(1.0, min(6.0, float(mask_feather_pct))) / 300)),
         )
-        # Expand by full blur_radius BEFORE blurring so 100% of the user-painted mask
-        # stays at 1.0 (full edit coverage) while the 1->0 feather sits outside it.
-        grow_px = blur_radius
+        grow_px = max(1, round(blur_radius * 0.5))
         wf["30"] = {"class_type": "LoadImage", "inputs": {"image": mask_name}}
         wf["31"] = {
             "class_type": "ImageScale",
             "inputs": {
                 "image": ["30", 0],
                 "upscale_method": "bilinear",
-                "width": int(width),
-                "height": int(height),
+                "width": comp_w,
+                "height": comp_h,
                 "crop": "disabled",
             },
         }
@@ -477,8 +509,8 @@ def build_qwen_workflow(
         wf["40"] = {
             "class_type": "ImageCompositeMasked",
             "inputs": {
-                "destination": ["15", 0],
-                "source": ["22", 0],
+                "destination": comp_dest,
+                "source": edited_img,
                 "x": 0,
                 "y": 0,
                 "resize_source": False,
@@ -487,31 +519,7 @@ def build_qwen_workflow(
         }
         out_img = ["40", 0]
     else:
-        out_img = ["22", 0]
-
-    raw_img = out_img
-    if upscale:
-        ref_w, ref_h = int(upscale[0]), int(upscale[1])
-        if str(upscale_method).lower() == "ultrasharp":
-            wf["41"] = {"class_type": "UpscaleModelLoader", "inputs": {"model_name": "4x-UltraSharp.pth"}}
-            wf["42"] = {
-                "class_type": "ImageUpscaleWithModel",
-                "inputs": {"upscale_model": ["41", 0], "image": out_img},
-            }
-            image_to_scale = ["42", 0]
-        else:
-            image_to_scale = out_img
-        wf["43"] = {
-            "class_type": "ImageScale",
-            "inputs": {
-                "image": image_to_scale,
-                "upscale_method": "lanczos",
-                "width": ref_w,
-                "height": ref_h,
-                "crop": "disabled",
-            },
-        }
-        out_img = ["43", 0]
+        out_img = edited_img
 
     wf["23"] = {"class_type": "SaveImage", "inputs": {"filename_prefix": "qwen", "images": out_img}}
     if upscale:

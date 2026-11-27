@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import base64
+import http.client
 import io
 import json
 import mimetypes
 import os
 import random
 import re
+import socket
 import subprocess
 import sys
 import threading
@@ -24,6 +26,10 @@ _VL_MAX_SIDE = 1280
 
 class SidecarOfflineError(RuntimeError):
     """Raised when the LLM sidecar is offline and auto-start is disabled."""
+
+
+class EnhanceCancelledError(RuntimeError):
+    """Raised when an active prompt enhancement request is cancelled by the client."""
 
 _PROMPTS_DIR = config.ROOT_DIR / "fs" / "prompts"
 PILL_SYS_PROMPT = str(_PROMPTS_DIR / "qwen_pill_prompt.txt")
@@ -343,9 +349,7 @@ def complete_pill(
         if new_snippet and not re.search(r"[\u4e00-\u9fff]", new_snippet):
             break
     if refused and not new_snippet:
-        raise RuntimeError(
-            "LLM sidecar refused this autocomplete request — edit manually or use an uncensored GGUF model."
-        )
+        raise RuntimeError("LLM refused this request — edit manually or switch to an uncensored GGUF.")
     if not new_snippet or len(new_snippet) > 300 or re.search(r"[\u4e00-\u9fff]", new_snippet):
         raise RuntimeError("LLM returned an invalid snippet — try rephrasing")
     return {
@@ -436,9 +440,7 @@ def complete_slider(
             refused = True
             if attempt == 0:
                 continue
-            raise RuntimeError(
-                "LLM sidecar refused this autocomplete request — edit manually or use an uncensored GGUF model."
-            )
+            raise RuntimeError("LLM refused this request — edit manually or switch to an uncensored GGUF.")
         # Strip accidental markdown fences
         raw = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw, flags=re.S).strip()
         try:
@@ -668,6 +670,75 @@ def _parse_enhancer_output(raw_text: str) -> str:
     return text
 
 
+def _post_llm_json(
+    url: str,
+    body: dict[str, Any],
+    timeout: float = 300.0,
+    cancel_event: threading.Event | None = None,
+) -> Any:
+    """POST JSON to llama-server, aborting the socket promptly if cancel_event is set."""
+    if cancel_event is None:
+        return comfy.api(url, body, timeout=timeout)
+    if cancel_event.is_set():
+        raise EnhanceCancelledError("Prompt enhance cancelled")
+
+    parsed = urlparse(url)
+    host = parsed.hostname or "127.0.0.1"
+    port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    path = parsed.path or "/"
+    if parsed.query:
+        path = f"{path}?{parsed.query}"
+
+    conn_cls = http.client.HTTPSConnection if parsed.scheme == "https" else http.client.HTTPConnection
+    conn = conn_cls(host, port, timeout=timeout)
+    done_event = threading.Event()
+
+    def _watch_cancel() -> None:
+        while not done_event.is_set():
+            if cancel_event.wait(0.1):
+                try:
+                    sock = getattr(conn, "sock", None)
+                    if sock is not None:
+                        try:
+                            sock.shutdown(socket.SHUT_RDWR)
+                        except OSError:
+                            pass
+                        sock.close()
+                except Exception:
+                    pass
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+                return
+
+    watcher = threading.Thread(target=_watch_cancel, daemon=True)
+    watcher.start()
+    try:
+        payload = json.dumps(body).encode("utf-8")
+        conn.request("POST", path, body=payload, headers={"Content-Type": "application/json"})
+        resp = conn.getresponse()
+        raw_bytes = resp.read()
+        if cancel_event.is_set():
+            raise EnhanceCancelledError("Prompt enhance cancelled")
+        raw_text = raw_bytes.decode("utf-8", errors="replace")
+        if resp.status >= 400:
+            raise RuntimeError(f"LLM HTTP {resp.status}: {raw_text[:200]}")
+        return json.loads(raw_text) if raw_text else {}
+    except EnhanceCancelledError:
+        raise
+    except Exception:
+        if cancel_event.is_set():
+            raise EnhanceCancelledError("Prompt enhance cancelled") from None
+        raise
+    finally:
+        done_event.set()
+        try:
+            conn.close()
+        except Exception:
+            pass
+
+
 def enhance_prompt(
     prompt: str,
     image_path: str | list[str] | None = None,
@@ -675,11 +746,14 @@ def enhance_prompt(
     mask_path: str | None = None,
     mode: str = "balanced",
     infer_breast_size: bool = True,
+    cancel_event: threading.Event | None = None,
 ) -> str:
     """Expand short user edit instruction into a detailed photographic prompt using Qwen3-VL 4B."""
     instr = (prompt or "").strip()
     if not instr:
         raise ValueError("prompt instruction must not be empty")
+    if cancel_event and cancel_event.is_set():
+        raise EnhanceCancelledError("Prompt enhance cancelled")
     ensure_sidecar()
     eff_mode = normalize_enhancer_mode(mode)
     image_paths = [
@@ -776,8 +850,15 @@ def enhance_prompt(
     text = ""
     refused = False
     for attempt in range(2):
+        if cancel_event and cancel_event.is_set():
+            raise EnhanceCancelledError("Prompt enhance cancelled")
         body["seed"] = random.randint(1, 2**31 - 1)
-        out = comfy.api(f"{config.llm_url()}/v1/chat/completions", body, timeout=300)
+        out = _post_llm_json(
+            f"{config.llm_url()}/v1/chat/completions",
+            body,
+            timeout=300,
+            cancel_event=cancel_event,
+        )
         candidate = _parse_enhancer_output(_extract_choice_content(out))
         if is_llm_refusal(candidate):
             refused = True
@@ -786,10 +867,7 @@ def enhance_prompt(
         if text and not re.search(r"[\u4e00-\u9fff]", text):
             break
     if not text and refused:
-        raise RuntimeError(
-            "LLM sidecar refused to rewrite this prompt — turn off Auto-enhance, "
-            "write Final Prompt manually, or use an uncensored GGUF model."
-        )
+        raise RuntimeError("LLM refused this prompt — edit manually or switch to an uncensored GGUF.")
     if not text:
         raise RuntimeError("LLM enhancer returned an empty prompt.")
     return text

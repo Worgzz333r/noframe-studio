@@ -178,6 +178,7 @@
       top: 0;
       display: block;
       image-rendering: auto;
+      transform: translateZ(0);
     }
     .mc-view.is-pixelated canvas {
       image-rendering: pixelated;
@@ -203,6 +204,7 @@
       display: none;
       z-index: 6;
       box-sizing: border-box;
+      will-change: transform;
     }
     .mc-empty {
       position: absolute;
@@ -252,6 +254,9 @@
       max-height: none !important;
       aspect-ratio: auto !important;
       background: #050507 !important;
+    }
+    .mc.mc-fs .mc-base, .mc:fullscreen .mc-base {
+      box-shadow: none;
     }
 
 /* Responsive canvas/result height on Qwen Edit so Prompt + Generate stay reachable on 768p-900p laptops */

@@ -84,22 +84,45 @@ class TestWorkflowGolden(unittest.TestCase):
         self.assertEqual(wf["21"]["inputs"]["positive"], ["20", 0])
         self.assertEqual(wf["21"]["inputs"]["negative"], ["20", 1])
         self.assertEqual(wf["21"]["inputs"]["cfg"], 3.0)
-        # Mask pixel composite (no SetLatentNoiseMask/DifferentialDiffusion on Qwen Flow Matching)
+        # Mask pixel composite at full upscale resolution onto untouched original ["10", 0]
         self.assertNotIn("37", wf)
         self.assertNotIn("38", wf)
         self.assertEqual(wf["31"]["inputs"]["upscale_method"], "bilinear")
+        self.assertEqual(wf["31"]["inputs"]["width"], 1792)
+        self.assertEqual(wf["31"]["inputs"]["height"], 2048)
         self.assertEqual(wf["21"]["inputs"]["model"], ["4", 0])
         self.assertEqual(wf["21"]["inputs"]["latent_image"], ["25", 0])
         self.assertIn("40", wf)
         self.assertEqual(wf["40"]["class_type"], "ImageCompositeMasked")
-        # Upscale UltraSharp + raw save
+        self.assertEqual(wf["40"]["inputs"]["destination"], ["10", 0])
+        self.assertEqual(wf["40"]["inputs"]["source"], ["43", 0])
+        # Upscale UltraSharp model output first + raw save
         self.assertEqual(wf["41"]["inputs"]["model_name"], "4x-UltraSharp.pth")
-        self.assertEqual(wf["42"]["inputs"]["image"], ["40", 0])
+        self.assertEqual(wf["42"]["inputs"]["image"], ["22", 0])
         self.assertEqual(wf["43"]["inputs"]["width"], 1792)
         self.assertEqual(wf["43"]["inputs"]["height"], 2048)
-        self.assertEqual(wf["23"]["inputs"]["images"], ["43", 0])
-        self.assertEqual(wf["24"]["inputs"]["images"], ["40", 0])
+        self.assertEqual(wf["23"]["inputs"]["images"], ["40", 0])
+        self.assertEqual(wf["24"]["inputs"]["images"], ["22", 0])
         self.assertEqual(wf["24"]["inputs"]["filename_prefix"], "qwen_raw")
+
+    def test_edit_masked_without_upscale_composites_at_render_size(self):
+        wf = build_qwen_workflow(
+            image_names=["base.png"],
+            prompt="change top",
+            seed=11,
+            width=896,
+            height=1024,
+            mask_name="mask.png",
+            upscale=None,
+        )
+        self._assert_all_nodes_mapped(wf)
+        self.assertNotIn("43", wf)
+        self.assertNotIn("24", wf)
+        self.assertEqual(wf["31"]["inputs"]["width"], 896)
+        self.assertEqual(wf["31"]["inputs"]["height"], 1024)
+        self.assertEqual(wf["40"]["inputs"]["destination"], ["15", 0])
+        self.assertEqual(wf["40"]["inputs"]["source"], ["22", 0])
+        self.assertEqual(wf["23"]["inputs"]["images"], ["40", 0])
 
     def test_edit_lanczos_upscale_no_ultrasharp_nodes(self):
         wf = build_qwen_workflow(
