@@ -151,6 +151,8 @@ def autocomplete_pill(body: PillAutocompleteBody):
             prev_text=body.prev_text,
         )
         return {"ok": True, **res}
+    except enhancer.SidecarOfflineError as exc:
+        return JSONResponse({"ok": False, "code": "llm_offline", "error": str(exc)}, status_code=503)
     except ValueError as exc:
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
     except Exception as exc:
@@ -250,6 +252,8 @@ def autocomplete_slider(body: SliderAutocompleteBody):
             uc=body.uc,
         )
         return {"ok": True, **res}
+    except enhancer.SidecarOfflineError as exc:
+        return JSONResponse({"ok": False, "code": "llm_offline", "error": str(exc)}, status_code=503)
     except ValueError as exc:
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
     except Exception as exc:
@@ -257,6 +261,82 @@ def autocomplete_slider(body: SliderAutocompleteBody):
 
 
 # ── Export / Import Pack ─────────────────────────────────────────────────────
+
+STARTER_DEMO_PACK: dict[str, Any] = {
+    "pills": [
+        {
+            "id": "pdemo_film35",
+            "label": "35mm Film",
+            "text": "shot on 35mm analog film, subtle natural film grain, organic color response",
+            "tip": "Classic 35mm film aesthetic with subtle grain",
+            "cat": "Style",
+            "group": "look",
+            "hidden": False,
+        },
+        {
+            "id": "pdemo_digital",
+            "label": "Crisp Digital",
+            "text": "clean modern full-frame digital photography, sharp natural detail, balanced dynamic range",
+            "tip": "Clean high-clarity modern digital look",
+            "cat": "Style",
+            "group": "look",
+            "hidden": False,
+        },
+        {
+            "id": "pdemo_skin",
+            "label": "Natural Skin Texture",
+            "text": "natural skin pores and fine texture, realistic imperfections, no airbrushing",
+            "tip": "Preserves realistic skin detail without plastic smoothing",
+            "cat": "Detail",
+            "group": "",
+            "hidden": False,
+        },
+    ],
+    "sliders": [
+        {
+            "id": "sdemo_warmth",
+            "label": "Lighting Warmth",
+            "tip": "Shift lighting temperature cooler or warmer (-2..+2, 0 = unchanged)",
+            "cat": "Lighting",
+            "min": -2.0,
+            "max": 2.0,
+            "step": 1.0,
+            "default": 0.0,
+            "steps": {
+                "-2": "cool blue-tinted overcast lighting",
+                "-1": "slightly cooler neutral daylight",
+                "1": "warm golden-hour glow",
+                "2": "rich warm sunset lighting",
+            },
+            "lock": "keep subject identity, pose, clothing, and background composition unchanged",
+            "uc": "unnatural orange cast, washed out highlights, altered face",
+            "hidden": False,
+        },
+        {
+            "id": "sdemo_dof",
+            "label": "Background Blur",
+            "tip": "Increase background bokeh separation (0..+2)",
+            "cat": "Camera",
+            "min": 0.0,
+            "max": 2.0,
+            "step": 1.0,
+            "default": 0.0,
+            "steps": {
+                "1": "soft shallow depth of field background blur",
+                "2": "strong creamy bokeh background separation",
+            },
+            "lock": "keep foreground subject sharp and unchanged",
+            "uc": "blurry subject, distorted edges, artificial cutout halo",
+            "hidden": False,
+        },
+    ],
+}
+
+
+@router.get("/pack/demo")
+def get_demo_pack():
+    return STARTER_DEMO_PACK
+
 
 @router.get("/pack/export")
 def export_pack(

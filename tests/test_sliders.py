@@ -29,24 +29,17 @@ class SlidersTest(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
-    # --- load/save (seed-пресет) ---
-    def test_load_missing_seeds_preset(self):
+    # --- load/save (clean start) ---
+    def test_load_missing_returns_empty(self):
         sl = sliders.load()
-        self.assertEqual(len(sl), 1)
-        self.assertEqual(sl[0]["label"], "Розмір грудей")
-        self.assertTrue(os.path.isfile(sliders.SLIDERS_FILE))
-        # повторне читання не дублює пресет
-        self.assertEqual(len(sliders.load()), 1)
+        self.assertEqual(sl, [])
+        self.assertFalse(os.path.isfile(sliders.SLIDERS_FILE))
 
-    def test_preset_shape(self):
-        sl = sliders.load()[0]
-        self.assertEqual((sl["min"], sl["max"], sl["step"], sl["default"]),
-                         (-2.0, 2.0, 1.0, 0.0))
-        self.assertEqual(set(sl["steps"]),
-                         {sliders._key(k) for k in sliders.BSIZE_SNIPPETS})
-        self.assertEqual(sl["steps"]["2"], "noticeably larger breasts")
-        self.assertTrue(sl["lock"])
-        self.assertTrue(sl["uc"])
+    def test_bsize_constants_still_exported(self):
+        self.assertEqual(set(sliders.BSIZE_SNIPPETS), {-2, -1, 1, 2})
+        self.assertEqual(sliders._key(-2.0), "-2")
+        self.assertTrue(sliders.BSIZE_LOCK)
+        self.assertTrue(sliders.BSIZE_UC)
 
     def test_roundtrip(self):
         saved = sliders.add(sliders.add([], "Вологість", min=0, max=2, step=1,
@@ -56,19 +49,19 @@ class SlidersTest(unittest.TestCase):
         sliders.save(saved)
         self.assertEqual(sliders.load(), saved)
 
-    def test_load_corrupt_bak_and_reseed(self):
+    def test_load_corrupt_bak_returns_empty(self):
         with open(sliders.SLIDERS_FILE, "w", encoding="utf-8") as f:
             f.write("{битий json")
         sl = sliders.load()
-        self.assertEqual(len(sl), 1)  # пресет повернувся
+        self.assertEqual(sl, [])
         self.assertTrue(os.path.isfile(sliders.SLIDERS_FILE + ".bak"))
         with open(sliders.SLIDERS_FILE + ".bak", encoding="utf-8") as f:
             self.assertEqual(f.read(), "{битий json")
 
-    def test_load_not_a_list_reseeds(self):
+    def test_load_not_a_list_returns_empty(self):
         with open(sliders.SLIDERS_FILE, "w", encoding="utf-8") as f:
             json.dump({"label": "x"}, f)
-        self.assertEqual(len(sliders.load()), 1)
+        self.assertEqual(sliders.load(), [])
 
     # --- sanitize ---
     def test_sanitize_drops_garbage(self):

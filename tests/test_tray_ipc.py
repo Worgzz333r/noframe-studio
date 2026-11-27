@@ -11,6 +11,15 @@ import fs_tray
 
 class TestTrayIPC(unittest.TestCase):
     def setUp(self):
+        import tempfile
+
+        self._ipc_tmp = tempfile.TemporaryDirectory(prefix="fs_ipc_test_")
+        self.addCleanup(self._ipc_tmp.cleanup)
+        ipc_patch = mock.patch.object(
+            fs_tray, "IPC_FILE_PATH", os.path.join(self._ipc_tmp.name, "tray_ipc.json")
+        )
+        ipc_patch.start()
+        self.addCleanup(ipc_patch.stop)
         fs_tray._force_cleanup_ipc_file()
 
     def tearDown(self):
@@ -204,6 +213,130 @@ class TestTrayIPC(unittest.TestCase):
         self.assertEqual(m_popen.call_args.kwargs["env"].get("FS_RESTARTING"), "1")
         tray._enqueue_tk.assert_called_once_with(tray.root.quit)
         m_exit.assert_called_once_with(0)
+
+    def test_start_comfy_and_llm_return_false_and_log_when_files_missing(self):
+        import shutil
+        import tempfile
+
+        tmp = tempfile.mkdtemp(prefix="fs_tray_missing_")
+        try:
+            missing_dir = os.path.join(tmp, "does_not_exist")
+            fs_tray._SERVICE_ERRORS.clear()
+            with mock.patch.object(fs_tray, "_port_alive", return_value=False), mock.patch.object(
+                fs_tray, "_service_procs", return_value=[]
+            ), mock.patch.object(fs_tray, "_logs", return_value=tmp), mock.patch.object(
+                fs_tray, "_get_comfy_dir", return_value=missing_dir
+            ), mock.patch.object(
+                fs_tray, "_get_llm_dir", return_value=missing_dir
+            ):
+                self.assertFalse(fs_tray._start_comfy())
+                self.assertIn("comfy", fs_tray._SERVICE_ERRORS)
+                self.assertIn("not found", fs_tray._SERVICE_ERRORS["comfy"].lower())
+
+                self.assertFalse(fs_tray._start_llm())
+                self.assertIn("llm", fs_tray._SERVICE_ERRORS)
+                self.assertIn("not found", fs_tray._SERVICE_ERRORS["llm"].lower())
+
+            self.assertTrue(os.path.isfile(os.path.join(tmp, "comfy_log.txt")))
+            self.assertTrue(os.path.isfile(os.path.join(tmp, "llm_log.txt")))
+        finally:
+            fs_tray._SERVICE_ERRORS.clear()
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_spawn_clean_resets_wait_state_when_starter_returns_false(self):
+        tray = fs_tray.FSTray.__new__(fs_tray.FSTray)
+        tray._state_lock = threading.RLock()
+        tray.states = ["wait"] * len(fs_tray.SERVICES)
+        tray._last_start = {key: time.time() for key, *_ in fs_tray.SERVICES}
+        tray._last_stop = {key: 0.0 for key, *_ in fs_tray.SERVICES}
+        tray._refresh_ui_now = mock.MagicMock()
+
+        fake_services = [("comfy", "ComfyUI", 8188, "/queue", lambda: False)] + list(fs_tray.SERVICES[1:])
+        with mock.patch.object(fs_tray, "SERVICES", fake_services), mock.patch.object(
+            fs_tray, "_port_alive", return_value=False
+        ), mock.patch.object(fs_tray, "_service_procs", return_value=[]):
+            tray._spawn_clean(0)
+
+        self.assertEqual(tray._last_start["comfy"], 0.0)
+        self.assertEqual(tray.states[0], "off")
+        tray._refresh_ui_now.assert_called_once_with()
+
+    def test_ipc_service_errors_endpoint(self):
+        import shutil
+        import tempfile
+        from urllib.error import HTTPError
+        from urllib.request import Request, urlopen
+
+        tmp = tempfile.mkdtemp(prefix="fs_tray_ipc_err_")
+        ipc_file = os.path.join(tmp, "tray_ipc.json")
+        tray = fs_tray.FSTray.__new__(fs_tray.FSTray)
+        tray._enqueue_tk = mock.MagicMock()
+
+        orig_ipc_path = fs_tray.IPC_FILE_PATH
+        orig_port = fs_tray._IPC_PORT
+        orig_tok = fs_tray._IPC_TOKEN
+        srv = None
+        try:
+            fs_tray.IPC_FILE_PATH = ipc_file
+            fs_tray._SERVICE_ERRORS.clear()
+            fs_tray._SERVICE_ERRORS["comfy"] = "ComfyUI main.py not found"
+            tray._start_ipc_server()
+            srv = tray._ipc_server
+            port = fs_tray._IPC_PORT
+            token = fs_tray._IPC_TOKEN
+
+            req_bad = Request(
+                f"http://127.0.0.1:{port}/service-errors",
+                data=b"{}",
+                headers={"Content-Type": "application/json", "X-FS-Token": "wrong"},
+                method="POST",
+            )
+            with self.assertRaises(HTTPError) as cm:
+                urlopen(req_bad, timeout=3.0)
+            self.assertEqual(cm.exception.code, 403)
+
+            req_ok = Request(
+                f"http://127.0.0.1:{port}/service-errors",
+                data=b"{}",
+                headers={"Content-Type": "application/json", "X-FS-Token": token},
+                method="POST",
+            )
+            with urlopen(req_ok, timeout=3.0) as r:
+                self.assertEqual(r.status, 200)
+                body = json.loads(r.read().decode("utf-8"))
+            self.assertTrue(body["ok"])
+            self.assertEqual(body["errors"], {"comfy": "ComfyUI main.py not found"})
+        finally:
+            if srv is not None:
+                srv.shutdown()
+                srv.server_close()
+            fs_tray._SERVICE_ERRORS.clear()
+            fs_tray.IPC_FILE_PATH = orig_ipc_path
+            fs_tray._IPC_PORT = orig_port
+            fs_tray._IPC_TOKEN = orig_tok
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_resolve_existing_dir_handles_relative_and_missing_subdirs(self):
+        import shutil
+        import tempfile
+
+        tmp = tempfile.mkdtemp(prefix="fs_tray_dir_")
+        try:
+            app_sub = os.path.join(tmp, "studio")
+            sib = os.path.join(tmp, "ComfyUI")
+            os.makedirs(app_sub)
+            os.makedirs(sib)
+            with mock.patch.object(fs_tray, "APP_DIR", app_sub):
+                self.assertEqual(
+                    os.path.normcase(fs_tray._resolve_existing_dir(r"..\ComfyUI\missing_child", app_sub)),
+                    os.path.normcase(sib),
+                )
+                self.assertEqual(
+                    os.path.normcase(fs_tray._resolve_existing_dir(r"Z:\__definitely_missing__\abc", app_sub)),
+                    os.path.normcase(app_sub),
+                )
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
 
 
 if __name__ == "__main__":

@@ -7,7 +7,7 @@ Filthy Studios — системний трей-менеджер сервісів
 """
 
 from __future__ import annotations
-import os, sys, time, json, queue, secrets, threading, webbrowser, subprocess, ctypes, ctypes.wintypes, atexit
+import os, sys, time, json, queue, secrets, shlex, threading, webbrowser, subprocess, ctypes, ctypes.wintypes, atexit
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import tkinter as tk
 from tkinter import filedialog
@@ -215,15 +215,17 @@ def _adopt_orphans():
     if not _JOB_HANDLE:
         return
     import psutil
+    ui_target = os.path.normcase(os.path.join(APP_DIR, "app_comfy.py"))
     for pr in psutil.process_iter():
         try:
             name = pr.name().lower()
             hit = None
             if name.startswith("python"):
-                cl = " ".join(pr.cmdline()).lower()
-                if "app_comfy.py" in cl and "imagegen" in cl:
+                args = pr.cmdline() or []
+                cl = " ".join(args).lower()
+                if any(os.path.normcase(a) == ui_target for a in args):
                     hit = "UI"
-                elif "main.py" in cl and "--port" in cl and "8188" in cl:
+                elif "main.py" in cl and "--port" in cl and str(COMFY_PORT) in cl:
                     hit = "ComfyUI"
             elif name == "llama-server.exe":
                 cl = " ".join(pr.cmdline()).lower()
@@ -351,7 +353,7 @@ def _try_activate_existing_instance(open_browser: bool = True) -> bool:
         )
         with urlopen(req, timeout=3.0) as resp:
             if resp.status == 200:
-                print(f"[FS] Трей вже запущений (PID {pid}). Надіслано сигнал активації.", flush=True)
+                print(f"[FS] Tray already running (PID {pid}). Sent activation signal.", flush=True)
                 return True
     except Exception:
         pass
@@ -482,6 +484,57 @@ def _kill_service(key: str, port: int) -> None:
                 pass
 
 
+def _force_foreground(hwnd: int) -> None:
+    """Bring a Win32 window handle to the foreground reliably across threads."""
+    if sys.platform != "win32" or not hwnd:
+        return
+    u32 = ctypes.WinDLL("user32")
+    u32.IsIconic.argtypes = (ctypes.c_void_p,)
+    u32.ShowWindow.argtypes = (ctypes.c_void_p, ctypes.c_int)
+    u32.GetForegroundWindow.restype = ctypes.c_void_p
+    u32.GetWindowThreadProcessId.argtypes = (ctypes.c_void_p, ctypes.c_void_p)
+    u32.GetWindowThreadProcessId.restype = ctypes.c_uint32
+    u32.AttachThreadInput.argtypes = (ctypes.c_uint32, ctypes.c_uint32, ctypes.c_int)
+    u32.SetForegroundWindow.argtypes = (ctypes.c_void_p,)
+    u32.BringWindowToTop.argtypes = (ctypes.c_void_p,)
+
+    if u32.IsIconic(hwnd):
+        u32.ShowWindow(hwnd, 9)   # SW_RESTORE
+    else:
+        u32.ShowWindow(hwnd, 5)   # SW_SHOW
+    fg = u32.GetForegroundWindow()
+    fg_tid = u32.GetWindowThreadProcessId(fg, None) if fg else 0
+    tgt_tid = u32.GetWindowThreadProcessId(hwnd, None)
+    if fg_tid and tgt_tid and fg_tid != tgt_tid:
+        attached = bool(u32.AttachThreadInput(fg_tid, tgt_tid, 1))
+        try:
+            u32.SetForegroundWindow(hwnd)
+            u32.BringWindowToTop(hwnd)
+        finally:
+            if attached:
+                u32.AttachThreadInput(fg_tid, tgt_tid, 0)
+    else:
+        u32.SetForegroundWindow(hwnd)
+        u32.BringWindowToTop(hwnd)
+
+
+def _resolve_existing_dir(raw: str, fallback: str) -> str:
+    """Resolve relative paths against APP_DIR and walk up to the nearest existing directory."""
+    cleaned = (raw or "").strip()
+    if cleaned and not os.path.isabs(cleaned):
+        cleaned = os.path.abspath(os.path.join(APP_DIR, cleaned))
+    cur = cleaned
+    while cur and not os.path.isdir(cur):
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            cur = ""
+            break
+        cur = parent
+    if cur and os.path.isdir(cur):
+        return cur
+    return fallback if os.path.isdir(fallback) else APP_DIR
+
+
 # ── Підняти існуюче вікно браузера з вкладкою UI ────────────────────────────
 def _focus_ui_window(exact_only: bool = False) -> bool:
     """Шукає вікно браузера з відкритою вкладкою UI (за заголовком сторінки
@@ -510,41 +563,10 @@ def _focus_ui_window(exact_only: bool = False) -> bool:
         user32.EnumWindows(EnumProc(_on_win), None)
         if not hits:
             return False
-        # ранжуємо: точна сторінка апки (title «Filthy Studios — Qwen Edit»)
-        # вище, бо будь-яка інша вкладка з «filthy studios» у заголовку
-        # (наприклад, HTML-мокап трею) інакше перебиває фокус
         hits.sort(key=lambda pair: pair[0])
         if exact_only and hits[0][0] != 0:
             return False
-        hwnd = hits[0][1]
-        u32 = ctypes.WinDLL("user32")
-        u32.IsIconic.argtypes = (ctypes.c_void_p,)
-        u32.ShowWindow.argtypes = (ctypes.c_void_p, ctypes.c_int)
-        u32.GetForegroundWindow.restype = ctypes.c_void_p
-        u32.GetWindowThreadProcessId.argtypes = (ctypes.c_void_p, ctypes.c_void_p)
-        u32.GetWindowThreadProcessId.restype = ctypes.c_uint32
-        u32.AttachThreadInput.argtypes = (ctypes.c_uint32, ctypes.c_uint32, ctypes.c_int)
-        u32.SetForegroundWindow.argtypes = (ctypes.c_void_p,)
-        u32.BringWindowToTop.argtypes = (ctypes.c_void_p,)
-
-        if u32.IsIconic(hwnd):
-            u32.ShowWindow(hwnd, 9)   # SW_RESTORE
-        else:
-            u32.ShowWindow(hwnd, 5)   # SW_SHOW
-        fg = u32.GetForegroundWindow()
-        fg_tid = u32.GetWindowThreadProcessId(fg, None) if fg else 0
-        tgt_tid = u32.GetWindowThreadProcessId(hwnd, None)
-        if fg_tid and tgt_tid and fg_tid != tgt_tid:
-            attached = bool(u32.AttachThreadInput(fg_tid, tgt_tid, 1))
-            try:
-                u32.SetForegroundWindow(hwnd)
-                u32.BringWindowToTop(hwnd)
-            finally:
-                if attached:
-                    u32.AttachThreadInput(fg_tid, tgt_tid, 0)
-        else:
-            u32.SetForegroundWindow(hwnd)
-            u32.BringWindowToTop(hwnd)
+        _force_foreground(hits[0][1])
         return True
     except Exception:
         return False
@@ -576,26 +598,152 @@ def _get_llm_dir() -> str:
     return LLM_DIR
 
 
-def _start_comfy() -> None:
-    if _port_alive(COMFY_PORT, "/queue") or _service_procs("comfy"): return
-    cdir = _get_comfy_dir()
-    with open(os.path.join(_logs(), "comfy_log.txt"), "a", encoding="utf-8") as lf:
-        proc = subprocess.Popen(COMFY_CMD, cwd=cdir,
-            stdout=lf, stderr=subprocess.STDOUT, creationflags=BG_WORKER_FLAGS)
-    _job_assign_handle(int(proc._handle))     # смерть трею = смерть Comfy
+_SERVICE_ERRORS: dict[str, str] = {}
 
-def _start_llm() -> None:
-    if _port_alive(LLM_PORT, "/health") or _service_procs("llm"): return
-    ldir = _get_llm_dir()
+
+def _log_service_error(key: str, log_filename: str, msg: str) -> None:
+    _SERVICE_ERRORS[key] = msg
+    stamp = time.strftime("%Y-%m-%d %H:%M:%S")
+    line = f"[{stamp}] [FS-ERROR] {msg}\n"
+    try:
+        with open(os.path.join(_logs(), log_filename), "a", encoding="utf-8") as lf:
+            lf.write(line)
+    except Exception:
+        pass
+    print(f"[FS] {key}: {msg}", flush=True)
+
+
+def _build_comfy_cmd(cdir: str) -> tuple[list[str] | None, str | None]:
+    if not cdir or not os.path.isdir(cdir):
+        return None, f"ComfyUI directory not found: {cdir}"
+    main_py = os.path.join(cdir, "main.py")
+    if not os.path.isfile(main_py):
+        return None, f"ComfyUI main.py not found in: {cdir}"
+
+    if _cfg:
+        try:
+            _cfg.reload_config()
+            py_exe = _cfg.resolve_comfy_python(cdir)
+            profile_flags, _ = _cfg.vram_profile_args()
+            extra_raw = _cfg.comfy_extra_args()
+        except Exception:
+            py_exe = VENV_PYC
+            profile_flags = ["--cache-none", "--disable-cuda-malloc", "--disable-async-offload", "--reserve-vram", "2.5"]
+            extra_raw = ""
+    else:
+        py_exe = VENV_PYC
+        profile_flags = ["--cache-none", "--disable-cuda-malloc", "--disable-async-offload", "--reserve-vram", "2.5"]
+        extra_raw = ""
+
+    if not py_exe or not os.path.isfile(py_exe):
+        return None, f"ComfyUI Python executable not found: {py_exe}"
+
+    extra_args: list[str] = []
+    if extra_raw:
+        try:
+            extra_args = shlex.split(extra_raw, posix=False)
+        except ValueError as exc:
+            return None, f"Invalid comfy_extra_args: {exc}"
+
+    cmd = [py_exe, "main.py", "--port", str(COMFY_PORT), *profile_flags, *extra_args]
+    return cmd, None
+
+
+def _build_llm_cmd(ldir: str) -> tuple[list[str] | None, str | None]:
+    if not ldir or not os.path.isdir(ldir):
+        return None, f"LLM sidecar directory not found: {ldir}"
     exe = os.path.join(ldir, "llama-server.exe")
-    cmd = [exe,
-           "-m",       os.path.join(ldir, "models", "Qwen3-VL-4B-Q4_K_M.gguf"),
-           "--mmproj", os.path.join(ldir, "models", "mmproj-F16.gguf"),
-           "-ngl", "6", "--host", "127.0.0.1", "--port", str(LLM_PORT), "-c", "8192"]
-    with open(os.path.join(_logs(), "llm_log.txt"), "a", encoding="utf-8") as lf:
-        proc = subprocess.Popen(cmd, cwd=ldir,
-            stdout=lf, stderr=subprocess.STDOUT, creationflags=BG_WORKER_FLAGS)
-    _job_assign_handle(int(proc._handle))     # смерть трею = смерть sidecar
+    if not os.path.isfile(exe):
+        return None, f"llama-server.exe not found in: {ldir}"
+
+    if _cfg:
+        try:
+            _cfg.reload_config()
+            model_path = _cfg.resolve_llm_file(ldir, _cfg.llm_model())
+            mmproj_path = _cfg.resolve_llm_file(ldir, _cfg.llm_mmproj())
+            _, ngl = _cfg.vram_profile_args()
+        except Exception:
+            model_path = os.path.join(ldir, "models", "Qwen3-VL-4B-Q4_K_M.gguf")
+            mmproj_path = os.path.join(ldir, "models", "mmproj-F16.gguf")
+            ngl = 6
+    else:
+        model_path = os.path.join(ldir, "models", "Qwen3-VL-4B-Q4_K_M.gguf")
+        mmproj_path = os.path.join(ldir, "models", "mmproj-F16.gguf")
+        ngl = 6
+
+    if not os.path.isfile(model_path):
+        return None, f"LLM model file not found: {model_path}"
+    if not os.path.isfile(mmproj_path):
+        return None, f"LLM mmproj file not found: {mmproj_path}"
+
+    cmd = [
+        exe,
+        "-m",
+        model_path,
+        "--mmproj",
+        mmproj_path,
+        "-ngl",
+        str(ngl),
+        "--host",
+        "127.0.0.1",
+        "--port",
+        str(LLM_PORT),
+        "-c",
+        "8192",
+    ]
+    return cmd, None
+
+
+def _start_comfy() -> bool:
+    if _port_alive(COMFY_PORT, "/queue") or _service_procs("comfy"):
+        _SERVICE_ERRORS.pop("comfy", None)
+        return True
+    cdir = _get_comfy_dir()
+    cmd, err = _build_comfy_cmd(cdir)
+    if err or not cmd:
+        _log_service_error("comfy", "comfy_log.txt", err or "Failed to build ComfyUI command")
+        return False
+    try:
+        with open(os.path.join(_logs(), "comfy_log.txt"), "a", encoding="utf-8") as lf:
+            proc = subprocess.Popen(
+                cmd,
+                cwd=cdir,
+                stdout=lf,
+                stderr=subprocess.STDOUT,
+                creationflags=BG_WORKER_FLAGS,
+            )
+        _job_assign_handle(int(proc._handle))     # смерть трею = смерть Comfy
+        _SERVICE_ERRORS.pop("comfy", None)
+        return True
+    except OSError as exc:
+        _log_service_error("comfy", "comfy_log.txt", f"Failed to launch ComfyUI: {exc}")
+        return False
+
+
+def _start_llm() -> bool:
+    if _port_alive(LLM_PORT, "/health") or _service_procs("llm"):
+        _SERVICE_ERRORS.pop("llm", None)
+        return True
+    ldir = _get_llm_dir()
+    cmd, err = _build_llm_cmd(ldir)
+    if err or not cmd:
+        _log_service_error("llm", "llm_log.txt", err or "Failed to build LLM command")
+        return False
+    try:
+        with open(os.path.join(_logs(), "llm_log.txt"), "a", encoding="utf-8") as lf:
+            proc = subprocess.Popen(
+                cmd,
+                cwd=ldir,
+                stdout=lf,
+                stderr=subprocess.STDOUT,
+                creationflags=BG_WORKER_FLAGS,
+            )
+        _job_assign_handle(int(proc._handle))     # смерть трею = смерть sidecar
+        _SERVICE_ERRORS.pop("llm", None)
+        return True
+    except OSError as exc:
+        _log_service_error("llm", "llm_log.txt", f"Failed to launch LLM sidecar: {exc}")
+        return False
 
 def _service_procs(key: str) -> list:
     """Живі процеси сервісу ('ui' | 'comfy' | 'llm')."""
@@ -650,13 +798,14 @@ def _open_ui_in_browser() -> None:
     webbrowser.open(f"http://127.0.0.1:{UI_PORT}")
 
 
-def _start_ui() -> None:
+def _start_ui() -> bool:
     if _port_alive(UI_PORT):
+        _SERVICE_ERRORS.pop("ui", None)
         # Існуюча вкладка: підняти вікно браузера з нею. Нова вкладка —
         # тільки якщо вікна з заголовком «Filthy Studios» немає.
         if not _focus_ui_window():
             webbrowser.open(f"http://127.0.0.1:{UI_PORT}")
-        return
+        return True
     procs = _ui_procs()
     if procs:
         try:
@@ -674,19 +823,29 @@ def _start_ui() -> None:
         else:
             # UI вже стартує (повторний клік / «Запустити все») — другий
             # процес не спавнимо, просто чекаємо порт
+            _SERVICE_ERRORS.pop("ui", None)
             threading.Thread(target=_wait_open_ui, daemon=True).start()
-            return
+            return True
+    if not os.path.isfile(VENV_PYC):
+        _log_service_error("ui", "ui_log.txt", f"UI Python executable not found: {VENV_PYC}")
+        return False
     # FS_STARTUP_BROWSER=1 — app_comfy НЕ відкриває свою вкладку (інакше
     # виходило дві: його inbrowser + наш _wait_open_ui)
     env = dict(os.environ, FS_STARTUP_BROWSER="1")
     if _IPC_PORT and _IPC_TOKEN:
         env["FS_TRAY_PORT"] = str(_IPC_PORT)
         env["FS_TRAY_TOKEN"] = _IPC_TOKEN
-    with open(os.path.join(_logs(), "ui_log.txt"), "a", encoding="utf-8") as lf:
-        proc = subprocess.Popen(UI_CMD, cwd=APP_DIR, env=env,
-            stdout=lf, stderr=subprocess.STDOUT, creationflags=NO_WINDOW)
-    _job_assign_handle(int(proc._handle))     # смерть трею = смерть UI
-    threading.Thread(target=_wait_open_ui, daemon=True).start()
+    try:
+        with open(os.path.join(_logs(), "ui_log.txt"), "a", encoding="utf-8") as lf:
+            proc = subprocess.Popen(UI_CMD, cwd=APP_DIR, env=env,
+                stdout=lf, stderr=subprocess.STDOUT, creationflags=NO_WINDOW)
+        _job_assign_handle(int(proc._handle))     # смерть трею = смерть UI
+        _SERVICE_ERRORS.pop("ui", None)
+        threading.Thread(target=_wait_open_ui, daemon=True).start()
+        return True
+    except OSError as exc:
+        _log_service_error("ui", "ui_log.txt", f"Failed to launch UI server: {exc}")
+        return False
 
 def _wait_open_ui() -> None:
     # Спершу перевірка, потім sleep — раніше sleep(2) ішов ДО першої
@@ -933,23 +1092,19 @@ class TrayPopup:
 
         self._sep()
 
-        # Відкрити у браузері з іконкою external_link праворуч
-        self._item("Відкрити у браузері", self.cb["open_browser"],
+        self._item("Open in Browser", self.cb["open_browser"],
                    right_icon="external_link")
 
-        # Зупинити все / Запустити все
         running = any(s["state"] != "off" for s in svcs)
-        stop_txt = "Зупинити все" if running else "Запустити все"
+        stop_txt = "Stop All" if running else "Start All"
         stop_fn = self.cb["stop_all"] if running else self.cb["start_all"]
-        self._item(stop_txt, stop_fn)
+        self._item(stop_txt, stop_fn, right_icon="stop" if running else "play")
 
-        # Повний перезапуск (сервіси + сам трей)
-        self._item("Повний перезапуск", self.cb["restart_all"], right_icon="restart")
+        self._item("Full Restart", self.cb["restart_all"], right_icon="restart")
 
         self._sep()
 
-        # Вийти з червоним делікатним ховером
-        self._item("Вийти", self.cb["quit"], danger=True)
+        self._item("Quit", self.cb["quit"], danger=True)
 
     def _service_row(self, i, s):
         row = tk.Frame(self.body, bg=C["bg"], height=_S(30), width=_S(224))
@@ -1222,7 +1377,16 @@ class FSTray:
             time.sleep(0.25)
         with self._state_lock:
             self._last_start[key] = time.time()
-        fn()
+        try:
+            ok = fn()
+        except Exception as exc:
+            _log_service_error(key, f"{key}_log.txt", f"Unhandled error starting {key}: {exc}")
+            ok = False
+        if ok is False:
+            with self._state_lock:
+                self._last_start[key] = 0.0
+                self.states[i] = "off"
+            self._refresh_ui_now()
 
     def _cb_stop(self, i):
         key, _, port, _, _ = SERVICES[i]
@@ -1334,7 +1498,7 @@ class FSTray:
                     creationflags=flags,
                 )
             except Exception as exc:
-                print(f"[FS] Не вдалося перезапустити трей: {exc}", flush=True)
+                print(f"[FS] Failed to restart tray: {exc}", flush=True)
             self._enqueue_tk(self.root.quit)
             self._quitting = False
             time.sleep(0.5)
@@ -1387,6 +1551,10 @@ class FSTray:
                     except Exception:
                         body = {}
 
+                if self.path == "/service-errors":
+                    self._send(200, {"ok": True, "errors": dict(_SERVICE_ERRORS)})
+                    return
+
                 if self.path == "/activate":
                     open_browser = bool(body.get("open_browser", True))
                     tray._enqueue_tk(tray._activate_from_external, open_browser)
@@ -1394,23 +1562,21 @@ class FSTray:
                     return
 
                 if self.path == "/browse-dir":
-                    initial = str(body.get("initial_dir") or APP_DIR)
-                    ev = threading.Event()
-                    box = {"path": ""}
-
-                    def _ask():
-                        try:
-                            box["path"] = filedialog.askdirectory(
-                                parent=tray.root, initialdir=initial
-                            ) or ""
-                        except Exception:
-                            box["path"] = ""
-                        finally:
-                            ev.set()
-
-                    tray._enqueue_tk(_ask)
-                    ev.wait(timeout=115.0)
-                    self._send(200, {"ok": True, "path": box["path"]})
+                    initial = _resolve_existing_dir(str(body.get("initial_dir") or ""), APP_DIR)
+                    py_exe = VENV_PYC if os.path.isfile(VENV_PYC) else sys.executable
+                    try:
+                        out = subprocess.check_output(
+                            [py_exe, "-X", "utf8", "-m", "fs.core.folder_dialog", initial],
+                            cwd=APP_DIR,
+                            timeout=120,
+                            creationflags=NO_WINDOW,
+                            text=True,
+                            encoding="utf-8",
+                        )
+                        self._send(200, {"ok": True, "path": out.strip()})
+                    except Exception as exc:
+                        print(f"[FS] browse-dir error: {exc}", flush=True)
+                        self._send(500, {"ok": False, "path": "", "error": str(exc)})
                     return
 
                 parts = [p for p in self.path.split("/") if p]
@@ -1501,12 +1667,12 @@ class FSTray:
             "NoFrame Studio",
             menu=pystray.Menu(
                 pystray.MenuItem(
-                    "Відкрити NoFrame Studio",
+                    "Open NoFrame Studio",
                     lambda icon, item: threading.Thread(target=_open_ui_in_browser, daemon=True).start(),
                     default=True),
                 pystray.Menu.SEPARATOR,
-                pystray.MenuItem("Повний перезапуск", lambda icon, item: self._enqueue_tk(self._restart_full)),
-                pystray.MenuItem("Вийти", lambda icon, item: self._enqueue_tk(self._quit)),
+                pystray.MenuItem("Full Restart", lambda icon, item: self._enqueue_tk(self._restart_full)),
+                pystray.MenuItem("Quit", lambda icon, item: self._enqueue_tk(self._quit)),
             ),
         )
         self._icon.on_rclick = lambda: self._enqueue_tk(self._popup.show)
@@ -1553,8 +1719,8 @@ if __name__ == "__main__":
             # 0x24 = MB_ICONQUESTION (0x20) | MB_YESNO (0x04)
             res = ctypes.windll.user32.MessageBoxW(
                 0,
-                "NoFrame Studio вже запущений у фоні, але не відповідає на сигнал активації.\n\n"
-                "Завершити старий процес трею та перезапустити?",
+                "NoFrame Studio is already running in the background but is not responding.\n\n"
+                "Terminate the old tray process and restart?",
                 "NoFrame Studio",
                 0x24,
             )

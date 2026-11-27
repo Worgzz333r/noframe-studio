@@ -118,3 +118,13 @@ Get-ChildItem frontend/js/*.js, frontend/js/locales/*.js | ForEach-Object { node
 ### VRAM-моніторинг та попередження перед генерацією
 * **Мета:** перед стартом генерації оцінювати залишок вільної VRAM і, якщо сторонні процеси займають критичний обсяг на 8 ГБ GPU, показувати м'яке попередження з переліком топ-споживачів VRAM (без примусового закриття чужих програм).
 * **Технічна примітка:** на Windows WDDM `nvidia-smi` повертає `[N/A]` для пам'яті окремих процесів, тому для точного списку споживачів варто використовувати Windows PDH (`\GPU Process Memory(*)\Dedicated Usage`).
+
+### План після тестування бети (2026-11-26)
+* **Uncensored / Abliterated LLM Sidecar GGUF:** замінити стоковий `Qwen3-VL-4B-Q4_K_M.gguf` на abliterated-збірку (наприклад `Huihui-Qwen3-VL-4B-Instruct-abliterated` + сумісний `mmproj`) через `Settings → Advanced Launch Options → LLM Model`; скоротити текст помилки відмови LLM у `fs/core/enhancer.py`, щоб не обрізався у статус-барі.
+* **Переривання `Enhance Prompt` (Cancel / Abort):** додати кнопку скасування активного покращення промпта (`AbortController` у `frontend/js/edit.js` + коректне переривання запиту до `llama-server`).
+* **Magic Wand по контуру (edge-aware / сегментація):** поточний Wand робить лише колірний flood-fill і криво виділяє складні межі; дослідити edge-aware бар'єр (градієнт/контраст) або легку клік-сегментацію (GrabCut / MobileSAM).
+* **Стабільність результатів Masked Edit:** розібратися, чому перший прогін з маскою виходить якісно, а наступні погіршуються (перевірити вплив `QwenImage21Cache`, параметрів `denoise`/`mask_crop`/кропу та повторюваності).
+* **Дотестити наступного разу (залишок чеклиста бети):**
+  * [x] генерація без LLM Sidecar (`Stop` sidecar + вимкнений `Auto-enhance`);
+  * [x] `Library` (`Bookmark`, `Load in Editor`, `Regenerate`);
+  * чистий smoke-тест у новій теці без `.venv` та конфігів (`setup.bat` → `start_studio.bat` / `noframe_studio.vbs` → `Environment Check` → `Load Starter Demo Pack` → 1 генерація → `Quit` і перевірка процесів).

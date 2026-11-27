@@ -83,12 +83,20 @@ class TestStudioV2(unittest.TestCase):
                 self.assertEqual(r.status_code, 200)
                 self.assertEqual(r.json()["item"]["label"], "Film 35")
 
+                # Create slider (clean start has 0 sliders)
+                r = c.post(
+                    "/api/sliders",
+                    json={"label": "Warmth", "min": -1, "max": 1, "step": 1, "default": 0, "steps": {"1": "warm"}},
+                    headers=hdr,
+                )
+                self.assertEqual(r.status_code, 200)
+
                 # Export pack
                 r = c.get("/api/pack/export?pills=1&sliders=1&hidden=1")
                 self.assertEqual(r.status_code, 200)
                 pack = r.json()
                 self.assertEqual(len(pack["pills"]), 1)
-                self.assertGreaterEqual(len(pack["sliders"]), 1)
+                self.assertEqual(len(pack["sliders"]), 1)
 
                 # Import legacy bare list (merge)
                 r = c.post(
@@ -108,6 +116,42 @@ class TestStudioV2(unittest.TestCase):
                 )
                 self.assertEqual(r.status_code, 200)
                 self.assertTrue(r.json().get("unchanged"))
+
+    def test_demo_pack_endpoint_and_idempotent_merge(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p_file = str(Path(tmp) / "pills.json")
+            s_file = str(Path(tmp) / "sliders.json")
+            with mock.patch.object(pills, "PILLS_FILE", p_file), mock.patch.object(
+                sliders, "SLIDERS_FILE", s_file
+            ):
+                c = TestClient(app, base_url="http://127.0.0.1:7860")
+                hdr = {"Origin": "http://127.0.0.1:7860"}
+
+                # Clean start -> both empty
+                self.assertEqual(c.get("/api/pills").json()["items"], [])
+                self.assertEqual(c.get("/api/sliders").json()["items"], [])
+
+                # Fetch demo pack
+                demo = c.get("/api/pack/demo")
+                self.assertEqual(demo.status_code, 200)
+                pack = demo.json()
+                self.assertEqual(len(pack["pills"]), 3)
+                self.assertEqual(len(pack["sliders"]), 2)
+
+                # First merge import adds 3 pills and 2 sliders
+                r1 = c.post("/api/pack/import", json={"mode": "merge", "data": pack}, headers=hdr)
+                self.assertEqual(r1.status_code, 200)
+                s1 = r1.json()["summary"]
+                self.assertEqual((s1["pills_added"], s1["sliders_added"]), (3, 2))
+
+                # Second merge import updates without duplicating
+                r2 = c.post("/api/pack/import", json={"mode": "merge", "data": pack}, headers=hdr)
+                self.assertEqual(r2.status_code, 200)
+                s2 = r2.json()["summary"]
+                self.assertEqual((s2["pills_added"], s2["pills_updated"]), (0, 3))
+                self.assertEqual((s2["sliders_added"], s2["sliders_updated"]), (0, 2))
+                self.assertEqual(len(r2.json()["pills"]), 3)
+                self.assertEqual(len(r2.json()["sliders"]), 2)
 
 
 if __name__ == "__main__":

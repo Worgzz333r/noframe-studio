@@ -4,7 +4,7 @@
 import { apiFetch } from './api.js';
 import { esc, showToast, showConfirmModal } from './dom.js';
 import { state, setState, getLlmDisplayName } from './state.js';
-import { renderHeaderBusyDots } from './settings.js';
+import { renderHeaderBusyDots, ensureLlmSidecarOrPrompt } from './settings.js';
 
 let pillsData = [];
 let slidersData = [];
@@ -327,7 +327,10 @@ function renderPillsList() {
 
   if (!listEl) return;
   if (!items.length) {
-    listEl.innerHTML = `<div class="py-8 px-4 text-center text-xs text-[var(--fs-mut)]">No prompt pills yet. Click <strong>New Pill</strong> to create one.</div>`;
+    const demoBtn = pillsData.length === 0
+      ? `<div class="mt-3"><button type="button" data-action="pack-load-demo" class="btn btn-sm btn-secondary text-xs !h-7 !px-3">Load Starter Demo Pack</button></div>`
+      : '';
+    listEl.innerHTML = `<div class="py-8 px-4 text-center text-xs text-[var(--fs-mut)]">No prompt pills yet. Click <strong>New Pill</strong> to create one.${demoBtn}</div>`;
     return;
   }
 
@@ -575,6 +578,13 @@ async function autocompletePillForm() {
       : `Completing unlocked fields with ${llmName}…`;
 
   if (pillInFlight) return;
+
+  const llmCheck = await ensureLlmSidecarOrPrompt({
+    actionLabel: 'run Studio AI autocomplete',
+    confirmLabel: 'Start Sidecar',
+  });
+  if (!llmCheck.ready) return;
+
   const targetPillId = activePillId;
   const seqAtStart = pillEditSeq;
   const job = { id: targetPillId, seq: seqAtStart, updateLabel, updateText, updateTip, llmName };
@@ -584,17 +594,14 @@ async function autocompletePillForm() {
   setState({ studioLlmBusy: true });
   renderHeaderBusyDots();
 
-  try {
-    const res = await apiFetch('/api/pills/autocomplete', {
-      method: 'POST',
-      json: {
-        label: reqLabel,
-        text: reqText,
-        tip: reqTip,
-        regenerate,
-        prev_text: prevText,
-      },
-    });
+  const pillReqPayload = {
+    label: reqLabel,
+    text: reqText,
+    tip: reqTip,
+    regenerate,
+    prev_text: prevText,
+  };
+  const applyPillAutocompleteResult = async (res) => {
     const stillViewing = activePillId === targetPillId && (targetPillId !== null || pillEditSeq === seqAtStart);
     if (stillViewing) {
       if (updateLabel && res.label && nameEl) {
@@ -635,7 +642,36 @@ async function autocompletePillForm() {
         showToast(`Completed "${shortSaveName(updatedPayload.label)}" in background`, 'ok', 2500);
       }
     }
+  };
+
+  try {
+    const res = await apiFetch('/api/pills/autocomplete', {
+      method: 'POST',
+      json: pillReqPayload,
+    });
+    await applyPillAutocompleteResult(res);
   } catch (err) {
+    if (err.status === 503 && err.data?.code === 'llm_offline') {
+      setState({ system: { ...state.system, llm_online: false } });
+      renderHeaderBusyDots();
+      const retryCheck = await ensureLlmSidecarOrPrompt({
+        actionLabel: 'run Studio AI autocomplete',
+        confirmLabel: 'Start Sidecar',
+        forcePrompt: true,
+      });
+      if (retryCheck.ready) {
+        try {
+          const res = await apiFetch('/api/pills/autocomplete', {
+            method: 'POST',
+            json: pillReqPayload,
+          });
+          await applyPillAutocompleteResult(res);
+        } catch (retryErr) {
+          showToast(`${llmName} autocomplete failed: ${retryErr.message}`, 'err', 4000);
+        }
+      }
+      return;
+    }
     showToast(`${llmName} autocomplete failed: ${err.message}`, 'err', 4000);
   } finally {
     if (pillInFlight === job) {
@@ -689,7 +725,10 @@ function renderSlidersList() {
 
   if (!listEl) return;
   if (!items.length) {
-    listEl.innerHTML = `<div class="py-8 px-4 text-center text-xs text-[var(--fs-mut)]">No sliders found. Click <strong>New Slider</strong> to create one.</div>`;
+    const demoBtn = slidersData.length === 0
+      ? `<div class="mt-3"><button type="button" data-action="pack-load-demo" class="btn btn-sm btn-secondary text-xs !h-7 !px-3">Load Starter Demo Pack</button></div>`
+      : '';
+    listEl.innerHTML = `<div class="py-8 px-4 text-center text-xs text-[var(--fs-mut)]">No sliders found. Click <strong>New Slider</strong> to create one.${demoBtn}</div>`;
     return;
   }
 
@@ -1034,6 +1073,13 @@ async function autocompleteSliderForm() {
   };
 
   if (sliderInFlight) return;
+
+  const llmCheck = await ensureLlmSidecarOrPrompt({
+    actionLabel: 'run Studio AI autocomplete',
+    confirmLabel: 'Start Sidecar',
+  });
+  if (!llmCheck.ready) return;
+
   const llmName = getLlmDisplayName();
   const slVals = computeScaleVals(payload.min, payload.max, payload.step);
   const slDefKey = stepKey(slVals.reduce((best, cur) => (Math.abs(cur - payload.default) < Math.abs(best - payload.default) ? cur : best), slVals[0] ?? 0));
@@ -1051,11 +1097,7 @@ async function autocompleteSliderForm() {
   setState({ studioLlmBusy: true });
   renderHeaderBusyDots();
 
-  try {
-    const res = await apiFetch('/api/sliders/autocomplete', {
-      method: 'POST',
-      json: payload,
-    });
+  const applySliderAutocompleteResult = async (res) => {
     if (res.unchanged) {
       showToast('All unlocked steps and fields are already filled', 'info', 2500);
       return;
@@ -1106,7 +1148,36 @@ async function autocompleteSliderForm() {
         showToast(`Completed "${shortSaveName(updatedPayload.label)}" in background`, 'ok', 2500);
       }
     }
+  };
+
+  try {
+    const res = await apiFetch('/api/sliders/autocomplete', {
+      method: 'POST',
+      json: payload,
+    });
+    await applySliderAutocompleteResult(res);
   } catch (err) {
+    if (err.status === 503 && err.data?.code === 'llm_offline') {
+      setState({ system: { ...state.system, llm_online: false } });
+      renderHeaderBusyDots();
+      const retryCheck = await ensureLlmSidecarOrPrompt({
+        actionLabel: 'run Studio AI autocomplete',
+        confirmLabel: 'Start Sidecar',
+        forcePrompt: true,
+      });
+      if (retryCheck.ready) {
+        try {
+          const res = await apiFetch('/api/sliders/autocomplete', {
+            method: 'POST',
+            json: payload,
+          });
+          await applySliderAutocompleteResult(res);
+        } catch (retryErr) {
+          showToast(`${llmName} autocomplete failed: ${retryErr.message}`, 'err', 4000);
+        }
+      }
+      return;
+    }
     showToast(`${llmName} autocomplete failed: ${err.message}`, 'err', 4000);
   } finally {
     if (sliderInFlight === job) {
@@ -1592,6 +1663,44 @@ export async function handleStudioAction(action, el, ev) {
       a.download = fname.endsWith('.json') ? fname : `${fname}.json`;
       a.click();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
+      return;
+    }
+
+    case 'pack-load-demo': {
+      if (el) el.disabled = true;
+      try {
+        const demoPack = await apiFetch('/api/pack/demo');
+        const res = await apiFetch('/api/pack/import', {
+          method: 'POST',
+          json: { mode: 'merge', data: demoPack },
+        });
+        pillsData = res.pills || pillsData;
+        slidersData = res.sliders || slidersData;
+        selectedPillIds.clear();
+        selectedSliderIds.clear();
+        if (!pillsData.some((p) => p.id === activePillId)) {
+          activePillId = pillsData[0]?.id || null;
+        }
+        if (!slidersData.some((s) => s.id === activeSliderId)) {
+          activeSliderId = slidersData[0]?.id || null;
+        }
+        syncCategoryDatalists();
+        renderPillsList();
+        populatePillForm(pillsData.find((p) => p.id === activePillId) || null);
+        renderSlidersList();
+        populateSliderForm(slidersData.find((s) => s.id === activeSliderId) || null);
+        refreshExportPreview();
+        const s = res.summary || {};
+        showToast(
+          `Loaded Starter Demo Pack: +${s.pills_added || 0}/${s.pills_updated || 0} pills, +${s.sliders_added || 0}/${s.sliders_updated || 0} sliders`,
+          'ok',
+          3200
+        );
+      } catch (err) {
+        showToast(`Failed to load demo pack: ${err.message}`, 'err', 3500);
+      } finally {
+        if (el) el.disabled = false;
+      }
       return;
     }
 

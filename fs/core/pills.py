@@ -97,7 +97,7 @@ def _trimmed(**fields: Any) -> dict[str, Any]:
         else:
             s = str(val or "").strip()
             if key in ("label", "text") and not s:
-                raise ValueError(f"«{key}» не може бути порожнім")
+                raise ValueError(f"'{key}' cannot be empty")
             out[key] = s
     return out
 
@@ -126,14 +126,14 @@ def update(pills_list: list[dict[str, Any]], pid: str, **fields: Any) -> list[di
             hit = True
         out.append(pill)
     if not hit:
-        raise ValueError(f"нема пігулки {pid}")
+        raise ValueError(f"Pill not found: {pid}")
     return out
 
 
 def delete(pills_list: list[dict[str, Any]], pid: str) -> list[dict[str, Any]]:
     out = [p for p in pills_list if p["id"] != pid]
     if len(out) == len(pills_list):
-        raise ValueError(f"нема пігулки {pid}")
+        raise ValueError(f"Pill not found: {pid}")
     return out
 
 
@@ -152,7 +152,7 @@ def bulk_set_hidden(
 def move(pills_list: list[dict[str, Any]], pid: str, delta: int) -> list[dict[str, Any]]:
     index = next((i for i, p in enumerate(pills_list) if p["id"] == pid), None)
     if index is None:
-        raise ValueError(f"нема пігулки {pid}")
+        raise ValueError(f"Pill not found: {pid}")
     target = max(0, min(len(pills_list) - 1, index + int(delta)))
     if target == index:
         return list(pills_list)

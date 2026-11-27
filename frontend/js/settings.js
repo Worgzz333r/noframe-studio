@@ -2,12 +2,15 @@
  * NoFrame Studio — Settings tab & Header live system status pills.
  */
 import { apiFetch } from './api.js';
-import { closeAllDropdowns, showToast, showConfirmModal } from './dom.js';
+import { closeAllDropdowns, esc, showToast, showConfirmModal } from './dom.js';
 import { state, setState, getLlmDisplayName } from './state.js';
 
 let currentConfig = null;
 let trayIpcAvailable = false;
 let browseInFlight = false;
+let selectedVramProfile = '8gb';
+let preflightOpen = null; // null = auto (open on issues), true/false = user override
+let preflightInFlight = null;
 
 const RETENTION_LABELS = {
   0: 'Unlimited',
@@ -20,6 +23,35 @@ const FORMAT_LABELS = {
   png: 'PNG (Lossless)',
   webp: 'WebP (95%)',
 };
+
+const VRAM_PROFILE_META = {
+  '8gb': {
+    label: '8 GB · Low VRAM',
+    hint: '--cache-none --disable-cuda-malloc --disable-async-offload --reserve-vram 2.5 · LLM -ngl 6',
+  },
+  '12gb': {
+    label: '12 GB · Balanced',
+    hint: '--reserve-vram 1.5 · LLM -ngl 16',
+  },
+  '16gb+': {
+    label: '16+ GB · Full Speed',
+    hint: 'No VRAM cap flags · LLM -ngl 99',
+  },
+  custom: {
+    label: 'Custom',
+    hint: 'Uses Extra ComfyUI Args only · LLM -ngl 6',
+  },
+};
+
+const LAUNCH_AFFECTING_KEYS = [
+  'comfy_dir',
+  'comfy_python',
+  'vram_profile',
+  'comfy_extra_args',
+  'llm_dir',
+  'llm_model',
+  'llm_mmproj',
+];
 
 function extractPortLabel(urlStr, fallbackPort) {
   try {
@@ -110,6 +142,7 @@ export function renderSystemStats(stats) {
 
   const comfyPort = extractPortLabel(stats.comfy_url || currentConfig?.comfy_url, '8188');
   const llmPort = extractPortLabel(stats.llm_url || currentConfig?.llm_url, '8081');
+  const prevComfyOnline = state.system?.comfy_online;
 
   if (state.system) {
     setState({
@@ -209,6 +242,9 @@ export function renderSystemStats(stats) {
   }
 
   renderHeaderBusyDots();
+  if (prevComfyOnline !== true && stats.comfy_online === true && state.activeTab === 'settings') {
+    loadPreflight({ autoExpandOnIssue: false });
+  }
 }
 
 function setDropdownSelected(menuId, valAttr, labelElId, labelText) {
@@ -220,6 +256,15 @@ function setDropdownSelected(menuId, valAttr, labelElId, labelText) {
   }
   const lbl = document.getElementById(labelElId);
   if (lbl) lbl.textContent = labelText;
+}
+
+function updateVramProfileUI(profile) {
+  const key = VRAM_PROFILE_META[profile] ? profile : '8gb';
+  selectedVramProfile = key;
+  const meta = VRAM_PROFILE_META[key];
+  setDropdownSelected('select-set-vram-profile', key, 'set-vram-profile-val', meta.label);
+  const hint = document.getElementById('set-vram-profile-hint');
+  if (hint) hint.textContent = meta.hint;
 }
 
 function applyConfigToForm(cfg) {
@@ -235,6 +280,10 @@ function applyConfigToForm(cfg) {
   setVal('cfg-llm-dir', cfg.llm_dir);
   setVal('cfg-llm-url', cfg.llm_url);
   setVal('cfg-output-dir', cfg.output_dir);
+  setVal('cfg-comfy-python', cfg.comfy_python || '');
+  setVal('cfg-comfy-extra-args', cfg.comfy_extra_args || '');
+  setVal('cfg-llm-model', cfg.llm_model || 'Qwen3-VL-4B-Q4_K_M.gguf');
+  setVal('cfg-llm-mmproj', cfg.llm_mmproj || 'mmproj-F16.gguf');
 
   const autoComfy = document.getElementById('cfg-auto-comfy');
   if (autoComfy) autoComfy.checked = Boolean(cfg.auto_start_comfy);
@@ -247,6 +296,7 @@ function applyConfigToForm(cfg) {
 
   const fmt = (cfg.save_format || 'png').toLowerCase();
   setDropdownSelected('select-set-format', fmt, 'set-format-val', FORMAT_LABELS[fmt] || 'PNG (Lossless)');
+  updateVramProfileUI(String(cfg.vram_profile || '8gb').toLowerCase());
   setState({ settingsDirty: false });
 }
 
@@ -256,15 +306,134 @@ function readConfigFromForm() {
   const autoLlm = document.getElementById('cfg-auto-llm')?.checked ?? true;
   return {
     comfy_dir: getVal('cfg-comfy-dir'),
+    comfy_python: getVal('cfg-comfy-python'),
     comfy_url: getVal('cfg-comfy-url'),
     llm_dir: getVal('cfg-llm-dir'),
     llm_url: getVal('cfg-llm-url'),
+    llm_model: getVal('cfg-llm-model') || 'Qwen3-VL-4B-Q4_K_M.gguf',
+    llm_mmproj: getVal('cfg-llm-mmproj') || 'mmproj-F16.gguf',
+    vram_profile: selectedVramProfile || '8gb',
+    comfy_extra_args: getVal('cfg-comfy-extra-args'),
     output_dir: getVal('cfg-output-dir'),
     auto_start_comfy: autoComfy,
     auto_start_llm: autoLlm,
     history_limit: currentConfig?.history_limit ?? 0,
     save_format: currentConfig?.save_format ?? 'png',
   };
+}
+
+function renderServiceErrorBox(elId, errMsg) {
+  const el = document.getElementById(elId);
+  if (!el) return;
+  if (!errMsg) {
+    el.classList.add('hidden');
+    el.innerHTML = '';
+    return;
+  }
+  el.innerHTML = `
+    <span class="fs-svc-err-msg">${esc(errMsg)}</span>
+    <button type="button" data-action="open-folder" data-target="logs" class="fs-svc-err-link">Open Logs</button>
+  `;
+  el.classList.remove('hidden');
+}
+
+function setPreflightListOpen(isOpen) {
+  const listEl = document.getElementById('set-preflight-list');
+  const toggleBtn = document.getElementById('btn-preflight-toggle');
+  if (listEl) listEl.classList.toggle('hidden', !isOpen);
+  if (toggleBtn) toggleBtn.classList.toggle('is-open', isOpen);
+}
+
+function renderPreflight(data, { autoExpandOnIssue = true } = {}) {
+  if (!data) return;
+  const svcErrs = data.service_errors || {};
+  renderServiceErrorBox('svc-comfy-err', svcErrs.comfy || '');
+  renderServiceErrorBox('svc-llm-err', svcErrs.llm || '');
+
+  const summary = data.summary || {};
+  const missingReq = Number(summary.missing_required || 0);
+  const warnings = Number(summary.warnings || 0);
+  const okCount = Number(summary.ok_count || 0);
+  const reqTotal = Number(summary.required_total || 0);
+  const hasSvcErr = Boolean(svcErrs.comfy || svcErrs.llm);
+
+  const dotEl = document.getElementById('set-preflight-dot');
+  const sumEl = document.getElementById('set-preflight-summary');
+  const listEl = document.getElementById('set-preflight-list');
+
+  let stateClass = 'is-ok';
+  let sumText = `Ready · ${okCount}/${reqTotal}`;
+  if (missingReq > 0 || hasSvcErr) {
+    stateClass = 'is-missing';
+    const issueTotal = missingReq + (hasSvcErr ? 1 : 0);
+    sumText = `${issueTotal} issue${issueTotal === 1 ? '' : 's'}`;
+  } else if (warnings > 0) {
+    stateClass = 'is-warn';
+    sumText = `Ready · ${warnings} optional`;
+  }
+
+  if (dotEl) {
+    dotEl.classList.remove('is-ok', 'is-warn', 'is-missing');
+    dotEl.classList.add(stateClass);
+  }
+  if (sumEl) {
+    sumEl.classList.remove('is-ok', 'is-warn', 'is-missing');
+    sumEl.classList.add(stateClass);
+    sumEl.textContent = sumText;
+  }
+
+  if (listEl) {
+    const badgeLabel = { ok: 'OK', missing: 'Missing', warn: 'Optional', skipped: 'Skipped' };
+    const checks = Array.isArray(data.checks) ? data.checks : [];
+    const renderRows = (arr) =>
+      arr
+        .map((c) => {
+          const st = ['ok', 'missing', 'warn', 'skipped'].includes(c.status) ? c.status : 'skipped';
+          return `
+            <div class="fs-preflight-row">
+              <div class="fs-preflight-row-main">
+                <div class="fs-preflight-row-title">${esc(c.label)}</div>
+                <div class="fs-preflight-row-detail">${esc(c.detail)}</div>
+              </div>
+              <span class="fs-preflight-badge is-${st}">${esc(badgeLabel[st] || st)}</span>
+            </div>
+          `;
+        })
+        .join('');
+    const comfyChecks = checks.filter((c) => c.group !== 'llm');
+    const llmChecks = checks.filter((c) => c.group === 'llm');
+    let html = '';
+    if (comfyChecks.length) {
+      html += `<div class="fs-preflight-group">ComfyUI</div>${renderRows(comfyChecks)}`;
+    }
+    if (llmChecks.length) {
+      html += `<div class="fs-preflight-group">LLM Sidecar (Optional)</div>${renderRows(llmChecks)}`;
+    }
+    listEl.innerHTML = html;
+  }
+
+  if (preflightOpen === null && autoExpandOnIssue) {
+    setPreflightListOpen(missingReq > 0 || hasSvcErr);
+  } else if (preflightOpen !== null) {
+    setPreflightListOpen(Boolean(preflightOpen));
+  }
+}
+
+export async function loadPreflight({ autoExpandOnIssue = true } = {}) {
+  if (preflightInFlight) return preflightInFlight;
+  preflightInFlight = (async () => {
+    try {
+      const data = await apiFetch('/api/system/preflight');
+      renderPreflight(data, { autoExpandOnIssue });
+      return data;
+    } catch (err) {
+      console.error('[settings preflight]', err);
+      return null;
+    } finally {
+      preflightInFlight = null;
+    }
+  })();
+  return preflightInFlight;
 }
 
 async function refreshSystemStatusOnly() {
@@ -288,6 +457,7 @@ export async function loadSettingsData() {
     if (!state.settingsDirty || !currentConfig) {
       applyConfigToForm(cfg);
     }
+    loadPreflight({ autoExpandOnIssue: true });
   } catch (err) {
     console.error('[settings load]', err);
   }
@@ -296,6 +466,7 @@ export async function loadSettingsData() {
 async function saveConfigPatch(patch, confirm = false) {
   const saveBtn = document.querySelector('[data-action="config-save"]');
   if (saveBtn) saveBtn.disabled = true;
+  const prevCfg = currentConfig ? { ...currentConfig } : {};
   try {
     const res = await apiFetch('/api/config', {
       method: 'PUT',
@@ -324,10 +495,20 @@ async function saveConfigPatch(patch, confirm = false) {
         setDropdownSelected('select-set-retention', lim, 'set-retention-val', RETENTION_LABELS[lim] || `Keep last ${lim}`);
         const fmt = (res.config.save_format || 'png').toLowerCase();
         setDropdownSelected('select-set-format', fmt, 'set-format-val', FORMAT_LABELS[fmt] || 'PNG (Lossless)');
+        updateVramProfileUI(String(res.config.vram_profile || '8gb').toLowerCase());
       }
     }
-    showToast('Configuration saved', 'ok', 2200);
+    const launchChanged = LAUNCH_AFFECTING_KEYS.some(
+      (k) => k in patch && String(prevCfg[k] ?? '') !== String(res.config?.[k] ?? patch[k] ?? ''),
+    );
+    const anyOnline = Boolean(state.system?.comfy_online || state.system?.llm_online);
+    if (launchChanged && anyOnline) {
+      showToast('Configuration saved — restart ComfyUI / LLM to apply launch changes', 'info', 4200);
+    } else {
+      showToast('Configuration saved', 'ok', 2200);
+    }
     refreshSystemStatusOnly();
+    loadPreflight({ autoExpandOnIssue: true });
   } catch (err) {
     applyConfigToForm(currentConfig);
     showToast(`Failed to save config: ${err.message}`, 'err', 4000);
@@ -336,12 +517,82 @@ async function saveConfigPatch(patch, confirm = false) {
   }
 }
 
+export async function ensureLlmSidecarOrPrompt({
+  actionLabel = 'enhance the prompt',
+  confirmLabel = 'Start Sidecar',
+  onStarting = null,
+  forcePrompt = false,
+} = {}) {
+  if (!forcePrompt) {
+    if (state.system?.llm_online === true) {
+      return { ready: true };
+    }
+    if (state.system?.llm_online == null) {
+      try {
+        const st = await apiFetch('/api/system/status');
+        renderSystemStats(st);
+        if (st?.llm_online === true) {
+          return { ready: true };
+        }
+      } catch (_) {}
+    }
+  }
+
+  const confirmed = await showConfirmModal({
+    kicker: 'LLM Sidecar Offline',
+    title: 'Start LLM Sidecar?',
+    message: `LLM Sidecar is currently stopped. Start it now to ${actionLabel}?`,
+    confirmLabel,
+    cancelLabel: 'Cancel',
+    danger: false,
+  });
+  if (!confirmed) {
+    return { ready: false, cancelled: true };
+  }
+
+  try {
+    await apiFetch('/api/system/service/llm/start', { method: 'POST' });
+  } catch (err) {
+    if (err.status === 503) {
+      showToast('Tray IPC unavailable — start LLM Sidecar manually via start_studio.bat / Settings', 'warn', 4500);
+    } else {
+      showToast(`Failed to start LLM Sidecar: ${err.message}`, 'err', 4000);
+    }
+    return { ready: false, error: err.message };
+  }
+
+  onStarting?.();
+
+  const deadline = Date.now() + 60000;
+  while (Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 1200));
+    try {
+      const st = await apiFetch('/api/system/status');
+      renderSystemStats(st);
+      if (st?.llm_online) {
+        showToast('LLM Sidecar is online', 'ok', 2000);
+        return { ready: true, started: true };
+      }
+      if (st?.service_errors?.llm) {
+        showToast(`LLM Sidecar failed to start: ${st.service_errors.llm}`, 'err', 5000);
+        return { ready: false, error: st.service_errors.llm };
+      }
+    } catch (_) {}
+  }
+
+  showToast('LLM Sidecar did not come online within 60s — check Settings -> Open Logs', 'err', 5000);
+  return { ready: false, error: 'timeout' };
+}
+
 async function handleServiceAction(svc, action) {
   try {
     await apiFetch(`/api/system/service/${encodeURIComponent(svc)}/${encodeURIComponent(action)}`, { method: 'POST' });
     const label = svc === 'comfy' ? 'ComfyUI' : 'Qwen VL';
     showToast(`${label}: ${action} requested via tray`, 'ok', 2500);
-    setTimeout(refreshSystemStatusOnly, 1500);
+    setTimeout(() => {
+      refreshSystemStatusOnly();
+      loadPreflight({ autoExpandOnIssue: true });
+    }, 1500);
   } catch (err) {
     if (err.status === 503) {
       showToast('Tray IPC unavailable — launch via start_studio.bat / fs_tray.py', 'warn', 4500);
@@ -390,22 +641,25 @@ export async function handleSettingsAction(action, el) {
       }
       return;
 
-    case 'browse-output-dir':
-      if (browseInFlight) return;
+    case 'browse-dir':
+    case 'browse-output-dir': {
+      if (browseInFlight) {
+        showToast('Folder picker is already open — check your taskbar or Alt+Tab', 'info', 2600);
+        return;
+      }
       browseInFlight = true;
       if (el) el.disabled = true;
       try {
-        const cur = document.getElementById('cfg-output-dir')?.value || '';
+        const targetId = el?.dataset?.targetInput || 'cfg-output-dir';
+        const inp = document.getElementById(targetId);
+        const cur = inp?.value || '';
         const res = await apiFetch('/api/system/browse-dir', {
           method: 'POST',
           json: { initial_dir: cur },
         });
-        if (res.path) {
-          const inp = document.getElementById('cfg-output-dir');
-          if (inp && inp.value !== res.path) {
-            inp.value = res.path;
-            setState({ settingsDirty: true });
-          }
+        if (res.path && inp && inp.value !== res.path) {
+          inp.value = res.path;
+          setState({ settingsDirty: true });
         }
       } catch (err) {
         showToast(`Browse failed: ${err.message}`, 'err', 3500);
@@ -414,6 +668,75 @@ export async function handleSettingsAction(action, el) {
         if (el) el.disabled = false;
       }
       return;
+    }
+
+    case 'select-vram-profile': {
+      const val = String(el?.dataset?.value || '8gb').toLowerCase();
+      closeAllDropdowns();
+      updateVramProfileUI(val);
+      return saveConfigPatch({ vram_profile: selectedVramProfile });
+    }
+
+    case 'toggle-launch-adv': {
+      const body = document.getElementById('set-launch-adv-body');
+      const btn = document.getElementById('btn-launch-adv-toggle');
+      if (body) {
+        const nextOpen = body.classList.contains('hidden');
+        body.classList.toggle('hidden', !nextOpen);
+        btn?.classList.toggle('is-open', nextOpen);
+      }
+      return;
+    }
+
+    case 'preflight-toggle': {
+      const listEl = document.getElementById('set-preflight-list');
+      const currentlyOpen = listEl ? !listEl.classList.contains('hidden') : false;
+      preflightOpen = !currentlyOpen;
+      setPreflightListOpen(preflightOpen);
+      return;
+    }
+
+    case 'preflight-run': {
+      if (el) el.disabled = true;
+      try {
+        const res = await loadPreflight({ autoExpandOnIssue: true });
+        if (res?.summary?.ready) {
+          showToast('Environment check passed', 'ok', 2200);
+        } else if (res) {
+          showToast('Environment check found missing items', 'warn', 3200);
+        }
+      } finally {
+        if (el) el.disabled = false;
+      }
+      return;
+    }
+
+    case 'copy-diagnostics': {
+      if (el) el.disabled = true;
+      try {
+        const res = await apiFetch('/api/system/diagnostics');
+        const txt = res?.text || '';
+        if (!txt) throw new Error('Empty diagnostics report');
+        if (navigator.clipboard?.writeText) {
+          await navigator.clipboard.writeText(txt);
+        } else {
+          const ta = document.createElement('textarea');
+          ta.value = txt;
+          ta.style.position = 'fixed';
+          ta.style.opacity = '0';
+          document.body.appendChild(ta);
+          ta.select();
+          document.execCommand('copy');
+          ta.remove();
+        }
+        showToast('Diagnostics copied to clipboard', 'ok', 2400);
+      } catch (err) {
+        showToast(`Failed to copy diagnostics: ${err.message}`, 'err', 3500);
+      } finally {
+        if (el) el.disabled = false;
+      }
+      return;
+    }
 
     case 'config-test': {
       const connEl = document.getElementById('set-conn-result');
@@ -547,7 +870,17 @@ export function initSettings() {
   autoComfy?.addEventListener('change', () => saveConfigPatch({ auto_start_comfy: autoComfy.checked }));
   autoLlm?.addEventListener('change', () => saveConfigPatch({ auto_start_llm: autoLlm.checked }));
 
-  for (const id of ['cfg-comfy-dir', 'cfg-comfy-url', 'cfg-llm-dir', 'cfg-llm-url', 'cfg-output-dir']) {
+  for (const id of [
+    'cfg-comfy-dir',
+    'cfg-comfy-url',
+    'cfg-llm-dir',
+    'cfg-llm-url',
+    'cfg-output-dir',
+    'cfg-comfy-python',
+    'cfg-comfy-extra-args',
+    'cfg-llm-model',
+    'cfg-llm-mmproj',
+  ]) {
     document.getElementById(id)?.addEventListener('input', () => {
       setState({ settingsDirty: true });
     });

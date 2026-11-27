@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="uk">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -12,10 +12,10 @@ h1{font-size:25px;margin:0 0 8px}p{color:#aab1bf;margin:0 0 26px}.row{display:fl
 </style>
 </head>
 <body><main>
-<h1>NoFrame Studio</h1><p>Запускаю локальну студію</p>
-<div class="row" id="uirow"><span class="label">Інтерфейс</span><span class="state"><i class="dot"></i><span id="ui">Запускається…</span></span></div>
-<div class="row" id="comfyrow"><span class="label">ComfyUI</span><span class="state"><i class="dot"></i><span id="comfy">Перевіряю…</span></span></div>
-<p class="hint" id="hint">Сторінка автоматично перейде в інтерфейс, щойно він буде готовий.</p>
+<h1>NoFrame Studio</h1><p>Starting local studio</p>
+<div class="row" id="uirow"><span class="label">Interface</span><span class="state"><i class="dot"></i><span id="ui">Starting…</span></span></div>
+<div class="row" id="comfyrow"><span class="label">ComfyUI</span><span class="state"><i class="dot"></i><span id="comfy">Checking…</span></span></div>
+<p class="hint" id="hint">This page will open the interface automatically once it is ready.</p>
 </main>
 <script>
 const appUrl='http://127.0.0.1:7860';
@@ -30,20 +30,20 @@ async function tick(){
   try{
     const states=await Promise.all([probe(appHealthUrl),probe(comfyUrl)]);
     const uiUp=states[0], comfyUp=states[1];
-    document.getElementById('comfy').textContent=comfyUp?'Готовий':'Запускається…';
+    document.getElementById('comfy').textContent=comfyUp?'Ready':'Starting…';
     document.getElementById('comfyrow').className='row '+(comfyUp?'ready':'');
     if(uiUp){
       if(timerId)clearInterval(timerId);
-      document.getElementById('ui').textContent='Готовий, відкриваю…';
+      document.getElementById('ui').textContent='Ready, opening…';
       document.getElementById('uirow').className='row ready';
       location.replace(appUrl);
       return;
     }
     if(Date.now()-began>360000){
       if(timerId)clearInterval(timerId);
-      document.getElementById('ui').textContent='Не відповідає';
+      document.getElementById('ui').textContent='Not responding';
       document.getElementById('uirow').className='row failed';
-      document.getElementById('hint').textContent='Перевірте журнал запуску logs/ui_log.txt.';
+      document.getElementById('hint').textContent='Check startup logs in logs/ui_log.txt.';
     }
   }finally{probing=false}
 }

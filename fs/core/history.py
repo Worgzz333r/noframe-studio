@@ -511,13 +511,22 @@ def get_record_detail(gen_id: str) -> dict[str, Any] | None:
         except Exception:
             pass
 
+    src_id = rec.get("source_gen_id")
+    source_gen_seq = None
+    if src_id:
+        for idx, r in enumerate(all_recs):
+            if r.get("id") == src_id:
+                source_gen_seq = idx + 1
+                break
+
     return {
         "id": rec["id"],
         "seq": seq_num,
         "ts": rec.get("ts", ""),
         "tab": rec.get("tab", "qwen"),
         "bookmarked": bool(rec.get("bookmarked")),
-        "source_gen_id": rec.get("source_gen_id"),
+        "source_gen_id": src_id,
+        "source_gen_seq": source_gen_seq,
         "prompt": rec.get("prompt") or "",
         "prompt_raw": rec.get("prompt_raw") or rec.get("prompt") or "",
         "params": p,

@@ -1,11 +1,13 @@
 # NoFrame Studio
 
-Локальний генератор і редактор зображень на базі **Qwen Image 2.1 UC int8** (8 ГБ VRAM):
-**FastAPI + Vanilla HTML/CSS/JS** (`:7860`, 100% offline) → **ComfyUI** (`:8188`) → **Qwen3-VL 4B sidecar** (`:8081`).
+Local image generator and masked editor built for **Qwen Image 2.1 UC int8**:
+**FastAPI + Vanilla HTML/CSS/JS** (`:7860`, 100% offline) → **ComfyUI** (`:8188`) → **Qwen3-VL 4B sidecar** (`:8081`, optional).
+
+For step-by-step beta setup on a fresh Windows machine, see **[INSTALL.md](INSTALL.md)**.
 
 ---
 
-## Архітектура
+## Architecture
 
 ```mermaid
 flowchart LR
@@ -27,84 +29,76 @@ flowchart LR
     API --> Config["fs/core/config.py"]
 ```
 
-### Структура проєкту
+### Project Structure
 
 ```text
-d:\AI\imagegen\
-├── app_comfy.py                 # Тонкий Uvicorn entrypoint (127.0.0.1:7860, tray mutex/job guard)
-├── fs_tray.py                   # Системний трей (власник Windows Job + локальний IPC для Services і Browse)
-├── start_studio.bat             # Основний запуск (startup.html + fs_tray.py)
-├── startup.html                 # Екран завантаження з авто-переходом на :7860
+NoFrameStudio/
+├── setup.bat                    # Creates .venv, installs UI deps, initializes app_config.json
+├── start_studio.bat             # Main launcher (startup.html + fs_tray.py)
+├── noframe_studio.vbs           # Silent tray launcher (no console window)
+├── startup.html                 # Local startup splash that redirects to :7860
+├── app_comfy.py                 # Thin Uvicorn entrypoint (127.0.0.1:7860, tray mutex/job guard)
+├── fs_tray.py                   # System tray manager (Windows Job + IPC for Services & Browse)
 ├── fs/
 │   ├── core/
-│   │   ├── config.py            # ROOT_DIR, app_config.json (reload + atomic write), ui_settings_v2.json
-│   │   ├── comfy.py             # ComfyUI HTTP/WS хелпери, VRAM без torch, list_loras, build_qwen_workflow, NODE_PHASES
-│   │   ├── enhancer.py          # Qwen3-VL 4B клієнт, apply_pills / apply_sliders / slider_uc, autocomplete
-│   │   ├── pipeline.py          # Пайплайн: mask_to_binary, crop/stitch, enhance, prepare_and_submit, check_and_finish
-│   │   ├── queue.py             # Двошарова черга (fs_jobs.json, depth=1 у ComfyUI, WS + HTTP fallback, recovery)
-│   │   ├── history.py           # history.jsonl (міграція id/bookmarked/source_gen_id), Keep last N, lazy WebP thumbs, orphans
-│   │   ├── pills.py             # CRUD pills.json (необмежена кількість, RLock + atomic write)
-│   │   └── sliders.py           # CRUD sliders.json (словникова адресація {id: val}, RLock + atomic write)
+│   │   ├── config.py            # app_config.json (VRAM profiles, comfy_python auto-detect), ui_settings_v2.json
+│   │   ├── comfy.py             # ComfyUI HTTP/WS client, VRAM without torch, /object_info, Qwen 2.1 workflow
+│   │   ├── enhancer.py          # Qwen3-VL 4B sidecar client, apply_pills / apply_sliders / slider_uc, autocomplete
+│   │   ├── pipeline.py          # mask_to_binary, crop/stitch, enhance, prepare_and_submit, check_and_finish, friendly errors
+│   │   ├── queue.py             # Two-layer persistent queue (fs_jobs.json, depth=1 in ComfyUI, WS + HTTP fallback)
+│   │   ├── history.py           # history.jsonl, Keep last N, lazy WebP thumbs, orphans scan/import
+│   │   ├── pills.py             # CRUD pills.json (unlimited, RLock + atomic write)
+│   │   └── sliders.py           # CRUD sliders.json (dict-addressed {id: val}, clean start, RLock + atomic write)
 │   ├── api/
 │   │   ├── app.py               # FastAPI, Host/Origin CSRF middleware, thread-safe SSE /api/events, static mount
 │   │   ├── routes_edit.py       # /api/enhance, /api/generate, /api/models, /api/queue/*, /media/queue/*
 │   │   ├── routes_library.py    # /api/library/*, /api/library/{id}/regenerate, /media/history/*, /api/system/orphans/*
-│   │   ├── routes_studio.py     # /api/pills/*, /api/sliders/*, /api/pack/export|import
-│   │   └── routes_system.py     # /api/system/*, /api/config, /api/ui-settings
-│   └── prompts/                 # Системні промпти для Qwen3-VL 4B (enhancer, pills, sliders)
+│   │   ├── routes_studio.py     # /api/pills/*, /api/sliders/*, /api/pack/demo, /api/pack/export|import
+│   │   └── routes_system.py     # /api/system/status|preflight|diagnostics, /api/config, /api/ui-settings
+│   └── prompts/                 # System prompts for Qwen3-VL 4B
 ├── frontend/                    # 100% offline UI (0 CDN, 0 build step)
-│   ├── index.html               # 4 вкладки + Queue Pill/Drawer + Help/Lightbox/Delete модалки
-│   ├── assets/                  # Локальні woff2 шрифти (Inter, Space Grotesk) + лого/іконка
-│   ├── css/                     # tokens.css, components.css, canvas.css, pages.css, fonts.css, tailwind.min.css
-│   └── js/                      # Нативні ES-модулі: main, state, api, dom, i18n, canvas, edit, queue, library, viewer, studio, settings
-├── tests/                       # Автотести: queue, edit API, workflow golden, history v2, studio v2, pills, sliders, snippet_matrix
-├── history/                     # Локальна бібліотека генерацій (history.jsonl, out/, raw/, refs/, masks/, thumbs/, queue_staging/)
-└── design/                      # Макети та план рефактору (refactor-plan.md)
+├── tests/                       # Unit & integration tests + snippet_matrix
+└── history/                     # Local generation library (created at runtime)
 ```
 
 ---
 
-## Основні можливості
+## Key Features
 
 - **Qwen Edit + Mask Canvas Editor (`frontend/js/canvas.js`):**
-  - Brush (`B`), Eraser (`E`), полігональне Lasso (`L`, `Alt+drag` стирає), Magic Wand (`W`, `Alt+click` віднімає, толерантність `1..128`), Invert (`I`).
-  - Зум у точку курсора (`wheel`, `1:1`, `+`/`−`, `0`/`Fit`), `Space`/СКМ pan, `MAXSIDE=2560`, Undo/Redo (30 кроків, 1-байтні альфа-зліпки), фулскрін (`Esc`), drag&drop і `Ctrl+V`.
-  - Авто-сесія в `IndexedDB` (`noframe_studio_db`): кадр і маска відновлюються після `F5` або рестарту UI.
-  - Передача зображення й маски на сервер як **бінарні lossless PNG `Blob`** через `multipart/form-data` — при масковому кропі зовнішні пікселі збігаються **біт-у-біт** (diff = `0`).
-- **Двошарова черга (`fs/core/queue.py`):**
-  - Очікуючі задачі зберігаються у `fs_jobs.json`, вхідні файли — у `history/queue_staging/{job_id}/`, у ComfyUI одночасно подається не більше **1** задачі.
-  - Живий прогрес через WebSocket `/ws?clientId=...` (`NODE_PHASES` + `Sampling step/total`) із прозорим фолбеком на HTTP-полінг.
-  - Чесна пауза (`Paused · finishing current`), двоклік-підтвердження `Stop` / `Stop All`, перевпорядкування (`↑`/`↓`), клік по активній або очікуючій задачі завантажує її параметри та картинки в редактор.
-  - Відновлення після крашу/рестарту UI разом зі стичем маски (`work_image` у `queue_staging/`).
-- **Library & Unified Viewer:** фільтри (`All`, `Bookmarked`, `Model`, `LoRA`), сітка `8x/6x/4x`, infinite scroll, ліниві WebP-мініатюри, `Keep last N` із захистом закладок і спільних файлів, Fullscreen Lightbox + Split Compare (`Pick 2` і `Ref vs Result`), `Load in Editor`, `Regenerate (new seed)`.
-- **Studio:** необмежені Prompt Pills (із взаємовиключними групами `group`) і Modifier Sliders (адресація `{id: val}`, drift-lock і negative `uc`), неруйнівне автодоповнення `Complete with Qwen 4B`, Export/Import пакетів (`Merge`/`Replace`).
-- **Settings & Tray IPC:** живі статус-піли в хедері, VRAM без `torch`, керування сервісами (`Start`/`Restart`/`Stop`) і нативний `Browse` через локальний IPC трею, `Free VRAM`, `Scan/Import Orphans`, `Save Format (PNG/WebP)`.
+  - Brush (`B`), Eraser (`E`), polygonal Lasso (`L`, `Alt+drag` erases), Magic Wand (`W`, `Alt+click` subtracts, tolerance `1..128`), Grow/Shrink/Peek, Invert (`I`).
+  - Zoom to cursor (`wheel`, `1:1`, `+`/`-`, `0`/`Fit`), `Space`/MMB pan, `MAXSIDE=2560`, 30-step Undo/Redo, fullscreen (`Esc`), drag&drop and `Ctrl+V`.
+  - Auto-persisted session in `IndexedDB` (`noframe_studio_db`) and lossless PNG `Blob` uploads.
+- **Two-Layer Queue (`fs/core/queue.py`):**
+  - Persistent `fs_jobs.json` + `history/queue_staging/{job_id}/`, depth=1 in ComfyUI, live WebSocket progress (`NODE_PHASES` + `Sampling step/total`) with HTTP fallback, honest pause, reorder, and crash recovery.
+- **Library & Unified Viewer:** filters (`All`, `Bookmarked`, `Model`, `LoRA`), text/seed search, `8x/6x/4x` grid, infinite scroll, lazy WebP thumbs, `Keep last N` protecting bookmarks and shared files, Lightbox Zoom/Pan + Split Compare (`Pick 2` and `Ref vs Result`), `Load in Editor`, `Regenerate (new seed)`.
+- **Studio:** unlimited Prompt Pills and Modifier Sliders (clean start with 1-click **Load Starter Demo Pack**), AI autocomplete with field locks, Export/Import packs (`Merge`/`Replace`).
+- **Settings & Diagnostics:** live header status pills, VRAM telemetry without `torch`, tray-backed service controls and native `Browse` dialogs, **VRAM Profiles** (`8gb` / `12gb` / `16gb+` / `custom`), **Environment Check** (preflight), **Open Logs**, and **Copy Diagnostics**.
 
 ---
 
-## Запуск
+## Quick Start
 
-- **Рекомендовано:** подвійний клік по `start_studio.bat` або `filthy_studios.vbs` (піднімає `fs_tray.py` → `app_comfy.py`, `ComfyUI`, `Qwen3-VL 4B` під єдиним Windows Job).
-- **Dev / без трею:**
-  ```powershell
-  $env:FS_ALLOW_NO_TRAY="1"
-  .venv\Scripts\python.exe app_comfy.py
-  ```
-  Відкрити `http://127.0.0.1:7860/`.
+1. Run **`setup.bat`** once to create `.venv`, install UI dependencies, and initialize `app_config.json`.
+2. Start with **`start_studio.bat`** or **`noframe_studio.vbs`**.
+3. Dev / headless without tray:
+   ```powershell
+   $env:FS_ALLOW_NO_TRAY="1"
+   .venv\Scripts\python.exe app_comfy.py
+   ```
+   Open `http://127.0.0.1:7860/`.
 
 ---
 
-## Тести
+## Tests
 
 ```powershell
-# Юніт- та інтеграційні тести (70 кейсів)
+# Unit & integration tests
 .venv\Scripts\python.exe -m unittest discover -s tests -p "test_*.py"
 
-# Матриця сніпетів пігулок і слайдерів (160 комбінацій)
+# Pill & slider snippet matrix (160 combinations)
 .venv\Scripts\python.exe tests/snippet_matrix.py
 
-# Перевірка синтаксису JS-модулів
-Get-ChildItem frontend/js/*.js | ForEach-Object { node --check $_.FullName }
+# JS syntax check
+Get-ChildItem frontend/js/*.js, frontend/js/locales/*.js | ForEach-Object { node --check $_.FullName }
 ```
-
-> Старий Gradio-білд збережено в окремій гілці `legacy/gradio` для аварійного відкату.

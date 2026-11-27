@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import json
 import os
+import platform
 import subprocess
 import sys
 import time
 import urllib.request
+from collections import deque
 from pathlib import Path
 from typing import Any
 
@@ -109,6 +111,7 @@ def get_system_status():
         "history_count": h_count,
         "history_size_mb": h_mb,
         "tray_ipc_available": bool(port and token),
+        "service_errors": _fetch_tray_service_errors(timeout=0.4) if (port and token) else {},
         "comfy_url": config.comfy_url(),
         "llm_url": config.llm_url(),
     }
@@ -123,6 +126,311 @@ def post_free_vram():
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=502)
 
 
+def _fetch_tray_service_errors(timeout: float = 0.8) -> dict[str, str]:
+    try:
+        res = _call_tray_ipc("/service-errors", {}, timeout=timeout)
+        errs = res.get("errors") if isinstance(res, dict) else None
+        if isinstance(errs, dict):
+            return {str(k): str(v) for k, v in errs.items() if v}
+    except Exception:
+        pass
+    return {}
+
+
+def _match_model_in_choices(choices: list[str], filename: str) -> bool:
+    target = filename.lower()
+    return any(os.path.basename(str(c).replace("\\", "/")).lower() == target for c in choices)
+
+
+def _find_model_file(base_dir: str, rel_folders: tuple[str, ...], filename: str) -> str | None:
+    if not base_dir or not os.path.isdir(base_dir):
+        return None
+    target = filename.lower()
+    for rel in rel_folders:
+        folder = os.path.join(base_dir, rel)
+        if not os.path.isdir(folder):
+            continue
+        direct = os.path.join(folder, filename)
+        if os.path.isfile(direct):
+            return direct
+        try:
+            for root, _dirs, files in os.walk(folder):
+                for fname in files:
+                    if fname.lower() == target:
+                        return os.path.join(root, fname)
+        except OSError:
+            continue
+    return None
+
+
+def _tail_log_lines(path: Path, max_lines: int = 40) -> list[str]:
+    if not path.is_file():
+        return []
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            return [line.rstrip("\r\n") for line in deque(f, maxlen=max_lines)]
+    except OSError as exc:
+        return [f"<unreadable: {exc}>"]
+
+
+def collect_preflight() -> dict[str, Any]:
+    """Run environment and model/node readiness checks for ComfyUI and LLM sidecar."""
+    cdir = config.comfy_dir()
+    ldir = config.llm_dir()
+    c_url = config.comfy_url()
+    l_url = config.llm_url()
+    comfy_on = comfy.check_comfy_online(c_url, timeout=1.5)
+    llm_on = comfy.check_llm_online(l_url, timeout=1.5)
+    service_errors = _fetch_tray_service_errors()
+
+    explicit_py = config.comfy_python()
+    resolved_py = config.resolve_comfy_python(cdir)
+    py_source = "custom" if explicit_py else "auto"
+
+    checks: list[dict[str, Any]] = []
+
+    # 1. ComfyUI directory & main.py
+    main_py = os.path.join(cdir, "main.py") if cdir else ""
+    cdir_ok = bool(cdir and os.path.isdir(cdir) and os.path.isfile(main_py))
+    checks.append(
+        {
+            "id": "comfy_dir",
+            "group": "comfy",
+            "label": "ComfyUI Directory",
+            "status": "ok" if cdir_ok else "missing",
+            "required": True,
+            "detail": cdir if cdir_ok else f"Missing main.py in {cdir or '(empty)'}",
+        }
+    )
+
+    # 2. ComfyUI Python executable
+    py_ok = bool(resolved_py and os.path.isfile(resolved_py))
+    checks.append(
+        {
+            "id": "comfy_python",
+            "group": "comfy",
+            "label": "ComfyUI Python",
+            "status": "ok" if py_ok else "missing",
+            "required": True,
+            "detail": f"{resolved_py} ({py_source})" if py_ok else f"Not found: {resolved_py or '(empty)'}",
+        }
+    )
+
+    # 3-5. Required Qwen 2.1 models (prefer live /object_info when ComfyUI is online, fallback to disk)
+    model_specs = [
+        (
+            "model_unet",
+            "Qwen 2.1 UNET",
+            comfy.QWEN_UNET_UC_INT8,
+            "UNETLoader",
+            "unet_name",
+            ("models/diffusion_models", "models/unet"),
+            True,
+        ),
+        (
+            "model_clip",
+            "Qwen3-VL CLIP",
+            comfy.QWEN_CLIP,
+            "CLIPLoader",
+            "clip_name",
+            ("models/text_encoders", "models/clip"),
+            True,
+        ),
+        (
+            "model_vae",
+            "Qwen 2.1 VAE",
+            comfy.QWEN_VAE,
+            "VAELoader",
+            "vae_name",
+            ("models/vae",),
+            True,
+        ),
+    ]
+    for cid, label, fname, node_name, input_key, folders, req in model_specs:
+        found_online = False
+        if comfy_on:
+            info = comfy.get_object_info(node_name, base_url=c_url, timeout=2.0)
+            choices = comfy.extract_loader_choices(info, node_name, input_key)
+            found_online = _match_model_in_choices(choices, fname)
+        found_disk = _find_model_file(cdir, folders, fname)
+        ok = found_online or bool(found_disk)
+        detail = fname
+        if ok and found_online and not found_disk:
+            detail = f"{fname} (via ComfyUI)"
+        elif not ok:
+            detail = f"Missing {fname} in {', '.join(folders)}"
+        checks.append(
+            {
+                "id": cid,
+                "group": "comfy",
+                "label": label,
+                "status": "ok" if ok else "missing",
+                "required": req,
+                "detail": detail,
+            }
+        )
+
+    # 6. Native Qwen 2.1 nodes (verified when ComfyUI is online)
+    if comfy_on:
+        has_enc = comfy.get_object_info("TextEncodeQwenImage21", base_url=c_url, timeout=2.0) is not None
+        has_cache = comfy.get_object_info("QwenImage21Cache", base_url=c_url, timeout=2.0) is not None
+        missing_nodes = []
+        if not has_enc:
+            missing_nodes.append("TextEncodeQwenImage21")
+        if not has_cache:
+            missing_nodes.append("QwenImage21Cache")
+        checks.append(
+            {
+                "id": "nodes_qwen21",
+                "group": "comfy",
+                "label": "Qwen 2.1 ComfyUI Nodes",
+                "status": "ok" if not missing_nodes else "missing",
+                "required": True,
+                "detail": "TextEncodeQwenImage21, QwenImage21Cache"
+                if not missing_nodes
+                else f"Missing node(s): {', '.join(missing_nodes)}",
+            }
+        )
+    else:
+        checks.append(
+            {
+                "id": "nodes_qwen21",
+                "group": "comfy",
+                "label": "Qwen 2.1 ComfyUI Nodes",
+                "status": "skipped",
+                "required": True,
+                "detail": "Start ComfyUI to verify native Qwen 2.1 nodes",
+            }
+        )
+
+    # 7. Optional 4x-UltraSharp upscaler
+    us_online = False
+    if comfy_on:
+        us_info = comfy.get_object_info("UpscaleModelLoader", base_url=c_url, timeout=2.0)
+        us_choices = comfy.extract_loader_choices(us_info, "UpscaleModelLoader", "model_name")
+        us_online = _match_model_in_choices(us_choices, "4x-UltraSharp.pth")
+    us_disk = _find_model_file(cdir, ("models/upscale_models",), "4x-UltraSharp.pth")
+    us_ok = us_online or bool(us_disk)
+    checks.append(
+        {
+            "id": "model_ultrasharp",
+            "group": "comfy",
+            "label": "4x-UltraSharp Upscaler",
+            "status": "ok" if us_ok else "warn",
+            "required": False,
+            "detail": "4x-UltraSharp.pth" if us_ok else "Optional — only needed for 4x-UltraSharp upscale",
+        }
+    )
+
+    # 8-10. Optional LLM Sidecar
+    llm_exe = os.path.join(ldir, "llama-server.exe") if ldir else ""
+    llm_exe_ok = bool(ldir and os.path.isfile(llm_exe))
+    checks.append(
+        {
+            "id": "llm_exe",
+            "group": "llm",
+            "label": "llama-server.exe",
+            "status": "ok" if llm_exe_ok else "warn",
+            "required": False,
+            "detail": llm_exe if llm_exe_ok else "Optional — needed for Auto-enhance & Studio AI Complete",
+        }
+    )
+
+    llm_m_name = config.llm_model()
+    llm_m_path = config.resolve_llm_file(ldir, llm_m_name) if ldir else llm_m_name
+    llm_m_ok = bool(ldir and os.path.isfile(llm_m_path))
+    checks.append(
+        {
+            "id": "llm_model",
+            "group": "llm",
+            "label": "LLM Sidecar Model",
+            "status": "ok" if llm_m_ok else "warn",
+            "required": False,
+            "detail": llm_m_name if llm_m_ok else f"Missing: {llm_m_path}",
+        }
+    )
+
+    llm_mm_name = config.llm_mmproj()
+    llm_mm_path = config.resolve_llm_file(ldir, llm_mm_name) if ldir else llm_mm_name
+    llm_mm_ok = bool(ldir and os.path.isfile(llm_mm_path))
+    checks.append(
+        {
+            "id": "llm_mmproj",
+            "group": "llm",
+            "label": "LLM Vision MMProj",
+            "status": "ok" if llm_mm_ok else "warn",
+            "required": False,
+            "detail": llm_mm_name if llm_mm_ok else f"Missing: {llm_mm_path}",
+        }
+    )
+
+    req_checks = [c for c in checks if c["required"] and c["status"] != "skipped"]
+    ok_count = sum(1 for c in req_checks if c["status"] == "ok")
+    missing_required = sum(1 for c in req_checks if c["status"] == "missing")
+    warnings = sum(1 for c in checks if not c["required"] and c["status"] in ("missing", "warn"))
+
+    return {
+        "comfy_online": comfy_on,
+        "llm_online": llm_on,
+        "resolved_comfy_python": resolved_py,
+        "comfy_python_source": py_source,
+        "service_errors": service_errors,
+        "checks": checks,
+        "summary": {
+            "ready": missing_required == 0,
+            "ok_count": ok_count,
+            "required_total": len(req_checks),
+            "missing_required": missing_required,
+            "warnings": warnings,
+        },
+    }
+
+
+@router.get("/system/preflight")
+def get_system_preflight():
+    return collect_preflight()
+
+
+@router.get("/system/diagnostics")
+def get_system_diagnostics():
+    ts = time.strftime("%Y-%m-%d %H:%M:%S")
+    stats = collect_system_stats()
+    preflight = collect_preflight()
+    cfg_data = config.get_app_config()
+    summary = preflight["summary"]
+
+    lines = [
+        f"NoFrame Studio Diagnostics ({ts})",
+        f"OS: {platform.platform()}",
+        f"Python: {sys.version.split()[0]}",
+        f"GPU: {stats.get('gpu_name')} | VRAM: {stats.get('vram_used_gb')} / {stats.get('vram_total_gb')} GB ({stats.get('vram_pct')}%)",
+        f"Services: ComfyUI={'ONLINE' if preflight['comfy_online'] else 'OFFLINE'} | LLM={'ONLINE' if preflight['llm_online'] else 'OFFLINE'}",
+        "",
+        "=== Config ===",
+        json.dumps(cfg_data, ensure_ascii=False, indent=2),
+        "",
+        f"=== Preflight ({summary['ok_count']}/{summary['required_total']} required, {summary['missing_required']} missing, {summary['warnings']} warnings) ===",
+    ]
+    tag_map = {"ok": "OK", "missing": "MISSING", "warn": "WARN", "skipped": "SKIP"}
+    for c in preflight["checks"]:
+        tag = tag_map.get(c["status"], c["status"].upper())
+        lines.append(f"[{tag}] {c['label']}: {c['detail']}")
+
+    svc_errs = preflight.get("service_errors") or {}
+    if svc_errs:
+        lines.extend(["", "=== Tray Service Errors ==="])
+        for k, v in svc_errs.items():
+            lines.append(f"{k}: {v}")
+
+    logs_dir = config.ROOT_DIR / "logs"
+    for fname in ("ui_log.txt", "comfy_log.txt", "llm_log.txt"):
+        tail = _tail_log_lines(logs_dir / fname, max_lines=40)
+        lines.extend(["", f"=== {fname} (last {len(tail)} lines) ==="])
+        lines.extend(tail if tail else ["<empty or missing>"])
+
+    return {"text": "\n".join(lines), "generated_at": ts}
+
+
 class OpenFolderBody(BaseModel):
     target: str = "history"
 
@@ -134,6 +442,8 @@ def post_open_folder(body: OpenFolderBody):
         folder = config.history_dir()
     elif target == "comfy":
         folder = config.comfy_dir()
+    elif target == "logs":
+        folder = str(config.ROOT_DIR / "logs")
     else:
         return JSONResponse({"error": "invalid_target"}, status_code=400)
 
@@ -145,35 +455,39 @@ def post_open_folder(body: OpenFolderBody):
     return {"ok": True, "path": folder}
 
 
+def _resolve_existing_browse_dir(raw: str | None) -> str:
+    candidate = config.resolve_path(raw) if raw and raw.strip() else ""
+    cur = candidate
+    while cur and not os.path.isdir(cur):
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            cur = ""
+            break
+        cur = parent
+    if cur and os.path.isdir(cur):
+        return cur
+    hdir = config.history_dir()
+    if hdir and os.path.isdir(hdir):
+        return hdir
+    return str(config.ROOT_DIR)
+
+
 class BrowseDirBody(BaseModel):
     initial_dir: str | None = None
 
 
 @router.post("/system/browse-dir")
 def post_browse_dir(body: BrowseDirBody):
-    initial = (body.initial_dir or config.history_dir() or str(config.ROOT_DIR)).strip()
-    port, token = _tray_ipc_config()
-    if port and token:
-        try:
-            res = _call_tray_ipc("/browse-dir", {"initial_dir": initial}, timeout=120.0)
-            return {"ok": True, "path": res.get("path") or ""}
-        except Exception:
-            pass
-
-    # Fallback: isolated Tk subprocess so FastAPI worker threads never touch tkinter
-    script = (
-        "import sys, tkinter as tk; from tkinter import filedialog; "
-        "r = tk.Tk(); r.withdraw(); r.attributes('-topmost', True); "
-        "p = filedialog.askdirectory(initialdir=sys.argv[1] if len(sys.argv)>1 else ''); "
-        "r.destroy(); print(p or '', end='')"
-    )
+    initial = _resolve_existing_browse_dir(body.initial_dir)
     try:
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
         out = subprocess.check_output(
-            [sys.executable, "-c", script, initial],
+            [sys.executable, "-X", "utf8", "-m", "fs.core.folder_dialog", initial],
+            cwd=str(config.ROOT_DIR),
             timeout=120,
             creationflags=flags,
             text=True,
+            encoding="utf-8",
         )
         return {"ok": True, "path": out.strip()}
     except Exception as exc:
@@ -207,9 +521,14 @@ def get_config():
 
 class ConfigUpdateBody(BaseModel):
     comfy_dir: str | None = None
+    comfy_python: str | None = None
     comfy_url: str | None = None
     llm_dir: str | None = None
     llm_url: str | None = None
+    llm_model: str | None = None
+    llm_mmproj: str | None = None
+    vram_profile: str | None = None
+    comfy_extra_args: str | None = None
     output_dir: str | None = None
     auto_start_comfy: bool | None = None
     auto_start_llm: bool | None = None
@@ -270,9 +589,9 @@ def post_config_test(body: ConfigTestBody):
 
     c_url = (body.comfy_url or config.comfy_url()).strip()
     l_url = (body.llm_url or config.llm_url()).strip()
-    c_dir = (body.comfy_dir or config.comfy_dir()).strip()
-    l_dir = (body.llm_dir or config.llm_dir()).strip()
-    o_dir = (body.output_dir or config.history_dir()).strip()
+    c_dir = config.resolve_path(body.comfy_dir) if body.comfy_dir else config.comfy_dir()
+    l_dir = config.resolve_path(body.llm_dir) if body.llm_dir else config.llm_dir()
+    o_dir = config.resolve_path(body.output_dir) if body.output_dir else config.history_dir()
 
     def _safe_http(u: str) -> bool:
         p = urlparse(u)

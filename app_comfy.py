@@ -39,9 +39,9 @@ def _enforce_tray_guard() -> None:
     _mutex = _k32.OpenMutexW(0x00100000, False, "FilthyStudiosTrayMutex")
     if not _mutex and os.environ.get("FS_ALLOW_NO_TRAY") != "1":
         print(
-            "[FS] Трей не запущений — UI не стартує. Запусти трей: "
-            "ярлик filthy_studios.vbs або start_studio.bat "
-            "(для тестів: FS_ALLOW_NO_TRAY=1).",
+            "[FS] Tray manager is not running — UI cannot start directly. "
+            "Launch start_studio.bat or noframe_studio.vbs "
+            "(for tests/dev: FS_ALLOW_NO_TRAY=1).",
             flush=True,
         )
         sys.exit(1)

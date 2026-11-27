@@ -9,7 +9,7 @@
 import { state, setState, subscribe, getLlmDisplayName } from './state.js';
 import { apiFetch } from './api.js';
 import { esc, showToast, closeAllDropdowns, formatDuration, copyImageUrlToClipboard } from './dom.js';
-import { renderHeaderBusyDots } from './settings.js';
+import { renderHeaderBusyDots, ensureLlmSidecarOrPrompt } from './settings.js';
 import {
   exportCanvasBlobs,
   loadCanvasImage,
@@ -1166,6 +1166,34 @@ async function buildFormData(paramsObj) {
   return fd;
 }
 
+function restoreIdleOrLastStatus() {
+  if (state.queue?.running) {
+    onEditQueueState(state.queue);
+  } else if (lastResult) {
+    renderStatusRow('done', `Ready · ${lastResult.elapsedS}s`, '');
+  } else {
+    renderStatusRow('idle', 'Idle — ready to generate', '');
+  }
+}
+
+function applyEnhancedPromptResponse(res) {
+  const fIn = document.getElementById('final-prompt');
+  if (fIn && res?.final_prompt !== undefined) {
+    fIn.value = applyActiveAddonsToText(stripAddonsFromText(res.final_prompt));
+    finalPromptManuallyEdited = false;
+    syncClearButtons();
+  }
+  showToast('Prompt enhanced', 'ok', 2200);
+  if (state.queue?.running) {
+    enhancing = false;
+    onEditQueueState(state.queue);
+  } else if (lastResult) {
+    renderStatusRow('done', `Ready · ${lastResult.elapsedS}s`, '');
+  } else {
+    renderStatusRow('idle', 'Prompt enhanced — ready to generate', '');
+  }
+}
+
 export async function triggerEnhance() {
   if (enhancing) return;
   const promptText = document.getElementById('prompt-input')?.value || '';
@@ -1175,6 +1203,21 @@ export async function triggerEnhance() {
     syncEnhanceButtonState();
     return;
   }
+
+  const llmCheck = await ensureLlmSidecarOrPrompt({
+    actionLabel: 'enhance the prompt',
+    confirmLabel: 'Start Sidecar',
+    onStarting: () => renderStatusRow('enhancing', 'Starting LLM Sidecar…', ''),
+  });
+  if (!llmCheck.ready) {
+    if (!llmCheck.cancelled) {
+      renderStatusRow('error', llmCheck.error || 'LLM Sidecar is offline', 'error');
+    } else {
+      restoreIdleOrLastStatus();
+    }
+    return;
+  }
+
   enhancing = true;
 
   const btn = document.getElementById('btn-enhance');
@@ -1194,21 +1237,32 @@ export async function triggerEnhance() {
       sliders: { ...sliderValues },
     };
     const fd = await buildFormData(params);
-    const res = await apiFetch('/api/enhance', { method: 'POST', body: fd });
-    const fIn = document.getElementById('final-prompt');
-    if (fIn && res?.final_prompt !== undefined) {
-      fIn.value = applyActiveAddonsToText(stripAddonsFromText(res.final_prompt));
-      finalPromptManuallyEdited = false;
-      syncClearButtons();
-    }
-    showToast('Prompt enhanced', 'ok', 2200);
-    if (state.queue?.running) {
-      enhancing = false;
-      onEditQueueState(state.queue);
-    } else if (lastResult) {
-      renderStatusRow('done', `Ready · ${lastResult.elapsedS}s`, '');
-    } else {
-      renderStatusRow('idle', 'Prompt enhanced — ready to generate', '');
+    try {
+      const res = await apiFetch('/api/enhance', { method: 'POST', body: fd });
+      applyEnhancedPromptResponse(res);
+    } catch (err) {
+      if (err.status === 503 && err.data?.code === 'llm_offline') {
+        setState({ system: { ...state.system, llm_online: false } });
+        renderHeaderBusyDots();
+        const retryCheck = await ensureLlmSidecarOrPrompt({
+          actionLabel: 'enhance the prompt',
+          confirmLabel: 'Start Sidecar',
+          onStarting: () => renderStatusRow('enhancing', 'Starting LLM Sidecar…', ''),
+          forcePrompt: true,
+        });
+        if (retryCheck.ready) {
+          renderStatusRow('enhancing', `Enhancing prompt with ${getLlmDisplayName()}…`, '');
+          const retryFd = await buildFormData(params);
+          const res = await apiFetch('/api/enhance', { method: 'POST', body: retryFd });
+          applyEnhancedPromptResponse(res);
+        } else if (retryCheck.cancelled) {
+          restoreIdleOrLastStatus();
+        } else {
+          renderStatusRow('error', `Enhance failed: ${retryCheck.error || err.message}`, 'error');
+        }
+        return;
+      }
+      throw err;
     }
   } catch (err) {
     renderStatusRow('error', `Enhance failed: ${err.message}`, 'error');
@@ -1227,6 +1281,26 @@ export async function triggerGenerate() {
     showToast('Wait for Enhance Prompt to finish before generating', 'info', 2200);
     return;
   }
+
+  const promptText = document.getElementById('prompt-input')?.value || '';
+  const finalText = document.getElementById('final-prompt')?.value || '';
+  const willAutoEnhance = Boolean(currentSettings.auto_enhance && promptText.trim() && !finalText.trim());
+  if (willAutoEnhance) {
+    const llmCheck = await ensureLlmSidecarOrPrompt({
+      actionLabel: 'run Auto-enhance before generating (or cancel and turn off Auto-enhance)',
+      confirmLabel: 'Start & Generate',
+      onStarting: () => renderStatusRow('enhancing', 'Starting LLM Sidecar…', ''),
+    });
+    if (!llmCheck.ready) {
+      if (!llmCheck.cancelled) {
+        renderStatusRow('error', llmCheck.error || 'LLM Sidecar is offline', 'error');
+      } else {
+        restoreIdleOrLastStatus();
+      }
+      return;
+    }
+  }
+
   submitting = true;
   const btn = document.getElementById('btn-generate');
   const lbl = document.getElementById('btn-generate-label');
@@ -1234,8 +1308,6 @@ export async function triggerGenerate() {
   if (lbl) lbl.textContent = 'Submitting…';
 
   try {
-    const promptText = document.getElementById('prompt-input')?.value || '';
-    const finalText = document.getElementById('final-prompt')?.value || '';
     const seedRaw = document.getElementById('input-seed')?.value ?? '-1';
     const seedNum = Number.isFinite(Number(seedRaw)) && seedRaw.trim() !== '' ? Math.trunc(Number(seedRaw)) : -1;
 

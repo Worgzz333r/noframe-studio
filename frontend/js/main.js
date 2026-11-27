@@ -245,11 +245,17 @@ function bindDelegatedActions() {
       case 'svc-toggle':
       case 'free-vram':
       case 'open-folder':
+      case 'browse-dir':
       case 'browse-output-dir':
       case 'config-test':
       case 'config-save':
       case 'select-retention':
       case 'select-format':
+      case 'select-vram-profile':
+      case 'toggle-launch-adv':
+      case 'preflight-toggle':
+      case 'preflight-run':
+      case 'copy-diagnostics':
       case 'reset-ui-defaults':
       case 'orphans-scan':
       case 'orphans-import':
@@ -284,6 +290,7 @@ function bindDelegatedActions() {
       case 'sliders-bulk-del':
       case 'pack-copy':
       case 'pack-download':
+      case 'pack-load-demo':
       case 'pack-import-mode':
       case 'pack-import-clear':
       case 'pack-import-apply':
@@ -312,6 +319,7 @@ function bindDelegatedActions() {
       case 'lib-open-viewer':
       case 'lib-open-compare':
       case 'lib-toggle-hud':
+      case 'lib-jump-gen':
       case 'lib-copy-seed':
       case 'lib-prompt-mode':
       case 'lib-copy-prompt':

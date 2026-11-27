@@ -7,6 +7,7 @@ import random
 import re
 import tempfile
 import time
+import urllib.error
 import uuid
 from pathlib import Path
 from typing import Any, Callable
@@ -39,6 +40,45 @@ def normalize_resolution(resolution: Any) -> str:
 
 class JobInterruptedError(RuntimeError):
     """Raised when a job is stopped/interrupted by the user or ComfyUI."""
+
+
+def format_comfy_error(raw: Any) -> str:
+    """Map common ComfyUI technical failures to concise, actionable messages."""
+    text = str(raw or "").strip()
+    low = text.lower()
+    if (
+        "out of memory" in low
+        or "outofmemoryerror" in low
+        or "cudaerrormemoryallocation" in low
+    ):
+        return "GPU ran out of VRAM. Try Free VRAM, lower Resolution, or switch VRAM Profile to 8 GB in Settings."
+    if (
+        "textencodeqwenimage21" in low
+        or "qwenimage21cache" in low
+        or "cannot execute because a node is missing" in low
+    ):
+        return "Missing required ComfyUI node for Qwen Image 2.1. Update ComfyUI and check Settings -> Environment Check."
+    if "4x-ultrasharp.pth" in low:
+        return "4x-UltraSharp.pth not found in ComfyUI/models/upscale_models. Disable UltraSharp upscale or install the model."
+    for model_file in (
+        comfy.QWEN_UNET_UC_INT8,
+        comfy.QWEN_CLIP,
+        comfy.QWEN_VAE,
+    ):
+        if model_file.lower() in low:
+            return f"Missing model file in ComfyUI ({model_file}). Check Settings -> Environment Check."
+    if "not in list" in low:
+        m = re.search(r"['\"]([^'\"]+\.(?:safetensors|ckpt|pth|pt|gguf))['\"]", text, re.IGNORECASE)
+        name = m.group(1) if m else "required model"
+        return f"Missing model file in ComfyUI ({name}). Check Settings -> Environment Check."
+    if (
+        "10061" in low
+        or "connection refused" in low
+        or "actively refused" in low
+        or "failed to establish a new connection" in low
+    ):
+        return "ComfyUI is offline or unreachable. Start ComfyUI from Settings or the system tray."
+    return f"ComfyUI execution error: {text}" if text else "ComfyUI execution error"
 
 
 def _norm_lora(val: Any) -> str | None:
@@ -526,37 +566,47 @@ def prepare_and_submit(
     if on_phase:
         on_phase("Uploading inputs")
 
-    uploaded_names = []
-    for p in work_paths:
+    try:
+        uploaded_names = []
+        for p in work_paths:
+            _check_abort()
+            uploaded_names.append(comfy.upload_image(p, timeout=20.0))
         _check_abort()
-        uploaded_names.append(comfy.upload_image(p, timeout=20.0))
-    _check_abort()
-    mask_name = comfy.upload_image(work_mask_path, timeout=20.0) if work_mask_path else None
+        mask_name = comfy.upload_image(work_mask_path, timeout=20.0) if work_mask_path else None
 
-    _check_abort()
-    wf = comfy.build_qwen_workflow(
-        image_names=uploaded_names,
-        prompt=prompt,
-        seed=seed,
-        steps=steps,
-        cfg_scale=cfg_scale,
-        width=width,
-        height=height,
-        lora=lora_name,
-        lora_strength=lora_strength,
-        denoise=denoise,
-        mask_name=mask_name,
-        upscale=up_size,
-        mask_feather_pct=feathering,
-        upscale_method=upscale_method,
-        model=model,
-        negative_prompt=negative_prompt,
-        ref_sizes=ref_sizes,
-    )
+        _check_abort()
+        wf = comfy.build_qwen_workflow(
+            image_names=uploaded_names,
+            prompt=prompt,
+            seed=seed,
+            steps=steps,
+            cfg_scale=cfg_scale,
+            width=width,
+            height=height,
+            lora=lora_name,
+            lora_strength=lora_strength,
+            denoise=denoise,
+            mask_name=mask_name,
+            upscale=up_size,
+            mask_feather_pct=feathering,
+            upscale_method=upscale_method,
+            model=model,
+            negative_prompt=negative_prompt,
+            ref_sizes=ref_sizes,
+        )
 
-    if on_phase:
-        on_phase("Submitting to ComfyUI")
-    res = comfy.submit_prompt(wf, client_id=client_id, timeout=20.0)
+        if on_phase:
+            on_phase("Submitting to ComfyUI")
+        res = comfy.submit_prompt(wf, client_id=client_id, timeout=20.0)
+    except urllib.error.HTTPError as exc:
+        body = ""
+        try:
+            body = exc.read().decode("utf-8", errors="replace")
+        except Exception:
+            body = str(exc)
+        raise RuntimeError(format_comfy_error(body or exc)) from exc
+    except (urllib.error.URLError, ConnectionError, OSError) as exc:
+        raise RuntimeError(format_comfy_error(exc)) from exc
     prompt_id = str(res.get("prompt_id") or "")
     if not prompt_id:
         raise RuntimeError(f"ComfyUI did not return prompt_id: {res}")
@@ -627,7 +677,7 @@ def check_and_finish(
         interrupted = any("interrupted" in str(m).lower() for m in messages)
         if interrupted:
             raise JobInterruptedError("Generation stopped")
-        raise RuntimeError(f"ComfyUI execution error: {messages}" if messages else "ComfyUI execution error")
+        raise RuntimeError(format_comfy_error(messages) if messages else "ComfyUI execution error")
 
     if not entry.get("outputs"):
         return None

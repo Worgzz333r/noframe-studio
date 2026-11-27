@@ -17,7 +17,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from PIL import Image, UnidentifiedImageError
 from pydantic import BaseModel
 
-from fs.core import comfy, pipeline, queue as queue_core
+from fs.core import comfy, enhancer, pipeline, queue as queue_core
 
 router = APIRouter(tags=["edit"])
 MAX_UPLOAD_BYTES = 40 * 1024 * 1024  # 40 MB per image slot
@@ -148,6 +148,8 @@ async def post_enhance(
         }
         final_prompt = await asyncio.to_thread(_run_enhance_sync, p, file_bytes)
         return {"final_prompt": final_prompt}
+    except enhancer.SidecarOfflineError as exc:
+        return JSONResponse({"code": "llm_offline", "error": str(exc)}, status_code=503)
     except ValueError as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
     except Exception as exc:

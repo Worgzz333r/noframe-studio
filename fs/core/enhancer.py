@@ -21,6 +21,10 @@ from fs.core import comfy, config, sliders as sl_mod
 _SIDECAR_LOCK = threading.Lock()
 _VL_MAX_SIDE = 1280
 
+
+class SidecarOfflineError(RuntimeError):
+    """Raised when the LLM sidecar is offline and auto-start is disabled."""
+
 _PROMPTS_DIR = config.ROOT_DIR / "fs" / "prompts"
 PILL_SYS_PROMPT = str(_PROMPTS_DIR / "qwen_pill_prompt.txt")
 PILL_COMPLETE_SYS_PROMPT = str(_PROMPTS_DIR / "qwen_pill_complete_prompt.txt")
@@ -142,29 +146,47 @@ def assemble_prompt(
     return out
 
 
-def ensure_sidecar() -> None:
-    """Ensure Qwen3-VL 4B llama-server is running (matches fs_tray.py flags: -c 8192 + llm_log.txt)."""
+def ensure_sidecar(auto_start: bool = False) -> None:
+    """Ensure Qwen3-VL 4B llama-server is running, or raise SidecarOfflineError if stopped."""
     base = config.llm_url()
     if comfy.check_llm_online(base, timeout=2.0):
         return
+
+    if not auto_start:
+        raise SidecarOfflineError(
+            "LLM sidecar is offline — start it first to use prompt enhancement."
+        )
 
     with _SIDECAR_LOCK:
         if comfy.check_llm_online(base, timeout=2.0):
             return
 
+        config.reload_config()
         llm_dir = config.llm_dir()
         exe = os.path.join(llm_dir, "llama-server.exe")
-        model = os.path.join(llm_dir, "models", "Qwen3-VL-4B-Q4_K_M.gguf")
-        mmproj = os.path.join(llm_dir, "models", "mmproj-F16.gguf")
+        model = config.resolve_llm_file(llm_dir, config.llm_model())
+        mmproj = config.resolve_llm_file(llm_dir, config.llm_mmproj())
+        _, ngl = config.vram_profile_args()
         if not os.path.isfile(exe):
-            raise RuntimeError(f"llama-server.exe не знайдено у {llm_dir}")
+            raise RuntimeError(f"llama-server.exe not found in: {llm_dir}")
+        if not os.path.isfile(model):
+            raise RuntimeError(f"LLM model file not found: {model}")
+        if not os.path.isfile(mmproj):
+            raise RuntimeError(f"LLM mmproj file not found: {mmproj}")
 
         parsed = urlparse(base)
         port = str(parsed.port or 8081)
 
         logs_dir = config.ROOT_DIR / "logs"
         logs_dir.mkdir(parents=True, exist_ok=True)
-        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
+        flags = (
+            (
+                getattr(subprocess, "CREATE_NO_WINDOW", 0)
+                | getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0x00004000)
+            )
+            if sys.platform == "win32"
+            else 0
+        )
         with open(logs_dir / "llm_log.txt", "a", encoding="utf-8") as log_f:
             subprocess.Popen(
                 [
@@ -174,7 +196,7 @@ def ensure_sidecar() -> None:
                     "--mmproj",
                     mmproj,
                     "-ngl",
-                    "6",
+                    str(ngl),
                     "--host",
                     "127.0.0.1",
                     "--port",
@@ -191,7 +213,7 @@ def ensure_sidecar() -> None:
             time.sleep(2.0)
             if comfy.check_llm_online(base, timeout=2.0):
                 return
-        raise RuntimeError("llama-server не піднявся за 2 хвилини")
+        raise RuntimeError("llama-server did not start within 2 minutes")
 
 
 def _extract_choice_content(out: Any) -> str:
@@ -210,6 +232,29 @@ def _extract_choice_content(out: Any) -> str:
 
 def _strip_think(text: str) -> str:
     return re.sub(r"<think>.*?</think>", "", text, flags=re.S).strip()
+
+
+_REFUSAL_RE = re.compile(
+    r"(?:"
+    r"\bi\s+(?:can(?:not|['’]t)|am\s+unable\s+to|['’]m\s+unable\s+to)\s+"
+    r"(?:generate|create|fulfill|assist\s+with|help\s+with|comply|process\s+this\s+request)\b"
+    r"|\bi\s+must\s+decline\b"
+    r"|\bdesigned\s+to\s+respect\s+boundaries\b"
+    r"|\bavoid\s+creating\s+(?:explicit|inappropriate|nsfw|sexual)\b"
+    r"|\b(?:explicit\s+or\s+inappropriate|sexually\s+explicit)\s+content\b"
+    r"|\bagainst\s+my\s+(?:safety\s+)?guidelines\b"
+    r"|\bviolates?\s+(?:my\s+|the\s+)?(?:safety|content)\s+(?:policy|guidelines)\b"
+    r")",
+    re.IGNORECASE,
+)
+
+
+def is_llm_refusal(text: str) -> bool:
+    """Detect LLM safety refusal boilerplate so it is never forwarded to ComfyUI."""
+    cleaned = _strip_think(str(text or "")).strip()
+    if not cleaned:
+        return False
+    return bool(_REFUSAL_RE.search(cleaned))
 
 
 def _parse_complete_pill(text: str) -> dict[str, str]:
@@ -239,7 +284,7 @@ def complete_pill(
     prev_in = (prev_text or "").strip()
 
     if not l_in and not t_in and not tip_in:
-        raise ValueError("усі поля порожні — введіть хоча б назву, сніпет або опис")
+        raise ValueError("All fields are empty — enter at least a label, snippet, or tooltip")
     if not regenerate and l_in and t_in and tip_in:
         return {"label": l_in, "text": t_in, "tip": tip_in, "unchanged": True}
 
@@ -274,10 +319,16 @@ def complete_pill(
         "seed": random.randint(1, 2**31 - 1),
         "stream": False,
     }
+    refused = False
+    new_snippet = ""
     for attempt in range(2):
         body["seed"] = random.randint(1, 2**31 - 1)
         out = comfy.api(f"{config.llm_url()}/v1/chat/completions", body, timeout=120)
         raw = _extract_choice_content(out)
+        if is_llm_refusal(raw):
+            refused = True
+            new_snippet = ""
+            continue
         filled = _parse_complete_pill(raw)
         gen_snippet = filled.get("snippet", "")
         # If t_in was empty OR caller asked to regenerate/enrich a draft snippet, use the LLM-enriched snippet
@@ -285,10 +336,18 @@ def complete_pill(
             new_snippet = gen_snippet or t_in
         else:
             new_snippet = t_in
+        if is_llm_refusal(new_snippet):
+            refused = True
+            new_snippet = ""
+            continue
         if new_snippet and not re.search(r"[\u4e00-\u9fff]", new_snippet):
             break
+    if refused and not new_snippet:
+        raise RuntimeError(
+            "LLM sidecar refused this autocomplete request — edit manually or use an uncensored GGUF model."
+        )
     if not new_snippet or len(new_snippet) > 300 or re.search(r"[\u4e00-\u9fff]", new_snippet):
-        raise RuntimeError("модель повернула некоректний сніпет — спробуй переформулювати")
+        raise RuntimeError("LLM returned an invalid snippet — try rephrasing")
     return {
         "label": l_in or filled.get("label", ""),
         "text": new_snippet,
@@ -310,11 +369,11 @@ def complete_slider(
     """Non-destructive slider autocomplete: fills ONLY empty non-default steps and empty tip/lock/uc."""
     l_in = (label or "").strip()
     if not l_in:
-        raise ValueError("введіть назву слайдера перед автодоповненням")
+        raise ValueError("Enter a slider label before autocompleting")
 
     vals = sl_mod.scale_vals({"min": min_val, "max": max_val, "step": step})
     if not vals:
-        raise ValueError("некоректна шкала слайдера")
+        raise ValueError("Invalid slider scale")
 
     def_num = min(vals, key=lambda v: abs(v - float(default)))
     def_key = sl_mod._key(def_num)
@@ -368,10 +427,18 @@ def complete_slider(
         "stream": False,
     }
     parsed: dict[str, Any] = {}
+    refused = False
     for attempt in range(2):
         body["seed"] = random.randint(1, 2**31 - 1)
         out = comfy.api(f"{config.llm_url()}/v1/chat/completions", body, timeout=120)
         raw = _strip_think(_extract_choice_content(out))
+        if is_llm_refusal(raw):
+            refused = True
+            if attempt == 0:
+                continue
+            raise RuntimeError(
+                "LLM sidecar refused this autocomplete request — edit manually or use an uncensored GGUF model."
+            )
         # Strip accidental markdown fences
         raw = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw, flags=re.S).strip()
         try:
@@ -379,11 +446,11 @@ def complete_slider(
         except ValueError as exc:
             if attempt == 0:
                 continue
-            raise RuntimeError(f"модель повернула невалідний JSON: {exc}")
+            raise RuntimeError(f"LLM returned invalid JSON: {exc}")
         if not isinstance(candidate, dict):
             if attempt == 0:
                 continue
-            raise RuntimeError("модель повернула не JSON-об'єкт")
+            raise RuntimeError("LLM returned a non-object JSON response")
         eng_blob = " ".join(
             [str(candidate.get("lock") or ""), str(candidate.get("uc") or "")]
             + [str(v) for v in (candidate.get("steps") or {}).values()]
@@ -707,12 +774,22 @@ def enhance_prompt(
     }
 
     text = ""
+    refused = False
     for attempt in range(2):
         body["seed"] = random.randint(1, 2**31 - 1)
         out = comfy.api(f"{config.llm_url()}/v1/chat/completions", body, timeout=300)
-        text = _parse_enhancer_output(_extract_choice_content(out))
+        candidate = _parse_enhancer_output(_extract_choice_content(out))
+        if is_llm_refusal(candidate):
+            refused = True
+            continue
+        text = candidate
         if text and not re.search(r"[\u4e00-\u9fff]", text):
             break
+    if not text and refused:
+        raise RuntimeError(
+            "LLM sidecar refused to rewrite this prompt — turn off Auto-enhance, "
+            "write Final Prompt manually, or use an uncensored GGUF model."
+        )
     if not text:
-        raise RuntimeError("enhancer повернув порожній промпт")
+        raise RuntimeError("LLM enhancer returned an empty prompt.")
     return text

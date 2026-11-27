@@ -47,54 +47,24 @@ def scale_vals(sl: dict[str, Any]) -> list[float]:
     return [round(lo + i * st, 6) for i in range(n)]
 
 
-def _seed() -> list[dict[str, Any]]:
-    return [
-        {
-            "id": new_id(),
-            "label": "Розмір грудей",
-            "tip": "Драбина -2..+2; 0 = не згадувати взагалі. Змінює тільки "
-            "груди — інше тіло фіксує фраза-замок.",
-            "cat": "Тіло",
-            "min": -2,
-            "max": 2,
-            "step": 1,
-            "default": 0,
-            "steps": {_key(k): v for k, v in BSIZE_SNIPPETS.items()},
-            "lock": BSIZE_LOCK,
-            "uc": BSIZE_UC,
-            "hidden": False,
-        }
-    ]
-
-
 def load() -> list[dict[str, Any]]:
+    """Read sliders.json; missing or corrupted -> [] (corrupted backed up to .bak)."""
     with _LOCK:
-        seeded = False
         if not os.path.isfile(SLIDERS_FILE):
-            seeded = True
-        else:
+            return []
+        try:
+            with open(SLIDERS_FILE, "r", encoding="utf-8-sig") as f:
+                data = json.load(f)
+        except (json.JSONDecodeError, OSError) as e:
+            print(f"[SLIDERS] sliders.json unreadable ({e}) — backing up to .bak", flush=True)
             try:
-                with open(SLIDERS_FILE, "r", encoding="utf-8-sig") as f:
-                    data = json.load(f)
-            except (json.JSONDecodeError, OSError) as e:
-                print(f"[SLIDERS] sliders.json unreadable ({e}) — backing up to .bak", flush=True)
-                try:
-                    os.replace(SLIDERS_FILE, SLIDERS_FILE + ".bak")
-                except OSError:
-                    pass
-                seeded = True
-            if not seeded:
-                if not isinstance(data, list):
-                    seeded = True
-                else:
-                    return sanitize(data)
-        res = _seed()
-        if seeded:
-            try:
-                save(res)
+                os.replace(SLIDERS_FILE, SLIDERS_FILE + ".bak")
             except OSError:
                 pass
-        return res
+            return []
+        if not isinstance(data, list):
+            return []
+        return sanitize(data)
 
 
 def save(sliders_list: list[dict[str, Any]]) -> None:
@@ -167,7 +137,7 @@ def _validated(**fields: Any) -> dict[str, Any]:
         if key in fields:
             val = str(fields[key] or "").strip()
             if key == "label" and not val:
-                raise ValueError("«label» не може бути порожнім")
+                raise ValueError("'label' cannot be empty")
             out[key] = val
     if "hidden" in fields:
         out["hidden"] = bool(fields["hidden"])
@@ -178,16 +148,16 @@ def _validated(**fields: Any) -> dict[str, Any]:
         try:
             nums[key] = float(fields[key])
         except (TypeError, ValueError):
-            raise ValueError(f"«{key}» має бути числом")
+            raise ValueError(f"'{key}' must be a number")
     if nums:
         lo = nums.get("min")
         hi = nums.get("max")
         st = nums.get("step")
         if lo is None or hi is None or st is None:
-            raise ValueError("шкалу треба міняти ціліком: min, max і step разом")
+            raise ValueError("Scale must update min, max, and step together")
         vals = scale_vals({"min": lo, "max": hi, "step": st})
         if not vals:
-            raise ValueError(f"крива шкала: min<max, step>0, не більше {MAX_STEPS} сходинок")
+            raise ValueError(f"Invalid scale: min < max, step > 0, at most {MAX_STEPS} steps")
         if "default" in nums:
             out["default"] = min(vals, key=lambda v: abs(v - nums["default"]))
         else:
@@ -240,14 +210,14 @@ def update(sliders_list: list[dict[str, Any]], sid: str, **fields: Any) -> list[
             hit = True
         out.append(sl)
     if not hit:
-        raise ValueError(f"нема слайдера {sid}")
+        raise ValueError(f"Slider not found: {sid}")
     return out
 
 
 def delete(sliders_list: list[dict[str, Any]], sid: str) -> list[dict[str, Any]]:
     out = [s for s in sliders_list if s["id"] != sid]
     if len(out) == len(sliders_list):
-        raise ValueError(f"нема слайдера {sid}")
+        raise ValueError(f"Slider not found: {sid}")
     return out
 
 

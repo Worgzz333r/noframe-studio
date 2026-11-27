@@ -372,10 +372,53 @@ function renderInspector(detail) {
     const cfgStr = Number.isFinite(cfgNum) ? cfgNum.toFixed(1) : '1.0';
     const hasCustomCfg = Number.isFinite(cfgNum) && cfgNum > 1.0 + 1e-6;
     const den = p.denoise != null ? Number(p.denoise).toFixed(2) : '—';
+    const genTimeNum = p.generation_time_s != null ? Number(p.generation_time_s) : null;
+    const hasGenTime = genTimeNum != null && Number.isFinite(genTimeNum) && genTimeNum > 0;
     const loraShort = p.lora ? String(p.lora).replace(/\.safetensors$/i, '') : 'None';
     const loraStr = p.lora && p.lora_strength != null ? `${loraShort} (${p.lora_strength})` : loraShort;
-    const upsc = p.upscale ? (p.upscale_method || 'lanczos') : 'Off';
-    const resStr = detail.width && detail.height ? `${detail.width} × ${detail.height} px` : (p.resolution || '—');
+    const upsc = p.upscale
+      ? p.upscale_method === 'ultrasharp'
+        ? '4x-UltraSharp'
+        : p.upscale_method === 'lanczos'
+          ? 'Lanczos'
+          : p.upscale_method || 'Lanczos'
+      : 'Off';
+    const resStr = detail.width && detail.height ? `${detail.width} × ${detail.height} px` : '—';
+
+    const RES_PRESET_LABELS = {
+      '768': 'Fast (0.6 MP)',
+      '1024': 'Balanced (1.0 MP)',
+      auto: 'Balanced (1.0 MP)',
+      '1280': 'High Detail (1.6 MP)',
+      '1536': 'Ultra Detail (2.4 MP)',
+      original: 'Original (≤2048)',
+    };
+    const resKey = p.resolution != null ? String(p.resolution).trim().toLowerCase() : '';
+    const resLabel = resKey ? (RES_PRESET_LABELS[resKey] || `${p.resolution}px`) : '';
+    const targetPresetParts = [];
+    if (resLabel) targetPresetParts.push(resLabel);
+    if (p.max_side != null && Number(p.max_side) > 0) targetPresetParts.push(`max ${p.max_side}px`);
+    const targetPresetStr = targetPresetParts.length ? targetPresetParts.join(' · ') : '—';
+
+    let enhanceStr = '—';
+    if (p.enhance === false) {
+      enhanceStr = 'Off';
+    } else if (p.enhance === true) {
+      const m = String(p.enhancer_mode || 'balanced').trim();
+      enhanceStr = m ? m.charAt(0).toUpperCase() + m.slice(1).toLowerCase() : 'Balanced';
+    }
+
+    const hasMask = Boolean(detail.has_mask || p.mask);
+    const maskStr = hasMask
+      ? `Yes · ${p.mask_crop ? 'Mask crop' : 'Full frame'}${
+          p.feathering != null ? ` · feather ${Number(p.feathering).toFixed(1).replace(/\.0$/, '')}%` : ''
+        }`
+      : 'None';
+
+    const regenHtml =
+      detail.source_gen_id && detail.source_gen_seq
+        ? `<div class="flex justify-between items-start gap-2"><span class="shrink-0">Regenerated From:</span> <button type="button" data-action="lib-jump-gen" data-id="${esc(detail.source_gen_id)}" class="text-[var(--fs-acc)] hover:underline cursor-pointer text-right">GEN #${esc(detail.source_gen_seq)}</button></div>`
+        : '';
 
     const pillsArr = Array.isArray(detail.pill_labels)
       ? detail.pill_labels
@@ -436,31 +479,24 @@ function renderInspector(detail) {
         <div class="flex items-center gap-0.5 text-[var(--fs-text-hi)] shrink-0">
           <span class="font-bold">${esc(steps)}</span><span class="text-[var(--fs-mut)] text-[9.5px]">st</span>
           <span class="text-[var(--fs-mut)] mx-0.5">·</span>
-          <span class="font-bold">${esc(den)}</span><span class="text-[var(--fs-mut)] text-[9.5px]">den</span>${hasCustomCfg ? `<span class="text-[var(--fs-mut)] mx-0.5">·</span><span class="font-bold text-amber-300">${esc(cfgStr)}</span><span class="text-[var(--fs-mut)] text-[9.5px]">cfg</span>` : ''}
+          <span class="font-bold">${esc(den)}</span><span class="text-[var(--fs-mut)] text-[9.5px]">den</span>
+          <span class="text-[var(--fs-mut)] mx-0.5">·</span>
+          <span class="font-bold ${hasCustomCfg ? 'text-amber-300' : ''}">${esc(cfgStr)}</span><span class="text-[var(--fs-mut)] text-[9.5px]">cfg</span>
         </div>
-        <span class="hud-sep"></span>
-        <div class="flex items-center gap-1 min-w-0 truncate shrink" title="${esc(loraStr)}">
-          <span class="text-[var(--fs-mut)] text-[9.5px] shrink-0">LORA</span>
-          <span class="truncate text-rose-300 font-medium">${esc(loraStr)}</span>
-        </div>
-        <span class="hud-sep"></span>
-        <div class="flex items-center gap-1 min-w-0 truncate shrink">
-          <span class="text-[var(--fs-mut)] text-[9.5px] shrink-0">UPSC</span>
-          <span class="truncate text-emerald-400 font-medium">${esc(upsc)}</span>
-        </div>
+        ${hasGenTime ? `<span class="hud-sep"></span><span class="text-white font-medium shrink-0">${esc(formatDuration(genTimeNum))}</span>` : ''}
         <span class="hud-sep"></span>
         <svg id="hud-chevron" class="w-3.5 h-3.5 hud-chevron flex-none ml-auto text-[var(--fs-mut)] pointer-events-none transition-transform" style="${wasOpen ? 'transform:rotate(180deg)' : ''}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
       </div>
-      <div id="hud-drawer" class="${wasOpen ? '' : 'is-collapsed'} max-h-[175px] overflow-y-auto p-3 pr-2 text-xs font-mono text-[var(--fs-mut)] space-y-2 select-text">
+      <div id="hud-drawer" class="${wasOpen ? '' : 'is-collapsed'} overflow-y-auto p-3 pr-2 text-xs font-mono text-[var(--fs-mut)] space-y-2 select-text">
         <div class="space-y-1.5">
-          <div class="flex justify-between items-start gap-2"><span class="shrink-0">Resolution:</span> <span class="text-white text-right">${esc(resStr)}</span></div>
-          <div class="flex justify-between items-start gap-2"><span class="shrink-0">CFG Scale:</span> <span class="${hasCustomCfg ? 'text-amber-300' : 'text-white'} text-right">${esc(cfgStr)}</span></div>
-          <div class="flex justify-between items-start gap-2"><span class="shrink-0">Generation time:</span> <span class="text-white text-right">${esc(formatDuration(p.generation_time_s))}</span></div>
+          <div class="flex justify-between items-start gap-2"><span class="shrink-0">Output Size:</span> <span class="text-white text-right">${esc(resStr)}</span></div>
+          <div class="flex justify-between items-start gap-2"><span class="shrink-0">Target Preset:</span> <span class="text-white text-right">${esc(targetPresetStr)}</span></div>
           <div class="flex justify-between items-start gap-2"><span class="shrink-0">Upscaler:</span> <span class="text-emerald-400 text-right">${esc(upsc)}</span></div>
-          <div class="flex justify-between items-start gap-2"><span class="shrink-0">Full LoRA:</span> <span class="text-rose-300 text-right">${esc(loraStr)}</span></div>
-          <div class="flex justify-between items-start gap-2"><span class="shrink-0">Model:</span> <span class="text-amber-300 text-right break-all">${esc(p.model || 'uc_int8')}</span></div>
-          <div class="flex justify-between items-start gap-2"><span class="shrink-0">Inpaint Mask:</span> <span class="text-white/70 text-right">${detail.has_mask ? 'Yes' : 'None'}</span></div>
+          <div class="flex justify-between items-start gap-2"><span class="shrink-0">LoRA:</span> <span class="text-rose-300 text-right break-all">${esc(loraStr)}</span></div>
+          <div class="flex justify-between items-start gap-2"><span class="shrink-0">Prompt Enhance:</span> <span class="text-white text-right">${esc(enhanceStr)}</span></div>
+          <div class="flex justify-between items-start gap-2"><span class="shrink-0">Inpaint Mask:</span> <span class="text-white/80 text-right">${esc(maskStr)}</span></div>
           <div class="flex justify-between items-start gap-2"><span class="shrink-0">Extra Refs:</span> <span class="text-cyan-400 text-right">${detail.refs_count || 0}</span></div>
+          ${regenHtml}
         </div>
         ${pillsHtml}
         ${slidersHtml}
@@ -896,6 +932,12 @@ export async function handleLibraryAction(action, el, ev) {
       }
       return;
     }
+
+    case 'lib-jump-gen':
+      if (el.dataset.id) {
+        await selectRecord(el.dataset.id);
+      }
+      return;
 
     case 'lib-copy-seed':
       ev?.stopPropagation();

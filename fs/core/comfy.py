@@ -597,3 +597,37 @@ def get_comfy_queue(timeout: float = 5.0) -> dict[str, Any]:
     res = api(f"{cfg.comfy_url()}/queue", timeout=timeout)
     return res if isinstance(res, dict) else {}
 
+
+def get_object_info(node_name: str, base_url: str | None = None, timeout: float = 2.0) -> dict[str, Any] | None:
+    """Fetch /object_info/{node_name} from ComfyUI; returns None when offline or node is missing."""
+    url = (base_url or cfg.comfy_url()).rstrip("/")
+    try:
+        res = api(f"{url}/object_info/{urllib.parse.quote(node_name)}", timeout=timeout)
+        if isinstance(res, dict) and node_name in res and isinstance(res[node_name], dict):
+            return res
+        return None
+    except Exception:
+        return None
+
+
+def extract_loader_choices(node_info: dict[str, Any] | None, node_name: str, input_key: str) -> list[str]:
+    """Extract filename choices from a ComfyUI /object_info/{node_name} payload."""
+    if not isinstance(node_info, dict):
+        return []
+    node = node_info.get(node_name)
+    if not isinstance(node, dict):
+        return []
+    inp = node.get("input")
+    if not isinstance(inp, dict):
+        return []
+    req = inp.get("required")
+    if not isinstance(req, dict):
+        return []
+    spec = req.get(input_key)
+    if not isinstance(spec, (list, tuple)) or not spec:
+        return []
+    choices = spec[0]
+    if not isinstance(choices, (list, tuple)):
+        return []
+    return [str(item) for item in choices if isinstance(item, str) and item.strip()]
+

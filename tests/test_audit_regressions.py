@@ -368,6 +368,325 @@ class TestAuditRegressions(unittest.TestCase):
         self.assertGreaterEqual(x1 - x0, 256)
         self.assertGreaterEqual(y1 - y0, 256)
 
+    def test_app_config_example_is_valid_utf8_json_without_bom(self) -> None:
+        ex_path = Path(__file__).resolve().parent.parent / "app_config.example.json"
+        raw = ex_path.read_bytes()
+        self.assertFalse(raw.startswith(b"\xef\xbb\xbf"))
+        parsed = json.loads(raw.decode("utf-8"))
+        for key in (
+            "comfy_dir",
+            "comfy_python",
+            "comfy_url",
+            "llm_dir",
+            "llm_url",
+            "llm_model",
+            "llm_mmproj",
+            "vram_profile",
+            "comfy_extra_args",
+            "auto_start_comfy",
+            "auto_start_llm",
+            "history_limit",
+            "save_format",
+        ):
+            self.assertIn(key, parsed)
+
+    def test_resolve_comfy_python_priority_and_relative_dirs(self) -> None:
+        fake_root = self._tmp / "studio"
+        fake_root.mkdir()
+        comfy_parent = self._tmp / "portable"
+        comfy = comfy_parent / "ComfyUI"
+        comfy.mkdir(parents=True)
+
+        app_venv_py = fake_root / ".venv" / "Scripts" / "python.exe"
+        comfy_venv_py = comfy / ".venv" / "Scripts" / "python.exe"
+        inner_emb_py = comfy / "python_embeded" / "python.exe"
+        outer_emb_py = comfy_parent / "python_embeded" / "python.exe"
+        explicit_py = self._tmp / "custom_py" / "python.exe"
+        for p in (app_venv_py, comfy_venv_py, inner_emb_py, outer_emb_py, explicit_py):
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text("", encoding="utf-8")
+
+        with mock.patch.object(config, "ROOT_DIR", fake_root):
+            self.client.put(
+                "/api/config",
+                headers=HEADERS,
+                json={"comfy_dir": r"..\portable\ComfyUI", "llm_dir": r"..\llm", "output_dir": "hist"},
+            )
+            self.assertEqual(Path(config.comfy_dir()), comfy.resolve())
+            self.assertEqual(Path(config.llm_dir()), (fake_root / ".." / "llm").resolve())
+            self.assertEqual(Path(config.resolve_path(config.cfg("output_dir", ""))), (fake_root / "hist").resolve())
+
+            # Priority: explicit -> ../python_embeded -> comfy/python_embeded -> comfy/.venv -> app/.venv
+            self.assertEqual(Path(config.resolve_comfy_python()), outer_emb_py)
+            outer_emb_py.unlink()
+            self.assertEqual(Path(config.resolve_comfy_python()), inner_emb_py)
+            inner_emb_py.unlink()
+            self.assertEqual(Path(config.resolve_comfy_python()), comfy_venv_py)
+            comfy_venv_py.unlink()
+            self.assertEqual(Path(config.resolve_comfy_python()), app_venv_py)
+
+            self.client.put("/api/config", headers=HEADERS, json={"comfy_python": str(explicit_py)})
+            self.assertEqual(Path(config.resolve_comfy_python()), explicit_py)
+
+    def test_config_validates_vram_profile_comfy_python_and_llm_files(self) -> None:
+        # Invalid vram_profile
+        r_bad_prof = self.client.put("/api/config", headers=HEADERS, json={"vram_profile": "4gb"})
+        self.assertEqual(r_bad_prof.status_code, 400)
+
+        # UNC path in comfy_python rejected; empty string allowed
+        r_unc_py = self.client.put("/api/config", headers=HEADERS, json={"comfy_python": r"\\server\share\python.exe"})
+        self.assertEqual(r_unc_py.status_code, 400)
+        r_empty_py = self.client.put("/api/config", headers=HEADERS, json={"comfy_python": "   "})
+        self.assertEqual(r_empty_py.status_code, 200)
+        self.assertEqual(r_empty_py.json()["config"]["comfy_python"], "")
+
+        # '..' and UNC rejected for llm_model / llm_mmproj
+        r_dot_llm = self.client.put("/api/config", headers=HEADERS, json={"llm_model": r"..\secret.gguf"})
+        self.assertEqual(r_dot_llm.status_code, 400)
+        r_unc_mm = self.client.put("/api/config", headers=HEADERS, json={"llm_mmproj": "//host/share/mm.gguf"})
+        self.assertEqual(r_unc_mm.status_code, 400)
+
+        # Valid values succeed
+        r_ok = self.client.put(
+            "/api/config",
+            headers=HEADERS,
+            json={
+                "vram_profile": "12GB",
+                "comfy_extra_args": "--highvram",
+                "llm_model": "custom.gguf",
+                "llm_mmproj": "custom-mm.gguf",
+            },
+        )
+        self.assertEqual(r_ok.status_code, 200)
+        cfg = r_ok.json()["config"]
+        self.assertEqual(cfg["vram_profile"], "12gb")
+        self.assertEqual(cfg["comfy_extra_args"], "--highvram")
+        self.assertEqual(cfg["llm_model"], "custom.gguf")
+        self.assertEqual(cfg["llm_mmproj"], "custom-mm.gguf")
+
+    def test_preflight_offline_and_online_object_info(self) -> None:
+        from fs.core import comfy
+
+        cdir = self._tmp / "ComfyUI"
+        ldir = self._tmp / "llm"
+        cdir.mkdir()
+        ldir.mkdir()
+        py_exe = self._tmp / "py" / "python.exe"
+        py_exe.parent.mkdir(parents=True, exist_ok=True)
+        py_exe.write_text("", encoding="utf-8")
+
+        self.client.put(
+            "/api/config",
+            headers=HEADERS,
+            json={"comfy_dir": str(cdir), "comfy_python": str(py_exe), "llm_dir": str(ldir)},
+        )
+
+        # Offline missing everything
+        with mock.patch.object(comfy, "check_comfy_online", return_value=False), mock.patch.object(
+            comfy, "check_llm_online", return_value=False
+        ):
+            r0 = self.client.get("/api/system/preflight", headers=HEADERS)
+            self.assertEqual(r0.status_code, 200)
+            d0 = r0.json()
+            self.assertFalse(d0["summary"]["ready"])
+            self.assertGreater(d0["summary"]["missing_required"], 0)
+
+        # Populate disk files (no UltraSharp, no LLM) -> offline ready with nodes skipped & warnings
+        (cdir / "main.py").write_text("", encoding="utf-8")
+        (cdir / "models" / "diffusion_models").mkdir(parents=True)
+        (cdir / "models" / "text_encoders").mkdir(parents=True)
+        (cdir / "models" / "vae").mkdir(parents=True)
+        (cdir / "models" / "diffusion_models" / comfy.QWEN_UNET_UC_INT8).write_text("", encoding="utf-8")
+        (cdir / "models" / "text_encoders" / comfy.QWEN_CLIP).write_text("", encoding="utf-8")
+        (cdir / "models" / "vae" / comfy.QWEN_VAE).write_text("", encoding="utf-8")
+
+        with mock.patch.object(comfy, "check_comfy_online", return_value=False), mock.patch.object(
+            comfy, "check_llm_online", return_value=False
+        ):
+            r1 = self.client.get("/api/system/preflight", headers=HEADERS)
+            self.assertEqual(r1.status_code, 200)
+            d1 = r1.json()
+            self.assertTrue(d1["summary"]["ready"])
+            by_id = {c["id"]: c for c in d1["checks"]}
+            self.assertEqual(by_id["nodes_qwen21"]["status"], "skipped")
+            self.assertEqual(by_id["model_ultrasharp"]["status"], "warn")
+            self.assertEqual(by_id["llm_exe"]["status"], "warn")
+
+        # Online via /object_info (e.g. extra_model_paths with subdirs + UltraSharp + Qwen nodes)
+        fake_info = {
+            "UNETLoader": {"UNETLoader": {"input": {"required": {"unet_name": [[f"qwen/{comfy.QWEN_UNET_UC_INT8}"]]}}}},
+            "CLIPLoader": {"CLIPLoader": {"input": {"required": {"clip_name": [[f"sub/{comfy.QWEN_CLIP}"]]}}}},
+            "VAELoader": {"VAELoader": {"input": {"required": {"vae_name": [[comfy.QWEN_VAE]]}}}},
+            "UpscaleModelLoader": {"UpscaleModelLoader": {"input": {"required": {"model_name": [["4x-UltraSharp.pth"]]}}}},
+            "TextEncodeQwenImage21": {"TextEncodeQwenImage21": {}},
+            "QwenImage21Cache": {"QwenImage21Cache": {}},
+        }
+        with mock.patch.object(comfy, "check_comfy_online", return_value=True), mock.patch.object(
+            comfy, "check_llm_online", return_value=False
+        ), mock.patch.object(comfy, "get_object_info", side_effect=lambda name, **_kw: fake_info.get(name)):
+            r2 = self.client.get("/api/system/preflight", headers=HEADERS)
+            self.assertEqual(r2.status_code, 200)
+            d2 = r2.json()
+            self.assertTrue(d2["summary"]["ready"])
+            self.assertEqual(d2["summary"]["missing_required"], 0)
+            by_id2 = {c["id"]: c for c in d2["checks"]}
+            self.assertEqual(by_id2["nodes_qwen21"]["status"], "ok")
+            self.assertEqual(by_id2["model_ultrasharp"]["status"], "ok")
+
+    def test_open_folder_logs_and_diagnostics_report(self) -> None:
+        from fs.core import comfy
+
+        fake_root = self._tmp / "root_diag"
+        logs_dir = fake_root / "logs"
+        logs_dir.mkdir(parents=True)
+        (logs_dir / "ui_log.txt").write_text("line1\nsample-ui-log-entry\n", encoding="utf-8")
+
+        with mock.patch.object(config, "ROOT_DIR", fake_root), mock.patch(
+            "os.startfile", create=True
+        ) as m_startfile, mock.patch.object(comfy, "check_comfy_online", return_value=False), mock.patch.object(
+            comfy, "check_llm_online", return_value=False
+        ):
+            r_open = self.client.post("/api/system/open-folder", headers=HEADERS, json={"target": "logs"})
+            self.assertEqual(r_open.status_code, 200)
+            self.assertEqual(Path(r_open.json()["path"]), logs_dir)
+            m_startfile.assert_called_once_with(str(logs_dir))
+
+            r_diag = self.client.get("/api/system/diagnostics", headers=HEADERS)
+            self.assertEqual(r_diag.status_code, 200)
+            txt = r_diag.json()["text"]
+            self.assertIn("NoFrame Studio Diagnostics", txt)
+            self.assertIn("=== Config ===", txt)
+            self.assertIn("=== Preflight", txt)
+            self.assertIn("sample-ui-log-entry", txt)
+
+    def test_format_comfy_error_mappings(self) -> None:
+        from fs.core import pipeline
+
+        self.assertIn("out of VRAM", pipeline.format_comfy_error("CUDA out of memory while allocating 512 MiB"))
+        self.assertIn(
+            "Missing required ComfyUI node",
+            pipeline.format_comfy_error("Cannot execute because a node is missing: TextEncodeQwenImage21"),
+        )
+        self.assertIn("4x-UltraSharp.pth", pipeline.format_comfy_error("4x-UltraSharp.pth not in list"))
+        self.assertIn(
+            "qwen3vl_8b_w4a8.safetensors",
+            pipeline.format_comfy_error("Value not in list: clip_name: 'qwen3vl_8b_w4a8.safetensors'"),
+        )
+        self.assertIn("offline or unreachable", pipeline.format_comfy_error("[WinError 10061] Connection refused"))
+        self.assertEqual(pipeline.format_comfy_error("unexpected boom"), "ComfyUI execution error: unexpected boom")
+
+    def test_browse_dir_resolves_relative_and_invokes_folder_dialog(self) -> None:
+        from fs.api import routes_system
+
+        fake_root = self._tmp / "studio_root"
+        fake_root.mkdir()
+        comfy_dir = self._tmp / "ComfyUI"
+        comfy_dir.mkdir()
+
+        with mock.patch.object(config, "ROOT_DIR", fake_root), mock.patch.object(
+            routes_system.subprocess, "check_output", return_value=str(comfy_dir)
+        ) as m_sub:
+            r1 = self.client.post(
+                "/api/system/browse-dir",
+                headers=HEADERS,
+                json={"initial_dir": r"..\ComfyUI\nonexistent_sub"},
+            )
+        self.assertEqual(r1.status_code, 200)
+        self.assertEqual(Path(r1.json()["path"]), comfy_dir)
+        cmd = m_sub.call_args.args[0]
+        self.assertEqual(cmd[-3:-1], ["-m", "fs.core.folder_dialog"])
+        self.assertEqual(Path(cmd[-1]), comfy_dir)
+        self.assertEqual(Path(m_sub.call_args.kwargs["cwd"]), fake_root)
+
+    def test_pages_css_has_no_undefined_fs_line_1(self) -> None:
+        css_path = Path(__file__).resolve().parent.parent / "frontend" / "css" / "pages.css"
+        self.assertNotIn("--fs-line-1", css_path.read_text(encoding="utf-8"))
+
+    def test_enhancer_refusal_is_blocked_and_never_returned(self) -> None:
+        refusal = (
+            "I cannot generate that image. I\u2019m designed to respect boundaries "
+            "and avoid creating explicit or inappropriate content. If you have another "
+            "request, I\u2019d be happy to help."
+        )
+        self.assertTrue(enhancer.is_llm_refusal(refusal))
+        self.assertFalse(
+            enhancer.is_llm_refusal(
+                "Replace her denim jacket with a fitted sleeveless linen top in warm sunlight."
+            )
+        )
+
+        with mock.patch("fs.core.enhancer.ensure_sidecar"), mock.patch(
+            "fs.core.comfy.api",
+            return_value={"choices": [{"message": {"content": refusal}}]},
+        ):
+            with self.assertRaises(RuntimeError) as cm:
+                enhancer.enhance_prompt("make her wear something else")
+        self.assertIn("refused", str(cm.exception).lower())
+
+    def test_ensure_sidecar_offline_raises_without_spawning(self) -> None:
+        with mock.patch("fs.core.comfy.check_llm_online", return_value=False), mock.patch(
+            "subprocess.Popen"
+        ) as m_popen:
+            with self.assertRaises(enhancer.SidecarOfflineError):
+                enhancer.ensure_sidecar()
+            m_popen.assert_not_called()
+
+    def test_llm_endpoints_return_503_when_sidecar_offline(self) -> None:
+        with mock.patch(
+            "fs.core.enhancer.ensure_sidecar",
+            side_effect=enhancer.SidecarOfflineError("LLM sidecar is offline"),
+        ):
+            r_enh = self.client.post(
+                "/api/enhance",
+                data={"params": json.dumps({"prompt": "add warm sunlight"})},
+                headers=HEADERS,
+            )
+            self.assertEqual(r_enh.status_code, 503)
+            self.assertEqual(r_enh.json().get("code"), "llm_offline")
+
+            r_pill = self.client.post(
+                "/api/pills/autocomplete",
+                json={"label": "Warm Sun"},
+                headers=HEADERS,
+            )
+            self.assertEqual(r_pill.status_code, 503)
+            self.assertEqual(r_pill.json().get("code"), "llm_offline")
+
+            r_slider = self.client.post(
+                "/api/sliders/autocomplete",
+                json={"label": "Lighting"},
+                headers=HEADERS,
+            )
+            self.assertEqual(r_slider.status_code, 503)
+            self.assertEqual(r_slider.json().get("code"), "llm_offline")
+
+    def test_history_detail_includes_source_gen_seq(self) -> None:
+        out1 = self._tmp / "out1.png"
+        out2 = self._tmp / "out2.png"
+        out1.write_bytes(_img_bytes("PNG"))
+        out2.write_bytes(_img_bytes("PNG"))
+
+        rec1 = history.log_generation("qwen", "p1", {"model": "uc_int8"}, out_path=str(out1))
+        rec2 = history.log_generation(
+            "qwen",
+            "p2",
+            {"model": "uc_int8"},
+            out_path=str(out2),
+            source_gen_id=rec1["id"],
+        )
+
+        d1 = history.get_record_detail(rec1["id"])
+        d2 = history.get_record_detail(rec2["id"])
+        self.assertIsNotNone(d1)
+        self.assertIsNotNone(d2)
+        self.assertIsNone(d1["source_gen_seq"])
+        self.assertEqual(d2["source_gen_seq"], 1)
+
+        history.delete_records([rec1["id"]])
+        d2_after = history.get_record_detail(rec2["id"])
+        self.assertIsNotNone(d2_after)
+        self.assertIsNone(d2_after["source_gen_seq"])
+
 
 if __name__ == "__main__":
     unittest.main()
