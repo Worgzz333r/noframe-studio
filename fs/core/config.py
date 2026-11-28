@@ -32,6 +32,10 @@ DEFAULT_APP_CONFIG: dict[str, Any] = {
     "comfy_dir": str(ROOT_DIR.parent / "ComfyUI"),
     "comfy_python": "",
     "comfy_url": "http://127.0.0.1:8188",
+    "comfy_unet": "qwen-image-2.1-UC-Q6_K-int8.safetensors",
+    "comfy_clip": "qwen3vl_8b_w4a8.safetensors",
+    "comfy_vae": "qwen_image_2.1_vae_bf16.safetensors",
+    "comfy_upscaler": "4x-UltraSharp.pth",
     "llm_dir": str(ROOT_DIR.parent / "llm"),
     "llm_url": "http://127.0.0.1:8081",
     "llm_model": "Qwen3-VL-4B-Q4_K_M.gguf",
@@ -232,7 +236,7 @@ def save_app_config(patch: dict[str, Any]) -> dict[str, Any]:
                 if not isinstance(v, str):
                     raise ValueError("comfy_extra_args must be a string")
                 cur[k] = _validate_extra_args(v)
-            elif k in ("llm_model", "llm_mmproj"):
+            elif k in ("llm_model", "llm_mmproj", "comfy_unet", "comfy_clip", "comfy_vae", "comfy_upscaler"):
                 if not isinstance(v, str):
                     raise ValueError(f"{k} must be a string")
                 cur[k] = _validate_llm_file(v, k)
@@ -263,6 +267,26 @@ def comfy_python() -> str:
 
 def comfy_url() -> str:
     return str(cfg("comfy_url", DEFAULT_APP_CONFIG["comfy_url"])).rstrip("/")
+
+
+def comfy_unet() -> str:
+    val = str(cfg("comfy_unet", DEFAULT_APP_CONFIG["comfy_unet"]) or "").strip()
+    return val or str(DEFAULT_APP_CONFIG["comfy_unet"])
+
+
+def comfy_clip() -> str:
+    val = str(cfg("comfy_clip", DEFAULT_APP_CONFIG["comfy_clip"]) or "").strip()
+    return val or str(DEFAULT_APP_CONFIG["comfy_clip"])
+
+
+def comfy_vae() -> str:
+    val = str(cfg("comfy_vae", DEFAULT_APP_CONFIG["comfy_vae"]) or "").strip()
+    return val or str(DEFAULT_APP_CONFIG["comfy_vae"])
+
+
+def comfy_upscaler() -> str:
+    val = str(cfg("comfy_upscaler", DEFAULT_APP_CONFIG["comfy_upscaler"]) or "").strip()
+    return val or str(DEFAULT_APP_CONFIG["comfy_upscaler"])
 
 
 def comfy_output() -> str:

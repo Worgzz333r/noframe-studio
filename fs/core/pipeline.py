@@ -15,7 +15,7 @@ from typing import Any, Callable
 
 from PIL import Image, ImageFile, ImageFilter
 
-from fs.core import comfy, enhancer, history as history_core, pills as pills_mod, sliders as sliders_mod
+from fs.core import comfy, config, enhancer, history as history_core, pills as pills_mod, sliders as sliders_mod
 
 ImageFile.LOAD_TRUNCATED_IMAGES = True
 
@@ -600,6 +600,10 @@ def prepare_and_submit(
             model=model,
             negative_prompt=negative_prompt,
             ref_sizes=ref_sizes,
+            unet_name=config.comfy_unet(),
+            clip_name=config.comfy_clip(),
+            vae_name=config.comfy_vae(),
+            upscaler_name=config.comfy_upscaler(),
         )
 
         if on_phase:

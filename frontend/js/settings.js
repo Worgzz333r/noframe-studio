@@ -1,5 +1,5 @@
 /**
- * NoFrame Studio — Settings tab & Header live system status pills.
+ * NoFrame Studio — Settings sidebar navigation, Models & Setup manager, and live system status.
  */
 import { apiFetch } from './api.js';
 import { closeAllDropdowns, esc, showToast, showConfirmModal } from './dom.js';
@@ -9,8 +9,19 @@ let currentConfig = null;
 let trayIpcAvailable = false;
 let browseInFlight = false;
 let selectedVramProfile = '8gb';
-let preflightOpen = null; // null = auto (open on issues), true/false = user override
+let activeSection = 'services'; // services | models | storage | paths
+let preflightOpen = true;
 let preflightInFlight = null;
+let inventoryInFlight = null;
+let lastInventory = null;
+let customDownloadSlot = 'llm_model';
+let dlPollTimer = null;
+let initialHydrated = false;
+const expandedCatalogSlots = new Set();
+const downloadsMap = new Map();
+const pendingRestartServices = { comfy: false, llm: false };
+
+const SETTINGS_SECTIONS = ['services', 'models', 'storage', 'paths'];
 
 const RETENTION_LABELS = {
   0: 'Unlimited',
@@ -43,6 +54,15 @@ const VRAM_PROFILE_META = {
   },
 };
 
+const CUSTOM_DL_SLOT_LABELS = {
+  llm_model: 'LLM Prompt Enhancer (.gguf)',
+  llm_mmproj: 'Vision Projector MMProj (.gguf)',
+  unet: 'Diffusion UNET',
+  clip: 'Text / Vision Encoder',
+  vae: 'VAE',
+  upscaler: 'Upscaler',
+};
+
 const LAUNCH_AFFECTING_KEYS = [
   'comfy_dir',
   'comfy_python',
@@ -62,12 +82,37 @@ function extractPortLabel(urlStr, fallbackPort) {
   }
 }
 
+function formatBytesShort(bytes) {
+  const b = Number(bytes || 0);
+  if (b >= 1024 ** 3) return `${(b / 1024 ** 3).toFixed(2)} GB`;
+  if (b >= 1024 ** 2) return `${(b / 1024 ** 2).toFixed(1)} MB`;
+  if (b >= 1024) return `${Math.round(b / 1024)} KB`;
+  return `${b} B`;
+}
+
+function formatEta(sec) {
+  if (sec == null || !Number.isFinite(sec) || sec < 0) return '—';
+  if (sec < 60) return `${Math.round(sec)}s`;
+  const m = Math.floor(sec / 60);
+  const s = Math.round(sec % 60);
+  if (m < 60) return `${m}m ${s}s`;
+  const h = Math.floor(m / 60);
+  return `${h}h ${m % 60}m`;
+}
+
 function setDotColor(el, online) {
   if (!el) return;
   el.classList.remove('bg-emerald-500', 'bg-rose-500', 'bg-amber-400', 'bg-[var(--fs-line-3)]');
   if (online === true) el.classList.add('bg-emerald-500');
   else if (online === false) el.classList.add('bg-rose-500');
   else el.classList.add('bg-[var(--fs-line-3)]');
+}
+
+function setNavDotState(id, statusClass) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  el.classList.remove('is-ok', 'is-warn', 'is-missing');
+  if (statusClass) el.classList.add(statusClass);
 }
 
 /* Busy (amber) header dots: services light up yellow while they are actually working */
@@ -133,6 +178,64 @@ function updateServiceToggleBtn(btnId, online) {
   }
 }
 
+export function getActiveSettingsSection() {
+  return activeSection;
+}
+
+export function switchSettingsSection(secKey, { updateHash = true } = {}) {
+  const target = SETTINGS_SECTIONS.includes(secKey) ? secKey : 'services';
+  activeSection = target;
+  for (const key of SETTINGS_SECTIONS) {
+    const navBtn = document.getElementById(`set-nav-${key}`);
+    const panel = document.getElementById(`set-sec-${key}`);
+    navBtn?.classList.toggle('active', key === target);
+    panel?.classList.toggle('active', key === target);
+  }
+  if (updateHash && state.activeTab === 'settings') {
+    const nextHash = target === 'services' ? '#settings' : `#settings/${target}`;
+    if (location.hash !== nextHash) {
+      try {
+        history.replaceState(null, '', nextHash);
+      } catch (_) {}
+    }
+  }
+  if (target === 'models' && !lastInventory) {
+    loadModelsInventory();
+  }
+}
+
+function syncUnsavedBar(dirty) {
+  const bar = document.getElementById('set-unsaved-bar');
+  if (bar) bar.classList.toggle('hidden', !dirty);
+}
+
+function renderRestartBanner() {
+  const bar = document.getElementById('set-models-restart-bar');
+  const txt = document.getElementById('set-models-restart-text');
+  const btnComfy = document.getElementById('btn-models-restart-comfy');
+  const btnLlm = document.getElementById('btn-models-restart-llm');
+  if (!bar) return;
+
+  const needComfy = pendingRestartServices.comfy && Boolean(state.system?.comfy_online);
+  const needLlm = pendingRestartServices.llm && Boolean(state.system?.llm_online);
+  if (!needComfy && !needLlm) {
+    bar.classList.add('hidden');
+    return;
+  }
+  if (btnComfy) btnComfy.classList.toggle('hidden', !needComfy);
+  if (btnLlm) btnLlm.classList.toggle('hidden', !needLlm);
+  if (txt) {
+    if (needComfy && needLlm) {
+      txt.textContent = 'ComfyUI and LLM models changed — restart both running services to load them.';
+    } else if (needComfy) {
+      txt.textContent = 'ComfyUI model selection changed — restart ComfyUI to apply.';
+    } else {
+      txt.textContent = 'LLM Sidecar model selection changed — restart LLM Sidecar to apply.';
+    }
+  }
+  bar.classList.remove('hidden');
+}
+
 export function renderSystemStats(stats) {
   if (!stats) return;
 
@@ -151,6 +254,7 @@ export function renderSystemStats(stats) {
         comfy_online: stats.comfy_online ?? state.system.comfy_online,
         llm_online: stats.llm_online ?? state.system.llm_online,
         llm_model: stats.llm_model !== undefined ? (stats.llm_model || '') : state.system.llm_model,
+        comfy_unet: stats.comfy_unet !== undefined ? (stats.comfy_unet || '') : state.system.comfy_unet,
         gpu_name: stats.gpu_name ?? state.system.gpu_name,
         vram_used_gb: stats.vram_used_gb !== undefined ? stats.vram_used_gb : state.system.vram_used_gb,
         vram_total_gb: stats.vram_total_gb !== undefined ? stats.vram_total_gb : state.system.vram_total_gb,
@@ -158,8 +262,12 @@ export function renderSystemStats(stats) {
     });
   }
   const llmName = getLlmDisplayName();
+  const activeUnet = (stats.comfy_unet || currentConfig?.comfy_unet || 'qwen-image-2.1-UC-Q6_K-int8.safetensors').trim();
 
-  // Header status pills
+  // Header status pills & subtitle
+  const hdrModelSub = document.getElementById('hdr-model-subtitle');
+  if (hdrModelSub) hdrModelSub.textContent = activeUnet;
+
   setDotColor(document.getElementById('hdr-comfy-dot'), stats.comfy_online);
   setDotColor(document.getElementById('hdr-llm-dot'), stats.llm_online);
   const hdrComfyLbl = document.getElementById('hdr-comfy-label');
@@ -174,8 +282,15 @@ export function renderSystemStats(stats) {
   if (pillCompLbl) pillCompLbl.textContent = `Complete with ${llmName}`;
   const slCompLbl = document.getElementById('btn-slider-complete-label');
   if (slCompLbl) slCompLbl.textContent = `Complete with ${llmName}`;
+  const svcComfyDesc = document.getElementById('svc-comfy-model-desc');
+  if (svcComfyDesc) svcComfyDesc.textContent = activeUnet;
   const svcDesc = document.getElementById('svc-llm-model-desc');
   if (svcDesc) svcDesc.textContent = `${llmName} · Prompt Enhancer`;
+
+  // Services sidebar dot
+  if (stats.comfy_online && stats.llm_online) setNavDotState('set-nav-dot-services', 'is-ok');
+  else if (stats.comfy_online) setNavDotState('set-nav-dot-services', 'is-warn');
+  else if (stats.comfy_online === false) setNavDotState('set-nav-dot-services', 'is-missing');
 
   const hdrVramText = document.getElementById('hdr-vram-text');
   const hdrVramPill = document.getElementById('hdr-vram-pill');
@@ -242,6 +357,7 @@ export function renderSystemStats(stats) {
   }
 
   renderHeaderBusyDots();
+  renderRestartBanner();
   if (prevComfyOnline !== true && stats.comfy_online === true && state.activeTab === 'settings') {
     loadPreflight({ autoExpandOnIssue: false });
   }
@@ -282,8 +398,6 @@ function applyConfigToForm(cfg) {
   setVal('cfg-output-dir', cfg.output_dir);
   setVal('cfg-comfy-python', cfg.comfy_python || '');
   setVal('cfg-comfy-extra-args', cfg.comfy_extra_args || '');
-  setVal('cfg-llm-model', cfg.llm_model || 'Qwen3-VL-4B-Q4_K_M.gguf');
-  setVal('cfg-llm-mmproj', cfg.llm_mmproj || 'mmproj-F16.gguf');
 
   const autoComfy = document.getElementById('cfg-auto-comfy');
   if (autoComfy) autoComfy.checked = Boolean(cfg.auto_start_comfy);
@@ -297,7 +411,14 @@ function applyConfigToForm(cfg) {
   const fmt = (cfg.save_format || 'png').toLowerCase();
   setDropdownSelected('select-set-format', fmt, 'set-format-val', FORMAT_LABELS[fmt] || 'PNG (Lossless)');
   updateVramProfileUI(String(cfg.vram_profile || '8gb').toLowerCase());
+
+  const hdrModelSub = document.getElementById('hdr-model-subtitle');
+  if (hdrModelSub && cfg.comfy_unet) hdrModelSub.textContent = cfg.comfy_unet;
+  const svcComfyDesc = document.getElementById('svc-comfy-model-desc');
+  if (svcComfyDesc && cfg.comfy_unet) svcComfyDesc.textContent = cfg.comfy_unet;
+
   setState({ settingsDirty: false });
+  syncUnsavedBar(false);
 }
 
 function readConfigFromForm() {
@@ -308,10 +429,14 @@ function readConfigFromForm() {
     comfy_dir: getVal('cfg-comfy-dir'),
     comfy_python: getVal('cfg-comfy-python'),
     comfy_url: getVal('cfg-comfy-url'),
+    comfy_unet: currentConfig?.comfy_unet || 'qwen-image-2.1-UC-Q6_K-int8.safetensors',
+    comfy_clip: currentConfig?.comfy_clip || 'qwen3vl_8b_w4a8.safetensors',
+    comfy_vae: currentConfig?.comfy_vae || 'qwen_image_2.1_vae_bf16.safetensors',
+    comfy_upscaler: currentConfig?.comfy_upscaler || '4x-UltraSharp.pth',
     llm_dir: getVal('cfg-llm-dir'),
     llm_url: getVal('cfg-llm-url'),
-    llm_model: getVal('cfg-llm-model') || 'Qwen3-VL-4B-Q4_K_M.gguf',
-    llm_mmproj: getVal('cfg-llm-mmproj') || 'mmproj-F16.gguf',
+    llm_model: currentConfig?.llm_model || 'Qwen3-VL-4B-Q4_K_M.gguf',
+    llm_mmproj: currentConfig?.llm_mmproj || 'mmproj-F16.gguf',
     vram_profile: selectedVramProfile || '8gb',
     comfy_extra_args: getVal('cfg-comfy-extra-args'),
     output_dir: getVal('cfg-output-dir'),
@@ -372,6 +497,8 @@ function renderPreflight(data, { autoExpandOnIssue = true } = {}) {
     sumText = `Ready · ${warnings} optional`;
   }
 
+  setNavDotState('set-nav-dot-paths', stateClass);
+
   if (dotEl) {
     dotEl.classList.remove('is-ok', 'is-warn', 'is-missing');
     dotEl.classList.add(stateClass);
@@ -412,11 +539,10 @@ function renderPreflight(data, { autoExpandOnIssue = true } = {}) {
     listEl.innerHTML = html;
   }
 
-  if (preflightOpen === null && autoExpandOnIssue) {
-    setPreflightListOpen(missingReq > 0 || hasSvcErr);
-  } else if (preflightOpen !== null) {
-    setPreflightListOpen(Boolean(preflightOpen));
+  if (autoExpandOnIssue && (missingReq > 0 || hasSvcErr)) {
+    preflightOpen = true;
   }
+  setPreflightListOpen(Boolean(preflightOpen));
 }
 
 export async function loadPreflight({ autoExpandOnIssue = true } = {}) {
@@ -434,6 +560,415 @@ export async function loadPreflight({ autoExpandOnIssue = true } = {}) {
     }
   })();
   return preflightInFlight;
+}
+
+/* ---------------- Models & Setup Manager ---------------- */
+
+function updateModelsNavBadge() {
+  const badge = document.getElementById('set-nav-badge-models');
+  if (!badge) return;
+  const activeDls = Array.from(downloadsMap.values()).filter((d) => d.status === 'downloading' || d.status === 'queued');
+  badge.classList.remove('is-ok', 'is-missing', 'is-dl');
+  if (activeDls.length > 0) {
+    const first = activeDls[0];
+    const pctTxt = Number.isFinite(first.pct) && first.pct > 0 ? `${Math.round(first.pct)}%` : `${activeDls.length} ↓`;
+    badge.textContent = pctTxt;
+    badge.classList.add('is-dl');
+    return;
+  }
+  const sum = lastInventory?.summary;
+  if (!sum) {
+    badge.textContent = '—';
+    return;
+  }
+  if (sum.all_comfy_ready) {
+    badge.textContent = `${sum.comfy_ready}/${sum.comfy_total}`;
+    badge.classList.add('is-ok');
+  } else {
+    badge.textContent = `${sum.comfy_ready}/${sum.comfy_total}`;
+    badge.classList.add('is-missing');
+  }
+}
+
+function upsertDownload(dl) {
+  if (!dl || !dl.id) return false;
+  const prev = downloadsMap.get(dl.id);
+  if (prev) {
+    const prevTs = Number(prev.updated_at || 0);
+    const nextTs = Number(dl.updated_at || 0);
+    if (nextTs && prevTs && nextTs < prevTs) {
+      return false;
+    }
+    if (dl.status === 'queued' && ['downloading', 'paused', 'done', 'error'].includes(prev.status)) {
+      return false;
+    }
+  }
+  downloadsMap.set(dl.id, dl);
+  return true;
+}
+
+function syncDownloadPolling() {
+  const hasActive = Array.from(downloadsMap.values()).some(
+    (d) => d.status === 'queued' || d.status === 'downloading',
+  );
+  if (hasActive && !dlPollTimer) {
+    dlPollTimer = setInterval(async () => {
+      try {
+        const res = await apiFetch('/api/models/downloads');
+        const list = Array.isArray(res?.downloads) ? res.downloads : [];
+        for (const dl of list) {
+          const cur = downloadsMap.get(dl.id);
+          if (
+            !cur ||
+            cur.status !== dl.status ||
+            cur.downloaded_bytes !== dl.downloaded_bytes ||
+            cur.error !== dl.error
+          ) {
+            onModelDownloadEvent(dl);
+          }
+        }
+      } catch (_) {}
+      syncDownloadPolling();
+    }, 1200);
+  } else if (!hasActive && dlPollTimer) {
+    clearInterval(dlPollTimer);
+    dlPollTimer = null;
+  }
+}
+
+function formatDownloadMeta(dl) {
+  const pct = Math.max(0, Math.min(100, Number(dl.pct || 0)));
+  const st = dl.status || 'queued';
+  if (st === 'downloading') {
+    return `${pct.toFixed(1)}% · ${dl.speed_mbps || 0} MB/s · ETA ${formatEta(dl.eta_s)}`;
+  }
+  if (st === 'queued') return 'Queued…';
+  if (st === 'paused') return `Paused at ${pct.toFixed(1)}%`;
+  if (st === 'done') return dl.activate ? 'Completed · Active' : 'Completed';
+  if (st === 'error') return dl.error || 'Download failed';
+  return '';
+}
+
+function renderDownloadsList() {
+  const wrap = document.getElementById('set-downloads-wrap');
+  const listEl = document.getElementById('set-downloads-list');
+  if (!wrap || !listEl) return;
+
+  const items = Array.from(downloadsMap.values());
+  if (!items.length) {
+    wrap.classList.add('hidden');
+    listEl.innerHTML = '';
+    updateModelsNavBadge();
+    return;
+  }
+
+  wrap.classList.remove('hidden');
+  listEl.innerHTML = items
+    .map((dl) => {
+      const pct = Math.max(0, Math.min(100, Number(dl.pct || 0)));
+      const st = dl.status || 'queued';
+      const fillClass =
+        st === 'error' ? 'is-error' : st === 'paused' ? 'is-paused' : st === 'done' ? 'is-done' : '';
+      const bytesTxt = dl.total_bytes
+        ? `${formatBytesShort(dl.downloaded_bytes)} / ${formatBytesShort(dl.total_bytes)}`
+        : formatBytesShort(dl.downloaded_bytes);
+      const metaTxt = formatDownloadMeta(dl);
+
+      const actionBtn =
+        st === 'downloading' || st === 'queued'
+          ? `<button type="button" data-action="model-download-pause" data-dl-id="${esc(dl.id)}" class="btn btn-sm btn-secondary text-xs !h-7 !px-2.5">Pause</button>`
+          : st === 'paused' || st === 'error'
+            ? `<button type="button" data-action="model-download-resume" data-dl-id="${esc(dl.id)}" class="btn btn-sm btn-primary text-xs !h-7 !px-2.5">Resume</button>`
+            : '';
+
+      return `
+        <div class="fs-dl-card" id="dl-card-${esc(dl.id)}">
+          <div class="flex items-center justify-between gap-2">
+            <div class="min-w-0">
+              <div class="text-xs font-medium text-[var(--fs-text-hi)] truncate">${esc(dl.label || dl.filename)}</div>
+              <div id="dl-meta-${esc(dl.id)}" class="text-[10.5px] font-mono ${st === 'error' ? 'text-rose-400' : 'text-[var(--fs-mut)]'} truncate">${esc(metaTxt)}</div>
+            </div>
+            <div class="flex items-center gap-2 shrink-0">
+              <span id="dl-stats-${esc(dl.id)}" class="text-[10.5px] font-mono text-[var(--fs-mut)]">${esc(bytesTxt)}</span>
+              ${actionBtn}
+            </div>
+          </div>
+          <div class="fs-dl-bar">
+            <div id="dl-fill-${esc(dl.id)}" class="fs-dl-fill ${fillClass}" style="width: ${pct}%;"></div>
+          </div>
+        </div>
+      `;
+    })
+    .join('');
+
+  updateModelsNavBadge();
+}
+
+function findDownloadForCatalogItem(catalogItem) {
+  for (const dl of downloadsMap.values()) {
+    if (dl.catalog_id && dl.catalog_id === catalogItem.id) {
+      return dl;
+    }
+    if (dl.filename && dl.filename.toLowerCase() === catalogItem.filename.toLowerCase()) {
+      return dl;
+    }
+  }
+  return null;
+}
+
+function renderSlotCard(slot, catalogItems) {
+  const statusCls = slot.active_exists ? 'is-ok' : slot.required ? 'is-missing' : 'is-opt';
+  const statusTxt = slot.active_exists ? 'Ready' : slot.required ? 'Missing' : 'Optional';
+
+  const files = Array.isArray(slot.files) ? slot.files : [];
+  const menuId = `select-model-slot-${slot.id}`;
+  const activeLabel = files.find((f) => f.active)?.name || slot.active || 'Select model…';
+  const dropdownOptions = files.length
+    ? files
+        .map(
+          (f) =>
+            `<div class="select-opt ${f.active ? 'selected' : ''}" data-action="model-select-local" data-slot="${esc(slot.id)}" data-value="${esc(f.name)}">${esc(f.name)} <span class="text-[10px] text-[var(--fs-mut)] font-mono">(${f.size_gb} GB)</span></div>`,
+        )
+        .join('')
+    : `<div class="px-3 py-2 text-[11px] text-[var(--fs-mut)]">No files found in ${esc(slot.primary_dir)}</div>`;
+
+  const hasDownloadInSlot = catalogItems.some((c) => {
+    const dl = findDownloadForCatalogItem(c);
+    return dl && (dl.status === 'downloading' || dl.status === 'queued');
+  });
+  const showCatalog = !slot.active_exists || expandedCatalogSlots.has(slot.id) || hasDownloadInSlot;
+
+  const catalogRowsHtml = catalogItems
+    .map((item) => {
+      const dl = findDownloadForCatalogItem(item);
+      let actionHtml = '';
+      if (dl && (dl.status === 'downloading' || dl.status === 'queued')) {
+        const pct = Math.round(Number(dl.pct || 0));
+        actionHtml = `
+          <span id="cat-dl-pct-${esc(item.id)}" class="text-[10.5px] font-mono text-[var(--fs-acc)]">${dl.status === 'queued' ? 'Queued' : `${pct}%`}</span>
+          <button type="button" data-action="model-download-pause" data-dl-id="${esc(dl.id)}" class="btn btn-sm btn-secondary text-xs !h-7 !px-2.5">Pause</button>
+        `;
+      } else if (item.active) {
+        actionHtml = `<span class="fs-model-active-pill">Active ✓</span>`;
+      } else if (item.installed) {
+        actionHtml = `<button type="button" data-action="model-select-local" data-slot="${esc(item.slot)}" data-value="${esc(item.local_name)}" class="btn btn-sm btn-secondary text-xs !h-7 !px-3">Use</button>`;
+      } else if (item.partial_bytes > 0 || (dl && dl.status === 'paused')) {
+        const totalEst = Number(item.size_gb || 0) * 1024 ** 3;
+        const partBytes = Math.max(Number(item.partial_bytes || 0), Number(dl?.downloaded_bytes || 0));
+        const pctStr = totalEst > 0 ? ` (${Math.min(99, Math.round((partBytes / totalEst) * 100))}%)` : '';
+        actionHtml = `<button type="button" data-action="model-download" data-catalog-id="${esc(item.id)}" class="btn btn-sm btn-primary text-xs !h-7 !px-3">Resume${esc(pctStr)}</button>`;
+      } else {
+        actionHtml = `<button type="button" data-action="model-download" data-catalog-id="${esc(item.id)}" class="btn btn-sm btn-primary text-xs !h-7 !px-3">Download</button>`;
+      }
+
+      let inlineProgressHtml = '';
+      if (dl && ['queued', 'downloading', 'paused', 'error'].includes(dl.status)) {
+        const pct = Math.max(0, Math.min(100, Number(dl.pct || 0)));
+        const fillClass = dl.status === 'error' ? 'is-error' : dl.status === 'paused' ? 'is-paused' : '';
+        const bytesTxt = dl.total_bytes
+          ? `${formatBytesShort(dl.downloaded_bytes)} / ${formatBytesShort(dl.total_bytes)}`
+          : formatBytesShort(dl.downloaded_bytes);
+        inlineProgressHtml = `
+          <div class="fs-cat-dl-progress">
+            <div class="flex items-center justify-between gap-2 text-[10.5px] font-mono">
+              <span id="cat-dl-meta-${esc(item.id)}" class="${dl.status === 'error' ? 'text-rose-400' : 'text-[var(--fs-mut)]'} truncate">${esc(formatDownloadMeta(dl))}</span>
+              <span id="cat-dl-stats-${esc(item.id)}" class="text-[var(--fs-mut)] shrink-0">${esc(bytesTxt)}</span>
+            </div>
+            <div class="fs-dl-bar">
+              <div id="cat-dl-fill-${esc(item.id)}" class="fs-dl-fill ${fillClass}" style="width: ${pct}%;"></div>
+            </div>
+          </div>
+        `;
+      }
+
+      return `
+        <div class="fs-model-cat-row">
+          <div class="fs-model-cat-main">
+            <div class="fs-model-cat-meta">
+              <div class="fs-model-cat-top">
+                <span class="text-xs font-medium text-[var(--fs-text-hi)]">${esc(item.name)}</span>
+                <span class="fs-model-badge">${esc(item.badge)}</span>
+                <span class="text-[10.5px] font-mono text-[var(--fs-mut)]">${esc(item.size_gb)} GB</span>
+              </div>
+              <div class="text-[11px] text-[var(--fs-mut)] mt-0.5">${esc(item.description)}</div>
+            </div>
+            <div class="flex items-center gap-1.5 shrink-0">
+              <a href="${esc(item.page_url)}" target="_blank" rel="noopener noreferrer" class="fs-model-hf-link" title="Open HuggingFace page">HF ↗</a>
+              ${actionHtml}
+            </div>
+          </div>
+          ${inlineProgressHtml}
+        </div>
+      `;
+    })
+    .join('');
+
+  const toggleHtml = catalogItems.length
+    ? `
+      <button type="button" data-action="model-toggle-catalog" data-slot="${esc(slot.id)}" class="fs-model-cat-toggle">
+        <span>${showCatalog ? 'Hide HuggingFace options' : `Available downloads & variants (${catalogItems.length})`}</span>
+      </button>
+    `
+    : '';
+
+  return `
+    <div class="fs-model-slot" data-slot-card="${esc(slot.id)}">
+      <div class="fs-model-slot-head">
+        <div class="fs-model-slot-title">
+          <span class="fs-model-status ${statusCls}">${esc(statusTxt)}</span>
+          <span class="text-xs font-semibold text-[var(--fs-text-hi)]">${esc(slot.label)}</span>
+          <span class="text-[10.5px] font-mono text-[var(--fs-mut)] truncate">${esc(slot.primary_dir)}</span>
+        </div>
+        <button type="button" data-action="open-folder" data-target="${esc(slot.open_target)}" class="btn btn-sm btn-secondary fs-model-dir-btn" title="Open model folder">
+          <svg class="w-3.5 h-3.5 text-[var(--fs-mut)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+          <span>Folder</span>
+        </button>
+      </div>
+      ${slot.hint ? `<p class="text-[11px] text-[var(--fs-mut)] m-0 leading-relaxed">${esc(slot.hint)}</p>` : ''}
+
+      <div class="custom-select">
+        <button type="button" class="select-btn text-xs !py-2" data-action="toggle-dropdown" data-menu="${esc(menuId)}">
+          <span class="truncate font-mono ${slot.active_exists ? 'text-[var(--fs-text-hi)]' : 'text-amber-300'}">${esc(activeLabel)}${slot.active_exists ? '' : ' (not found on disk)'}</span>
+          <svg class="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6"/></svg>
+        </button>
+        <div class="select-menu" id="${esc(menuId)}">
+          ${dropdownOptions}
+        </div>
+      </div>
+
+      ${toggleHtml}
+      ${catalogItems.length ? `<div class="fs-model-catalog ${showCatalog ? '' : 'hidden'}">${catalogRowsHtml}</div>` : ''}
+    </div>
+  `;
+}
+
+function renderModelsTab(inv) {
+  if (!inv) return;
+  lastInventory = inv;
+
+  for (const dl of inv.downloads || []) {
+    upsertDownload(dl);
+  }
+
+  const sum = inv.summary || {};
+  const pill = document.getElementById('set-models-summary-pill');
+  if (pill) {
+    pill.classList.remove('is-ok', 'is-warn', 'is-missing');
+    if (sum.all_comfy_ready) {
+      pill.classList.add('is-ok');
+      pill.textContent = `ComfyUI ${sum.comfy_ready}/${sum.comfy_total} · LLM ${sum.llm_ready}/${sum.llm_total}`;
+    } else {
+      pill.classList.add('is-missing');
+      pill.textContent = `ComfyUI ${sum.comfy_ready}/${sum.comfy_total} · Missing required`;
+    }
+  }
+
+  const llmExeEl = document.getElementById('set-models-llm-exe');
+  if (llmExeEl) {
+    llmExeEl.textContent = sum.llm_exe_ok ? 'llama-server.exe OK' : 'llama-server.exe not found (optional)';
+    llmExeEl.className = sum.llm_exe_ok
+      ? 'text-[10.5px] font-mono text-emerald-400'
+      : 'text-[10.5px] font-mono text-amber-300';
+  }
+
+  const slots = inv.slots || {};
+  const catalog = Array.isArray(inv.catalog) ? inv.catalog : [];
+  const comfyBox = document.getElementById('set-models-comfy');
+  if (comfyBox) {
+    comfyBox.innerHTML = ['unet', 'clip', 'vae', 'upscaler']
+      .filter((sid) => slots[sid])
+      .map((sid) => renderSlotCard(slots[sid], catalog.filter((c) => c.slot === sid)))
+      .join('');
+  }
+
+  const llmBox = document.getElementById('set-models-llm');
+  if (llmBox) {
+    llmBox.innerHTML = ['llm_model', 'llm_mmproj']
+      .filter((sid) => slots[sid])
+      .map((sid) => renderSlotCard(slots[sid], catalog.filter((c) => c.slot === sid)))
+      .join('');
+  }
+
+  renderDownloadsList();
+  renderRestartBanner();
+  syncDownloadPolling();
+}
+
+export async function loadModelsInventory() {
+  if (inventoryInFlight) return inventoryInFlight;
+  inventoryInFlight = (async () => {
+    try {
+      const inv = await apiFetch('/api/models/inventory');
+      renderModelsTab(inv);
+      return inv;
+    } catch (err) {
+      console.error('[models inventory]', err);
+      return null;
+    } finally {
+      inventoryInFlight = null;
+    }
+  })();
+  return inventoryInFlight;
+}
+
+export function onModelDownloadEvent(ev) {
+  if (!ev || !ev.id) return;
+  const prev = downloadsMap.get(ev.id);
+  if (!upsertDownload(ev)) return;
+
+  const card = document.getElementById(`dl-card-${ev.id}`);
+  if (card && prev && prev.status === ev.status && ev.status === 'downloading') {
+    const pct = Math.max(0, Math.min(100, Number(ev.pct || 0)));
+    const bytesTxt = ev.total_bytes
+      ? `${formatBytesShort(ev.downloaded_bytes)} / ${formatBytesShort(ev.total_bytes)}`
+      : formatBytesShort(ev.downloaded_bytes);
+    const metaTxt = formatDownloadMeta(ev);
+
+    const fill = document.getElementById(`dl-fill-${ev.id}`);
+    const meta = document.getElementById(`dl-meta-${ev.id}`);
+    const stats = document.getElementById(`dl-stats-${ev.id}`);
+    if (fill) fill.style.width = `${pct}%`;
+    if (meta) meta.textContent = metaTxt;
+    if (stats) stats.textContent = bytesTxt;
+
+    if (ev.catalog_id) {
+      const catFill = document.getElementById(`cat-dl-fill-${ev.catalog_id}`);
+      const catMeta = document.getElementById(`cat-dl-meta-${ev.catalog_id}`);
+      const catStats = document.getElementById(`cat-dl-stats-${ev.catalog_id}`);
+      const catPct = document.getElementById(`cat-dl-pct-${ev.catalog_id}`);
+      if (catFill) catFill.style.width = `${pct}%`;
+      if (catMeta) catMeta.textContent = metaTxt;
+      if (catStats) catStats.textContent = bytesTxt;
+      if (catPct) catPct.textContent = `${Math.round(pct)}%`;
+    }
+
+    updateModelsNavBadge();
+    syncDownloadPolling();
+    return;
+  }
+
+  renderDownloadsList();
+  syncDownloadPolling();
+
+  if (ev.status === 'done') {
+    showToast(`${ev.filename} downloaded${ev.activate ? ' & activated' : ''}`, 'ok', 3200);
+    if (ev.activate) {
+      const grp = ['llm_model', 'llm_mmproj'].includes(ev.slot) ? 'llm' : 'comfy';
+      if (grp === 'comfy' && state.system?.comfy_online) pendingRestartServices.comfy = true;
+      if (grp === 'llm' && state.system?.llm_online) pendingRestartServices.llm = true;
+    }
+    loadModelsInventory();
+    loadPreflight({ autoExpandOnIssue: false });
+    apiFetch('/api/config').then((cfg) => {
+      if (cfg) currentConfig = { ...cfg };
+      refreshSystemStatusOnly();
+    }).catch(() => {});
+  } else if (ev.status === 'error') {
+    showToast(`Download failed: ${ev.error || ev.filename}`, 'err', 4500);
+    loadModelsInventory();
+  } else if (lastInventory) {
+    renderModelsTab(lastInventory);
+  }
 }
 
 async function refreshSystemStatusOnly() {
@@ -458,8 +993,14 @@ export async function loadSettingsData() {
       applyConfigToForm(cfg);
     }
     loadPreflight({ autoExpandOnIssue: true });
+    loadModelsInventory();
   } catch (err) {
     console.error('[settings load]', err);
+  } finally {
+    if (!initialHydrated) {
+      initialHydrated = true;
+      document.getElementById('page-settings')?.classList.remove('is-hydrating');
+    }
   }
 }
 
@@ -487,7 +1028,7 @@ async function saveConfigPatch(patch, confirm = false) {
       return;
     }
     if (res.config) {
-      if (!state.settingsDirty || 'comfy_dir' in patch) {
+      if (!state.settingsDirty || 'comfy_dir' in patch || 'llm_dir' in patch || 'output_dir' in patch) {
         applyConfigToForm(res.config);
       } else {
         currentConfig = { ...res.config };
@@ -508,7 +1049,8 @@ async function saveConfigPatch(patch, confirm = false) {
       showToast('Configuration saved', 'ok', 2200);
     }
     refreshSystemStatusOnly();
-    loadPreflight({ autoExpandOnIssue: true });
+    loadPreflight({ autoExpandOnIssue: false });
+    loadModelsInventory();
   } catch (err) {
     applyConfigToForm(currentConfig);
     showToast(`Failed to save config: ${err.message}`, 'err', 4000);
@@ -580,18 +1122,22 @@ export async function ensureLlmSidecarOrPrompt({
     } catch (_) {}
   }
 
-  showToast('LLM Sidecar did not come online within 60s — check Settings -> Open Logs', 'err', 5000);
+  showToast('LLM Sidecar did not come online within 60s — check Settings -> Paths & Diagnostics -> Open Logs', 'err', 5000);
   return { ready: false, error: 'timeout' };
 }
 
 async function handleServiceAction(svc, action) {
   try {
     await apiFetch(`/api/system/service/${encodeURIComponent(svc)}/${encodeURIComponent(action)}`, { method: 'POST' });
-    const label = svc === 'comfy' ? 'ComfyUI' : 'Qwen VL';
+    if (action === 'restart' && (svc === 'comfy' || svc === 'llm')) {
+      pendingRestartServices[svc] = false;
+      renderRestartBanner();
+    }
+    const label = svc === 'comfy' ? 'ComfyUI' : 'LLM Sidecar';
     showToast(`${label}: ${action} requested via tray`, 'ok', 2500);
     setTimeout(() => {
       refreshSystemStatusOnly();
-      loadPreflight({ autoExpandOnIssue: true });
+      loadPreflight({ autoExpandOnIssue: false });
     }, 1500);
   } catch (err) {
     if (err.status === 503) {
@@ -604,6 +1150,10 @@ async function handleServiceAction(svc, action) {
 
 export async function handleSettingsAction(action, el) {
   switch (action) {
+    case 'settings-nav':
+      switchSettingsSection(el?.dataset?.section || 'services');
+      return;
+
     case 'svc-action':
       return handleServiceAction(el.dataset.svc, el.dataset.svcAct);
 
@@ -660,6 +1210,7 @@ export async function handleSettingsAction(action, el) {
         if (res.path && inp && inp.value !== res.path) {
           inp.value = res.path;
           setState({ settingsDirty: true });
+          syncUnsavedBar(true);
         }
       } catch (err) {
         showToast(`Browse failed: ${err.message}`, 'err', 3500);
@@ -684,6 +1235,187 @@ export async function handleSettingsAction(action, el) {
         const nextOpen = body.classList.contains('hidden');
         body.classList.toggle('hidden', !nextOpen);
         btn?.classList.toggle('is-open', nextOpen);
+      }
+      return;
+    }
+
+    case 'toggle-custom-dl': {
+      const body = document.getElementById('set-custom-dl-body');
+      const btn = document.getElementById('btn-custom-dl-toggle');
+      if (body) {
+        const nextOpen = body.classList.contains('hidden');
+        body.classList.toggle('hidden', !nextOpen);
+        btn?.classList.toggle('is-open', nextOpen);
+      }
+      return;
+    }
+
+    case 'set-custom-dl-slot': {
+      const slot = el?.dataset?.value || 'llm_model';
+      if (CUSTOM_DL_SLOT_LABELS[slot]) {
+        customDownloadSlot = slot;
+        closeAllDropdowns();
+        setDropdownSelected('select-set-custom-dl-slot', slot, 'set-custom-dl-slot-val', CUSTOM_DL_SLOT_LABELS[slot]);
+      }
+      return;
+    }
+
+    case 'models-refresh':
+      if (el) el.disabled = true;
+      try {
+        await loadModelsInventory();
+        showToast('Model inventory refreshed', 'ok', 1800);
+      } finally {
+        if (el) el.disabled = false;
+      }
+      return;
+
+    case 'model-toggle-catalog': {
+      const slot = el?.dataset?.slot;
+      if (!slot) return;
+      if (expandedCatalogSlots.has(slot)) expandedCatalogSlots.delete(slot);
+      else expandedCatalogSlots.add(slot);
+      if (lastInventory) renderModelsTab(lastInventory);
+      return;
+    }
+
+    case 'model-select-local': {
+      const slotId = el?.dataset?.slot;
+      const val = el?.dataset?.value;
+      closeAllDropdowns();
+      const slotMeta = lastInventory?.slots?.[slotId];
+      if (!slotMeta || !val) return;
+      const group = slotMeta.group === 'llm' ? 'llm' : 'comfy';
+      await saveConfigPatch({ [slotMeta.config_key]: val });
+      if (group === 'comfy' && state.system?.comfy_online) {
+        pendingRestartServices.comfy = true;
+      } else if (group === 'llm' && state.system?.llm_online) {
+        pendingRestartServices.llm = true;
+      }
+      renderRestartBanner();
+      return;
+    }
+
+    case 'model-download': {
+      const catId = el?.dataset?.catalogId;
+      if (!catId) return;
+      if (el) el.disabled = true;
+      try {
+        const res = await apiFetch('/api/models/download', {
+          method: 'POST',
+          json: { catalog_id: catId, activate: true },
+        });
+        if (res?.download) {
+          if (upsertDownload(res.download)) {
+            renderDownloadsList();
+            if (lastInventory) renderModelsTab(lastInventory);
+          }
+          syncDownloadPolling();
+          showToast(`Queued download: ${res.download.filename}`, 'info', 2200);
+        }
+      } catch (err) {
+        showToast(`Download failed: ${err.message}`, 'err', 4000);
+      } finally {
+        if (el) el.disabled = false;
+      }
+      return;
+    }
+
+    case 'model-download-custom': {
+      const urlInp = document.getElementById('cfg-custom-dl-url');
+      const fnameInp = document.getElementById('cfg-custom-dl-filename');
+      const urlVal = (urlInp?.value || '').trim();
+      const fnameVal = (fnameInp?.value || '').trim();
+      if (!urlVal) {
+        showToast('Enter a HuggingFace file URL first', 'warn', 2600);
+        return;
+      }
+      if (el) el.disabled = true;
+      try {
+        const res = await apiFetch('/api/models/download', {
+          method: 'POST',
+          json: {
+            custom_url: urlVal,
+            slot: customDownloadSlot,
+            filename: fnameVal || null,
+            activate: true,
+          },
+        });
+        if (res?.download) {
+          if (urlInp) urlInp.value = '';
+          if (fnameInp) fnameInp.value = '';
+          if (upsertDownload(res.download)) {
+            renderDownloadsList();
+          }
+          syncDownloadPolling();
+          showToast(`Queued download: ${res.download.filename}`, 'info', 2400);
+        }
+      } catch (err) {
+        showToast(`Custom download failed: ${err.message}`, 'err', 4200);
+      } finally {
+        if (el) el.disabled = false;
+      }
+      return;
+    }
+
+    case 'model-download-pause': {
+      const dlId = el?.dataset?.dlId;
+      if (!dlId) return;
+      if (el) {
+        el.disabled = true;
+        el.textContent = 'Pausing…';
+      }
+      try {
+        const res = await apiFetch(`/api/models/download/${encodeURIComponent(dlId)}/pause`, { method: 'POST' });
+        if (res?.download) {
+          upsertDownload(res.download);
+          renderDownloadsList();
+          if (lastInventory) renderModelsTab(lastInventory);
+          syncDownloadPolling();
+        }
+      } catch (err) {
+        showToast(`Pause failed: ${err.message}`, 'err', 3000);
+        if (el) {
+          el.disabled = false;
+          el.textContent = 'Pause';
+        }
+      }
+      return;
+    }
+
+    case 'model-download-resume': {
+      const dlId = el?.dataset?.dlId;
+      const old = dlId ? downloadsMap.get(dlId) : null;
+      if (!old) return;
+      try {
+        const payload = old.catalog_id
+          ? { catalog_id: old.catalog_id, activate: old.activate }
+          : { custom_url: old.url, slot: old.slot, filename: old.filename, activate: old.activate };
+        const res = await apiFetch('/api/models/download', { method: 'POST', json: payload });
+        if (res?.download) {
+          if (dlId && res.download.id !== dlId) downloadsMap.delete(dlId);
+          upsertDownload(res.download);
+          renderDownloadsList();
+          if (lastInventory) renderModelsTab(lastInventory);
+          syncDownloadPolling();
+        }
+      } catch (err) {
+        showToast(`Resume failed: ${err.message}`, 'err', 3500);
+      }
+      return;
+    }
+
+    case 'model-downloads-clear': {
+      try {
+        await apiFetch('/api/models/downloads/clear', { method: 'POST' });
+        for (const [k, v] of downloadsMap.entries()) {
+          if (['done', 'error', 'paused'].includes(v.status)) {
+            downloadsMap.delete(k);
+          }
+        }
+        renderDownloadsList();
+      } catch (err) {
+        showToast(`Clear failed: ${err.message}`, 'err', 3000);
       }
       return;
     }
@@ -738,45 +1470,15 @@ export async function handleSettingsAction(action, el) {
       return;
     }
 
-    case 'config-test': {
-      const connEl = document.getElementById('set-conn-result');
-      if (connEl) connEl.textContent = 'Testing…';
-      if (el) el.disabled = true;
-      try {
-        const res = await apiFetch('/api/config/test', {
-          method: 'POST',
-          json: readConfigFromForm(),
-        });
-        const cTxt = res.comfy_online ? 'Comfy OK' : 'Comfy OFF';
-        const lTxt = res.llm_online ? 'LLM OK' : 'LLM OFF';
-        const missingDirs = [];
-        if (res.comfy_dir_exists === false) missingDirs.push('Comfy dir missing');
-        if (res.llm_dir_exists === false) missingDirs.push('LLM dir missing');
-        if (res.output_dir_exists === false) missingDirs.push('Output dir missing');
-        const dirSuffix = missingDirs.length ? ` · ⚠ ${missingDirs.join(', ')}` : ' · Paths OK';
-        if (connEl) {
-          connEl.textContent = `${cTxt} · ${lTxt}${dirSuffix}`;
-          connEl.className =
-            res.comfy_online && res.llm_online && !missingDirs.length
-              ? 'text-[11px] font-mono text-emerald-400'
-              : 'text-[11px] font-mono text-amber-300';
-        }
-        showToast(
-          `Connection test: ${cTxt}, ${lTxt}${dirSuffix}`,
-          res.comfy_online && !missingDirs.length ? 'ok' : 'warn',
-          3200
-        );
-      } catch (err) {
-        if (connEl) connEl.textContent = 'Test failed';
-        showToast(`Connection test failed: ${err.message}`, 'err', 3500);
-      } finally {
-        if (el) el.disabled = false;
-      }
-      return;
-    }
-
     case 'config-save':
       return saveConfigPatch(readConfigFromForm());
+
+    case 'config-discard':
+      if (currentConfig) {
+        applyConfigToForm(currentConfig);
+        showToast('Unsaved changes discarded', 'info', 2000);
+      }
+      return;
 
     case 'select-retention': {
       const val = Number(el.dataset.value || 0);
@@ -878,12 +1580,12 @@ export function initSettings() {
     'cfg-output-dir',
     'cfg-comfy-python',
     'cfg-comfy-extra-args',
-    'cfg-llm-model',
-    'cfg-llm-mmproj',
   ]) {
     document.getElementById(id)?.addEventListener('input', () => {
       setState({ settingsDirty: true });
+      syncUnsavedBar(true);
     });
   }
+  switchSettingsSection('services', { updateHash: false });
   loadSettingsData();
 }

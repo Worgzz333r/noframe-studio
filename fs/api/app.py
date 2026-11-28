@@ -31,8 +31,8 @@ ALLOWED_ORIGINS = {
 }
 MUTATING_METHODS = {"POST", "PUT", "DELETE", "PATCH"}
 
-from fs.api import routes_edit, routes_library, routes_studio, routes_system
-from fs.core import history as history_core, queue as queue_core
+from fs.api import routes_edit, routes_library, routes_models, routes_studio, routes_system
+from fs.core import history as history_core, models_manager, queue as queue_core
 
 _shutdown_event: asyncio.Event | None = None
 _event_loop: asyncio.AbstractEventLoop | None = None
@@ -112,12 +112,15 @@ async def lifespan(_app: FastAPI):
     jq = queue_core.get_queue()
     jq.set_emitter(broadcast_event)
     jq.start(recover_async=True)
+    dm = models_manager.get_downloader()
+    dm.set_emitter(broadcast_event)
     _stats_task = asyncio.create_task(_system_stats_loop())
     _cleanup_task = asyncio.create_task(asyncio.to_thread(history_core.cleanup_temp_and_logs))
     try:
         yield
     finally:
         ev.set()
+        await asyncio.to_thread(dm.stop, 2.0)
         await asyncio.to_thread(jq.stop, 2.0)
         for t in (_stats_task, _cleanup_task):
             if t is not None:
@@ -133,6 +136,7 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(title="NoFrame Studio", docs_url=None, redoc_url=None, lifespan=lifespan)
 app.include_router(routes_system.router)
+app.include_router(routes_models.router)
 app.include_router(routes_studio.router)
 app.include_router(routes_library.router)
 app.include_router(routes_edit.router)

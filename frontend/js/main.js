@@ -11,7 +11,16 @@ import {
   handleConfirmModalKey,
 } from './dom.js';
 import { connectSSE } from './api.js';
-import { initSettings, loadSettingsData, renderSystemStats, renderHeaderBusyDots, handleSettingsAction } from './settings.js';
+import {
+  initSettings,
+  loadSettingsData,
+  renderSystemStats,
+  renderHeaderBusyDots,
+  handleSettingsAction,
+  getActiveSettingsSection,
+  switchSettingsSection,
+  onModelDownloadEvent,
+} from './settings.js';
 import { initStudio, loadStudioData, handleStudioAction, switchStudioSubtab, syncStudioSubtabSlider, flushStudioDrafts } from './studio.js';
 import { initLibrary, loadLibraryData, handleLibraryAction, handleLibraryKey, isDeleteModalOpen } from './library.js';
 import { initViewer, handleViewerAction, handleViewerKey, isViewerOpen } from './viewer.js';
@@ -33,7 +42,7 @@ const TAB_PAGES = {
   qwen: { pageId: 'page-qwen', btnId: 'tab-btn-qwen', display: 'grid' },
   library: { pageId: 'page-library', btnId: 'tab-btn-library', display: 'grid' },
   studio: { pageId: 'page-studio', btnId: 'tab-btn-studio', display: 'block' },
-  settings: { pageId: 'page-settings', btnId: 'tab-btn-settings', display: 'grid' },
+  settings: { pageId: 'page-settings', btnId: 'tab-btn-settings', display: 'block' },
 };
 
 function updateTabSlider(btnEl) {
@@ -84,6 +93,12 @@ export function switchTab(tabKey, { animate = true } = {}) {
       const sub = curHash.startsWith('studio/') ? curHash.split('/')[1] : '';
       const nextHash = sub && ['pills', 'sliders', 'export'].includes(sub) ? `#studio/${sub}` : '#studio';
       if (location.hash !== nextHash) history.replaceState(null, '', nextHash);
+    } else if (tabKey === 'settings') {
+      const rawSec = curHash.startsWith('settings/') ? curHash.split('/')[1] : '';
+      const validSecs = ['services', 'models', 'storage', 'paths'];
+      const sec = validSecs.includes(rawSec) ? rawSec : getActiveSettingsSection();
+      const nextHash = sec && sec !== 'services' && validSecs.includes(sec) ? `#settings/${sec}` : '#settings';
+      if (location.hash !== nextHash) history.replaceState(null, '', nextHash);
     } else {
       const nextHash = `#${tabKey}`;
       if (location.hash !== nextHash) history.replaceState(null, '', nextHash);
@@ -94,6 +109,11 @@ export function switchTab(tabKey, { animate = true } = {}) {
     if (state.settingsResetPending) setState({ settingsResetPending: false });
     refreshEditCatalogs({ reloadSettings: shouldReloadSettings });
   } else if (tabKey === 'settings') {
+    const curHash = (location.hash || '').replace(/^#/, '');
+    const sec = curHash.startsWith('settings/') ? curHash.split('/')[1] : '';
+    if (sec && ['services', 'models', 'storage', 'paths'].includes(sec)) {
+      switchSettingsSection(sec, { updateHash: false });
+    }
     loadSettingsData();
   } else if (tabKey === 'studio') {
     loadStudioData();
@@ -241,6 +261,7 @@ function bindDelegatedActions() {
         break;
 
       // Settings tab
+      case 'settings-nav':
       case 'svc-action':
       case 'svc-toggle':
       case 'free-vram':
@@ -249,6 +270,7 @@ function bindDelegatedActions() {
       case 'browse-output-dir':
       case 'config-test':
       case 'config-save':
+      case 'config-discard':
       case 'select-retention':
       case 'select-format':
       case 'select-vram-profile':
@@ -259,6 +281,16 @@ function bindDelegatedActions() {
       case 'reset-ui-defaults':
       case 'orphans-scan':
       case 'orphans-import':
+      case 'models-refresh':
+      case 'model-select-local':
+      case 'model-download':
+      case 'model-download-pause':
+      case 'model-download-resume':
+      case 'model-download-custom':
+      case 'model-downloads-clear':
+      case 'model-toggle-catalog':
+      case 'set-custom-dl-slot':
+      case 'toggle-custom-dl':
         runSafeAction(handleSettingsAction(action, actionEl));
         break;
 
@@ -495,6 +527,7 @@ function init() {
       onEditJobError(ev);
     },
     onSystemStats: renderSystemStats,
+    onModelDownload: onModelDownloadEvent,
   });
 }
 

@@ -114,6 +114,8 @@ def get_system_status():
         "service_errors": _fetch_tray_service_errors(timeout=0.4) if (port and token) else {},
         "comfy_url": config.comfy_url(),
         "llm_url": config.llm_url(),
+        "comfy_unet": config.comfy_unet(),
+        "llm_model_config": config.llm_model(),
     }
 
 
@@ -262,7 +264,7 @@ def collect_preflight() -> dict[str, Any]:
         (
             "model_unet",
             "Qwen 2.1 UNET",
-            comfy.QWEN_UNET_UC_INT8,
+            config.comfy_unet(),
             "UNETLoader",
             "unet_name",
             ("models/diffusion_models", "models/unet"),
@@ -271,7 +273,7 @@ def collect_preflight() -> dict[str, Any]:
         (
             "model_clip",
             "Qwen3-VL CLIP",
-            comfy.QWEN_CLIP,
+            config.comfy_clip(),
             "CLIPLoader",
             "clip_name",
             ("models/text_encoders", "models/clip"),
@@ -280,7 +282,7 @@ def collect_preflight() -> dict[str, Any]:
         (
             "model_vae",
             "Qwen 2.1 VAE",
-            comfy.QWEN_VAE,
+            config.comfy_vae(),
             "VAELoader",
             "vae_name",
             ("models/vae",),
@@ -344,22 +346,23 @@ def collect_preflight() -> dict[str, Any]:
             }
         )
 
-    # 7. Optional 4x-UltraSharp upscaler
+    # 7. Optional upscaler
+    upscaler_name = config.comfy_upscaler()
     us_online = False
     if comfy_on:
         us_info = comfy.get_object_info("UpscaleModelLoader", base_url=c_url, timeout=2.0)
         us_choices = comfy.extract_loader_choices(us_info, "UpscaleModelLoader", "model_name")
-        us_online = _match_model_in_choices(us_choices, "4x-UltraSharp.pth")
-    us_disk = _find_model_file(cdir, ("models/upscale_models",), "4x-UltraSharp.pth")
+        us_online = _match_model_in_choices(us_choices, upscaler_name)
+    us_disk = _find_model_file(cdir, ("models/upscale_models",), upscaler_name)
     us_ok = us_online or bool(us_disk)
     checks.append(
         {
             "id": "model_ultrasharp",
             "group": "comfy",
-            "label": "4x-UltraSharp Upscaler",
+            "label": "Upscaler Model",
             "status": "ok" if us_ok else "warn",
             "required": False,
-            "detail": "4x-UltraSharp.pth" if us_ok else "Optional — only needed for 4x-UltraSharp upscale",
+            "detail": upscaler_name if us_ok else f"Optional ({upscaler_name}) — only needed for 4x-UltraSharp upscale",
         }
     )
 
@@ -483,6 +486,18 @@ def post_open_folder(body: OpenFolderBody):
         folder = config.history_dir()
     elif target == "comfy":
         folder = config.comfy_dir()
+    elif target == "comfy_unet":
+        folder = os.path.join(config.comfy_dir(), "models", "diffusion_models")
+    elif target == "comfy_clip":
+        folder = os.path.join(config.comfy_dir(), "models", "text_encoders")
+    elif target == "comfy_vae":
+        folder = os.path.join(config.comfy_dir(), "models", "vae")
+    elif target == "comfy_upscaler":
+        folder = os.path.join(config.comfy_dir(), "models", "upscale_models")
+    elif target == "llm":
+        folder = config.llm_dir()
+    elif target == "llm_models":
+        folder = os.path.join(config.llm_dir(), "models")
     elif target == "logs":
         folder = str(config.ROOT_DIR / "logs")
     else:
@@ -564,6 +579,10 @@ class ConfigUpdateBody(BaseModel):
     comfy_dir: str | None = None
     comfy_python: str | None = None
     comfy_url: str | None = None
+    comfy_unet: str | None = None
+    comfy_clip: str | None = None
+    comfy_vae: str | None = None
+    comfy_upscaler: str | None = None
     llm_dir: str | None = None
     llm_url: str | None = None
     llm_model: str | None = None

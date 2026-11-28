@@ -339,6 +339,10 @@ def build_qwen_workflow(
     model: str = "uc_int8",
     negative_prompt: str = "",
     ref_sizes: list[tuple[int, int]] | None = None,
+    unet_name: str | None = None,
+    clip_name: str | None = None,
+    vae_name: str | None = None,
+    upscaler_name: str | None = None,
 ) -> dict[str, Any]:
     """Build Qwen Image 2.1 ComfyUI workflow graph (edit / t2i, optional LoRA, mask, upscale)."""
     _ = model  # Single active model: uc_int8
@@ -346,9 +350,9 @@ def build_qwen_workflow(
     height = max(256, round(int(height) / 32) * 32)
     model_src = ["3", 0]
     wf: dict[str, Any] = {
-        "1": {"class_type": "CLIPLoader", "inputs": {"clip_name": QWEN_CLIP, "type": "qwen_image"}},
-        "2": {"class_type": "VAELoader", "inputs": {"vae_name": QWEN_VAE}},
-        "3": {"class_type": "UNETLoader", "inputs": {"unet_name": QWEN_UNET_UC_INT8, "weight_dtype": "default"}},
+        "1": {"class_type": "CLIPLoader", "inputs": {"clip_name": clip_name or QWEN_CLIP, "type": "qwen_image"}},
+        "2": {"class_type": "VAELoader", "inputs": {"vae_name": vae_name or QWEN_VAE}},
+        "3": {"class_type": "UNETLoader", "inputs": {"unet_name": unet_name or QWEN_UNET_UC_INT8, "weight_dtype": "default"}},
     }
     if lora:
         wf["3b"] = {
@@ -445,7 +449,7 @@ def build_qwen_workflow(
     if upscale:
         ref_w, ref_h = int(upscale[0]), int(upscale[1])
         if str(upscale_method).lower() == "ultrasharp":
-            wf["41"] = {"class_type": "UpscaleModelLoader", "inputs": {"model_name": "4x-UltraSharp.pth"}}
+            wf["41"] = {"class_type": "UpscaleModelLoader", "inputs": {"model_name": upscaler_name or "4x-UltraSharp.pth"}}
             wf["42"] = {
                 "class_type": "ImageUpscaleWithModel",
                 "inputs": {"upscale_model": ["41", 0], "image": edited_img},
