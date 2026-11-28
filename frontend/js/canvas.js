@@ -28,7 +28,7 @@ const IDB_KEY = 'canvas_current';
 const IDB_IMG_KEY = 'canvas_image';
 const IDB_MASK_KEY = 'canvas_mask';
 const IMAGE_PERSIST_DEBOUNCE_MS = 250;
-const MASK_PERSIST_DEBOUNCE_MS = 900;
+const MASK_PERSIST_DEBOUNCE_MS = 1200;
 
 const S = {
   tool: 'brush', // brush | eraser | lasso | wand
@@ -45,9 +45,14 @@ const S = {
   alpha: null, // Uint8Array(w * h) authoritative mask alpha
   dirty: null, // { x0, y0, x1, y1 } active stroke bounding box
   pendingSegs: [],
+  strokePts: [],
+  strokeErase: false,
+  strokeSize: 64,
+  basePixelData: null,
   strokeRaf: 0,
   cursorRaf: 0,
   lassoRaf: 0,
+  viewRaf: 0,
   userZoomed: false,
   needsFit: false,
   undo: [], // { kind: 'patch', x, y, w, h, before, after } | { kind: 'full', before, after }
@@ -70,6 +75,7 @@ const S = {
   imgPersistTimer: null,
   maskPersistSeq: 0,
   maskPersistTimer: null,
+  maskPersistIdleId: 0,
 };
 
 const changeListeners = new Set();
@@ -84,6 +90,11 @@ let idbWriteChain = Promise.resolve();
 let cachedStageRect = null;
 let lastCursorDiam = -1;
 let lastCursorVisible = false;
+let lastZoomText = '';
+let scratchCanvas = null;
+let scratchCtx = null;
+let uploadCanvas = null;
+let uploadCtx = null;
 
 /* ---------------- IndexedDB Auto-Session ---------------- */
 
@@ -196,21 +207,32 @@ function toUint8Array(val) {
 
 function encodeAlphaRLE(alpha) {
   if (!alpha || !alpha.length) return null;
-  const out = [];
+  let cap = 256;
+  let buf = new Uint32Array(cap);
+  let len = 0;
   let cur = alpha[0];
   let run = 1;
+  const pushWord = (word) => {
+    if (len >= cap) {
+      cap *= 2;
+      const next = new Uint32Array(cap);
+      next.set(buf);
+      buf = next;
+    }
+    buf[len++] = word >>> 0;
+  };
   for (let i = 1; i < alpha.length; i++) {
     const v = alpha[i];
     if (v === cur && run < 0x00ffffff) {
       run++;
     } else {
-      out.push(((cur << 24) | run) >>> 0);
+      pushWord((cur << 24) | run);
       cur = v;
       run = 1;
     }
   }
-  out.push(((cur << 24) | run) >>> 0);
-  return new Uint32Array(out);
+  pushWord((cur << 24) | run);
+  return buf.subarray(0, len).slice();
 }
 
 function decodeAlphaRLE(rle, expectedLen) {
@@ -240,11 +262,13 @@ function decodeAlphaRLE(rle, expectedLen) {
 
 function serializeHistoryEntry(entry) {
   if (!entry) return null;
+  if (entry._ser) return entry._ser;
+  let ser = null;
   if (entry.kind === 'patch') {
     const beforeRle = encodeAlphaRLE(entry.before);
     const afterRle = encodeAlphaRLE(entry.after);
     if (!beforeRle || !afterRle) return null;
-    return {
+    ser = {
       kind: 'patch',
       x: entry.x,
       y: entry.y,
@@ -253,18 +277,18 @@ function serializeHistoryEntry(entry) {
       beforeRle,
       afterRle,
     };
-  }
-  if (entry.kind === 'full') {
+  } else if (entry.kind === 'full') {
     const beforeRle = encodeAlphaRLE(entry.before);
     const afterRle = encodeAlphaRLE(entry.after);
     if (!beforeRle || !afterRle) return null;
-    return {
+    ser = {
       kind: 'full',
       beforeRle,
       afterRle,
     };
   }
-  return null;
+  if (ser) entry._ser = ser;
+  return ser;
 }
 
 function serializeHistoryForIDB(undoStack, redoStack) {
@@ -369,8 +393,16 @@ function scheduleImagePersist() {
   }, IMAGE_PERSIST_DEBOUNCE_MS);
 }
 
+function cancelIdleSave() {
+  if (S.maskPersistIdleId && typeof cancelIdleCallback === 'function') {
+    cancelIdleCallback(S.maskPersistIdleId);
+  }
+  S.maskPersistIdleId = 0;
+}
+
 function scheduleMaskPersist() {
   clearTimeout(S.maskPersistTimer);
+  cancelIdleSave();
   const seq = ++S.maskPersistSeq;
   S.maskPersistTimer = setTimeout(() => {
     S.maskPersistTimer = null;
@@ -378,12 +410,25 @@ function scheduleMaskPersist() {
       scheduleMaskPersist();
       return;
     }
-    idbWriteChain = idbWriteChain
-      .then(async () => {
-        if (seq !== S.maskPersistSeq || !S.hasImg || !S.w || !S.h) return;
-        await idbPut(IDB_MASK_KEY, buildMaskPersistRecord());
-      })
-      .catch((err) => console.warn('[canvas mask persist]', err));
+    const runSave = () => {
+      S.maskPersistIdleId = 0;
+      if (seq !== S.maskPersistSeq) return;
+      if (S.drawing) {
+        scheduleMaskPersist();
+        return;
+      }
+      idbWriteChain = idbWriteChain
+        .then(async () => {
+          if (seq !== S.maskPersistSeq || !S.hasImg || !S.w || !S.h) return;
+          await idbPut(IDB_MASK_KEY, buildMaskPersistRecord());
+        })
+        .catch((err) => console.warn('[canvas mask persist]', err));
+    };
+    if (typeof requestIdleCallback === 'function') {
+      S.maskPersistIdleId = requestIdleCallback(runSave, { timeout: 2000 });
+    } else {
+      runSave();
+    }
   }, MASK_PERSIST_DEBOUNCE_MS);
 }
 
@@ -452,9 +497,73 @@ function markDirty(x0, y0, x1, y1) {
   }
 }
 
+function ensureScratchCtx(w, h) {
+  if (!scratchCanvas) {
+    scratchCanvas = document.createElement('canvas');
+    scratchCtx = scratchCanvas.getContext('2d', { willReadFrequently: true });
+  }
+  if (scratchCanvas.width !== w || scratchCanvas.height !== h) {
+    scratchCanvas.width = w;
+    scratchCanvas.height = h;
+  }
+  return scratchCtx;
+}
+
+function ensureUploadCtx(w, h) {
+  if (!uploadCanvas) {
+    uploadCanvas = document.createElement('canvas');
+    uploadCtx = uploadCanvas.getContext('2d');
+  }
+  if (uploadCanvas.width !== w || uploadCanvas.height !== h) {
+    uploadCanvas.width = w;
+    uploadCanvas.height = h;
+  }
+  return uploadCtx;
+}
+
+function getBasePixelData() {
+  if (!S.hasImg || !S.w || !S.h || !els?.base) return null;
+  if (S.basePixelData && S.basePixelData.length === S.w * S.h * 4) {
+    return S.basePixelData;
+  }
+  const tmp = document.createElement('canvas');
+  tmp.width = S.w;
+  tmp.height = S.h;
+  const tctx = tmp.getContext('2d', { willReadFrequently: true });
+  tctx.drawImage(els.base, 0, 0, S.w, S.h);
+  S.basePixelData = tctx.getImageData(0, 0, S.w, S.h).data;
+  tmp.width = 0;
+  tmp.height = 0;
+  return S.basePixelData;
+}
+
+function activateLassoLayer() {
+  if (!els?.lasso || !S.w || !S.h) return;
+  if (els.lasso.width !== S.w || els.lasso.height !== S.h) {
+    els.lasso.width = S.w;
+    els.lasso.height = S.h;
+    els.lasso.style.width = `${S.w}px`;
+    els.lasso.style.height = `${S.h}px`;
+  }
+  els.lasso.style.display = 'block';
+}
+
+function deactivateLassoLayer() {
+  if (!els?.lasso) return;
+  if (lctx && els.lasso.width && els.lasso.height) {
+    lctx.clearRect(0, 0, els.lasso.width, els.lasso.height);
+  }
+  els.lasso.width = 0;
+  els.lasso.height = 0;
+  els.lasso.style.width = '';
+  els.lasso.style.height = '';
+  els.lasso.style.display = 'none';
+}
+
 function restorePatchToCanvas(x, y, w, h, alphaSlice) {
-  if (!alphaSlice || w <= 0 || h <= 0) return;
-  const img = mctx.createImageData(w, h);
+  if (!alphaSlice || w <= 0 || h <= 0 || !mctx) return;
+  const uctx = ensureUploadCtx(w, h);
+  const img = uctx.createImageData(w, h);
   const d = img.data;
   const [r, g, b] = MASK_RGB;
   for (let i = 0, p = 0; i < alphaSlice.length; i++, p += 4) {
@@ -466,28 +575,27 @@ function restorePatchToCanvas(x, y, w, h, alphaSlice) {
       d[p + 3] = a;
     }
   }
-  mctx.putImageData(img, x, y);
+  uctx.putImageData(img, 0, 0);
+  mctx.save();
+  mctx.globalCompositeOperation = 'source-over';
+  mctx.clearRect(x, y, w, h);
+  mctx.drawImage(uploadCanvas, 0, 0, w, h, x, y, w, h);
+  mctx.restore();
+  if (w * h > 1048576) {
+    uploadCanvas.width = 1;
+    uploadCanvas.height = 1;
+  }
 }
 
 function restoreAlpha(alpha) {
   if (!alpha || alpha.length !== S.w * S.h) return;
   S.alpha = new Uint8Array(alpha);
   let activeCount = 0;
-  const img = mctx.createImageData(S.w, S.h);
-  const d = img.data;
-  const [r, g, b] = MASK_RGB;
-  for (let i = 0, p = 0; i < S.alpha.length; i++, p += 4) {
-    const a = S.alpha[i];
-    if (a > ALPHA_THRESHOLD) activeCount++;
-    if (a > 0) {
-      d[p] = r;
-      d[p + 1] = g;
-      d[p + 2] = b;
-      d[p + 3] = a;
-    }
+  for (let i = 0; i < S.alpha.length; i++) {
+    if (S.alpha[i] > ALPHA_THRESHOLD) activeCount++;
   }
   S.maskPixels = activeCount;
-  mctx.putImageData(img, 0, 0);
+  restorePatchToCanvas(0, 0, S.w, S.h, S.alpha);
 }
 
 function computeHasMask() {
@@ -557,6 +665,8 @@ function cancelActiveStroke() {
     S.cursorRaf = 0;
   }
   S.pendingSegs.length = 0;
+  S.strokePts = [];
+  S.strokeErase = false;
   if (S.lassoRaf) {
     cancelAnimationFrame(S.lassoRaf);
     S.lassoRaf = 0;
@@ -580,9 +690,7 @@ function cancelActiveStroke() {
   S.last = null;
   S.pts = [];
   S.lassoErase = false;
-  if (lctx && S.w && S.h) {
-    lctx.clearRect(0, 0, S.w, S.h);
-  }
+  deactivateLassoLayer();
 }
 
 function setTool(tool) {
@@ -648,11 +756,26 @@ function refreshStageRect() {
 
 function applyView() {
   if (!els) return;
-  els.view.style.transform = `translate(${S.tx}px, ${S.ty}px) scale(${S.s})`;
+  els.view.style.transform = `translate3d(${S.tx}px, ${S.ty}px, 0) scale(${S.s})`;
   els.view.classList.toggle('is-pixelated', S.s >= 3);
-  if (els.zoomVal) els.zoomVal.textContent = `${Math.round(S.s * 100)}%`;
-  refreshStageRect();
-  cursorUpdate();
+  if (els.zoomVal) {
+    const zText = `${Math.round(S.s * 100)}%`;
+    if (zText !== lastZoomText) {
+      lastZoomText = zText;
+      els.zoomVal.textContent = zText;
+    }
+  }
+  if (!S.pan) {
+    cursorUpdate();
+  }
+}
+
+function scheduleViewUpdate() {
+  if (S.viewRaf) return;
+  S.viewRaf = requestAnimationFrame(() => {
+    S.viewRaf = 0;
+    applyView();
+  });
 }
 
 function fit() {
@@ -760,8 +883,8 @@ function commitMaskChange({ persist = true, maskOnly = true } = {}) {
   if (persist) schedulePersist({ maskOnly });
 }
 
-function commitDirtyStroke() {
-  if (!S.dirty || !S.alpha) {
+function commitDirtyStroke(strokeSpec = null) {
+  if (!S.dirty || !S.alpha || !strokeSpec || !Array.isArray(strokeSpec.pts) || !strokeSpec.pts.length) {
     S.dirty = null;
     commitMaskChange({ persist: true, maskOnly: true });
     return;
@@ -774,9 +897,56 @@ function commitDirtyStroke() {
     commitMaskChange({ persist: true, maskOnly: true });
     return;
   }
-  const patch = mctx.getImageData(bx, by, bw, bh).data;
+
+  const pts = strokeSpec.pts;
+  if (strokeSpec.kind === 'lasso' && pts.length <= 2) {
+    commitMaskChange({ persist: true, maskOnly: true });
+    return;
+  }
+
+  const sctx = ensureScratchCtx(bw, bh);
+  sctx.clearRect(0, 0, bw, bh);
+  sctx.save();
+  sctx.translate(-bx, -by);
+  if (strokeSpec.kind === 'lasso') {
+    sctx.fillStyle = '#ffffff';
+    sctx.beginPath();
+    for (let i = 0; i < pts.length; i++) {
+      if (i) sctx.lineTo(pts[i][0], pts[i][1]);
+      else sctx.moveTo(pts[i][0], pts[i][1]);
+    }
+    sctx.closePath();
+    sctx.fill();
+  } else {
+    const strokeSize = strokeSpec.size || S.size;
+    sctx.fillStyle = '#ffffff';
+    sctx.beginPath();
+    sctx.arc(pts[0][0], pts[0][1], strokeSize / 2, 0, Math.PI * 2);
+    sctx.fill();
+    if (pts.length >= 2) {
+      sctx.strokeStyle = '#ffffff';
+      sctx.lineWidth = strokeSize;
+      sctx.lineCap = 'round';
+      sctx.lineJoin = 'round';
+      sctx.beginPath();
+      sctx.moveTo(pts[0][0], pts[0][1]);
+      for (let i = 1; i < pts.length; i++) {
+        sctx.lineTo(pts[i][0], pts[i][1]);
+      }
+      sctx.stroke();
+    }
+  }
+  sctx.restore();
+
+  const patch = sctx.getImageData(0, 0, bw, bh).data;
+  if (bw * bh > 1048576) {
+    scratchCanvas.width = 1;
+    scratchCanvas.height = 1;
+  }
+
   const before = new Uint8Array(bw * bh);
   const after = new Uint8Array(bw * bh);
+  const erase = Boolean(strokeSpec.erase);
   let changed = false;
 
   for (let dy = 0; dy < bh; dy++) {
@@ -786,7 +956,15 @@ function commitDirtyStroke() {
       const aIdx = rowOff + dx;
       const pIdx = pRow + dx;
       const oldA = S.alpha[aIdx];
-      const newA = patch[pIdx * 4 + 3];
+      const sa = patch[pIdx * 4 + 3];
+      let newA = oldA;
+      if (sa > 0) {
+        if (!erase) {
+          newA = sa === 255 ? 255 : Math.min(255, sa + (((oldA * (255 - sa) + 127) / 255) | 0));
+        } else {
+          newA = sa === 255 ? 0 : (((oldA * (255 - sa) + 127) / 255) | 0);
+        }
+      }
       before[pIdx] = oldA;
       after[pIdx] = newA;
       if (oldA !== newA) {
@@ -900,6 +1078,7 @@ function flushPendingSegs() {
   markDirty(minX - pad, minY - pad, maxX + pad, maxY + pad);
   S.last = pts[pts.length - 1];
   S.pendingSegs.length = 0;
+  cursorUpdate();
 }
 
 function scheduleLassoPreview() {
@@ -953,14 +1132,12 @@ function magicWandAt(x, y, subtract = false) {
   const iy = Math.floor(y);
   if (ix < 0 || iy < 0 || ix >= S.w || iy >= S.h) return;
 
-  const before = S.alpha.slice();
+  const baseData = getBasePixelData();
+  if (!baseData) return;
 
   const w = S.w;
   const h = S.h;
   const total = w * h;
-  const baseData = bctx.getImageData(0, 0, w, h).data;
-  const maskImg = mctx.getImageData(0, 0, w, h);
-  const md = maskImg.data;
 
   // 1. Robust seed color sampling (average 3x3 window around click point)
   let srSum = 0;
@@ -1067,60 +1244,59 @@ function magicWandAt(x, y, subtract = false) {
   }
 
   // 4. Anti-aliasing with 3x3 subpixel box coverage & clean compositing
-  const [mr, mg, mb] = MASK_RGB;
+  const bw = bMaxX - bMinX + 1;
+  const bh = bMaxY - bMinY + 1;
+  const before = new Uint8Array(bw * bh);
+  const after = new Uint8Array(bw * bh);
+  for (let dy = 0; dy < bh; dy++) {
+    const srcRow = (bMinY + dy) * w + bMinX;
+    const sub = S.alpha.subarray(srcRow, srcRow + bw);
+    before.set(sub, dy * bw);
+    after.set(sub, dy * bw);
+  }
+  let changed = false;
 
-  for (let y = bMinY; y <= bMaxY; y++) {
-    const row = y * w;
-    for (let x = bMinX; x <= bMaxX; x++) {
+  for (let py = bMinY; py <= bMaxY; py++) {
+    const row = py * w;
+    const pRow = (py - bMinY) * bw;
+    for (let px = bMinX; px <= bMaxX; px++) {
       let sum = 0;
       for (let dy = -1; dy <= 1; dy++) {
-        const ny = y + dy;
+        const ny = py + dy;
         if (ny < 0 || ny >= h) continue;
         const nrow = ny * w;
         for (let dx = -1; dx <= 1; dx++) {
-          const nx = x + dx;
+          const nx = px + dx;
           if (nx < 0 || nx >= w) continue;
           if (stage1[nrow + nx]) sum++;
         }
       }
-      const inside = stage1[row + x];
+      const inside = stage1[row + px];
       if (!inside && sum < 3) continue;
 
       const alpha = sum === 9 ? 255 : Math.max(inside ? 128 : 0, Math.round(((sum - 2) / 7) * 255));
-      const off = (row + x) * 4;
-
-      const aIdx = row + x;
+      const aIdx = row + px;
+      const pIdx = pRow + (px - bMinX);
       const oldA = S.alpha[aIdx];
-      let newA = oldA;
+      const newA = subtract ? Math.max(0, oldA - alpha) : Math.max(oldA, alpha);
 
-      if (subtract) {
-        newA = Math.max(0, oldA - alpha);
-        md[off + 3] = newA;
-        if (newA === 0) {
-          md[off] = 0;
-          md[off + 1] = 0;
-          md[off + 2] = 0;
-        }
-      } else {
-        newA = Math.max(oldA, alpha);
-        md[off] = mr;
-        md[off + 1] = mg;
-        md[off + 2] = mb;
-        md[off + 3] = newA;
-      }
       if (oldA !== newA) {
+        changed = true;
         const wasOn = oldA > ALPHA_THRESHOLD;
         const isOn = newA > ALPHA_THRESHOLD;
         if (!wasOn && isOn) S.maskPixels++;
         else if (wasOn && !isOn) S.maskPixels--;
         S.alpha[aIdx] = newA;
+        after[pIdx] = newA;
       }
     }
   }
 
-  mctx.putImageData(maskImg, 0, 0);
-  pushUndoEntry({ kind: 'full', before, after: S.alpha.slice() });
-  commitMaskChange({ persist: true, maskOnly: true });
+  if (changed) {
+    restorePatchToCanvas(bMinX, bMinY, bw, bh, after);
+    pushUndoEntry({ kind: 'patch', x: bMinX, y: bMinY, w: bw, h: bh, before, after });
+    commitMaskChange({ persist: true, maskOnly: true });
+  }
 }
 
 export function morphMask(radius = 2) {
@@ -1206,9 +1382,6 @@ async function applyMaskImageToLayer(maskSource) {
   const tctx = tmp.getContext('2d', { willReadFrequently: true });
   tctx.drawImage(im, 0, 0, S.w, S.h);
   const src = tctx.getImageData(0, 0, S.w, S.h).data;
-  const out = mctx.createImageData(S.w, S.h);
-  const dst = out.data;
-  const [mr, mg, mb] = MASK_RGB;
   if (!S.alpha || S.alpha.length !== S.w * S.h) {
     S.alpha = new Uint8Array(S.w * S.h);
   }
@@ -1223,18 +1396,16 @@ async function applyMaskImageToLayer(maskSource) {
     const isGray = r === g && g === b;
     const effAlpha = isGray ? Math.min(a, r) : a;
     if (effAlpha > ALPHA_THRESHOLD) {
-      dst[i] = mr;
-      dst[i + 1] = mg;
-      dst[i + 2] = mb;
-      dst[i + 3] = effAlpha;
       S.alpha[aIdx] = effAlpha;
       activeCount++;
     } else {
       S.alpha[aIdx] = 0;
     }
   }
+  tmp.width = 0;
+  tmp.height = 0;
   S.maskPixels = activeCount;
-  mctx.putImageData(out, 0, 0);
+  restorePatchToCanvas(0, 0, S.w, S.h, S.alpha);
 }
 
 /**
@@ -1263,7 +1434,7 @@ export async function loadCanvasImage(
   const sameDims = S.hasImg && S.w === w && S.h === h;
   const preservedAlpha = !resetMask && sameDims && S.hasMask && S.alpha ? S.alpha.slice() : null;
 
-  [els.base, els.mask, els.lasso].forEach((c) => {
+  [els.base, els.mask].forEach((c) => {
     c.width = w;
     c.height = h;
     c.style.width = `${w}px`;
@@ -1278,6 +1449,10 @@ export async function loadCanvasImage(
   S.alpha = new Uint8Array(w * h);
   S.maskPixels = 0;
   S.dirty = null;
+  S.strokePts = [];
+  S.strokeErase = false;
+  S.strokeSize = S.size;
+  S.basePixelData = null;
   S.baseBlob = null;
   S.baseBlobPromise = null;
   S.persistBlob = null;
@@ -1287,7 +1462,7 @@ export async function loadCanvasImage(
   bctx.clearRect(0, 0, w, h);
   bctx.drawImage(im, 0, 0, w, h);
   mctx.clearRect(0, 0, w, h);
-  lctx.clearRect(0, 0, w, h);
+  deactivateLassoLayer();
 
   if (source instanceof Blob && w === natW && h === natH) {
     S.persistBlob = source;
@@ -1358,15 +1533,22 @@ export function clearCanvasAll({ persist = true } = {}) {
     S.cursorRaf = 0;
   }
   S.pendingSegs.length = 0;
+  S.strokePts = [];
+  S.strokeErase = false;
   if (S.lassoRaf) {
     cancelAnimationFrame(S.lassoRaf);
     S.lassoRaf = 0;
+  }
+  if (S.viewRaf) {
+    cancelAnimationFrame(S.viewRaf);
+    S.viewRaf = 0;
   }
   S.hasImg = false;
   S.hasMask = false;
   S.maskPixels = 0;
   S.alpha = null;
   S.dirty = null;
+  S.basePixelData = null;
   S.drawing = false;
   S.pan = null;
   S.last = null;
@@ -1385,14 +1567,18 @@ export function clearCanvasAll({ persist = true } = {}) {
   S.baseBlobPromise = null;
   S.persistBlob = null;
 
-  [els.base, els.mask, els.lasso].forEach((c) => {
+  [els.base, els.mask].forEach((c) => {
     c.width = 0;
     c.height = 0;
     c.style.width = '';
     c.style.height = '';
   });
+  deactivateLassoLayer();
   els.stage.classList.remove('has', 'drag', 'pan', 'panning');
-  if (els.zoomVal) els.zoomVal.textContent = '100%';
+  if (els.zoomVal) {
+    lastZoomText = '100%';
+    els.zoomVal.textContent = '100%';
+  }
   cursorUpdate();
   updateButtonsAndBadges();
   emitChange();
@@ -1792,9 +1978,17 @@ function bindEvents() {
     setState({ isDirty: true });
 
     if (S.tool === 'lasso') {
+      activateLassoLayer();
       S.lassoErase = e.altKey;
       S.pts = [p];
     } else {
+      if (S.cursorRaf) {
+        cancelAnimationFrame(S.cursorRaf);
+        S.cursorRaf = 0;
+      }
+      S.strokePts = [p];
+      S.strokeErase = S.tool === 'eraser';
+      S.strokeSize = S.size;
       stamp(p[0], p[1]);
       S.last = p;
     }
@@ -1802,16 +1996,19 @@ function bindEvents() {
 
   stage.addEventListener('pointermove', (e) => {
     S.hover = true;
-    scheduleCursorUpdate(e);
     if (S.pan) {
       S.tx = S.pan.tx + (e.clientX - S.pan.x);
       S.ty = S.pan.ty + (e.clientY - S.pan.y);
-      applyView();
+      scheduleViewUpdate();
       return;
     }
-    if (!S.drawing) return;
+    if (!S.drawing) {
+      scheduleCursorUpdate(e);
+      return;
+    }
     const p = toImg(e);
     if (S.tool === 'lasso') {
+      scheduleCursorUpdate(e);
       const prev = S.pts[S.pts.length - 1];
       const minStep = Math.max(1.5, 2 / S.s);
       if (!prev || Math.hypot(p[0] - prev[0], p[1] - prev[1]) >= minStep) {
@@ -1819,7 +2016,12 @@ function bindEvents() {
         scheduleLassoPreview();
       }
     } else {
+      if (typeof e.clientX === 'number' && typeof e.clientY === 'number') {
+        S.pointerX = e.clientX;
+        S.pointerY = e.clientY;
+      }
       S.pendingSegs.push(p);
+      S.strokePts.push(p);
       if (!S.strokeRaf) {
         S.strokeRaf = requestAnimationFrame(flushPendingSegs);
       }
@@ -1835,6 +2037,11 @@ function bindEvents() {
       } catch (_) {}
     }
     if (S.pan) {
+      if (S.viewRaf) {
+        cancelAnimationFrame(S.viewRaf);
+        S.viewRaf = 0;
+        applyView();
+      }
       S.pan = null;
       stage.classList.remove('panning');
       if (!S.space) stage.classList.remove('pan');
@@ -1852,17 +2059,19 @@ function bindEvents() {
         cancelAnimationFrame(S.lassoRaf);
         S.lassoRaf = 0;
       }
-      const drewPolygon = S.pts.length > 2;
+      const lassoPts = S.pts;
+      const lassoErase = S.lassoErase;
+      const drewPolygon = lassoPts.length > 2;
       if (drewPolygon) {
-        let minX = S.pts[0][0];
+        let minX = lassoPts[0][0];
         let maxX = minX;
-        let minY = S.pts[0][1];
+        let minY = lassoPts[0][1];
         let maxY = minY;
         mctx.save();
-        mctx.globalCompositeOperation = S.lassoErase ? 'destination-out' : 'source-over';
+        mctx.globalCompositeOperation = lassoErase ? 'destination-out' : 'source-over';
         mctx.fillStyle = '#ff2d2d';
         mctx.beginPath();
-        S.pts.forEach((pt, i) => {
+        lassoPts.forEach((pt, i) => {
           if (pt[0] < minX) minX = pt[0];
           if (pt[0] > maxX) maxX = pt[0];
           if (pt[1] < minY) minY = pt[1];
@@ -1877,15 +2086,22 @@ function bindEvents() {
       }
       S.pts = [];
       S.lassoErase = false;
-      lctx.clearRect(0, 0, S.w, S.h);
+      deactivateLassoLayer();
       if (!drewPolygon) {
         updateButtonsAndBadges();
         emitChange();
         return;
       }
+      commitDirtyStroke({ kind: 'lasso', pts: lassoPts, erase: lassoErase });
+      return;
     }
 
-    commitDirtyStroke();
+    const strokePts = S.strokePts;
+    const strokeErase = S.strokeErase;
+    const strokeSize = S.strokeSize;
+    S.strokePts = [];
+    S.strokeErase = false;
+    commitDirtyStroke({ kind: 'brush', pts: strokePts, erase: strokeErase, size: strokeSize });
   }
 
   stage.addEventListener('pointerup', endDraw);
@@ -1896,7 +2112,8 @@ function bindEvents() {
     (e) => {
       if (!S.hasImg) return;
       e.preventDefault();
-      const r = stage.getBoundingClientRect();
+      const r = cachedStageRect || refreshStageRect();
+      if (!r) return;
       zoomAt(e.deltaY < 0 ? 1.12 : 1 / 1.12, e.clientX - r.left, e.clientY - r.top);
       if (S.pan) {
         S.pan.tx = S.tx;
@@ -2007,16 +2224,17 @@ function bindEvents() {
   window.addEventListener('scroll', refreshStageRect, { passive: true });
   window.addEventListener('pagehide', () => {
     const hasPendingImg = Boolean(S.imgPersistTimer);
-    const hasPendingMask = Boolean(S.maskPersistTimer);
+    const hasPendingMask = Boolean(S.maskPersistTimer || S.maskPersistIdleId);
     if (!hasPendingImg && !hasPendingMask) return;
     if (S.imgPersistTimer) {
       clearTimeout(S.imgPersistTimer);
       S.imgPersistTimer = null;
       S.imgPersistSeq++;
     }
-    if (S.maskPersistTimer) {
+    if (hasPendingMask) {
       clearTimeout(S.maskPersistTimer);
       S.maskPersistTimer = null;
+      cancelIdleSave();
       S.maskPersistSeq++;
     }
     if (!cachedDb) return;
@@ -2128,7 +2346,7 @@ export function initCanvas() {
   };
 
   bctx = base.getContext('2d');
-  mctx = mask.getContext('2d', { willReadFrequently: true });
+  mctx = mask.getContext('2d');
   lctx = lasso.getContext('2d');
 
   setSize(64);
