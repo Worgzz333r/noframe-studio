@@ -58,6 +58,22 @@ async def post_models_download_pause(dl_id: str):
     return {"ok": True, "download": dl}
 
 
+@router.post("/models/download/{dl_id}/cancel")
+async def post_models_download_cancel(dl_id: str):
+    dl = await asyncio.to_thread(models_manager.get_downloader().cancel_download, dl_id)
+    if dl is None:
+        return JSONResponse({"ok": False, "error": "Download not found"}, status_code=404)
+    return {"ok": True, "download": dl}
+
+
+@router.post("/models/catalog/{catalog_id}/discard-partial")
+async def post_models_catalog_discard_partial(catalog_id: str):
+    try:
+        return await asyncio.to_thread(models_manager.get_downloader().discard_partial, catalog_id)
+    except ValueError as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+
+
 @router.post("/models/downloads/clear")
 async def post_models_downloads_clear():
     cleared = await asyncio.to_thread(models_manager.get_downloader().clear_finished)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import threading
 import uuid
@@ -35,13 +36,24 @@ def new_id() -> str:
 
 
 def scale_vals(sl: dict[str, Any]) -> list[float]:
+    raw_lo, raw_hi, raw_st = sl.get("min"), sl.get("max"), sl.get("step")
+    if isinstance(raw_lo, bool) or isinstance(raw_hi, bool) or isinstance(raw_st, bool):
+        return []
     try:
-        lo, hi, st = float(sl.get("min")), float(sl.get("max")), float(sl.get("step"))
-    except (TypeError, ValueError):
+        lo, hi, st = float(raw_lo), float(raw_hi), float(raw_st)
+    except (TypeError, ValueError, OverflowError):
+        return []
+    if not (math.isfinite(lo) and math.isfinite(hi) and math.isfinite(st)):
         return []
     if st <= 0 or hi <= lo:
         return []
-    n = int(round((hi - lo) / st)) + 1
+    span = hi - lo
+    if not math.isfinite(span):
+        return []
+    ratio = span / st
+    if not math.isfinite(ratio) or ratio > MAX_STEPS:
+        return []
+    n = int(round(ratio)) + 1
     if n < 1 or n > MAX_STEPS:
         return []
     return [round(lo + i * st, 6) for i in range(n)]
@@ -85,11 +97,13 @@ def sanitize(raw: Any) -> list[dict[str, Any]]:
         label = str(row.get("label") or "").strip()
         if not label:
             continue
+        if isinstance(row.get("min"), bool) or isinstance(row.get("max"), bool) or isinstance(row.get("step"), bool):
+            continue
         try:
             lo = float(row.get("min"))
             hi = float(row.get("max"))
             st = float(row.get("step"))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             continue
         vals = scale_vals({"min": lo, "max": hi, "step": st})
         if not vals:
@@ -102,8 +116,13 @@ def sanitize(raw: Any) -> list[dict[str, Any]]:
         seen.add(sid)
         raw_default = row.get("default", vals[0])
         try:
-            default = min(vals, key=lambda v: abs(v - float(raw_default)))
-        except (TypeError, ValueError):
+            if isinstance(raw_default, bool):
+                raise ValueError("bool default")
+            dv = float(raw_default)
+            if not math.isfinite(dv):
+                raise ValueError("non-finite default")
+            default = min(vals, key=lambda v: abs(v - dv))
+        except (TypeError, ValueError, OverflowError):
             default = vals[0]
         raw_steps = row.get("steps") if isinstance(row.get("steps"), dict) else {}
         steps: dict[str, str] = {}
@@ -145,10 +164,15 @@ def _validated(**fields: Any) -> dict[str, Any]:
     for key in ("min", "max", "step", "default"):
         if key not in fields:
             continue
+        if isinstance(fields[key], bool):
+            raise ValueError(f"'{key}' must be a finite number")
         try:
-            nums[key] = float(fields[key])
-        except (TypeError, ValueError):
-            raise ValueError(f"'{key}' must be a number")
+            fv = float(fields[key])
+        except (TypeError, ValueError, OverflowError):
+            raise ValueError(f"'{key}' must be a finite number")
+        if not math.isfinite(fv):
+            raise ValueError(f"'{key}' must be a finite number")
+        nums[key] = fv
     if nums:
         lo = nums.get("min")
         hi = nums.get("max")

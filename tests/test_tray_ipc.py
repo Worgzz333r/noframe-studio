@@ -335,6 +335,47 @@ class TestTrayIPC(unittest.TestCase):
                     os.path.normcase(fs_tray._resolve_existing_dir(r"Z:\__definitely_missing__\abc", app_sub)),
                     os.path.normcase(app_sub),
                 )
+                # Wave 1: mixed-slash UNC and drive-relative paths must fall back safely
+                self.assertEqual(
+                    os.path.normcase(fs_tray._resolve_existing_dir(r"\/evil\share", app_sub)),
+                    os.path.normcase(app_sub),
+                )
+                self.assertEqual(
+                    os.path.normcase(fs_tray._resolve_existing_dir("C:relative_escape", app_sub)),
+                    os.path.normcase(app_sub),
+                )
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_tray_port_matching_and_quoted_extra_args(self):
+        import shutil
+        import tempfile
+
+        self.assertTrue(fs_tray._has_port_arg(["python.exe", "main.py", "--port", "8188"], 8188))
+        self.assertTrue(fs_tray._has_port_arg(["python.exe", "main.py", "--port=8188"], 8188))
+        self.assertFalse(fs_tray._has_port_arg(["python.exe", "main.py", "--port", "18188"], 8188))
+        self.assertFalse(fs_tray._has_port_arg(["python.exe", "main.py", "--port", "81880"], 8188))
+
+        tmp = tempfile.mkdtemp(prefix="fs_tray_cmd_")
+        try:
+            (Path_cdir := os.path.join(tmp, "ComfyUI"))
+            os.makedirs(Path_cdir)
+            with open(os.path.join(Path_cdir, "main.py"), "w", encoding="utf-8") as f:
+                f.write("# stub\n")
+            fake_py = os.path.join(tmp, "python.exe")
+            with open(fake_py, "w", encoding="utf-8") as f:
+                f.write("")
+
+            with mock.patch.object(fs_tray._cfg, "resolve_comfy_python", return_value=fake_py), mock.patch.object(
+                fs_tray._cfg, "vram_profile_args", return_value=([], 6)
+            ), mock.patch.object(
+                fs_tray._cfg, "comfy_extra_args", return_value=r'--output-directory "D:\My Folder"'
+            ), mock.patch.object(
+                fs_tray._cfg, "comfy_url", return_value="http://127.0.0.1:8199"
+            ):
+                cmd, err = fs_tray._build_comfy_cmd(Path_cdir)
+            self.assertIsNone(err)
+            self.assertEqual(cmd, [fake_py, "main.py", "--port", "8199", "--output-directory", r"D:\My Folder"])
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 

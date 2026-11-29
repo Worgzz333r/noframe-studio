@@ -140,8 +140,18 @@ def _fetch_tray_service_errors(timeout: float = 0.8) -> dict[str, str]:
 
 
 def _match_model_in_choices(choices: list[str], filename: str) -> bool:
-    target = filename.lower()
-    return any(os.path.basename(str(c).replace("\\", "/")).lower() == target for c in choices)
+    target = (filename or "").strip().replace("\\", "/").lower()
+    if not target:
+        return False
+    has_subdir = "/" in target
+    for c in choices:
+        c_norm = str(c).strip().replace("\\", "/").lower()
+        if has_subdir:
+            if c_norm == target:
+                return True
+        elif c_norm == target or os.path.basename(c_norm) == target:
+            return True
+    return False
 
 
 def _python_has_torch(py_path: str) -> bool | None:
@@ -475,6 +485,16 @@ def get_system_diagnostics():
     return {"text": "\n".join(lines), "generated_at": ts}
 
 
+def _resolve_model_folder(cdir: str, primary_rel: str, fallback_rel: str, active_name: str) -> str:
+    primary = os.path.join(cdir, primary_rel)
+    fallback = os.path.join(cdir, fallback_rel)
+    act = (active_name or "").strip().replace("/", os.sep).replace("\\", os.sep)
+    if act and not os.path.isabs(act):
+        if not os.path.isfile(os.path.join(primary, act)) and os.path.isfile(os.path.join(fallback, act)):
+            return fallback
+    return primary
+
+
 class OpenFolderBody(BaseModel):
     target: str = "history"
 
@@ -487,9 +507,9 @@ def post_open_folder(body: OpenFolderBody):
     elif target == "comfy":
         folder = config.comfy_dir()
     elif target == "comfy_unet":
-        folder = os.path.join(config.comfy_dir(), "models", "diffusion_models")
+        folder = _resolve_model_folder(config.comfy_dir(), os.path.join("models", "diffusion_models"), os.path.join("models", "unet"), config.comfy_unet())
     elif target == "comfy_clip":
-        folder = os.path.join(config.comfy_dir(), "models", "text_encoders")
+        folder = _resolve_model_folder(config.comfy_dir(), os.path.join("models", "text_encoders"), os.path.join("models", "clip"), config.comfy_clip())
     elif target == "comfy_vae":
         folder = os.path.join(config.comfy_dir(), "models", "vae")
     elif target == "comfy_upscaler":

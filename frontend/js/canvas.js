@@ -1031,14 +1031,16 @@ function redo() {
 /* ---------------- Drawing Tools ---------------- */
 
 function stamp(x, y) {
+  const sz = S.drawing ? S.strokeSize || S.size : S.size;
+  const erase = S.drawing ? S.strokeErase : S.tool === 'eraser';
   mctx.save();
-  mctx.globalCompositeOperation = S.tool === 'eraser' ? 'destination-out' : 'source-over';
+  mctx.globalCompositeOperation = erase ? 'destination-out' : 'source-over';
   mctx.fillStyle = '#ff2d2d';
   mctx.beginPath();
-  mctx.arc(x, y, S.size / 2, 0, Math.PI * 2);
+  mctx.arc(x, y, sz / 2, 0, Math.PI * 2);
   mctx.fill();
   mctx.restore();
-  const pad = S.size / 2 + 2;
+  const pad = sz / 2 + 2;
   markDirty(x - pad, y - pad, x + pad, y + pad);
 }
 
@@ -1050,15 +1052,17 @@ function flushPendingSegs() {
   if (!S.pendingSegs.length || !S.last) return;
   const pts = S.pendingSegs;
   const start = S.last;
+  const sz = S.strokeSize || S.size;
+  const erase = S.strokeErase;
   let minX = start[0];
   let maxX = start[0];
   let minY = start[1];
   let maxY = start[1];
 
   mctx.save();
-  mctx.globalCompositeOperation = S.tool === 'eraser' ? 'destination-out' : 'source-over';
+  mctx.globalCompositeOperation = erase ? 'destination-out' : 'source-over';
   mctx.strokeStyle = '#ff2d2d';
-  mctx.lineWidth = S.size;
+  mctx.lineWidth = sz;
   mctx.lineCap = 'round';
   mctx.lineJoin = 'round';
   mctx.beginPath();
@@ -1074,7 +1078,7 @@ function flushPendingSegs() {
   mctx.stroke();
   mctx.restore();
 
-  const pad = S.size / 2 + 2;
+  const pad = sz / 2 + 2;
   markDirty(minX - pad, minY - pad, maxX + pad, maxY + pad);
   S.last = pts[pts.length - 1];
   S.pendingSegs.length = 0;
@@ -1373,9 +1377,12 @@ export function invertMask() {
 
 /* ---------------- Image & Mask Loading ---------------- */
 
-async function applyMaskImageToLayer(maskSource) {
-  if (!maskSource || !S.hasImg || !S.w || !S.h) return;
+async function applyMaskImageToLayer(maskSource, expectedSeq = null) {
+  if (!maskSource || !S.hasImg || !S.w || !S.h) return false;
   const im = await loadHtmlImage(maskSource);
+  if ((expectedSeq !== null && expectedSeq !== S.loadSeq) || !S.hasImg || !S.w || !S.h) {
+    return false;
+  }
   const tmp = document.createElement('canvas');
   tmp.width = S.w;
   tmp.height = S.h;
@@ -1406,6 +1413,7 @@ async function applyMaskImageToLayer(maskSource) {
   tmp.height = 0;
   S.maskPixels = activeCount;
   restorePatchToCanvas(0, 0, S.w, S.h, S.alpha);
+  return true;
 }
 
 /**
@@ -1417,6 +1425,11 @@ export async function loadCanvasImage(
   { maskSource = null, maskAlpha = null, undoHistory = null, redoHistory = null, resetMask = true, persist = true } = {}
 ) {
   if (!els) return null;
+  if (S.drawing || S.pan || S.strokeRaf || S.lassoRaf || S.pendingSegs.length) {
+    cancelActiveStroke();
+    S.pan = false;
+    S.panLast = null;
+  }
   const seq = ++S.loadSeq;
   const im = await loadHtmlImage(source);
   if (seq !== S.loadSeq) return null;
@@ -1474,7 +1487,7 @@ export async function loadCanvasImage(
 
   if (maskSource) {
     try {
-      await applyMaskImageToLayer(maskSource);
+      await applyMaskImageToLayer(maskSource, seq);
     } catch (err) {
       console.warn('[canvas load mask]', err);
     }
@@ -1501,8 +1514,19 @@ export async function loadCanvasImage(
 
 export async function loadCanvasMask(maskSource, { persist = true } = {}) {
   if (!S.hasImg || !S.w || !S.h || !S.alpha || !maskSource) return false;
+  if (S.drawing || S.pan || S.strokeRaf || S.lassoRaf || S.pendingSegs.length) {
+    cancelActiveStroke();
+    S.pan = false;
+    S.panLast = null;
+  }
+  const seq = S.loadSeq;
+  const w0 = S.w;
+  const h0 = S.h;
   const before = S.alpha.slice();
-  await applyMaskImageToLayer(maskSource);
+  const applied = await applyMaskImageToLayer(maskSource, seq);
+  if (!applied || seq !== S.loadSeq || S.w !== w0 || S.h !== h0 || !S.alpha || S.alpha.length !== before.length) {
+    return false;
+  }
   pushUndoEntry({ kind: 'full', before, after: S.alpha.slice() });
   commitMaskChange({ persist, maskOnly: true });
   return true;
@@ -1688,12 +1712,21 @@ export async function exportImageBlob() {
   if (S.baseBlob) return S.baseBlob;
   if (!S.baseBlobPromise) {
     const seq = S.loadSeq;
-    S.baseBlobPromise = canvasToPngBlob(els.base).then((blob) => {
-      if (seq === S.loadSeq && S.hasImg) {
-        S.baseBlob = blob;
-      }
-      return blob;
-    });
+    S.baseBlobPromise = canvasToPngBlob(els.base)
+      .then((blob) => {
+        if (seq === S.loadSeq && S.hasImg) {
+          if (blob) {
+            S.baseBlob = blob;
+          } else {
+            S.baseBlobPromise = null;
+          }
+        }
+        return blob;
+      })
+      .catch(() => {
+        if (seq === S.loadSeq) S.baseBlobPromise = null;
+        return null;
+      });
   }
   const blob = await S.baseBlobPromise;
   return S.hasImg ? blob : null;
@@ -2252,7 +2285,7 @@ function bindEvents() {
         store.put({ imageBlob: imgBlobToSave, w: S.w, h: S.h, updatedAt: Date.now() }, IDB_IMG_KEY);
         store.delete(IDB_KEY);
       }
-      if (hasPendingMask) {
+      if (hasPendingMask && (!hasPendingImg || imgBlobToSave)) {
         store.put(buildMaskPersistRecord(), IDB_MASK_KEY);
       }
     } catch (_) {}

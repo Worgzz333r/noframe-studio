@@ -2,6 +2,7 @@
 """NoFrame Studio — Studio API routes (Prompt Pills, Sliders Registry, Export/Import Pack)."""
 from __future__ import annotations
 
+import math
 from typing import Any
 
 from fastapi import APIRouter, Query
@@ -239,6 +240,17 @@ def set_sliders_visibility(body: BulkVisibilityBody):
 
 @router.post("/sliders/autocomplete")
 def autocomplete_slider(body: SliderAutocompleteBody):
+    if not (
+        math.isfinite(body.min)
+        and math.isfinite(body.max)
+        and math.isfinite(body.step)
+        and math.isfinite(body.default)
+        and sliders_mod.scale_vals({"min": body.min, "max": body.max, "step": body.step})
+    ):
+        return JSONResponse(
+            {"ok": False, "error": f"Invalid scale: min < max, step > 0, at most {sliders_mod.MAX_STEPS} steps"},
+            status_code=400,
+        )
     try:
         res = enhancer.complete_slider(
             label=body.label,
@@ -373,6 +385,119 @@ def _merge_collection(
     return merged, added, updated
 
 
+_TOP_LEVEL_PACK_KEYS = {"pills", "sliders", "version", "exported_at", "app", "name", "description"}
+_PILL_SCHEMA_KEYS = {"id", "label", "text", "tip", "cat", "group", "hidden"}
+_SLIDER_SCHEMA_KEYS = {"id", "label", "tip", "cat", "min", "max", "step", "default", "steps", "lock", "uc", "hidden"}
+
+
+def _is_finite_num(v: Any) -> bool:
+    if isinstance(v, bool):
+        return False
+    try:
+        return math.isfinite(float(v))
+    except (TypeError, ValueError, OverflowError):
+        return False
+
+
+def _validate_pill_schema(row: Any, idx: int) -> str | None:
+    if not isinstance(row, dict):
+        return f"pills[{idx}] must be an object"
+    extra = sorted(set(row.keys()) - _PILL_SCHEMA_KEYS)
+    if extra:
+        return f"pills[{idx}] has unsupported fields: {', '.join(extra)}"
+    if not isinstance(row.get("label"), str) or not row["label"].strip():
+        return f"pills[{idx}].label must be a non-empty string"
+    if not isinstance(row.get("text"), str) or not row["text"].strip():
+        return f"pills[{idx}].text must be a non-empty string"
+    for sk in ("id", "tip", "cat", "group"):
+        if sk in row and row[sk] is not None and not isinstance(row[sk], str):
+            return f"pills[{idx}].{sk} must be a string"
+    if "hidden" in row and not isinstance(row["hidden"], bool):
+        return f"pills[{idx}].hidden must be a boolean"
+    return None
+
+
+def _validate_slider_schema(row: Any, idx: int) -> str | None:
+    if not isinstance(row, dict):
+        return f"sliders[{idx}] must be an object"
+    extra = sorted(set(row.keys()) - _SLIDER_SCHEMA_KEYS)
+    if extra:
+        return f"sliders[{idx}] has unsupported fields: {', '.join(extra)}"
+    if not isinstance(row.get("label"), str) or not row["label"].strip():
+        return f"sliders[{idx}].label must be a non-empty string"
+    for nk in ("min", "max", "step"):
+        if nk not in row or not _is_finite_num(row[nk]):
+            return f"sliders[{idx}].{nk} must be a finite number"
+    if not sliders_mod.scale_vals({"min": row["min"], "max": row["max"], "step": row["step"]}):
+        return f"sliders[{idx}] has invalid min/max/step scale (max {sliders_mod.MAX_STEPS} steps)"
+    if "default" in row and row["default"] is not None and not _is_finite_num(row["default"]):
+        return f"sliders[{idx}].default must be a finite number"
+    if "steps" in row and row["steps"] is not None:
+        if not isinstance(row["steps"], dict):
+            return f"sliders[{idx}].steps must be an object"
+        for sk, sv in row["steps"].items():
+            if not isinstance(sk, str) or not isinstance(sv, str):
+                return f"sliders[{idx}].steps values must be strings"
+    for sk in ("id", "tip", "cat", "lock", "uc"):
+        if sk in row and row[sk] is not None and not isinstance(row[sk], str):
+            return f"sliders[{idx}].{sk} must be a string"
+    if "hidden" in row and not isinstance(row["hidden"], bool):
+        return f"sliders[{idx}].hidden must be a boolean"
+    return None
+
+
+def _validate_pack_payload(
+    raw: Any,
+) -> tuple[list[Any] | None, list[Any] | None, list[str]]:
+    raw_pills: list[Any] | None = None
+    raw_sliders: list[Any] | None = None
+    errors: list[str] = []
+
+    if isinstance(raw, list):
+        is_sliders_list = bool(
+            raw and any(isinstance(it, dict) and ("min" in it or "max" in it or "step" in it) for it in raw)
+        )
+        if is_sliders_list:
+            raw_sliders = raw
+        else:
+            raw_pills = raw
+    elif isinstance(raw, dict):
+        extra_top = sorted(set(raw.keys()) - _TOP_LEVEL_PACK_KEYS)
+        if extra_top:
+            errors.append(f"Unsupported pack fields: {', '.join(extra_top)}")
+        if "pills" not in raw and "sliders" not in raw:
+            errors.append("Pack must contain 'pills' and/or 'sliders' array")
+        if "pills" in raw:
+            if not isinstance(raw["pills"], list):
+                errors.append("'pills' must be an array")
+            else:
+                raw_pills = raw["pills"]
+        if "sliders" in raw:
+            if not isinstance(raw["sliders"], list):
+                errors.append("'sliders' must be an array")
+            else:
+                raw_sliders = raw["sliders"]
+    else:
+        errors.append("invalid_pack_format")
+        return None, None, errors
+
+    if raw_pills is not None:
+        for idx, item in enumerate(raw_pills):
+            err = _validate_pill_schema(item, idx)
+            if err:
+                errors.append(err)
+                if len(errors) >= 10:
+                    break
+    if raw_sliders is not None and len(errors) < 10:
+        for idx, item in enumerate(raw_sliders):
+            err = _validate_slider_schema(item, idx)
+            if err:
+                errors.append(err)
+                if len(errors) >= 10:
+                    break
+    return raw_pills, raw_sliders, errors
+
+
 @router.post("/pack/import")
 def import_pack(body: PackImportBody):
     """Import combined {"pills", "sliders"}, partial dict, or legacy bare list [...] as pills."""
@@ -380,59 +505,52 @@ def import_pack(body: PackImportBody):
     if mode not in ("merge", "replace"):
         return JSONResponse({"ok": False, "error": "invalid_mode"}, status_code=400)
 
-    raw = body.data
-    raw_pills = None
-    raw_sliders = None
-
-    if isinstance(raw, list):
-        # Detect legacy pills list vs sliders list (sliders have min/max/step)
-        if raw and isinstance(raw[0], dict) and "min" in raw[0] and "max" in raw[0]:
-            raw_sliders = raw
-        else:
-            raw_pills = raw
-    elif isinstance(raw, dict):
-        if "pills" in raw and isinstance(raw["pills"], list):
-            raw_pills = raw["pills"]
-        if "sliders" in raw and isinstance(raw["sliders"], list):
-            raw_sliders = raw["sliders"]
-    else:
-        return JSONResponse({"ok": False, "error": "invalid_pack_format"}, status_code=400)
+    raw_pills, raw_sliders, schema_errors = _validate_pack_payload(body.data)
+    if schema_errors:
+        return JSONResponse(
+            {"ok": False, "error": "; ".join(schema_errors[:3]), "errors": schema_errors[:10]},
+            status_code=400,
+        )
 
     if raw_pills is None and raw_sliders is None:
         return JSONResponse({"ok": False, "error": "empty_pack"}, status_code=400)
 
+    inc_p = pills_mod.sanitize(raw_pills) if raw_pills is not None else None
+    inc_s = sliders_mod.sanitize(raw_sliders) if raw_sliders is not None else None
+    total_valid = len(inc_p or []) + len(inc_s or [])
+    if total_valid == 0:
+        return JSONResponse({"ok": False, "error": "empty_pack"}, status_code=400)
+
     summary = {"pills_added": 0, "pills_updated": 0, "sliders_added": 0, "sliders_updated": 0}
 
-    if raw_pills is not None:
-        with pills_mod.locked():
-            inc_p = pills_mod.sanitize(raw_pills)
-            if mode == "replace":
-                pills_mod.save(inc_p)
-                summary["pills_added"] = len(inc_p)
-            else:
-                cur_p = pills_mod.load()
-                merged_p, a, u = _merge_collection(cur_p, inc_p)
-                pills_mod.save(merged_p)
-                summary["pills_added"] = a
-                summary["pills_updated"] = u
-
-    if raw_sliders is not None:
+    with pills_mod.locked():
         with sliders_mod.locked():
-            inc_s = sliders_mod.sanitize(raw_sliders)
-            if mode == "replace":
-                sliders_mod.save(inc_s)
-                summary["sliders_added"] = len(inc_s)
-            else:
-                cur_s = sliders_mod.load()
-                merged_s, a, u = _merge_collection(cur_s, inc_s)
-                sliders_mod.save(merged_s)
-                summary["sliders_added"] = a
-                summary["sliders_updated"] = u
+            if inc_p is not None:
+                if mode == "replace":
+                    pills_mod.save(inc_p)
+                    summary["pills_added"] = len(inc_p)
+                else:
+                    cur_p = pills_mod.load()
+                    merged_p, a, u = _merge_collection(cur_p, inc_p)
+                    pills_mod.save(merged_p)
+                    summary["pills_added"] = a
+                    summary["pills_updated"] = u
 
-    return {
-        "ok": True,
-        "mode": mode,
-        "summary": summary,
-        "pills": pills_mod.load(),
-        "sliders": sliders_mod.load(),
-    }
+            if inc_s is not None:
+                if mode == "replace":
+                    sliders_mod.save(inc_s)
+                    summary["sliders_added"] = len(inc_s)
+                else:
+                    cur_s = sliders_mod.load()
+                    merged_s, a, u = _merge_collection(cur_s, inc_s)
+                    sliders_mod.save(merged_s)
+                    summary["sliders_added"] = a
+                    summary["sliders_updated"] = u
+
+            return {
+                "ok": True,
+                "mode": mode,
+                "summary": summary,
+                "pills": pills_mod.load(),
+                "sliders": sliders_mod.load(),
+            }

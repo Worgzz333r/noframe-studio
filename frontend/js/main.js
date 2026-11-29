@@ -22,7 +22,7 @@ import {
   onModelDownloadEvent,
 } from './settings.js';
 import { initStudio, loadStudioData, handleStudioAction, switchStudioSubtab, syncStudioSubtabSlider, flushStudioDrafts } from './studio.js';
-import { initLibrary, loadLibraryData, handleLibraryAction, handleLibraryKey, isDeleteModalOpen } from './library.js';
+import { initLibrary, loadLibraryData, handleLibraryAction, handleLibraryKey, isDeleteModalOpen, onLeaveLibraryTab } from './library.js';
 import { initViewer, handleViewerAction, handleViewerKey, isViewerOpen } from './viewer.js';
 import { initCanvas, handleCanvasAction, handleCanvasKey, isCanvasFullscreen } from './canvas.js';
 import {
@@ -36,7 +36,7 @@ import {
   onEditJobError,
   registerEditNavCallbacks,
 } from './edit.js';
-import { initQueue, renderQueue, setQueueExpanded, handleQueueAction } from './queue.js';
+import { initQueue, renderQueue, setQueueExpanded, handleQueueAction, markQueueLiveUpdate } from './queue.js';
 
 const TAB_PAGES = {
   qwen: { pageId: 'page-qwen', btnId: 'tab-btn-qwen', display: 'grid' },
@@ -58,11 +58,15 @@ export function switchTab(tabKey, { animate = true } = {}) {
   delete document.documentElement.dataset.initTab;
 
   const prevTab = state.activeTab;
+  let flushPromise = Promise.resolve();
   if (prevTab === 'qwen' && tabKey !== 'qwen') {
-    flushEditSettingsIfNeeded();
+    flushPromise = Promise.resolve(flushEditSettingsIfNeeded());
   }
   if (prevTab === 'studio' && tabKey !== 'studio') {
-    flushStudioDrafts();
+    flushPromise = Promise.resolve(flushStudioDrafts({ notify: true }));
+  }
+  if (prevTab === 'library' && tabKey !== 'library') {
+    onLeaveLibraryTab();
   }
 
   for (const [key, cfg] of Object.entries(TAB_PAGES)) {
@@ -107,7 +111,9 @@ export function switchTab(tabKey, { animate = true } = {}) {
   if (tabKey === 'qwen' && prevTab !== 'qwen') {
     const shouldReloadSettings = prevTab === 'settings' || state.settingsResetPending;
     if (state.settingsResetPending) setState({ settingsResetPending: false });
-    refreshEditCatalogs({ reloadSettings: shouldReloadSettings });
+    flushPromise
+      .catch(() => {})
+      .then(() => refreshEditCatalogs({ reloadSettings: shouldReloadSettings }));
   } else if (tabKey === 'settings') {
     const curHash = (location.hash || '').replace(/^#/, '');
     const sec = curHash.startsWith('settings/') ? curHash.split('/')[1] : '';
@@ -285,13 +291,16 @@ function bindDelegatedActions() {
       case 'model-select-local':
       case 'model-download':
       case 'model-download-pause':
+      case 'model-download-cancel':
+      case 'model-partial-discard':
       case 'model-download-resume':
       case 'model-download-custom':
+      case 'model-downloads-toggle':
       case 'model-downloads-clear':
       case 'model-toggle-catalog':
       case 'set-custom-dl-slot':
       case 'toggle-custom-dl':
-        runSafeAction(handleSettingsAction(action, actionEl));
+        runSafeAction(handleSettingsAction(action, actionEl, ev));
         break;
 
       // Studio tab
@@ -506,13 +515,17 @@ function init() {
   initViewer();
   initCanvas();
   initEdit();
-  initQueue();
+  initQueue((q) => {
+    onEditQueueState(q);
+    renderHeaderBusyDots();
+  });
 
   const hashTab = (location.hash || '').replace(/^#/, '').split('/')[0];
   switchTab(TAB_PAGES[hashTab] ? hashTab : 'qwen', { animate: false });
 
   connectSSE({
     onQueueState: (q) => {
+      markQueueLiveUpdate();
       renderQueue(q);
       onEditQueueState(q);
       renderHeaderBusyDots();
@@ -520,7 +533,7 @@ function init() {
     onJobDone: (ev) => {
       onEditJobDone(ev);
       if (state.activeTab === 'library') {
-        loadLibraryData();
+        loadLibraryData({ background: true });
       }
     },
     onJobError: (ev) => {

@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, File, Form, Request, UploadFile
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import JSONResponse, Response
 from PIL import Image, UnidentifiedImageError
 from pydantic import BaseModel
 
@@ -57,7 +57,7 @@ def _validate_and_normalize_image_bytes(raw: bytes, slot: str) -> bytes:
             buf = io.BytesIO()
             im.save(buf, format="PNG")
             return buf.getvalue()
-    except (UnidentifiedImageError, OSError, ValueError) as exc:
+    except (UnidentifiedImageError, Image.DecompressionBombError, OSError, ValueError) as exc:
         raise ValueError(f"Invalid image file for '{slot}': {exc}")
 
 
@@ -237,9 +237,10 @@ def get_queue_media(job_id: str, slot: str):
         return JSONResponse({"error": "not_found"}, status_code=404)
     mime = mimetypes.guess_type(path)[0] or "image/png"
     try:
-        return FileResponse(path, media_type=mime, headers={"Cache-Control": "no-store"})
+        raw = Path(path).read_bytes()
     except OSError:
         return JSONResponse({"error": "not_found"}, status_code=404)
+    return Response(content=raw, media_type=mime, headers={"Cache-Control": "no-store"})
 
 
 @router.post("/api/queue/pause")

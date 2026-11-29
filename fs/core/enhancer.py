@@ -164,10 +164,11 @@ def ensure_sidecar(auto_start: bool = False) -> None:
         )
 
     with _SIDECAR_LOCK:
+        config.reload_config()
+        base = config.llm_url()
         if comfy.check_llm_online(base, timeout=2.0):
             return
 
-        config.reload_config()
         llm_dir = config.llm_dir()
         exe = os.path.join(llm_dir, "llama-server.exe")
         model = config.resolve_llm_file(llm_dir, config.llm_model())
@@ -194,7 +195,7 @@ def ensure_sidecar(auto_start: bool = False) -> None:
             else 0
         )
         with open(logs_dir / "llm_log.txt", "a", encoding="utf-8") as log_f:
-            subprocess.Popen(
+            proc = subprocess.Popen(
                 [
                     exe,
                     "-m",
@@ -216,9 +217,13 @@ def ensure_sidecar(auto_start: bool = False) -> None:
                 creationflags=flags,
             )
         for _ in range(60):
+            if proc.poll() is not None:
+                raise RuntimeError(f"llama-server exited immediately (code {proc.returncode})")
             time.sleep(2.0)
             if comfy.check_llm_online(base, timeout=2.0):
                 return
+            if proc.poll() is not None:
+                raise RuntimeError(f"llama-server exited during startup (code {proc.returncode})")
         raise RuntimeError("llama-server did not start within 2 minutes")
 
 
@@ -453,9 +458,11 @@ def complete_slider(
             if attempt == 0:
                 continue
             raise RuntimeError("LLM returned a non-object JSON response")
+        cand_steps = candidate.get("steps")
+        steps_vals = cand_steps.values() if isinstance(cand_steps, dict) else []
         eng_blob = " ".join(
             [str(candidate.get("lock") or ""), str(candidate.get("uc") or "")]
-            + [str(v) for v in (candidate.get("steps") or {}).values()]
+            + [str(v) for v in steps_vals]
         )
         parsed = candidate
         if not re.search(r"[\u4e00-\u9fff]", eng_blob):
@@ -696,26 +703,31 @@ def _post_llm_json(
     def _watch_cancel() -> None:
         while not done_event.is_set():
             if cancel_event.wait(0.1):
-                try:
-                    sock = getattr(conn, "sock", None)
-                    if sock is not None:
-                        try:
-                            sock.shutdown(socket.SHUT_RDWR)
-                        except OSError:
-                            pass
-                        sock.close()
-                except Exception:
-                    pass
-                try:
-                    conn.close()
-                except Exception:
-                    pass
+                while not done_event.is_set():
+                    try:
+                        sock = getattr(conn, "sock", None)
+                        if sock is not None:
+                            try:
+                                sock.shutdown(socket.SHUT_RDWR)
+                            except OSError:
+                                pass
+                            sock.close()
+                    except Exception:
+                        pass
+                    try:
+                        conn.close()
+                    except Exception:
+                        pass
+                    if done_event.wait(0.05):
+                        return
                 return
 
     watcher = threading.Thread(target=_watch_cancel, daemon=True)
     watcher.start()
     try:
         payload = json.dumps(body).encode("utf-8")
+        if cancel_event.is_set():
+            raise EnhanceCancelledError("Prompt enhance cancelled")
         conn.request("POST", path, body=payload, headers={"Content-Type": "application/json"})
         resp = conn.getresponse()
         raw_bytes = resp.read()

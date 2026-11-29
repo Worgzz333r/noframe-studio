@@ -170,6 +170,23 @@ export function handleConfirmModalKey(ev) {
     resolveConfirmModal(true);
     return true;
   }
+  if (ev.key === ' ') {
+    const modal = document.getElementById('fs-confirm-modal');
+    if (!modal?.contains(document.activeElement)) {
+      ev.preventDefault();
+    }
+    return true;
+  }
+  if (ev.key === 'Tab') {
+    const cancelBtn = document.getElementById('fs-confirm-cancel');
+    const okBtn = document.getElementById('fs-confirm-ok');
+    if (cancelBtn && okBtn) {
+      ev.preventDefault();
+      if (document.activeElement === cancelBtn) okBtn.focus();
+      else cancelBtn.focus();
+    }
+    return true;
+  }
   return true;
 }
 

@@ -811,6 +811,240 @@ class TestJobQueue(_SandboxMixin, unittest.TestCase):
         self.assertTrue(os.path.isfile(detail["files"]["ref2"]))
         self.assertIsNone(detail["files"]["ref3"])
 
+    def test_graceful_stop_during_prepare_preserves_job_for_recovery(self) -> None:
+        entered = threading.Event()
+        release = threading.Event()
+
+        def _fake_prepare(job_spec, client_id=None, on_phase=None, should_abort=None, cancel_event=None):
+            entered.set()
+            release.wait(timeout=5.0)
+            if should_abort and should_abort():
+                raise pipeline.JobInterruptedError("Generation stopped before submission")
+            return {"prompt_id": "pid_never"}
+
+        q = self._make_queue()
+        with mock.patch.object(pipeline, "prepare_and_submit", side_effect=_fake_prepare):
+            q.start(recover_async=False)
+            res = q.enqueue(
+                {"final_prompt": "keep me", "auto_enhance": False},
+                file_bytes={"image": _make_png_bytes((64, 64), (10, 20, 30))},
+            )
+            self.assertTrue(entered.wait(timeout=3.0))
+
+            # Trigger graceful server stop while prepare_and_submit is in flight
+            def _release_soon():
+                time.sleep(0.05)
+                release.set()
+
+            threading.Thread(target=_release_soon, daemon=True).start()
+            q.stop(timeout=3.0)
+
+        # Job and staging dir must remain intact in fs_jobs.json for next startup recovery
+        self.assertTrue((self._staging / res["job_id"]).is_dir())
+        saved = json.loads(self._jobs_file.read_text(encoding="utf-8"))
+        self.assertIsNotNone(saved.get("current_job"))
+        self.assertEqual(saved["current_job"]["job_id"], res["job_id"])
+
+    def test_recovered_job_waits_while_comfy_offline_then_finishes(self) -> None:
+        import urllib.error
+
+        job_id = "job_offline_wait"
+        sdir = self._staging / job_id
+        sdir.mkdir(parents=True, exist_ok=True)
+        persisted = {
+            "paused": False,
+            "current_job": {
+                "job_id": job_id,
+                "created_at": time.time() - 5,
+                "started_at": time.time() - 4,
+                "status": "running",
+                "params": {"final_prompt": "offline wait", "auto_enhance": False, "seed": 5},
+                "staging_dir": str(sdir),
+                "files": {"image": None, "mask": None, "ref2": None, "ref3": None},
+                "ctx": {"prompt_id": "pid_off", "params": {"final_prompt": "offline wait"}, "seed": 5},
+            },
+            "items": [],
+        }
+        self._jobs_file.write_text(json.dumps(persisted), encoding="utf-8")
+
+        attempts = 0
+        out_img = self._tmp / "recovered_ok.png"
+        _make_png_file(out_img, (64, 64), (50, 120, 200))
+
+        def _fake_check(ctx, timeout=8.0):
+            nonlocal attempts
+            attempts += 1
+            if attempts < 7:
+                raise urllib.error.URLError(ConnectionRefusedError(10061, "Connection refused"))
+            return {
+                "gen_id": "gen_0001_offline",
+                "seed": 5,
+                "rec": {"prompt": "offline wait", "out": str(out_img)},
+            }
+
+        with mock.patch.object(comfy, "get_history", side_effect=ConnectionRefusedError("offline")), mock.patch.object(
+            pipeline, "check_and_finish", side_effect=_fake_check
+        ), mock.patch.object(comfy, "get_comfy_queue", side_effect=ConnectionRefusedError("offline")):
+            q = self._make_queue(poll_interval=0.05)
+            q.start(recover_async=False)
+            ok = self._wait_until(lambda: any(ev == "job_done" for ev, _ in self._events), timeout=5.0)
+            self.assertTrue(ok)
+            self.assertGreaterEqual(attempts, 7)
+
+    def test_enhancer_post_llm_json_pre_cancelled_aborts_immediately(self) -> None:
+        from fs.core import enhancer
+
+        ev = threading.Event()
+        ev.set()
+        with mock.patch("http.client.HTTPConnection") as m_conn:
+            with self.assertRaises(enhancer.EnhanceCancelledError):
+                enhancer._post_llm_json("http://127.0.0.1:8081/v1/chat/completions", {"x": 1}, cancel_event=ev)
+            m_conn.assert_not_called()
+
+    def test_wave3_nan_guards_64bit_seed_and_media_safety(self) -> None:
+        from PIL import Image
+        from fastapi.testclient import TestClient
+        from fs.api.app import app
+        from fs.api import routes_edit
+        from fs.core import config, enhancer
+
+        # 1. _sanitize_job_params rejects NaN/Inf across floats and sliders
+        for bad in (float("nan"), float("inf"), float("-inf")):
+            for key in ("denoise", "cfg", "lora_strength", "feathering"):
+                with self.assertRaises(ValueError):
+                    queue_mod._sanitize_job_params({key: bad})
+            with self.assertRaises(ValueError):
+                queue_mod._sanitize_job_params({"sliders": {"s1": bad}})
+
+        # 2. _sanitize_ui_setting falls back cleanly on NaN/Inf
+        self.assertEqual(config._sanitize_ui_setting("denoise", float("nan"), 0.8), 0.8)
+        self.assertEqual(config._sanitize_ui_setting("cfg", float("inf"), 1.0), 1.0)
+        self.assertEqual(config._sanitize_ui_setting("resolution", "nan", "1024"), "1024")
+        self.assertEqual(config._sanitize_ui_setting("sliders", {"a": 1.0, "b": float("nan")}, {}), {"a": 1.0})
+
+        # 3. pipeline.prepare_and_submit keeps exact 64-bit seed > 2**53
+        big_seed = 9007199254740993  # 2**53 + 1 (not exactly representable in float64)
+        captured = {}
+
+        def _fake_submit(wf, client_id=None, timeout=60.0):
+            captured["seed"] = wf["21"]["inputs"]["seed"]
+            return {"prompt_id": "pid_seed"}
+
+        with mock.patch("fs.core.pills.load", return_value=[]), mock.patch(
+            "fs.core.sliders.load", return_value=[]
+        ), mock.patch.object(comfy, "submit_prompt", side_effect=_fake_submit):
+            res = pipeline.prepare_and_submit(
+                {"params": {"final_prompt": "test", "auto_enhance": False, "seed": big_seed}, "files": {}},
+                client_id="cid_seed",
+            )
+        self.assertEqual(res["seed"], big_seed)
+        self.assertEqual(captured["seed"], big_seed)
+
+        # 4. complete_slider survives non-dict steps in LLM response
+        with mock.patch.object(enhancer, "ensure_sidecar"), mock.patch.object(
+            enhancer.comfy,
+            "api",
+            return_value={
+                "choices": [
+                    {"message": {"content": json.dumps({"tip": "t", "steps": ["bad"], "lock": "lk", "uc": "uc"})}}
+                ]
+            },
+        ):
+            out = enhancer.complete_slider(label="Test", min_val=-1, max_val=1, step=1)
+        self.assertEqual(out["steps"], {})
+        self.assertEqual(out["lock"], "lk")
+
+        # 5. DecompressionBombError maps to ValueError -> 400 instead of 500
+        with mock.patch("fs.api.routes_edit.Image.open", side_effect=Image.DecompressionBombError("bomb")):
+            with self.assertRaises(ValueError):
+                routes_edit._validate_and_normalize_image_bytes(b"fake", "image")
+
+        # 6. /media/queue/{job_id}/image returns clean 404 if file vanishes concurrently
+        q = self._make_queue()
+        img = self._tmp / "gone.png"
+        _make_png_file(img, (32, 32), (10, 20, 30))
+        rec = q.enqueue({"final_prompt": "x", "auto_enhance": False}, file_bytes={"image": img.read_bytes()})
+        detail = q.get_job_detail(rec["job_id"])
+        staged_img = Path(detail["files"]["image"])
+        with mock.patch("fs.api.routes_edit.queue_core.get_queue", return_value=q):
+            c = TestClient(app, base_url="http://127.0.0.1:7860")
+            # Simulate race where os.path.isfile returned True or path disappeared right before read_bytes
+            with mock.patch.object(Path, "read_bytes", side_effect=FileNotFoundError("vanished")):
+                r = c.get(f"/media/queue/{rec['job_id']}/image")
+                self.assertEqual(r.status_code, 404)
+        self.assertTrue(staged_img.exists())
+
+    def test_stop_all_clears_waiting_before_interrupt_and_retries_comfy_interrupt(self) -> None:
+        gate = threading.Event()
+        interrupt_calls = 0
+        clear_calls = 0
+        queue_polls = 0
+
+        def _fake_submit(wf, client_id=None, timeout=60.0):
+            return {"prompt_id": "pid_stop_all"}
+
+        def _fake_history(pid=None, timeout=15.0):
+            return {}
+
+        def _fake_interrupt(timeout=5.0):
+            nonlocal interrupt_calls
+            interrupt_calls += 1
+            if interrupt_calls >= 2:
+                gate.set()
+            return True
+
+        def _fake_clear(timeout=5.0):
+            nonlocal clear_calls
+            clear_calls += 1
+            return True
+
+        def _fake_comfy_queue(timeout=5.0):
+            nonlocal queue_polls
+            queue_polls += 1
+            # First poll reports job still running in ComfyUI -> triggers retry interrupt!
+            if not gate.is_set():
+                return {"queue_running": [[0, "pid_stop_all"]], "queue_pending": []}
+            return {"queue_running": [], "queue_pending": []}
+
+        with mock.patch("fs.core.pills.load", return_value=[]), mock.patch(
+            "fs.core.sliders.load", return_value=[]
+        ), mock.patch.object(comfy, "submit_prompt", side_effect=_fake_submit), mock.patch.object(
+            comfy, "get_history", side_effect=_fake_history
+        ), mock.patch.object(
+            comfy, "interrupt", side_effect=_fake_interrupt
+        ), mock.patch.object(
+            comfy, "clear_comfy_queue", side_effect=_fake_clear
+        ), mock.patch.object(
+            comfy, "get_comfy_queue", side_effect=_fake_comfy_queue
+        ):
+            q = self._make_queue(poll_interval=0.05)
+            q.start(recover_async=False)
+
+            q.enqueue({"final_prompt": "active job", "auto_enhance": False})
+            q.enqueue({"final_prompt": "queued job 1", "auto_enhance": False})
+            q.enqueue({"final_prompt": "queued job 2", "auto_enhance": False})
+
+            entered = self._wait_until(
+                lambda: (q.snapshot().get("current_job") is not None)
+                and any(ev == "queue_state" and p.get("phase") == "Queued in ComfyUI" for ev, p in self._events),
+                timeout=4.0,
+            )
+            self.assertTrue(entered)
+
+            snap = q.stop_all()
+            self.assertEqual(snap["items"], [])
+            self.assertEqual(clear_calls, 1)
+
+            stopped = self._wait_until(
+                lambda: any(ev == "job_error" and p.get("interrupted") for ev, p in self._events),
+                timeout=6.0,
+            )
+            self.assertTrue(stopped)
+            self.assertGreaterEqual(interrupt_calls, 2)
+            self.assertGreaterEqual(queue_polls, 2)
+            self.assertEqual(q.snapshot()["items"], [])
+            self.assertIsNone(q.snapshot()["current_job"])
+
 
 if __name__ == "__main__":
     unittest.main()

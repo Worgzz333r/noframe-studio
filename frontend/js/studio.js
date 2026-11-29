@@ -18,6 +18,12 @@ let pillDirty = false;
 let sliderDirty = false;
 let pillEditSeq = 0;
 let sliderEditSeq = 0;
+let pillSaveInFlight = null;
+let pillSaveSeq = 0;
+let sliderSaveInFlight = null;
+let sliderSaveSeq = 0;
+let pillAutocompletePreparing = false;
+let sliderAutocompletePreparing = false;
 
 function syncStudioDirty() {
   setState({ studioDirty: pillDirty || sliderDirty });
@@ -201,6 +207,7 @@ export function syncStudioSubtabSlider() {
 export function switchStudioSubtab(subtab) {
   if (!['pills', 'sliders', 'export'].includes(subtab)) return;
   const prev = activeSubtab;
+  const flushP = prev !== subtab ? flushStudioDrafts({ notify: true }) : Promise.resolve();
   activeSubtab = subtab;
   if (state.activeTab === 'studio') {
     try {
@@ -226,7 +233,11 @@ export function switchStudioSubtab(subtab) {
     }
   }
   if (subtab === 'export') {
-    refreshExportPreview();
+    Promise.resolve(flushP)
+      .catch(() => {})
+      .then(() => {
+        if (activeSubtab === 'export') refreshExportPreview();
+      });
   }
 }
 
@@ -328,7 +339,7 @@ function renderPillsList() {
   if (!listEl) return;
   if (!items.length) {
     const demoBtn = pillsData.length === 0
-      ? `<div class="mt-3"><button type="button" data-action="pack-load-demo" class="btn btn-sm btn-secondary text-xs !h-7 !px-3">Load Starter Demo Pack</button></div>`
+      ? `<div class="fs-empty-action"><button type="button" data-action="pack-load-demo" class="btn btn-sm btn-secondary text-xs !h-7 btn-compact">Load Starter Demo Pack</button></div>`
       : '';
     listEl.innerHTML = `<div class="py-8 px-4 text-center text-xs text-[var(--fs-mut)]">No prompt pills yet. Click <strong>New Pill</strong> to create one.${demoBtn}</div>`;
     return;
@@ -486,6 +497,12 @@ function sliderPayloadEquals(existing, p) {
 
 async function autoSavePillDraft({ keepalive = false } = {}) {
   if (!pillDirty) return null;
+  if (!keepalive) {
+    while (pillSaveInFlight) {
+      await pillSaveInFlight;
+    }
+    if (!pillDirty) return null;
+  }
   const payload = {
     label: (document.getElementById('pill-edit-name')?.value || '').trim(),
     cat: (document.getElementById('pill-edit-cat')?.value || '').trim(),
@@ -517,22 +534,31 @@ async function autoSavePillDraft({ keepalive = false } = {}) {
   // a newly switched or newly edited form
   const wasTarget = activePillId;
   const seqAtStart = pillEditSeq;
-  try {
-    const res = await apiFetch(url, { method, json: payload });
-    pillsData = res.items || pillsData;
-    // Bind a newly created pill so the next flush updates it instead of duplicating
-    if (res.item && activePillId === wasTarget) activePillId = res.item.id;
-    syncCategoryDatalists();
-    renderPillsList();
-    if (pillEditSeq === seqAtStart) {
-      pillDirty = false;
-      syncStudioDirty();
+  const mySaveSeq = ++pillSaveSeq;
+  const run = (async () => {
+    try {
+      const res = await apiFetch(url, { method, json: payload });
+      if (mySaveSeq === pillSaveSeq) {
+        pillsData = res.items || pillsData;
+      }
+      // Bind a newly created pill so the next flush updates it instead of duplicating
+      if (res.item && activePillId === wasTarget) activePillId = res.item.id;
+      syncCategoryDatalists();
+      renderPillsList();
+      if (pillEditSeq === seqAtStart) {
+        pillDirty = false;
+        syncStudioDirty();
+      }
+      return payload.label;
+    } catch (err) {
+      console.warn('[studio auto-save pill]', err);
+      return null;
+    } finally {
+      if (pillSaveInFlight === run) pillSaveInFlight = null;
     }
-    return payload.label;
-  } catch (err) {
-    console.warn('[studio auto-save pill]', err);
-    return null;
-  }
+  })();
+  pillSaveInFlight = run;
+  return run;
 }
 
 async function autocompletePillForm() {
@@ -577,13 +603,22 @@ async function autocompletePillForm() {
       ? `Regenerating unlocked fields with ${llmName}…`
       : `Completing unlocked fields with ${llmName}…`;
 
-  if (pillInFlight) return;
+  if (pillInFlight || pillAutocompletePreparing) return;
 
-  const llmCheck = await ensureLlmSidecarOrPrompt({
-    actionLabel: 'run Studio AI autocomplete',
-    confirmLabel: 'Start Sidecar',
-  });
-  if (!llmCheck.ready) return;
+  pillAutocompletePreparing = true;
+  const pillBtn = document.getElementById('btn-pill-complete');
+  if (pillBtn) pillBtn.disabled = true;
+  let llmCheck;
+  try {
+    llmCheck = await ensureLlmSidecarOrPrompt({
+      actionLabel: 'run Studio AI autocomplete',
+      confirmLabel: 'Start Sidecar',
+    });
+  } finally {
+    pillAutocompletePreparing = false;
+    if (pillBtn && !pillInFlight) pillBtn.disabled = false;
+  }
+  if (!llmCheck?.ready) return;
 
   const targetPillId = activePillId;
   const seqAtStart = pillEditSeq;
@@ -641,6 +676,8 @@ async function autocompletePillForm() {
         renderPillsList();
         showToast(`Completed "${shortSaveName(updatedPayload.label)}" in background`, 'ok', 2500);
       }
+    } else {
+      showToast('AI pill completion finished after draft was left', 'info', 2600);
     }
   };
 
@@ -726,7 +763,7 @@ function renderSlidersList() {
   if (!listEl) return;
   if (!items.length) {
     const demoBtn = slidersData.length === 0
-      ? `<div class="mt-3"><button type="button" data-action="pack-load-demo" class="btn btn-sm btn-secondary text-xs !h-7 !px-3">Load Starter Demo Pack</button></div>`
+      ? `<div class="fs-empty-action"><button type="button" data-action="pack-load-demo" class="btn btn-sm btn-secondary text-xs !h-7 btn-compact">Load Starter Demo Pack</button></div>`
       : '';
     listEl.innerHTML = `<div class="py-8 px-4 text-center text-xs text-[var(--fs-mut)]">No sliders found. Click <strong>New Slider</strong> to create one.${demoBtn}</div>`;
     return;
@@ -952,6 +989,12 @@ async function saveSliderFromForm() {
 
 async function autoSaveSliderDraft({ keepalive = false } = {}) {
   if (!sliderDirty) return null;
+  if (!keepalive) {
+    while (sliderSaveInFlight) {
+      await sliderSaveInFlight;
+    }
+    if (!sliderDirty) return null;
+  }
   const minVal = Number(document.getElementById('sl-edit-min')?.value);
   const maxVal = Number(document.getElementById('sl-edit-max')?.value);
   const stepVal = Number(document.getElementById('sl-edit-step')?.value);
@@ -1000,20 +1043,29 @@ async function autoSaveSliderDraft({ keepalive = false } = {}) {
   }
   const wasTarget = activeSliderId;
   const seqAtStart = sliderEditSeq;
-  try {
-    const res = await apiFetch(url, { method, json: payload });
-    slidersData = res.items || slidersData;
-    if (res.item && activeSliderId === wasTarget) activeSliderId = res.item.id;
-    renderSlidersList();
-    if (sliderEditSeq === seqAtStart) {
-      sliderDirty = false;
-      syncStudioDirty();
+  const mySaveSeq = ++sliderSaveSeq;
+  const run = (async () => {
+    try {
+      const res = await apiFetch(url, { method, json: payload });
+      if (mySaveSeq === sliderSaveSeq) {
+        slidersData = res.items || slidersData;
+      }
+      if (res.item && activeSliderId === wasTarget) activeSliderId = res.item.id;
+      renderSlidersList();
+      if (sliderEditSeq === seqAtStart) {
+        sliderDirty = false;
+        syncStudioDirty();
+      }
+      return payload.label;
+    } catch (err) {
+      console.warn('[studio auto-save slider]', err);
+      return null;
+    } finally {
+      if (sliderSaveInFlight === run) sliderSaveInFlight = null;
     }
-    return payload.label;
-  } catch (err) {
-    console.warn('[studio auto-save slider]', err);
-    return null;
-  }
+  })();
+  sliderSaveInFlight = run;
+  return run;
 }
 
 let pendingAutoSaveMsg = '';
@@ -1024,26 +1076,35 @@ function shortSaveName(val) {
 }
 
 export async function flushStudioDrafts({ keepalive = false, notify = false } = {}) {
-  // Called when leaving the Studio tab / hiding the page: publish valid drafts so
-  // Qwen Edit chips (which read from the server) reflect the latest edits immediately.
+  // Called when leaving the Studio tab/subtab or hiding the page: publish valid drafts so
+  // Qwen Edit chips & Export Preview (which read from the server) reflect the latest edits immediately.
   if (!pillDirty && !sliderDirty) return;
   if (keepalive) {
     autoSavePillDraft({ keepalive: true });
     autoSaveSliderDraft({ keepalive: true });
     return;
   }
+  const hadDirtyPill = pillDirty;
+  const hadDirtySlider = sliderDirty;
   const [pillLabel, slLabel] = await Promise.all([autoSavePillDraft(), autoSaveSliderDraft()]);
-  if (!pillLabel && !slLabel) return;
   const parts = [];
   if (pillLabel) parts.push(`Prompt pill "${shortSaveName(pillLabel)}"`);
   if (slLabel) parts.push(`Slider "${shortSaveName(slLabel)}"`);
-  if (!parts.length) return;
-  const msg = `${parts.join(' · ')} saved`;
-  if (notify) {
-    flashStudioStatus(msg);
-  } else {
-    // The user already left the tab — show the notice when they come back
-    pendingAutoSaveMsg = msg;
+  if (parts.length && notify) {
+    const msg = `${parts.join(' · ')} saved`;
+    if (state.activeTab === 'studio') {
+      flashStudioStatus(msg);
+    } else {
+      showToast(msg, 'ok', 2200);
+    }
+  }
+  if (notify && ((hadDirtyPill && !pillLabel && pillDirty) || (hadDirtySlider && !slLabel && sliderDirty))) {
+    const missing = [];
+    if (hadDirtyPill && !pillLabel && pillDirty) missing.push('pill (needs Label & Snippet)');
+    if (hadDirtySlider && !slLabel && sliderDirty) missing.push('slider (needs Label & valid scale)');
+    if (missing.length) {
+      showToast(`Incomplete draft not auto-saved: ${missing.join(', ')}`, 'warn', 3500);
+    }
   }
 }
 
@@ -1072,16 +1133,29 @@ async function autocompleteSliderForm() {
     uc: sliderFieldLocks.uc ? (ucEl?.value || '').trim() : '',
   };
 
-  if (sliderInFlight) return;
+  const slVals = computeScaleVals(payload.min, payload.max, payload.step);
+  if (!slVals.length) {
+    showToast('Invalid slider scale — check min, max, and step', 'warn', 3000);
+    return;
+  }
+  if (sliderInFlight || sliderAutocompletePreparing) return;
 
-  const llmCheck = await ensureLlmSidecarOrPrompt({
-    actionLabel: 'run Studio AI autocomplete',
-    confirmLabel: 'Start Sidecar',
-  });
-  if (!llmCheck.ready) return;
+  sliderAutocompletePreparing = true;
+  const slBtn = document.getElementById('btn-slider-complete');
+  if (slBtn) slBtn.disabled = true;
+  let llmCheck;
+  try {
+    llmCheck = await ensureLlmSidecarOrPrompt({
+      actionLabel: 'run Studio AI autocomplete',
+      confirmLabel: 'Start Sidecar',
+    });
+  } finally {
+    sliderAutocompletePreparing = false;
+    if (slBtn && !sliderInFlight) slBtn.disabled = false;
+  }
+  if (!llmCheck?.ready) return;
 
   const llmName = getLlmDisplayName();
-  const slVals = computeScaleVals(payload.min, payload.max, payload.step);
   const slDefKey = stepKey(slVals.reduce((best, cur) => (Math.abs(cur - payload.default) < Math.abs(best - payload.default) ? cur : best), slVals[0] ?? 0));
   const updateSteps = !sliderFieldLocks.steps && slVals.some((v) => stepKey(v) !== slDefKey);
   const updateTip = !sliderFieldLocks.tip;
@@ -1130,10 +1204,10 @@ async function autocompleteSliderForm() {
           label: existing.label,
           cat: existing.cat || '',
           tip: (updateTip && res.tip) ? res.tip : (existing.tip || ''),
-          min: existing.min,
-          max: existing.max,
-          step: existing.step,
-          default: existing.default,
+          min: payload.min,
+          max: payload.max,
+          step: payload.step,
+          default: payload.default,
           steps: (updateSteps && res.steps) ? res.steps : (existing.steps || {}),
           lock: (updateLock && res.lock) ? res.lock : (existing.lock || ''),
           uc: (updateUc && res.uc) ? res.uc : (existing.uc || ''),
@@ -1147,6 +1221,8 @@ async function autocompleteSliderForm() {
         renderSlidersList();
         showToast(`Completed "${shortSaveName(updatedPayload.label)}" in background`, 'ok', 2500);
       }
+    } else {
+      showToast('AI slider completion finished after draft was left', 'info', 2600);
     }
   };
 
@@ -1226,6 +1302,121 @@ async function refreshExportPreview() {
   }
 }
 
+const TOP_PACK_KEYS = new Set(['pills', 'sliders', 'version', 'exported_at', 'app', 'name', 'description']);
+const PILL_PACK_KEYS = new Set(['id', 'label', 'text', 'tip', 'cat', 'group', 'hidden']);
+const SLIDER_PACK_KEYS = new Set(['id', 'label', 'tip', 'cat', 'min', 'max', 'step', 'default', 'steps', 'lock', 'uc', 'hidden']);
+
+function isFinitePackNum(v) {
+  return typeof v === 'number' && Number.isFinite(v);
+}
+
+function validatePackObject(obj) {
+  let rawPills = null;
+  let rawSliders = null;
+
+  if (Array.isArray(obj)) {
+    const looksSlider = obj.some(
+      (it) => it && typeof it === 'object' && !Array.isArray(it) && ('min' in it || 'max' in it || 'step' in it),
+    );
+    if (looksSlider) rawSliders = obj;
+    else rawPills = obj;
+  } else if (obj && typeof obj === 'object') {
+    for (const k of Object.keys(obj)) {
+      if (!TOP_PACK_KEYS.has(k)) {
+        throw new Error(`Unsupported pack key "${k}"`);
+      }
+    }
+    if (!('pills' in obj) && !('sliders' in obj)) {
+      throw new Error("Pack must contain 'pills' and/or 'sliders' array");
+    }
+    if ('pills' in obj) {
+      if (!Array.isArray(obj.pills)) throw new Error("'pills' must be an array");
+      rawPills = obj.pills;
+    }
+    if ('sliders' in obj) {
+      if (!Array.isArray(obj.sliders)) throw new Error("'sliders' must be an array");
+      rawSliders = obj.sliders;
+    }
+  } else {
+    throw new Error('Root JSON must be an object or array');
+  }
+
+  const pList = rawPills || [];
+  const sList = rawSliders || [];
+  if (!pList.length && !sList.length) {
+    throw new Error('Pack contains 0 pills and 0 sliders');
+  }
+
+  for (let i = 0; i < pList.length; i++) {
+    const row = pList[i];
+    if (!row || typeof row !== 'object' || Array.isArray(row)) {
+      throw new Error(`pills[${i}] must be an object`);
+    }
+    for (const k of Object.keys(row)) {
+      if (!PILL_PACK_KEYS.has(k)) {
+        throw new Error(`pills[${i}]: unknown field "${k}"`);
+      }
+    }
+    if (typeof row.label !== 'string' || !row.label.trim()) {
+      throw new Error(`pills[${i}].label must be a non-empty string`);
+    }
+    if (typeof row.text !== 'string' || !row.text.trim()) {
+      throw new Error(`pills[${i}].text must be a non-empty string`);
+    }
+    for (const sk of ['id', 'tip', 'cat', 'group']) {
+      if (sk in row && row[sk] !== null && typeof row[sk] !== 'string') {
+        throw new Error(`pills[${i}].${sk} must be a string`);
+      }
+    }
+    if ('hidden' in row && typeof row.hidden !== 'boolean') {
+      throw new Error(`pills[${i}].hidden must be a boolean`);
+    }
+  }
+
+  for (let i = 0; i < sList.length; i++) {
+    const row = sList[i];
+    if (!row || typeof row !== 'object' || Array.isArray(row)) {
+      throw new Error(`sliders[${i}] must be an object`);
+    }
+    for (const k of Object.keys(row)) {
+      if (!SLIDER_PACK_KEYS.has(k)) {
+        throw new Error(`sliders[${i}]: unknown field "${k}"`);
+      }
+    }
+    if (typeof row.label !== 'string' || !row.label.trim()) {
+      throw new Error(`sliders[${i}].label must be a non-empty string`);
+    }
+    if (!isFinitePackNum(row.min) || !isFinitePackNum(row.max) || !isFinitePackNum(row.step)) {
+      throw new Error(`sliders[${i}] requires finite numeric min, max, and step`);
+    }
+    if (!computeScaleVals(row.min, row.max, row.step).length) {
+      throw new Error(`sliders[${i}] has invalid scale (min < max, step > 0, max 9 steps)`);
+    }
+    if ('default' in row && row.default !== null && !isFinitePackNum(row.default)) {
+      throw new Error(`sliders[${i}].default must be a finite number`);
+    }
+    if ('steps' in row && row.steps !== null) {
+      if (typeof row.steps !== 'object' || Array.isArray(row.steps)) {
+        throw new Error(`sliders[${i}].steps must be an object`);
+      }
+      for (const sv of Object.values(row.steps)) {
+        if (typeof sv !== 'string') {
+          throw new Error(`sliders[${i}].steps entries must be strings`);
+        }
+      }
+    }
+    for (const sk of ['id', 'tip', 'cat', 'lock', 'uc']) {
+      if (sk in row && row[sk] !== null && typeof row[sk] !== 'string') {
+        throw new Error(`sliders[${i}].${sk} must be a string`);
+      }
+    }
+    if ('hidden' in row && typeof row.hidden !== 'boolean') {
+      throw new Error(`sliders[${i}].hidden must be a boolean`);
+    }
+  }
+  return { pCount: pList.length, sCount: sList.length };
+}
+
 function parseImportTextarea() {
   const txt = (document.getElementById('imp-json-input')?.value || '').trim();
   const sumBox = document.getElementById('imp-summary-box');
@@ -1240,32 +1431,28 @@ function parseImportTextarea() {
     return;
   }
 
+  let obj;
   try {
-    const obj = JSON.parse(txt);
-    let pCount = 0;
-    let sCount = 0;
-    if (Array.isArray(obj)) {
-      if (obj.length && obj[0] && typeof obj[0] === 'object' && 'min' in obj[0] && 'max' in obj[0]) {
-        sCount = obj.length;
-      } else {
-        pCount = obj.length;
-      }
-    } else if (obj && typeof obj === 'object') {
-      if (Array.isArray(obj.pills)) pCount = obj.pills.length;
-      if (Array.isArray(obj.sliders)) sCount = obj.sliders.length;
-    }
-    if (pCount === 0 && sCount === 0) {
-      throw new Error('No pills or sliders array found');
-    }
+    obj = JSON.parse(txt);
+  } catch (err) {
+    parsedImportData = null;
+    if (sumBox) sumBox.textContent = `Invalid JSON syntax: ${err.message}`;
+    if (applyBtn) applyBtn.disabled = true;
+    if (badge) badge.textContent = 'Syntax error';
+    return;
+  }
+
+  try {
+    const { pCount, sCount } = validatePackObject(obj);
     parsedImportData = obj;
     if (sumBox) sumBox.textContent = `Valid pack: ${pCount} pills, ${sCount} sliders`;
     if (applyBtn) applyBtn.disabled = false;
-    if (badge) badge.textContent = 'Valid JSON';
+    if (badge) badge.textContent = 'Valid pack';
   } catch (err) {
     parsedImportData = null;
-    if (sumBox) sumBox.textContent = `Invalid JSON: ${err.message}`;
+    if (sumBox) sumBox.textContent = `Invalid pack schema: ${err.message}`;
     if (applyBtn) applyBtn.disabled = true;
-    if (badge) badge.textContent = 'Error';
+    if (badge) badge.textContent = 'Invalid schema';
   }
 }
 
@@ -1284,6 +1471,10 @@ function setImportMode(mode) {
 
 export async function loadStudioData() {
   try {
+    const pendingSaves = [pillSaveInFlight, sliderSaveInFlight].filter(Boolean);
+    if (pendingSaves.length) {
+      await Promise.allSettled(pendingSaves);
+    }
     const [pRes, sRes] = await Promise.all([apiFetch('/api/pills'), apiFetch('/api/sliders')]);
     pillsData = pRes.items || [];
     slidersData = sRes.items || [];
@@ -1354,7 +1545,7 @@ export async function handleStudioAction(action, el, ev) {
 
     case 'pill-select-row':
       if (ev?.target?.closest('[data-stop="1"]') || ev?.target?.closest('button')) return;
-      flushStudioDrafts({ notify: true });
+      await flushStudioDrafts({ notify: true });
       populatePillForm(pillsData.find((p) => p.id === el.dataset.id) || null);
       renderPillsList();
       {
@@ -1378,7 +1569,11 @@ export async function handleStudioAction(action, el, ev) {
         });
         pillsData = res.items || pillsData;
         renderPillsList();
-        if (activePillId === pill.id) populatePillForm(pillsData.find((p) => p.id === pill.id));
+        if (activePillId === pill.id) {
+          const updated = pillsData.find((p) => p.id === pill.id);
+          const visEl = document.getElementById('pill-edit-visible');
+          if (updated && visEl) visEl.checked = !updated.hidden;
+        }
       } catch (err) {
         showToast(`Visibility toggle failed: ${err.message}`, 'err', 3000);
       }
@@ -1386,7 +1581,7 @@ export async function handleStudioAction(action, el, ev) {
     }
 
     case 'pill-new':
-      flushStudioDrafts({ notify: true });
+      await flushStudioDrafts({ notify: true });
       populatePillForm(null);
       renderPillsList();
       document.getElementById('pill-edit-name')?.focus();
@@ -1447,6 +1642,10 @@ export async function handleStudioAction(action, el, ev) {
         });
         pillsData = res.items || pillsData;
         renderPillsList();
+        if (activePillId && selectedPillIds.has(activePillId)) {
+          const visEl = document.getElementById('pill-edit-visible');
+          if (visEl) visEl.checked = !anyVisible;
+        }
         showToast(anyVisible ? 'Hidden selected prompt pills' : 'Shown selected prompt pills', 'info', 2000);
       } catch (err) {
         showToast(`Bulk visibility failed: ${err.message}`, 'err', 3000);
@@ -1497,7 +1696,7 @@ export async function handleStudioAction(action, el, ev) {
 
     case 'slider-select-row':
       if (ev?.target?.closest('[data-stop="1"]') || ev?.target?.closest('button')) return;
-      flushStudioDrafts({ notify: true });
+      await flushStudioDrafts({ notify: true });
       populateSliderForm(slidersData.find((s) => s.id === el.dataset.id) || null);
       renderSlidersList();
       {
@@ -1521,7 +1720,11 @@ export async function handleStudioAction(action, el, ev) {
         });
         slidersData = res.items || slidersData;
         renderSlidersList();
-        if (activeSliderId === sl.id) populateSliderForm(slidersData.find((s) => s.id === sl.id));
+        if (activeSliderId === sl.id) {
+          const updated = slidersData.find((s) => s.id === sl.id);
+          const visEl = document.getElementById('sl-edit-visible');
+          if (updated && visEl) visEl.checked = !updated.hidden;
+        }
       } catch (err) {
         showToast(`Visibility toggle failed: ${err.message}`, 'err', 3000);
       }
@@ -1529,7 +1732,7 @@ export async function handleStudioAction(action, el, ev) {
     }
 
     case 'slider-new':
-      flushStudioDrafts({ notify: true });
+      await flushStudioDrafts({ notify: true });
       populateSliderForm(null);
       renderSlidersList();
       document.getElementById('sl-edit-name')?.focus();
@@ -1600,6 +1803,10 @@ export async function handleStudioAction(action, el, ev) {
         });
         slidersData = res.items || slidersData;
         renderSlidersList();
+        if (activeSliderId && selectedSliderIds.has(activeSliderId)) {
+          const visEl = document.getElementById('sl-edit-visible');
+          if (visEl) visEl.checked = !anyVisible;
+        }
         showToast(anyVisible ? 'Hidden selected sliders' : 'Shown selected sliders', 'info', 2000);
       } catch (err) {
         showToast(`Bulk visibility failed: ${err.message}`, 'err', 3000);

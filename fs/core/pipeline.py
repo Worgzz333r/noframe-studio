@@ -2,6 +2,7 @@
 """NoFrame Studio — Qwen Edit generation pipeline (mask crop/stitch, enhance, submit, finish)."""
 from __future__ import annotations
 
+import math
 import os
 import random
 import re
@@ -33,10 +34,53 @@ def normalize_resolution(resolution: Any) -> str:
     if raw == "original":
         return "original"
     try:
-        n = max(256, min(2048, int(round(float(raw) / 32) * 32)))
+        fv = float(raw)
+        if not math.isfinite(fv):
+            return "1024"
+        n = max(256, min(2048, int(round(fv / 32) * 32)))
         return str(n)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return "1024"
+
+
+def _safe_float(val: Any, default: float, lo: float | None = None, hi: float | None = None) -> float:
+    if isinstance(val, bool) or val is None or val == "":
+        return default
+    try:
+        fv = float(val)
+    except (TypeError, ValueError, OverflowError):
+        return default
+    if not math.isfinite(fv):
+        return default
+    if lo is not None:
+        fv = max(lo, fv)
+    if hi is not None:
+        fv = min(hi, fv)
+    return fv
+
+
+def _safe_int(val: Any, default: int, lo: int | None = None, hi: int | None = None) -> int:
+    if isinstance(val, bool) or val is None or val == "":
+        return default
+    try:
+        if isinstance(val, int):
+            iv = val
+        else:
+            s = str(val).strip()
+            try:
+                iv = int(s)
+            except ValueError:
+                fv = float(s)
+                if not math.isfinite(fv):
+                    return default
+                iv = int(fv)
+    except (TypeError, ValueError, OverflowError):
+        return default
+    if lo is not None:
+        iv = max(lo, iv)
+    if hi is not None:
+        iv = min(hi, iv)
+    return iv
 
 
 class JobInterruptedError(RuntimeError):
@@ -412,6 +456,7 @@ def prepare_and_submit(
     client_id: str | None = None,
     on_phase: Callable[[str], None] | None = None,
     should_abort: Callable[[], bool] | None = None,
+    cancel_event: threading.Event | None = None,
 ) -> dict[str, Any]:
     """Prepare images/mask/crop/prompt, upload to ComfyUI, submit workflow, return JSON-serializable ctx."""
     def _check_abort() -> None:
@@ -448,37 +493,15 @@ def prepare_and_submit(
     orig_mask_path = mask_path
 
     # Numeric params
-    try:
-        seed = int(float(params.get("seed", -1)))
-    except (TypeError, ValueError):
-        seed = -1
+    seed = _safe_int(params.get("seed", -1), -1)
     if seed < 0:
         seed = random.randint(0, 2**32 - 1)
 
-    try:
-        steps = max(1, min(100, int(float(params.get("steps", 25)))))
-    except (TypeError, ValueError):
-        steps = 25
-
-    try:
-        denoise = max(0.05, min(1.0, float(params.get("denoise", 1.0))))
-    except (TypeError, ValueError):
-        denoise = 1.0
-
-    try:
-        lora_strength = max(0.0, min(2.0, float(params.get("lora_strength", 1.0))))
-    except (TypeError, ValueError):
-        lora_strength = 1.0
-
-    try:
-        feathering = max(1.0, min(6.0, float(params.get("feathering", 4.0))))
-    except (TypeError, ValueError):
-        feathering = 4.0
-
-    try:
-        cfg_scale = round(max(1.0, min(5.0, float(params.get("cfg", 1.0)))), 2)
-    except (TypeError, ValueError):
-        cfg_scale = 1.0
+    steps = _safe_int(params.get("steps", 25), 25, 1, 100)
+    denoise = _safe_float(params.get("denoise", 1.0), 1.0, 0.05, 1.0)
+    lora_strength = _safe_float(params.get("lora_strength", 1.0), 1.0, 0.0, 2.0)
+    feathering = _safe_float(params.get("feathering", 4.0), 4.0, 1.0, 6.0)
+    cfg_scale = round(_safe_float(params.get("cfg", 1.0), 1.0, 1.0, 5.0), 2)
 
     upscale_flag = bool(params.get("upscale", False))
     upscale_method = str(params.get("upscale_method") or "lanczos").strip().lower()
@@ -542,13 +565,17 @@ def prepare_and_submit(
         if on_phase:
             on_phase("Enhancing prompt")
         _check_abort()
-        base_prompt = enhancer.enhance_prompt(
-            enhancer.strip_addons(prompt_raw.strip(), p_defs, s_defs) or prompt_raw.strip(),
-            image_path=image_paths or None,
-            mask_path=mask_path,
-            mode=enhancer_mode,
-            infer_breast_size=not _has_active_breast_slider(s_defs, slider_vals),
-        )
+        try:
+            base_prompt = enhancer.enhance_prompt(
+                enhancer.strip_addons(prompt_raw.strip(), p_defs, s_defs) or prompt_raw.strip(),
+                image_path=image_paths or None,
+                mask_path=mask_path,
+                mode=enhancer_mode,
+                infer_breast_size=not _has_active_breast_slider(s_defs, slider_vals),
+                cancel_event=cancel_event,
+            )
+        except enhancer.EnhanceCancelledError as exc:
+            raise JobInterruptedError("Generation stopped") from exc
         _check_abort()
         base_prompt = enhancer.strip_addons(base_prompt, p_defs, s_defs)
     else:
@@ -793,13 +820,13 @@ def build_regenerate_spec(gen_id: str) -> tuple[dict[str, Any], dict[str, str | 
         "sliders": dict(norm.get("sliders") or {}),
         "model": norm.get("model") or "uc_int8",
         "lora": norm.get("lora"),
-        "lora_strength": float(norm.get("lora_strength", 1.0)),
+        "lora_strength": _safe_float(norm.get("lora_strength", 1.0), 1.0, 0.0, 2.0),
         "resolution": normalize_resolution(norm.get("resolution") or norm.get("max_side") or "1024"),
         "seed": -1,  # always roll a new seed
-        "steps": int(norm.get("steps", 25)),
-        "cfg": float(norm.get("cfg", 1.0)),
-        "denoise": float(norm.get("denoise", 1.0)),
-        "feathering": float(norm.get("feathering", 4.0)),
+        "steps": _safe_int(norm.get("steps", 25), 25, 1, 100),
+        "cfg": _safe_float(norm.get("cfg", 1.0), 1.0, 1.0, 5.0),
+        "denoise": _safe_float(norm.get("denoise", 1.0), 1.0, 0.05, 1.0),
+        "feathering": _safe_float(norm.get("feathering", 4.0), 4.0, 1.0, 6.0),
         "source_gen_id": rec["id"],
     }
     files: dict[str, str | None] = {

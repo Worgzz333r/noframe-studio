@@ -225,6 +225,19 @@ def interrupt(timeout: float = 5.0) -> bool:
         return r.status == 200
 
 
+def clear_comfy_queue(timeout: float = 5.0) -> bool:
+    """Clear pending items in ComfyUI's own server queue."""
+    url = cfg.comfy_url()
+    req = urllib.request.Request(
+        f"{url}/queue",
+        data=json.dumps({"clear": True}).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return r.status == 200
+
+
 def list_loras() -> list[str]:
     """Scan ComfyUI/models/loras dynamically and return sorted filenames (without fake placeholder)."""
     folder = os.path.join(cfg.comfy_dir(), "models", "loras")
@@ -321,6 +334,11 @@ def fit_size(
     return fit_dimensions(w, h, eff_res, multiple=multiple, min_side=min_side)
 
 
+def _norm_comfy_model_path(name: str) -> str:
+    """Normalize ComfyUI model relative path separators for the current OS."""
+    return name.replace("/", os.sep)
+
+
 def build_qwen_workflow(
     image_names: list[str] | None,
     prompt: str,
@@ -350,16 +368,16 @@ def build_qwen_workflow(
     height = max(256, round(int(height) / 32) * 32)
     model_src = ["3", 0]
     wf: dict[str, Any] = {
-        "1": {"class_type": "CLIPLoader", "inputs": {"clip_name": clip_name or QWEN_CLIP, "type": "qwen_image"}},
-        "2": {"class_type": "VAELoader", "inputs": {"vae_name": vae_name or QWEN_VAE}},
-        "3": {"class_type": "UNETLoader", "inputs": {"unet_name": unet_name or QWEN_UNET_UC_INT8, "weight_dtype": "default"}},
+        "1": {"class_type": "CLIPLoader", "inputs": {"clip_name": _norm_comfy_model_path(clip_name or QWEN_CLIP), "type": "qwen_image"}},
+        "2": {"class_type": "VAELoader", "inputs": {"vae_name": _norm_comfy_model_path(vae_name or QWEN_VAE)}},
+        "3": {"class_type": "UNETLoader", "inputs": {"unet_name": _norm_comfy_model_path(unet_name or QWEN_UNET_UC_INT8), "weight_dtype": "default"}},
     }
     if lora:
         wf["3b"] = {
             "class_type": "LoraLoaderModelOnly",
             "inputs": {
                 "model": model_src,
-                "lora_name": lora,
+                "lora_name": _norm_comfy_model_path(lora),
                 "strength_model": float(lora_strength),
             },
         }
@@ -449,7 +467,7 @@ def build_qwen_workflow(
     if upscale:
         ref_w, ref_h = int(upscale[0]), int(upscale[1])
         if str(upscale_method).lower() == "ultrasharp":
-            wf["41"] = {"class_type": "UpscaleModelLoader", "inputs": {"model_name": upscaler_name or "4x-UltraSharp.pth"}}
+            wf["41"] = {"class_type": "UpscaleModelLoader", "inputs": {"model_name": _norm_comfy_model_path(upscaler_name or "4x-UltraSharp.pth")}}
             wf["42"] = {
                 "class_type": "ImageUpscaleWithModel",
                 "inputs": {"upscale_model": ["41", 0], "image": edited_img},

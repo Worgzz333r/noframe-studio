@@ -83,8 +83,11 @@ let lastResult = null; // { genId, outUrl, rawUrl, refUrl, seed, elapsedS }
 let lastUsedPrompt = '';
 let prevCanvasSnapshot = null; // { hadImage, imageBlob, maskBlob, sourceGenId } for Undo Result -> Canvas
 let enhancing = false;
+let enhancePreparing = false;
+let enhanceCancelled = false;
 let enhanceAbortController = null;
 let submitting = false;
+let generatePreparing = false;
 let finalPromptManuallyEdited = false;
 let settingsSaveTimer = null;
 let settingsDirty = false;
@@ -92,6 +95,8 @@ let hydrated = false;
 let tabSwitchFn = null;
 let studioSubtabFn = null;
 let editorLoadSeq = 0;
+let catalogRefreshSeq = 0;
+let editorSettingsSeq = 0;
 const refLoadSeq = { ref2: 0, ref3: 0 };
 
 export function registerEditNavCallbacks({ onSwitchTab, onStudioSubtab } = {}) {
@@ -224,7 +229,7 @@ function buildSettingsPayload() {
 }
 
 function flushSettingsNow({ keepalive = false } = {}) {
-  if (!hydrated || !settingsDirty) return;
+  if (!hydrated || !settingsDirty) return Promise.resolve();
   clearTimeout(settingsSaveTimer);
   settingsSaveTimer = null;
   settingsDirty = false;
@@ -238,15 +243,15 @@ function flushSettingsNow({ keepalive = false } = {}) {
         keepalive: true,
       }).catch(() => {});
     } catch (_) {}
-    return;
+    return Promise.resolve();
   }
-  apiFetch('/api/ui-settings', { method: 'PUT', json: payload }).catch((err) => {
+  return apiFetch('/api/ui-settings', { method: 'PUT', json: payload }).catch((err) => {
     console.warn('[edit save settings]', err);
   });
 }
 
 export function flushEditSettingsIfNeeded() {
-  flushSettingsNow({ keepalive: false });
+  return flushSettingsNow({ keepalive: false });
 }
 
 function scheduleSettingsSave() {
@@ -805,13 +810,16 @@ function readImageDims(blob) {
   });
 }
 
-async function setRefBlob(slot, blob) {
+async function setRefBlob(slot, blob, { expectedSeq = null } = {}) {
   if (!refs[slot]) return;
   if (blob && blob.type === 'image/svg+xml') {
     showToast('SVG vector files are not supported — please use PNG, JPEG, or WebP', 'warn', 3200);
     return;
   }
-  const mySeq = ++refLoadSeq[slot];
+  if (expectedSeq !== null && expectedSeq !== refLoadSeq[slot]) {
+    return;
+  }
+  const mySeq = expectedSeq !== null ? expectedSeq : ++refLoadSeq[slot];
   const preview = document.getElementById(`${slot}-preview`);
   const ph = document.getElementById(`${slot}-placeholder`);
   const clr = document.getElementById(`${slot}-clear`);
@@ -858,18 +866,21 @@ async function setRefBlob(slot, blob) {
 }
 
 async function setRefFromUrl(slot, url) {
+  const mySeq = ++refLoadSeq[slot];
   if (!url) {
-    await setRefBlob(slot, null);
+    await setRefBlob(slot, null, { expectedSeq: mySeq });
     return;
   }
   try {
     const res = await fetch(url);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const blob = await res.blob();
-    await setRefBlob(slot, blob);
+    if (mySeq !== refLoadSeq[slot]) return;
+    await setRefBlob(slot, blob, { expectedSeq: mySeq });
   } catch (err) {
+    if (mySeq !== refLoadSeq[slot]) return;
     console.warn(`[edit load ${slot}]`, err);
-    await setRefBlob(slot, null);
+    await setRefBlob(slot, null, { expectedSeq: mySeq });
   }
 }
 
@@ -1214,6 +1225,7 @@ function applyEnhancedPromptResponse(res) {
 }
 
 function cancelEnhance() {
+  enhanceCancelled = true;
   if (enhanceAbortController) {
     enhanceAbortController.abort();
   }
@@ -1224,6 +1236,7 @@ export async function triggerEnhance() {
     cancelEnhance();
     return;
   }
+  if (enhancePreparing) return;
   const promptText = document.getElementById('prompt-input')?.value || '';
   const finalRaw = document.getElementById('final-prompt')?.value || '';
   const effectiveFinal = getEffectiveEnhanceFinal(promptText, finalRaw);
@@ -1232,20 +1245,30 @@ export async function triggerEnhance() {
     return;
   }
 
-  const llmCheck = await ensureLlmSidecarOrPrompt({
-    actionLabel: 'enhance the prompt',
-    confirmLabel: 'Start Sidecar',
-    onStarting: () => renderStatusRow('enhancing', 'Starting LLM Sidecar…', ''),
-  });
-  if (!llmCheck.ready) {
-    if (!llmCheck.cancelled) {
-      renderStatusRow('error', llmCheck.error || 'LLM Sidecar is offline', 'error');
+  enhancePreparing = true;
+  const enhBtn = document.getElementById('btn-enhance');
+  if (enhBtn) enhBtn.disabled = true;
+  let llmCheck;
+  try {
+    llmCheck = await ensureLlmSidecarOrPrompt({
+      actionLabel: 'enhance the prompt',
+      confirmLabel: 'Start Sidecar',
+      onStarting: () => renderStatusRow('enhancing', 'Starting LLM Sidecar…', ''),
+    });
+  } finally {
+    enhancePreparing = false;
+  }
+  if (!llmCheck?.ready) {
+    syncEnhanceButtonState();
+    if (!llmCheck?.cancelled) {
+      renderStatusRow('error', llmCheck?.error || 'LLM Sidecar is offline', 'error');
     } else {
       restoreIdleOrLastStatus();
     }
     return;
   }
 
+  enhanceCancelled = false;
   enhancing = true;
   enhanceAbortController = new AbortController();
 
@@ -1271,7 +1294,7 @@ export async function triggerEnhance() {
       });
       applyEnhancedPromptResponse(res);
     } catch (err) {
-      if (err?.name === 'AbortError' || enhanceAbortController?.signal?.aborted) {
+      if (enhanceCancelled || err?.name === 'AbortError' || enhanceAbortController?.signal?.aborted) {
         throw err;
       }
       if (err.status === 503 && err.data?.code === 'llm_offline') {
@@ -1283,6 +1306,9 @@ export async function triggerEnhance() {
           onStarting: () => renderStatusRow('enhancing', 'Starting LLM Sidecar…', ''),
           forcePrompt: true,
         });
+        if (enhanceCancelled || enhanceAbortController?.signal?.aborted) {
+          throw Object.assign(new Error('Aborted'), { name: 'AbortError' });
+        }
         if (retryCheck.ready) {
           enhanceAbortController = new AbortController();
           renderStatusRow('enhancing', `Enhancing prompt with ${getLlmDisplayName()}…`, '');
@@ -1303,7 +1329,7 @@ export async function triggerEnhance() {
       throw err;
     }
   } catch (err) {
-    if (err?.name === 'AbortError' || enhanceAbortController?.signal?.aborted) {
+    if (enhanceCancelled || err?.name === 'AbortError' || enhanceAbortController?.signal?.aborted) {
       restoreIdleOrLastStatus();
       showToast('Enhance cancelled', 'info', 2000);
       return;
@@ -1313,13 +1339,14 @@ export async function triggerEnhance() {
   } finally {
     enhanceAbortController = null;
     enhancing = false;
+    enhanceCancelled = false;
     if (fWrap) fWrap.classList.remove('is-enhancing');
     syncEnhanceButtonState();
   }
 }
 
 export async function triggerGenerate() {
-  if (submitting) return;
+  if (submitting || generatePreparing) return;
   if (enhancing) {
     showToast('Wait for Enhance Prompt to finish before generating', 'info', 2200);
     return;
@@ -1328,15 +1355,24 @@ export async function triggerGenerate() {
   const promptText = document.getElementById('prompt-input')?.value || '';
   const finalText = document.getElementById('final-prompt')?.value || '';
   const willAutoEnhance = Boolean(currentSettings.auto_enhance && promptText.trim() && !finalText.trim());
+  const btn = document.getElementById('btn-generate');
   if (willAutoEnhance) {
-    const llmCheck = await ensureLlmSidecarOrPrompt({
-      actionLabel: 'run Auto-enhance before generating (or cancel and turn off Auto-enhance)',
-      confirmLabel: 'Start & Generate',
-      onStarting: () => renderStatusRow('enhancing', 'Starting LLM Sidecar…', ''),
-    });
-    if (!llmCheck.ready) {
-      if (!llmCheck.cancelled) {
-        renderStatusRow('error', llmCheck.error || 'LLM Sidecar is offline', 'error');
+    generatePreparing = true;
+    if (btn) btn.disabled = true;
+    let llmCheck;
+    try {
+      llmCheck = await ensureLlmSidecarOrPrompt({
+        actionLabel: 'run Auto-enhance before generating (or cancel and turn off Auto-enhance)',
+        confirmLabel: 'Start & Generate',
+        onStarting: () => renderStatusRow('enhancing', 'Starting LLM Sidecar…', ''),
+      });
+    } finally {
+      generatePreparing = false;
+    }
+    if (!llmCheck?.ready) {
+      if (btn) btn.disabled = false;
+      if (!llmCheck?.cancelled) {
+        renderStatusRow('error', llmCheck?.error || 'LLM Sidecar is offline', 'error');
       } else {
         restoreIdleOrLastStatus();
       }
@@ -1345,7 +1381,6 @@ export async function triggerGenerate() {
   }
 
   submitting = true;
-  const btn = document.getElementById('btn-generate');
   const lbl = document.getElementById('btn-generate-label');
   if (btn) btn.disabled = true;
   if (lbl) lbl.textContent = 'Submitting…';
@@ -1440,6 +1475,13 @@ export async function undoSendImageToCanvas() {
   }
 }
 
+function clearResultCanvasUndo() {
+  if (prevCanvasSnapshot) {
+    prevCanvasSnapshot = null;
+    syncResultToCanvasBtn();
+  }
+}
+
 export async function sendImageToCanvas(url, { sourceId = null, toastMsg = null, enableResultUndo = false } = {}) {
   if (!url) {
     showToast('No image available to send', 'warn', 2200);
@@ -1466,6 +1508,8 @@ export async function sendImageToCanvas(url, { sourceId = null, toastMsg = null,
     if (enableResultUndo) {
       prevCanvasSnapshot = snapshot;
       syncResultToCanvasBtn();
+    } else {
+      clearResultCanvasUndo();
     }
     sourceGenId = sourceId;
     updateAccordionSummaries();
@@ -1505,6 +1549,7 @@ export async function sendMaskToCanvas(
 }
 
 function applyParamsToEditor(params, { promptRaw = '', finalPrompt = '', preserveFinal = false } = {}) {
+  editorSettingsSeq += 1;
   const pIn = document.getElementById('prompt-input');
   const fIn = document.getElementById('final-prompt');
   const trimmedRaw = (promptRaw || '').trim();
@@ -1516,6 +1561,7 @@ function applyParamsToEditor(params, { promptRaw = '', finalPrompt = '', preserv
   finalPromptManuallyEdited = false;
   syncClearButtons();
 
+  const finiteNum = (v) => (v != null && v !== '' && Number.isFinite(Number(v)) ? Number(v) : null);
   const p = params || {};
   currentSettings.auto_enhance = p.auto_enhance !== undefined ? Boolean(p.auto_enhance) : p.enhance !== undefined ? Boolean(p.enhance) : currentSettings.auto_enhance;
   currentSettings.upscale = p.upscale !== undefined ? Boolean(p.upscale) : currentSettings.upscale;
@@ -1526,14 +1572,20 @@ function applyParamsToEditor(params, { promptRaw = '', finalPrompt = '', preserv
   if (p.model) currentSettings.model = String(p.model);
   const rawLora = p.lora && !String(p.lora).startsWith('(') ? String(p.lora) : '';
   currentSettings.lora = rawLora && (!loraList.length || loraList.includes(rawLora)) ? rawLora : '';
-  if (p.lora_strength !== undefined) currentSettings.lora_strength = Number(p.lora_strength);
+  const loraS = finiteNum(p.lora_strength);
+  if (loraS !== null) currentSettings.lora_strength = loraS;
   if (p.resolution) currentSettings.resolution = normalizeResolutionPreset(p.resolution);
   else if (p.max_side) currentSettings.resolution = normalizeResolutionPreset(p.max_side);
-  if (p.seed !== undefined) currentSettings.seed = Number(p.seed);
-  if (p.steps !== undefined) currentSettings.steps = Number(p.steps);
-  if (p.cfg !== undefined) currentSettings.cfg = Number(p.cfg);
-  if (p.denoise !== undefined) currentSettings.denoise = Number(p.denoise);
-  if (p.feathering !== undefined) currentSettings.feathering = Number(p.feathering);
+  const seedVal = finiteNum(p.seed);
+  if (seedVal !== null) currentSettings.seed = Math.trunc(seedVal);
+  const stepsVal = finiteNum(p.steps);
+  if (stepsVal !== null) currentSettings.steps = Math.trunc(stepsVal);
+  const cfgVal = finiteNum(p.cfg);
+  if (cfgVal !== null) currentSettings.cfg = cfgVal;
+  const denoiseVal = finiteNum(p.denoise);
+  if (denoiseVal !== null) currentSettings.denoise = denoiseVal;
+  const featherVal = finiteNum(p.feathering);
+  if (featherVal !== null) currentSettings.feathering = featherVal;
   if (p.mask_crop !== undefined) currentSettings.mask_crop = Boolean(p.mask_crop);
   if (p.enhancer_mode && ENHANCER_MODE_LABELS[String(p.enhancer_mode).toLowerCase()]) {
     currentSettings.enhancer_mode = String(p.enhancer_mode).toLowerCase();
@@ -1543,7 +1595,8 @@ function applyParamsToEditor(params, { promptRaw = '', finalPrompt = '', preserv
   sliderValues = {};
   if (p.sliders && typeof p.sliders === 'object' && !Array.isArray(p.sliders)) {
     for (const [k, v] of Object.entries(p.sliders)) {
-      sliderValues[k] = Number(v);
+      const nv = finiteNum(v);
+      if (nv !== null) sliderValues[k] = nv;
     }
   }
 
@@ -1557,6 +1610,7 @@ export async function loadRecordInEditor(detail) {
   if (!detail) return;
   const mySeq = ++editorLoadSeq;
   tabSwitchFn?.('qwen');
+  clearResultCanvasUndo();
 
   const urls = detail.urls || {};
   sourceGenId = detail.id || null;
@@ -1596,6 +1650,7 @@ export async function loadQueueJobInEditor(jobId) {
     const data = await apiFetch(`/api/queue/${encodeURIComponent(jobId)}`);
     if (mySeq !== editorLoadSeq) return;
     tabSwitchFn?.('qwen');
+    clearResultCanvasUndo();
 
     const params = data.params || {};
     const urls = data.urls || {};
@@ -1982,6 +2037,8 @@ function bindStaticInputs() {
 }
 
 export async function refreshEditCatalogs({ reloadSettings = false } = {}) {
+  const myCatSeq = ++catalogRefreshSeq;
+  const mySetSeq = editorSettingsSeq;
   try {
     const tasks = [
       apiFetch('/api/pills'),
@@ -1992,6 +2049,7 @@ export async function refreshEditCatalogs({ reloadSettings = false } = {}) {
       tasks.push(apiFetch('/api/ui-settings'));
     }
     const results = await Promise.all(tasks);
+    if (myCatSeq !== catalogRefreshSeq) return;
     pillDefs = Array.isArray(results[0]?.items) ? results[0].items : Array.isArray(results[0]) ? results[0] : [];
     sliderDefs = Array.isArray(results[1]?.items) ? results[1].items : Array.isArray(results[1]) ? results[1] : [];
     const modelsRes = results[2] || {};
@@ -2000,7 +2058,7 @@ export async function refreshEditCatalogs({ reloadSettings = false } = {}) {
     }
     loraList = Array.isArray(modelsRes.loras) ? modelsRes.loras : [];
 
-    if (results[3] && typeof results[3] === 'object') {
+    if (results[3] && typeof results[3] === 'object' && mySetSeq === editorSettingsSeq) {
       const s = results[3];
       for (const k of Object.keys(currentSettings)) {
         if (s[k] !== undefined) currentSettings[k] = s[k];

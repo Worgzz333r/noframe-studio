@@ -28,6 +28,7 @@
     .btn-lg { height: 46px; padding: 0 20px; border-radius: 12px; font-size: 14px; font-weight: 600; }
     .btn-md { height: 38px; padding: 0 16px; border-radius: 10px; font-size: 13px; font-weight: 500; }
     .btn-sm { height: 32px; padding: 0 14px; border-radius: 999px; font-size: 12.5px; font-weight: 500; }
+    .btn-compact { padding-left: 12px !important; padding-right: 12px !important; }
 
     .btn-primary {
       background:
@@ -861,6 +862,7 @@
 
     /* Studio sticky save bar & translucent card surfaces (fixes invalid Tailwind var()/opacity) */
     .fs-sticky-save-bar {
+      margin: 0 -1.25rem -1.25rem;
       background: color-mix(in srgb, var(--fs-card) 96%, transparent);
       backdrop-filter: blur(8px);
       -webkit-backdrop-filter: blur(8px);
@@ -950,17 +952,18 @@
     }
     .select-btn:hover { border-color: var(--fs-acc); }
     .select-btn svg {
-      transition: transform 0.25s cubic-bezier(0.34, 1.56, 0.64, 1);
+      flex-shrink: 0;
+      transition: transform 0.18s ease;
     }
     .select-menu {
       position: absolute; top: calc(100% + 4px); left: 0; right: 0; z-index: 120;
       background: #131317; border: 1px solid var(--fs-line-2); border-radius: 8px;
       box-shadow: 0 10px 25px rgba(0,0,0,0.6); overflow: hidden;
-      opacity: 0; transform: translateY(-6px) scale(0.98); pointer-events: none; visibility: hidden;
-      transition: opacity 0.2s cubic-bezier(0.16, 1, 0.3, 1), transform 0.2s cubic-bezier(0.16, 1, 0.3, 1), visibility 0.2s;
+      opacity: 0; transform: translateY(-4px); pointer-events: none; visibility: hidden;
+      transition: opacity 0.16s ease, transform 0.16s ease, visibility 0.16s;
     }
     .select-menu.open {
-      opacity: 1; transform: translateY(0) scale(1); pointer-events: auto; visibility: visible;
+      opacity: 1; transform: translateY(0); pointer-events: auto; visibility: visible;
     }
     .select-opt {
       padding: 8px 12px; font-size: 12px; color: var(--fs-text); cursor: pointer; transition: background 0.1s;
@@ -1125,4 +1128,68 @@
 }
 .fs-lock-btn.is-locked .fs-lock-shackle {
   transform: translateY(0) rotateY(0deg);
+}
+
+/* Explicit component utilities replacing missing Tailwind JIT classes */
+#canvas-zoom-val {
+  background: transparent;
+  border: 0;
+}
+.fs-font-normal {
+  font-weight: 400;
+}
+#last-prompt-text {
+  max-height: 6rem;
+  overflow-wrap: break-word;
+}
+#btn-lib-reset-filters {
+  border-color: rgba(163, 179, 80, 0.5);
+}
+#btn-lib-reset-filters:hover {
+  background: rgba(163, 179, 80, 0.15);
+  border-color: var(--fs-acc);
+}
+#lib-empty-reset-btn {
+  border-color: rgba(163, 179, 80, 0.4);
+}
+#lib-empty-reset-btn:hover {
+  border-color: var(--fs-acc);
+}
+.fs-viewer-raw-btn {
+  background: rgba(255, 255, 255, 0.1);
+  color: rgba(255, 255, 255, 0.8);
+}
+.fs-viewer-raw-btn:hover {
+  background: rgba(255, 255, 255, 0.2);
+  color: #ffffff;
+}
+.fs-viewer-zoom-btn {
+  color: rgba(255, 255, 255, 0.75);
+}
+.fs-viewer-zoom-btn:hover {
+  background: rgba(255, 255, 255, 0.1);
+  color: #ffffff;
+}
+.fs-viewer-zoom-label {
+  color: rgba(255, 255, 255, 0.85);
+}
+.fs-viewer-zoom-label:hover {
+  background: rgba(255, 255, 255, 0.1);
+  color: #ffffff;
+}
+.fs-modal-title {
+  font-size: 13px;
+}
+.fs-hud-val {
+  color: rgba(255, 255, 255, 0.8);
+}
+.fs-empty-action {
+  margin-top: 12px;
+}
+#refs-promote-hint {
+  background: rgba(245, 158, 11, 0.10);
+  border-color: rgba(245, 158, 11, 0.3);
+}
+.fs-dis-none:disabled {
+  pointer-events: none;
 }

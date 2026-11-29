@@ -173,7 +173,7 @@ function renderViewer() {
   if (els.navNext) els.navNext.style.display = !isPairCompare && navCallback ? 'flex' : 'none';
 
   const activeBtnCls = 'px-2.5 py-1 rounded-md bg-white/15 text-white font-semibold transition-all cursor-pointer';
-  const idleBtnCls = 'px-2.5 py-1 rounded-md text-white/60 hover:text-white transition-all cursor-pointer disabled:opacity-35 disabled:pointer-events-none';
+  const idleBtnCls = 'px-2.5 py-1 rounded-md text-white/60 hover:text-white transition-all cursor-pointer';
   if (els.btnView) els.btnView.className = showCompare ? idleBtnCls : activeBtnCls;
   if (els.btnCompare) {
     els.btnCompare.className = showCompare ? activeBtnCls : idleBtnCls;
@@ -341,6 +341,9 @@ export function handleViewerKey(ev) {
     updateStageCursor();
     return true;
   }
+  if (ev.ctrlKey || ev.metaKey || ev.altKey) {
+    return false;
+  }
   if (ev.key === '0' || ev.code === 'Digit0') {
     ev.preventDefault();
     resetZoom();
@@ -469,4 +472,19 @@ export function initViewer() {
       updateStageCursor();
     }
   });
+  window.addEventListener('blur', () => {
+    if (spaceHeld || panning || draggingSplit) {
+      spaceHeld = false;
+      panning = false;
+      draggingSplit = false;
+      updateStageCursor();
+    }
+  });
+  window.addEventListener(
+    'resize',
+    () => {
+      if (isOpen) applyTransformAndSplit();
+    },
+    { passive: true }
+  );
 }

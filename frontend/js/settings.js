@@ -16,10 +16,17 @@ let inventoryInFlight = null;
 let lastInventory = null;
 let customDownloadSlot = 'llm_model';
 let dlPollTimer = null;
+let dlPollMode = null; // 'poll' | 'watchdog' | null
+let dlPollInFlight = false;
+let dlClearSeq = 0;
+let lastDlSseAt = 0;
+let pendingInventoryRefresh = false;
+let pendingPreflightRefresh = false;
 let initialHydrated = false;
+let downloadsExpanded = false;
 const expandedCatalogSlots = new Set();
 const downloadsMap = new Map();
-const pendingRestartServices = { comfy: false, llm: false };
+const pendingRestartServices = { llm: false };
 
 const SETTINGS_SECTIONS = ['services', 'models', 'storage', 'paths'];
 
@@ -216,22 +223,15 @@ function renderRestartBanner() {
   const btnLlm = document.getElementById('btn-models-restart-llm');
   if (!bar) return;
 
-  const needComfy = pendingRestartServices.comfy && Boolean(state.system?.comfy_online);
   const needLlm = pendingRestartServices.llm && Boolean(state.system?.llm_online);
-  if (!needComfy && !needLlm) {
+  if (btnComfy) btnComfy.classList.add('hidden');
+  if (!needLlm) {
     bar.classList.add('hidden');
     return;
   }
-  if (btnComfy) btnComfy.classList.toggle('hidden', !needComfy);
-  if (btnLlm) btnLlm.classList.toggle('hidden', !needLlm);
+  if (btnLlm) btnLlm.classList.remove('hidden');
   if (txt) {
-    if (needComfy && needLlm) {
-      txt.textContent = 'ComfyUI and LLM models changed — restart both running services to load them.';
-    } else if (needComfy) {
-      txt.textContent = 'ComfyUI model selection changed — restart ComfyUI to apply.';
-    } else {
-      txt.textContent = 'LLM Sidecar model selection changed — restart LLM Sidecar to apply.';
-    }
+    txt.textContent = 'LLM Sidecar model selection changed — restart LLM Sidecar to apply.';
   }
   bar.classList.remove('hidden');
 }
@@ -429,21 +429,12 @@ function readConfigFromForm() {
     comfy_dir: getVal('cfg-comfy-dir'),
     comfy_python: getVal('cfg-comfy-python'),
     comfy_url: getVal('cfg-comfy-url'),
-    comfy_unet: currentConfig?.comfy_unet || 'qwen-image-2.1-UC-Q6_K-int8.safetensors',
-    comfy_clip: currentConfig?.comfy_clip || 'qwen3vl_8b_w4a8.safetensors',
-    comfy_vae: currentConfig?.comfy_vae || 'qwen_image_2.1_vae_bf16.safetensors',
-    comfy_upscaler: currentConfig?.comfy_upscaler || '4x-UltraSharp.pth',
     llm_dir: getVal('cfg-llm-dir'),
     llm_url: getVal('cfg-llm-url'),
-    llm_model: currentConfig?.llm_model || 'Qwen3-VL-4B-Q4_K_M.gguf',
-    llm_mmproj: currentConfig?.llm_mmproj || 'mmproj-F16.gguf',
-    vram_profile: selectedVramProfile || '8gb',
     comfy_extra_args: getVal('cfg-comfy-extra-args'),
     output_dir: getVal('cfg-output-dir'),
     auto_start_comfy: autoComfy,
     auto_start_llm: autoLlm,
-    history_limit: currentConfig?.history_limit ?? 0,
-    save_format: currentConfig?.save_format ?? 'png',
   };
 }
 
@@ -545,8 +536,11 @@ function renderPreflight(data, { autoExpandOnIssue = true } = {}) {
   setPreflightListOpen(Boolean(preflightOpen));
 }
 
-export async function loadPreflight({ autoExpandOnIssue = true } = {}) {
-  if (preflightInFlight) return preflightInFlight;
+export async function loadPreflight({ autoExpandOnIssue = true, force = false } = {}) {
+  if (preflightInFlight) {
+    if (force) pendingPreflightRefresh = true;
+    return preflightInFlight;
+  }
   preflightInFlight = (async () => {
     try {
       const data = await apiFetch('/api/system/preflight');
@@ -557,6 +551,10 @@ export async function loadPreflight({ autoExpandOnIssue = true } = {}) {
       return null;
     } finally {
       preflightInFlight = null;
+      if (pendingPreflightRefresh) {
+        pendingPreflightRefresh = false;
+        loadPreflight({ autoExpandOnIssue: false });
+      }
     }
   })();
   return preflightInFlight;
@@ -564,14 +562,23 @@ export async function loadPreflight({ autoExpandOnIssue = true } = {}) {
 
 /* ---------------- Models & Setup Manager ---------------- */
 
+const ACTIVE_DL_STATUSES = new Set(['queued', 'downloading', 'pausing', 'cancelling']);
+
 function updateModelsNavBadge() {
   const badge = document.getElementById('set-nav-badge-models');
   if (!badge) return;
-  const activeDls = Array.from(downloadsMap.values()).filter((d) => d.status === 'downloading' || d.status === 'queued');
+  const activeDls = Array.from(downloadsMap.values()).filter((d) => ACTIVE_DL_STATUSES.has(d.status));
   badge.classList.remove('is-ok', 'is-missing', 'is-dl');
   if (activeDls.length > 0) {
     const first = activeDls[0];
-    const pctTxt = Number.isFinite(first.pct) && first.pct > 0 ? `${Math.round(first.pct)}%` : `${activeDls.length} ↓`;
+    const pctTxt =
+      first.status === 'cancelling'
+        ? 'Cancelling'
+        : first.status === 'pausing'
+          ? 'Pausing'
+          : Number.isFinite(first.pct) && first.pct > 0
+            ? `${Math.round(first.pct)}%`
+            : `${activeDls.length} ↓`;
     badge.textContent = pctTxt;
     badge.classList.add('is-dl');
     return;
@@ -590,8 +597,14 @@ function updateModelsNavBadge() {
   }
 }
 
+const TERMINAL_DL_STATUSES = new Set(['paused', 'done', 'error', 'cancelled']);
+
 function upsertDownload(dl) {
   if (!dl || !dl.id) return false;
+  if (dl.status === 'cancelled') {
+    downloadsMap.delete(dl.id);
+    return true;
+  }
   const prev = downloadsMap.get(dl.id);
   if (prev) {
     const prevTs = Number(prev.updated_at || 0);
@@ -599,41 +612,106 @@ function upsertDownload(dl) {
     if (nextTs && prevTs && nextTs < prevTs) {
       return false;
     }
-    if (dl.status === 'queued' && ['downloading', 'paused', 'done', 'error'].includes(prev.status)) {
+    if (TERMINAL_DL_STATUSES.has(prev.status) && ACTIVE_DL_STATUSES.has(dl.status)) {
+      return false;
+    }
+    if (dl.status === 'queued' && ['downloading', 'pausing', 'cancelling', 'paused', 'done', 'error'].includes(prev.status)) {
+      return false;
+    }
+    if (dl.status === 'downloading' && (prev.status === 'pausing' || prev.status === 'cancelling')) {
+      return false;
+    }
+    if (dl.status === 'pausing' && prev.status === 'cancelling') {
       return false;
     }
   }
-  downloadsMap.set(dl.id, dl);
+  if (ACTIVE_DL_STATUSES.has(dl.status)) {
+    const dlFname = (dl.filename || '').toLowerCase();
+    for (const [otherId, other] of downloadsMap.entries()) {
+      if (otherId === dl.id || !TERMINAL_DL_STATUSES.has(other.status)) continue;
+      const sameCat = dl.catalog_id && other.catalog_id === dl.catalog_id;
+      const sameSlotFile =
+        other.slot === dl.slot && dlFname && (other.filename || '').toLowerCase() === dlFname;
+      if (sameCat || sameSlotFile) {
+        downloadsMap.delete(otherId);
+      }
+    }
+  }
+  downloadsMap.set(dl.id, { ...dl, _seenAt: Date.now() });
   return true;
 }
 
+function pruneMissingDownloads(serverList, reqStartedAtMs) {
+  const serverIds = new Set((serverList || []).map((d) => d.id));
+  let removed = false;
+  for (const [id, cur] of downloadsMap.entries()) {
+    if (!serverIds.has(id) && Number(cur._seenAt || 0) < reqStartedAtMs - 100) {
+      downloadsMap.delete(id);
+      removed = true;
+    }
+  }
+  return removed;
+}
+
+async function pollDownloadsOnce() {
+  if (dlPollInFlight) return;
+  dlPollInFlight = true;
+  const reqStartedAtMs = Date.now();
+  const clearSnap = dlClearSeq;
+  try {
+    const res = await apiFetch('/api/models/downloads');
+    if (clearSnap !== dlClearSeq) return;
+    const list = Array.isArray(res?.downloads) ? res.downloads : [];
+    let anyDoneOrErr = false;
+    for (const dl of list) {
+      const cur = downloadsMap.get(dl.id);
+      if (
+        !cur ||
+        cur.status !== dl.status ||
+        cur.downloaded_bytes !== dl.downloaded_bytes ||
+        cur.error !== dl.error
+      ) {
+        if (dl.status === 'done' || dl.status === 'error') anyDoneOrErr = true;
+        applyDownloadEvent(dl);
+      }
+    }
+    const removed = pruneMissingDownloads(list, reqStartedAtMs);
+    if (removed) {
+      renderDownloadsList();
+      if (!anyDoneOrErr && lastInventory) renderModelsTab(lastInventory);
+    }
+  } catch (_) {
+  } finally {
+    dlPollInFlight = false;
+  }
+}
+
 function syncDownloadPolling() {
-  const hasActive = Array.from(downloadsMap.values()).some(
-    (d) => d.status === 'queued' || d.status === 'downloading',
-  );
-  if (hasActive && !dlPollTimer) {
-    dlPollTimer = setInterval(async () => {
-      try {
-        const res = await apiFetch('/api/models/downloads');
-        const list = Array.isArray(res?.downloads) ? res.downloads : [];
-        for (const dl of list) {
-          const cur = downloadsMap.get(dl.id);
-          if (
-            !cur ||
-            cur.status !== dl.status ||
-            cur.downloaded_bytes !== dl.downloaded_bytes ||
-            cur.error !== dl.error
-          ) {
-            onModelDownloadEvent(dl);
-          }
-        }
-      } catch (_) {}
-      syncDownloadPolling();
-    }, 1200);
-  } else if (!hasActive && dlPollTimer) {
+  const hasActive = Array.from(downloadsMap.values()).some((d) => ACTIVE_DL_STATUSES.has(d.status));
+  if (!hasActive) {
+    if (dlPollTimer) {
+      clearInterval(dlPollTimer);
+      dlPollTimer = null;
+      dlPollMode = null;
+    }
+    return;
+  }
+  const wantMode = state.sseConnected ? 'watchdog' : 'poll';
+  if (dlPollTimer && dlPollMode === wantMode) return;
+  if (dlPollTimer) {
     clearInterval(dlPollTimer);
     dlPollTimer = null;
   }
+  dlPollMode = wantMode;
+  const intervalMs = wantMode === 'poll' ? 1400 : 2500;
+  dlPollTimer = setInterval(async () => {
+    if (wantMode === 'watchdog' && state.sseConnected && Date.now() - lastDlSseAt < 4000) {
+      syncDownloadPolling();
+      return;
+    }
+    await pollDownloadsOnce();
+    syncDownloadPolling();
+  }, intervalMs);
 }
 
 function formatDownloadMeta(dl) {
@@ -642,11 +720,90 @@ function formatDownloadMeta(dl) {
   if (st === 'downloading') {
     return `${pct.toFixed(1)}% · ${dl.speed_mbps || 0} MB/s · ETA ${formatEta(dl.eta_s)}`;
   }
+  if (st === 'cancelling') return 'Cancelling…';
+  if (st === 'pausing') return 'Pausing…';
   if (st === 'queued') return 'Queued…';
   if (st === 'paused') return `Paused at ${pct.toFixed(1)}%`;
   if (st === 'done') return dl.activate ? 'Completed · Active' : 'Completed';
   if (st === 'error') return dl.error || 'Download failed';
   return '';
+}
+
+function updateDownloadsSummaryBar(items) {
+  const barDot = document.getElementById('set-dl-bar-dot');
+  const barSummary = document.getElementById('set-dl-bar-summary');
+  const barActions = document.getElementById('set-dl-bar-actions');
+  const barProg = document.getElementById('set-dl-bar-progress');
+  const barFill = document.getElementById('set-dl-bar-fill');
+  const toggleBtn = document.getElementById('set-downloads-toggle');
+  const chevron = document.getElementById('set-dl-bar-chevron');
+  const listEl = document.getElementById('set-downloads-list');
+
+  if (toggleBtn) toggleBtn.setAttribute('aria-expanded', downloadsExpanded ? 'true' : 'false');
+  if (chevron) chevron.classList.toggle('is-open', downloadsExpanded);
+  if (listEl) listEl.classList.toggle('hidden', !downloadsExpanded);
+
+  const active = items.filter((d) => ACTIVE_DL_STATUSES.has(d.status));
+  const primary = active.find((d) => d.status === 'downloading') || active[0] || null;
+  const pausedCnt = items.filter((d) => d.status === 'paused').length;
+  const errCnt = items.filter((d) => d.status === 'error').length;
+  const doneCnt = items.filter((d) => d.status === 'done').length;
+  const clearableCnt = pausedCnt + errCnt + doneCnt;
+
+  if (barDot) {
+    barDot.className = primary
+      ? 'w-2 h-2 rounded-full bg-[var(--fs-acc)] animate-pulse shrink-0'
+      : errCnt
+        ? 'w-2 h-2 rounded-full bg-rose-400 shrink-0'
+        : pausedCnt
+          ? 'w-2 h-2 rounded-full bg-amber-400 shrink-0'
+          : 'w-2 h-2 rounded-full bg-emerald-400 shrink-0';
+  }
+
+  if (barSummary) {
+    if (primary) {
+      const pct = Math.round(Number(primary.pct || 0));
+      const extra = active.length > 1 ? ` (+${active.length - 1} queued)` : '';
+      if (primary.status === 'cancelling') {
+        barSummary.textContent = `Cancelling ${primary.label || primary.filename}…${extra}`;
+      } else if (primary.status === 'pausing') {
+        barSummary.textContent = `Pausing ${primary.label || primary.filename}…${extra}`;
+      } else if (primary.status === 'queued') {
+        barSummary.textContent = `Queued: ${primary.label || primary.filename}${extra}`;
+      } else {
+        const eta = primary.eta_s ? ` · ETA ${formatEta(primary.eta_s)}` : '';
+        barSummary.textContent = `${primary.label || primary.filename} · ${pct}% · ${primary.speed_mbps || 0} MB/s${eta}${extra}`;
+      }
+    } else {
+      const parts = [];
+      if (pausedCnt) parts.push(`${pausedCnt} paused`);
+      if (errCnt) parts.push(`${errCnt} failed`);
+      if (doneCnt) parts.push(`${doneCnt} completed`);
+      barSummary.textContent = parts.join(' · ') || `${items.length} downloads`;
+    }
+  }
+
+  if (barProg && barFill) {
+    if (primary) {
+      const pct = Math.max(0, Math.min(100, Number(primary.pct || 0)));
+      barProg.classList.remove('hidden');
+      barFill.className = `fs-dl-fill ${primary.status === 'pausing' ? 'is-paused' : primary.status === 'cancelling' ? 'is-error' : ''}`;
+      barFill.style.width = `${pct}%`;
+    } else {
+      barProg.classList.add('hidden');
+    }
+  }
+
+  if (barActions) {
+    const btns = [];
+    if (primary && (primary.status === 'downloading' || primary.status === 'queued')) {
+      btns.push(`<button type="button" data-action="model-download-pause" data-dl-id="${esc(primary.id)}" class="btn btn-sm btn-secondary text-[11px] !h-6 !px-2">Pause</button>`);
+      btns.push(`<button type="button" data-action="model-download-cancel" data-dl-id="${esc(primary.id)}" class="btn btn-sm btn-secondary fs-dl-cancel-btn text-[11px] !h-6 !px-2" title="Cancel download & delete .part">Cancel</button>`);
+    } else if (clearableCnt > 0) {
+      btns.push(`<button type="button" data-action="model-downloads-clear" class="btn btn-sm btn-secondary text-[11px] !h-6 !px-2">Clear</button>`);
+    }
+    barActions.innerHTML = btns.join('');
+  }
 }
 
 function renderDownloadsList() {
@@ -656,6 +813,7 @@ function renderDownloadsList() {
 
   const items = Array.from(downloadsMap.values());
   if (!items.length) {
+    downloadsExpanded = false;
     wrap.classList.add('hidden');
     listEl.innerHTML = '';
     updateModelsNavBadge();
@@ -663,23 +821,44 @@ function renderDownloadsList() {
   }
 
   wrap.classList.remove('hidden');
+  updateDownloadsSummaryBar(items);
+
   listEl.innerHTML = items
     .map((dl) => {
       const pct = Math.max(0, Math.min(100, Number(dl.pct || 0)));
       const st = dl.status || 'queued';
       const fillClass =
-        st === 'error' ? 'is-error' : st === 'paused' ? 'is-paused' : st === 'done' ? 'is-done' : '';
+        st === 'error' || st === 'cancelling'
+          ? 'is-error'
+          : st === 'paused' || st === 'pausing'
+            ? 'is-paused'
+            : st === 'done'
+              ? 'is-done'
+              : '';
       const bytesTxt = dl.total_bytes
         ? `${formatBytesShort(dl.downloaded_bytes)} / ${formatBytesShort(dl.total_bytes)}`
         : formatBytesShort(dl.downloaded_bytes);
       const metaTxt = formatDownloadMeta(dl);
 
-      const actionBtn =
-        st === 'downloading' || st === 'queued'
-          ? `<button type="button" data-action="model-download-pause" data-dl-id="${esc(dl.id)}" class="btn btn-sm btn-secondary text-xs !h-7 !px-2.5">Pause</button>`
-          : st === 'paused' || st === 'error'
-            ? `<button type="button" data-action="model-download-resume" data-dl-id="${esc(dl.id)}" class="btn btn-sm btn-primary text-xs !h-7 !px-2.5">Resume</button>`
-            : '';
+      let actionBtns = '';
+      if (st === 'downloading' || st === 'queued') {
+        actionBtns = `
+          <button type="button" data-action="model-download-pause" data-dl-id="${esc(dl.id)}" class="btn btn-sm btn-secondary text-xs !h-7 !px-2.5">Pause</button>
+          <button type="button" data-action="model-download-cancel" data-dl-id="${esc(dl.id)}" class="btn btn-sm btn-secondary fs-dl-cancel-btn text-xs !h-7 !px-2.5">Cancel</button>
+        `;
+      } else if (st === 'cancelling') {
+        actionBtns = `<button type="button" disabled class="btn btn-sm btn-secondary fs-dl-cancel-btn text-xs !h-7 !px-2.5">Cancelling…</button>`;
+      } else if (st === 'pausing') {
+        actionBtns = `
+          <button type="button" disabled class="btn btn-sm btn-secondary text-xs !h-7 !px-2.5">Pausing…</button>
+          <button type="button" data-action="model-download-cancel" data-dl-id="${esc(dl.id)}" class="btn btn-sm btn-secondary fs-dl-cancel-btn text-xs !h-7 !px-2.5">Cancel</button>
+        `;
+      } else if (st === 'paused' || st === 'error') {
+        actionBtns = `
+          <button type="button" data-action="model-download-resume" data-dl-id="${esc(dl.id)}" class="btn btn-sm btn-primary text-xs !h-7 !px-2.5">Resume</button>
+          <button type="button" data-action="model-download-cancel" data-dl-id="${esc(dl.id)}" class="btn btn-sm btn-secondary fs-dl-cancel-btn text-xs !h-7 !px-2.5">Cancel</button>
+        `;
+      }
 
       return `
         <div class="fs-dl-card" id="dl-card-${esc(dl.id)}">
@@ -688,9 +867,9 @@ function renderDownloadsList() {
               <div class="text-xs font-medium text-[var(--fs-text-hi)] truncate">${esc(dl.label || dl.filename)}</div>
               <div id="dl-meta-${esc(dl.id)}" class="text-[10.5px] font-mono ${st === 'error' ? 'text-rose-400' : 'text-[var(--fs-mut)]'} truncate">${esc(metaTxt)}</div>
             </div>
-            <div class="flex items-center gap-2 shrink-0">
+            <div class="flex items-center gap-1.5 shrink-0">
               <span id="dl-stats-${esc(dl.id)}" class="text-[10.5px] font-mono text-[var(--fs-mut)]">${esc(bytesTxt)}</span>
-              ${actionBtn}
+              ${actionBtns}
             </div>
           </div>
           <div class="fs-dl-bar">
@@ -734,7 +913,7 @@ function renderSlotCard(slot, catalogItems) {
 
   const hasDownloadInSlot = catalogItems.some((c) => {
     const dl = findDownloadForCatalogItem(c);
-    return dl && (dl.status === 'downloading' || dl.status === 'queued');
+    return dl && ACTIVE_DL_STATUSES.has(dl.status);
   });
   const showCatalog = !slot.active_exists || expandedCatalogSlots.has(slot.id) || hasDownloadInSlot;
 
@@ -742,29 +921,48 @@ function renderSlotCard(slot, catalogItems) {
     .map((item) => {
       const dl = findDownloadForCatalogItem(item);
       let actionHtml = '';
-      if (dl && (dl.status === 'downloading' || dl.status === 'queued')) {
+      if (dl && dl.status === 'cancelling') {
+        actionHtml = `
+          <span id="cat-dl-pct-${esc(item.id)}" class="text-[10.5px] font-mono text-rose-400">Cancelling…</span>
+          <button type="button" disabled class="btn btn-sm btn-secondary fs-dl-cancel-btn text-xs !h-7 !px-2.5">Cancelling…</button>
+        `;
+      } else if (dl && dl.status === 'pausing') {
+        actionHtml = `
+          <span id="cat-dl-pct-${esc(item.id)}" class="text-[10.5px] font-mono text-[var(--fs-mut)]">Pausing…</span>
+          <button type="button" disabled class="btn btn-sm btn-secondary text-xs !h-7 !px-2.5">Pausing…</button>
+          <button type="button" data-action="model-download-cancel" data-dl-id="${esc(dl.id)}" class="btn btn-sm btn-secondary fs-dl-cancel-btn text-xs !h-7 !px-2">Cancel</button>
+        `;
+      } else if (dl && (dl.status === 'downloading' || dl.status === 'queued')) {
         const pct = Math.round(Number(dl.pct || 0));
         actionHtml = `
           <span id="cat-dl-pct-${esc(item.id)}" class="text-[10.5px] font-mono text-[var(--fs-acc)]">${dl.status === 'queued' ? 'Queued' : `${pct}%`}</span>
           <button type="button" data-action="model-download-pause" data-dl-id="${esc(dl.id)}" class="btn btn-sm btn-secondary text-xs !h-7 !px-2.5">Pause</button>
+          <button type="button" data-action="model-download-cancel" data-dl-id="${esc(dl.id)}" class="btn btn-sm btn-secondary fs-dl-cancel-btn text-xs !h-7 !px-2" title="Cancel download & delete .part">Cancel</button>
         `;
       } else if (item.active) {
         actionHtml = `<span class="fs-model-active-pill">Active ✓</span>`;
       } else if (item.installed) {
-        actionHtml = `<button type="button" data-action="model-select-local" data-slot="${esc(item.slot)}" data-value="${esc(item.local_name)}" class="btn btn-sm btn-secondary text-xs !h-7 !px-3">Use</button>`;
-      } else if (item.partial_bytes > 0 || (dl && dl.status === 'paused')) {
+        actionHtml = `<button type="button" data-action="model-select-local" data-slot="${esc(item.slot)}" data-value="${esc(item.local_name)}" class="btn btn-sm btn-secondary text-xs !h-7 btn-compact">Use</button>`;
+      } else if (item.partial_bytes > 0 || (dl && (dl.status === 'paused' || dl.status === 'error'))) {
         const totalEst = Number(item.size_gb || 0) * 1024 ** 3;
         const partBytes = Math.max(Number(item.partial_bytes || 0), Number(dl?.downloaded_bytes || 0));
         const pctStr = totalEst > 0 ? ` (${Math.min(99, Math.round((partBytes / totalEst) * 100))}%)` : '';
-        actionHtml = `<button type="button" data-action="model-download" data-catalog-id="${esc(item.id)}" class="btn btn-sm btn-primary text-xs !h-7 !px-3">Resume${esc(pctStr)}</button>`;
+        const cancelAttr = dl
+          ? `data-action="model-download-cancel" data-dl-id="${esc(dl.id)}"`
+          : `data-action="model-partial-discard" data-catalog-id="${esc(item.id)}"`;
+        actionHtml = `
+          <button type="button" data-action="model-download" data-catalog-id="${esc(item.id)}" class="btn btn-sm btn-primary text-xs !h-7 btn-compact">Resume${esc(pctStr)}</button>
+          <button type="button" ${cancelAttr} class="btn btn-sm btn-secondary fs-dl-cancel-btn text-xs !h-7 !px-2" title="Cancel & delete partial file">Cancel</button>
+        `;
       } else {
-        actionHtml = `<button type="button" data-action="model-download" data-catalog-id="${esc(item.id)}" class="btn btn-sm btn-primary text-xs !h-7 !px-3">Download</button>`;
+        actionHtml = `<button type="button" data-action="model-download" data-catalog-id="${esc(item.id)}" class="btn btn-sm btn-primary text-xs !h-7 btn-compact">Download</button>`;
       }
 
       let inlineProgressHtml = '';
-      if (dl && ['queued', 'downloading', 'paused', 'error'].includes(dl.status)) {
+      if (dl && ['queued', 'downloading', 'pausing', 'cancelling', 'paused', 'error'].includes(dl.status)) {
         const pct = Math.max(0, Math.min(100, Number(dl.pct || 0)));
-        const fillClass = dl.status === 'error' ? 'is-error' : dl.status === 'paused' ? 'is-paused' : '';
+        const fillClass =
+          dl.status === 'error' ? 'is-error' : dl.status === 'paused' || dl.status === 'pausing' ? 'is-paused' : '';
         const bytesTxt = dl.total_bytes
           ? `${formatBytesShort(dl.downloaded_bytes)} / ${formatBytesShort(dl.total_bytes)}`
           : formatBytesShort(dl.downloaded_bytes);
@@ -846,10 +1044,6 @@ function renderModelsTab(inv) {
   if (!inv) return;
   lastInventory = inv;
 
-  for (const dl of inv.downloads || []) {
-    upsertDownload(dl);
-  }
-
   const sum = inv.summary || {};
   const pill = document.getElementById('set-models-summary-pill');
   if (pill) {
@@ -894,11 +1088,23 @@ function renderModelsTab(inv) {
   syncDownloadPolling();
 }
 
-export async function loadModelsInventory() {
-  if (inventoryInFlight) return inventoryInFlight;
+export async function loadModelsInventory({ force = false } = {}) {
+  if (inventoryInFlight) {
+    if (force) pendingInventoryRefresh = true;
+    return inventoryInFlight;
+  }
+  const reqStartedAtMs = Date.now();
+  const clearSnap = dlClearSeq;
   inventoryInFlight = (async () => {
     try {
       const inv = await apiFetch('/api/models/inventory');
+      if (clearSnap === dlClearSeq) {
+        const serverDls = Array.isArray(inv?.downloads) ? inv.downloads : [];
+        for (const dl of serverDls) {
+          upsertDownload(dl);
+        }
+        pruneMissingDownloads(serverDls, reqStartedAtMs);
+      }
       renderModelsTab(inv);
       return inv;
     } catch (err) {
@@ -906,12 +1112,16 @@ export async function loadModelsInventory() {
       return null;
     } finally {
       inventoryInFlight = null;
+      if (pendingInventoryRefresh) {
+        pendingInventoryRefresh = false;
+        loadModelsInventory();
+      }
     }
   })();
   return inventoryInFlight;
 }
 
-export function onModelDownloadEvent(ev) {
+function applyDownloadEvent(ev) {
   if (!ev || !ev.id) return;
   const prev = downloadsMap.get(ev.id);
   if (!upsertDownload(ev)) return;
@@ -942,6 +1152,7 @@ export function onModelDownloadEvent(ev) {
       if (catPct) catPct.textContent = `${Math.round(pct)}%`;
     }
 
+    updateDownloadsSummaryBar(Array.from(downloadsMap.values()));
     updateModelsNavBadge();
     syncDownloadPolling();
     return;
@@ -950,25 +1161,35 @@ export function onModelDownloadEvent(ev) {
   renderDownloadsList();
   syncDownloadPolling();
 
+  if (ev.status === 'cancelled') {
+    showToast(`Cancelled download: ${ev.filename || 'model'}`, 'info', 2500);
+    loadModelsInventory({ force: true });
+    return;
+  }
+
   if (ev.status === 'done') {
     showToast(`${ev.filename} downloaded${ev.activate ? ' & activated' : ''}`, 'ok', 3200);
     if (ev.activate) {
       const grp = ['llm_model', 'llm_mmproj'].includes(ev.slot) ? 'llm' : 'comfy';
-      if (grp === 'comfy' && state.system?.comfy_online) pendingRestartServices.comfy = true;
       if (grp === 'llm' && state.system?.llm_online) pendingRestartServices.llm = true;
     }
-    loadModelsInventory();
-    loadPreflight({ autoExpandOnIssue: false });
+    loadModelsInventory({ force: true });
+    loadPreflight({ autoExpandOnIssue: false, force: true });
     apiFetch('/api/config').then((cfg) => {
       if (cfg) currentConfig = { ...cfg };
       refreshSystemStatusOnly();
     }).catch(() => {});
   } else if (ev.status === 'error') {
     showToast(`Download failed: ${ev.error || ev.filename}`, 'err', 4500);
-    loadModelsInventory();
+    loadModelsInventory({ force: true });
   } else if (lastInventory) {
     renderModelsTab(lastInventory);
   }
+}
+
+export function onModelDownloadEvent(ev) {
+  lastDlSseAt = Date.now();
+  applyDownloadEvent(ev);
 }
 
 async function refreshSystemStatusOnly() {
@@ -1004,10 +1225,37 @@ export async function loadSettingsData() {
   }
 }
 
+const TEXT_FORM_KEYS = new Set([
+  'comfy_dir',
+  'comfy_python',
+  'comfy_url',
+  'llm_dir',
+  'llm_url',
+  'comfy_extra_args',
+  'output_dir',
+]);
+
+function syncNonTextControlsFromConfig(cfg) {
+  if (!cfg) return;
+  const lim = Number(cfg.history_limit || 0);
+  setDropdownSelected('select-set-retention', lim, 'set-retention-val', RETENTION_LABELS[lim] || `Keep last ${lim}`);
+  const fmt = (cfg.save_format || 'png').toLowerCase();
+  setDropdownSelected('select-set-format', fmt, 'set-format-val', FORMAT_LABELS[fmt] || 'PNG (Lossless)');
+  updateVramProfileUI(String(cfg.vram_profile || '8gb').toLowerCase());
+}
+
 async function saveConfigPatch(patch, confirm = false) {
   const saveBtn = document.querySelector('[data-action="config-save"]');
   if (saveBtn) saveBtn.disabled = true;
   const prevCfg = currentConfig ? { ...currentConfig } : {};
+  const touchesTextForm = Object.keys(patch || {}).some((k) => TEXT_FORM_KEYS.has(k));
+  const restoreOnAbort = () => {
+    if (state.settingsDirty && !touchesTextForm) {
+      syncNonTextControlsFromConfig(currentConfig);
+    } else {
+      applyConfigToForm(currentConfig);
+    }
+  };
   try {
     const res = await apiFetch('/api/config', {
       method: 'PUT',
@@ -1022,21 +1270,17 @@ async function saveConfigPatch(patch, confirm = false) {
         danger: true,
       });
       if (ok) {
-        return saveConfigPatch(patch, true);
+        return await saveConfigPatch(patch, true);
       }
-      applyConfigToForm(currentConfig);
-      return;
+      restoreOnAbort();
+      return false;
     }
     if (res.config) {
       if (!state.settingsDirty || 'comfy_dir' in patch || 'llm_dir' in patch || 'output_dir' in patch) {
         applyConfigToForm(res.config);
       } else {
         currentConfig = { ...res.config };
-        const lim = Number(res.config.history_limit || 0);
-        setDropdownSelected('select-set-retention', lim, 'set-retention-val', RETENTION_LABELS[lim] || `Keep last ${lim}`);
-        const fmt = (res.config.save_format || 'png').toLowerCase();
-        setDropdownSelected('select-set-format', fmt, 'set-format-val', FORMAT_LABELS[fmt] || 'PNG (Lossless)');
-        updateVramProfileUI(String(res.config.vram_profile || '8gb').toLowerCase());
+        syncNonTextControlsFromConfig(res.config);
       }
     }
     const launchChanged = LAUNCH_AFFECTING_KEYS.some(
@@ -1049,11 +1293,13 @@ async function saveConfigPatch(patch, confirm = false) {
       showToast('Configuration saved', 'ok', 2200);
     }
     refreshSystemStatusOnly();
-    loadPreflight({ autoExpandOnIssue: false });
-    loadModelsInventory();
+    loadPreflight({ autoExpandOnIssue: false, force: true });
+    loadModelsInventory({ force: true });
+    return true;
   } catch (err) {
-    applyConfigToForm(currentConfig);
+    restoreOnAbort();
     showToast(`Failed to save config: ${err.message}`, 'err', 4000);
+    return false;
   } finally {
     if (saveBtn) saveBtn.disabled = false;
   }
@@ -1129,8 +1375,8 @@ export async function ensureLlmSidecarOrPrompt({
 async function handleServiceAction(svc, action) {
   try {
     await apiFetch(`/api/system/service/${encodeURIComponent(svc)}/${encodeURIComponent(action)}`, { method: 'POST' });
-    if (action === 'restart' && (svc === 'comfy' || svc === 'llm')) {
-      pendingRestartServices[svc] = false;
+    if (action === 'restart' && svc === 'llm') {
+      pendingRestartServices.llm = false;
       renderRestartBanner();
     }
     const label = svc === 'comfy' ? 'ComfyUI' : 'LLM Sidecar';
@@ -1148,7 +1394,7 @@ async function handleServiceAction(svc, action) {
   }
 }
 
-export async function handleSettingsAction(action, el) {
+export async function handleSettingsAction(action, el, ev) {
   switch (action) {
     case 'settings-nav':
       switchSettingsSection(el?.dataset?.section || 'services');
@@ -1286,10 +1532,9 @@ export async function handleSettingsAction(action, el) {
       const slotMeta = lastInventory?.slots?.[slotId];
       if (!slotMeta || !val) return;
       const group = slotMeta.group === 'llm' ? 'llm' : 'comfy';
-      await saveConfigPatch({ [slotMeta.config_key]: val });
-      if (group === 'comfy' && state.system?.comfy_online) {
-        pendingRestartServices.comfy = true;
-      } else if (group === 'llm' && state.system?.llm_online) {
+      const prevVal = currentConfig?.[slotMeta.config_key] || '';
+      const saved = await saveConfigPatch({ [slotMeta.config_key]: val });
+      if (saved && group === 'llm' && state.system?.llm_online && val !== prevVal) {
         pendingRestartServices.llm = true;
       }
       renderRestartBanner();
@@ -1301,9 +1546,14 @@ export async function handleSettingsAction(action, el) {
       if (!catId) return;
       if (el) el.disabled = true;
       try {
+        const catItem = Array.isArray(lastInventory?.catalog)
+          ? lastInventory.catalog.find((c) => c.id === catId)
+          : null;
+        const slotObj = catItem ? lastInventory?.slots?.[catItem.slot] : null;
+        const autoActivate = !(slotObj && slotObj.active_exists);
         const res = await apiFetch('/api/models/download', {
           method: 'POST',
-          json: { catalog_id: catId, activate: true },
+          json: { catalog_id: catId, activate: autoActivate },
         });
         if (res?.download) {
           if (upsertDownload(res.download)) {
@@ -1332,13 +1582,15 @@ export async function handleSettingsAction(action, el) {
       }
       if (el) el.disabled = true;
       try {
+        const slotObj = lastInventory?.slots?.[customDownloadSlot];
+        const autoActivate = !(slotObj && slotObj.active_exists);
         const res = await apiFetch('/api/models/download', {
           method: 'POST',
           json: {
             custom_url: urlVal,
             slot: customDownloadSlot,
             filename: fnameVal || null,
-            activate: true,
+            activate: autoActivate,
           },
         });
         if (res?.download) {
@@ -1346,6 +1598,7 @@ export async function handleSettingsAction(action, el) {
           if (fnameInp) fnameInp.value = '';
           if (upsertDownload(res.download)) {
             renderDownloadsList();
+            if (lastInventory) renderModelsTab(lastInventory);
           }
           syncDownloadPolling();
           showToast(`Queued download: ${res.download.filename}`, 'info', 2400);
@@ -1358,7 +1611,14 @@ export async function handleSettingsAction(action, el) {
       return;
     }
 
+    case 'model-downloads-toggle': {
+      downloadsExpanded = !downloadsExpanded;
+      renderDownloadsList();
+      return;
+    }
+
     case 'model-download-pause': {
+      ev?.stopPropagation();
       const dlId = el?.dataset?.dlId;
       if (!dlId) return;
       if (el) {
@@ -1383,10 +1643,81 @@ export async function handleSettingsAction(action, el) {
       return;
     }
 
+    case 'model-download-cancel': {
+      ev?.stopPropagation();
+      const dlId = el?.dataset?.dlId;
+      if (!dlId) return;
+      const cur = downloadsMap.get(dlId);
+      if ((cur?.downloaded_bytes || 0) > 0) {
+        const ok = await showConfirmModal({
+          title: 'Cancel download?',
+          message: `Stop downloading "${cur?.filename || 'this model'}" and delete its partial (.part) file?`,
+          confirmLabel: 'Cancel & Delete',
+          kicker: 'Cancel Download',
+          danger: true,
+        });
+        if (!ok) return;
+      }
+      if (el) {
+        el.disabled = true;
+        el.textContent = 'Cancelling…';
+      }
+      try {
+        const res = await apiFetch(`/api/models/download/${encodeURIComponent(dlId)}/cancel`, { method: 'POST' });
+        if (res?.download) {
+          upsertDownload(res.download);
+          renderDownloadsList();
+          if (lastInventory) renderModelsTab(lastInventory);
+          if (res.download.status === 'cancelled') {
+            showToast(`Cancelled download: ${res.download.filename || 'model'}`, 'info', 2500);
+            loadModelsInventory({ force: true });
+          }
+          syncDownloadPolling();
+        }
+      } catch (err) {
+        showToast(`Cancel failed: ${err.message}`, 'err', 3000);
+        if (el) {
+          el.disabled = false;
+          el.textContent = 'Cancel';
+        }
+      }
+      return;
+    }
+
+    case 'model-partial-discard': {
+      ev?.stopPropagation();
+      const catId = el?.dataset?.catalogId;
+      if (!catId) return;
+      const catItem = Array.isArray(lastInventory?.catalog)
+        ? lastInventory.catalog.find((c) => c.id === catId)
+        : null;
+      const ok = await showConfirmModal({
+        title: 'Discard partial download?',
+        message: `Delete partial (.part) file for "${catItem?.filename || catId}" from disk?`,
+        confirmLabel: 'Delete Partial',
+        kicker: 'Discard Partial Download',
+        danger: true,
+      });
+      if (!ok) return;
+      if (el) el.disabled = true;
+      try {
+        await apiFetch(`/api/models/catalog/${encodeURIComponent(catId)}/discard-partial`, { method: 'POST' });
+        showToast('Partial download deleted', 'info', 2400);
+        await loadModelsInventory({ force: true });
+      } catch (err) {
+        showToast(`Discard failed: ${err.message}`, 'err', 3000);
+      } finally {
+        if (el) el.disabled = false;
+      }
+      return;
+    }
+
     case 'model-download-resume': {
+      ev?.stopPropagation();
       const dlId = el?.dataset?.dlId;
       const old = dlId ? downloadsMap.get(dlId) : null;
       if (!old) return;
+      if (el) el.disabled = true;
       try {
         const payload = old.catalog_id
           ? { catalog_id: old.catalog_id, activate: old.activate }
@@ -1401,12 +1732,16 @@ export async function handleSettingsAction(action, el) {
         }
       } catch (err) {
         showToast(`Resume failed: ${err.message}`, 'err', 3500);
+      } finally {
+        if (el) el.disabled = false;
       }
       return;
     }
 
     case 'model-downloads-clear': {
+      ev?.stopPropagation();
       try {
+        dlClearSeq += 1;
         await apiFetch('/api/models/downloads/clear', { method: 'POST' });
         for (const [k, v] of downloadsMap.entries()) {
           if (['done', 'error', 'paused'].includes(v.status)) {
@@ -1414,6 +1749,9 @@ export async function handleSettingsAction(action, el) {
           }
         }
         renderDownloadsList();
+        if (lastInventory) renderModelsTab(lastInventory);
+        loadModelsInventory({ force: true });
+        syncDownloadPolling();
       } catch (err) {
         showToast(`Clear failed: ${err.message}`, 'err', 3000);
       }

@@ -6,8 +6,9 @@ import mimetypes
 import os
 import subprocess
 import sys
+from pathlib import Path
 from fastapi import APIRouter, Query
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel
 
 from fs.core import history, pills as pills_mod, pipeline, queue as queue_core, sliders as sliders_mod
@@ -115,8 +116,12 @@ def get_history_media(gen_id: str, kind: str):
     if not path:
         return JSONResponse({"error": "not_found"}, status_code=404)
     mime = mimetypes.guess_type(path)[0] or "application/octet-stream"
-    return FileResponse(
-        path,
+    try:
+        raw = Path(path).read_bytes()
+    except OSError:
+        return JSONResponse({"error": "not_found"}, status_code=404)
+    return Response(
+        content=raw,
         media_type=mime,
         headers={"Cache-Control": "public, max-age=3600"},
     )

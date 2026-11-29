@@ -844,6 +844,11 @@
 #cmp-modal {
   z-index: 9000 !important;
 }
+#cmp-modal button:disabled {
+  opacity: 0.35;
+  pointer-events: none;
+  cursor: not-allowed;
+}
 #guide-modal {
   z-index: 9500 !important;
 }
@@ -1297,6 +1302,16 @@ img[src=""] {
   .fs-set-nav-left {
     gap: 7px;
   }
+  #page-qwen,
+  #page-library,
+  #page-studio,
+  #page-settings {
+    padding-bottom: 96px !important;
+  }
+  #qv3-stack-wrapper {
+    bottom: 12px;
+    right: 12px;
+  }
 }
 
 /* Settings: Initial Hydration Shimmer */
@@ -1324,7 +1339,7 @@ img[src=""] {
 /* Settings: Sticky Unsaved Changes Bar */
 .fs-unsaved-bar {
   position: sticky;
-  bottom: 14px;
+  bottom: 64px;
   z-index: 40;
   display: flex;
   align-items: center;
@@ -1506,7 +1521,60 @@ img[src=""] {
   border-color: var(--fs-line-2);
 }
 
-/* Active Downloads */
+/* Active Downloads (compact collapsible drawer + cards) */
+.fs-dl-drawer {
+  border-radius: 10px;
+  background: var(--fs-field);
+  border: 1px solid var(--fs-line);
+  overflow: hidden;
+}
+.fs-dl-header {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  cursor: pointer;
+  user-select: none;
+  transition: background 0.15s ease;
+}
+.fs-dl-header:hover {
+  background: rgba(255, 255, 255, 0.03);
+}
+.fs-dl-chevron {
+  transition: transform 0.18s ease;
+}
+.fs-dl-chevron.is-open {
+  transform: rotate(180deg);
+}
+.fs-dl-header-progress {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  background: rgba(255, 255, 255, 0.05);
+}
+.fs-dl-body {
+  border-top: 1px solid var(--fs-line-0);
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  background: rgba(0, 0, 0, 0.14);
+}
+.fs-dl-body.hidden {
+  display: none;
+}
+.fs-dl-cancel-btn {
+  border-color: rgba(244, 63, 94, 0.35);
+  color: #fda4af;
+}
+.fs-dl-cancel-btn:hover:not(:disabled) {
+  border-color: rgba(244, 63, 94, 0.6);
+  background: rgba(244, 63, 94, 0.14);
+  color: #fecdd3;
+}
 .fs-dl-card {
   padding: 10px 12px;
   border-radius: 10px;

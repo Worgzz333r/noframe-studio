@@ -15,6 +15,7 @@ from typing import Any
 from fs.core import config, sliders as sliders_mod
 
 _LOCK = threading.RLock()
+_IMPORT_LOCK = threading.Lock()
 _CACHE: dict[str, Any] = {"path": None, "mtime": None, "recs": []}
 _MIGRATED_PATH: str | None = None
 
@@ -59,7 +60,6 @@ def ensure_migrated() -> list[dict[str, Any]]:
         if _MIGRATED_PATH == hfile_str:
             return read_all()
         if not hfile.is_file():
-            _MIGRATED_PATH = hfile_str
             return []
 
         recs: list[dict[str, Any]] = []
@@ -110,7 +110,8 @@ def read_all() -> list[dict[str, Any]]:
         hfile = _history_file()
         hfile_str = str(hfile)
         try:
-            m = os.path.getmtime(hfile)
+            st = os.stat(hfile)
+            m: tuple[int, int] | None = (st.st_mtime_ns, st.st_size)
         except OSError:
             m = None
         if _CACHE["path"] != hfile_str or _CACHE["mtime"] != m:
@@ -311,6 +312,8 @@ def log_generation(
     mask_path: str | None = None,
     ref_files: list[str] | None = None,
     source_gen_id: str | None = None,
+    *,
+    _skip_retention: bool = False,
 ) -> dict[str, Any]:
     """Append a new generation record, respecting config.save_format() and Keep last N."""
     hdir = _history_dir()
@@ -347,13 +350,21 @@ def log_generation(
         }
         hfile = _history_file()
         hfile.parent.mkdir(parents=True, exist_ok=True)
+        needs_leading_nl = False
+        if hfile.is_file() and hfile.stat().st_size > 0:
+            with open(hfile, "rb") as rf:
+                rf.seek(-1, os.SEEK_END)
+                needs_leading_nl = rf.read(1) != b"\n"
         with open(hfile, "a", encoding="utf-8", newline="\n") as f:
+            if needs_leading_nl:
+                f.write("\n")
             f.write(json.dumps(rec, ensure_ascii=False) + "\n")
         _invalidate_cache()
 
-    lim = config.history_limit()
-    if lim > 0:
-        apply_retention(lim)
+    if not _skip_retention:
+        lim = config.history_limit()
+        if lim > 0:
+            apply_retention(lim)
     return rec
 
 
@@ -485,10 +496,14 @@ def list_records(
 def get_record_detail(gen_id: str) -> dict[str, Any] | None:
     all_recs = ensure_migrated()
     seq_num = 0
+    visible_idx = 0
     rec = None
     for idx, r in enumerate(all_recs):
+        is_vis = bool(r.get("out") and os.path.isfile(str(r["out"])))
+        if is_vis:
+            visible_idx += 1
         if r.get("id") == gen_id:
-            seq_num = idx + 1
+            seq_num = visible_idx if is_vis else (idx + 1)
             rec = r
             break
     if rec is None:
@@ -621,9 +636,9 @@ def scan_orphans() -> list[dict[str, Any]]:
         for key in ("orphan_source", "comfy_output_file"):
             orig = params.get(key)
             if orig:
-                imported_names.add(str(orig))
+                imported_names.add(str(orig).lower())
         if r.get("out"):
-            imported_names.add(os.path.basename(str(r["out"])))
+            imported_names.add(os.path.basename(str(r["out"])).lower())
 
     entries: list[tuple[float, Path, os.stat_result]] = []
     try:
@@ -647,7 +662,7 @@ def scan_orphans() -> list[dict[str, Any]]:
             continue
         if not low.endswith((".png", ".webp", ".jpg", ".jpeg")):
             continue
-        if name in imported_names:
+        if low in imported_names:
             continue
         orphans.append(
             {
@@ -662,18 +677,25 @@ def scan_orphans() -> list[dict[str, Any]]:
 
 def import_orphans() -> int:
     """Copy unimported ComfyUI/output/qwen_* files into history/out/ and log them."""
-    orphans = scan_orphans()
-    count = 0
-    for item in orphans:
-        try:
-            log_generation(
-                tab="qwen",
-                prompt="(imported orphan from ComfyUI output)",
-                prompt_raw="(imported orphan)",
-                params={"model": "uc_int8", "orphan_source": item["filename"]},
-                out_path=item["path"],
-            )
-            count += 1
-        except Exception as exc:
-            print(f"[ORPHAN] failed to import {item['filename']}: {exc}", flush=True)
-    return count
+    with _IMPORT_LOCK:
+        orphans = scan_orphans()
+        lim = config.history_limit()
+        if lim > 0 and len(orphans) > lim:
+            orphans = orphans[:lim]
+        count = 0
+        for item in reversed(orphans):
+            try:
+                log_generation(
+                    tab="qwen",
+                    prompt="(imported orphan from ComfyUI output)",
+                    prompt_raw="(imported orphan)",
+                    params={"model": "uc_int8", "orphan_source": item["filename"]},
+                    out_path=item["path"],
+                    _skip_retention=True,
+                )
+                count += 1
+            except Exception as exc:
+                print(f"[ORPHAN] failed to import {item['filename']}: {exc}", flush=True)
+        if count > 0 and lim > 0:
+            apply_retention(lim)
+        return count

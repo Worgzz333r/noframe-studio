@@ -23,23 +23,35 @@ let armedStopAll = false;
 let lastWaitingSignature = null;
 let reorderingInFlight = false;
 let lastSwapInfo = null; // { upId, downId } for one-shot reorder animation
+let queueLiveSeq = 0;
 
-function resetArmedButtons() {
+export function markQueueLiveUpdate() {
+  queueLiveSeq++;
+}
+
+function resetArmedStopCurrent() {
   armedStopCurrent = false;
-  armedStopAll = false;
   clearTimeout(armStopCurrentTimer);
-  clearTimeout(armStopAllTimer);
-
   const stopBtn = document.getElementById('qv3-reel-btn-stop');
   if (stopBtn) {
     const sp = stopBtn.querySelector('span');
     if (sp) sp.textContent = 'Stop';
   }
+}
+
+function resetArmedStopAll() {
+  armedStopAll = false;
+  clearTimeout(armStopAllTimer);
   const allBtn = document.getElementById('qv3-reel-btn-stop-all');
   if (allBtn) {
     const sp = allBtn.querySelector('span');
     if (sp) sp.textContent = 'Stop All';
   }
+}
+
+function resetArmedButtons() {
+  resetArmedStopCurrent();
+  resetArmedStopAll();
 }
 
 export function setQueueExpanded(expanded) {
@@ -214,6 +226,7 @@ async function togglePause() {
   const endpoint = paused ? '/api/queue/resume' : '/api/queue/pause';
   try {
     const snap = await apiFetch(endpoint, { method: 'POST' });
+    queueLiveSeq++;
     setState({ queue: snap });
     renderQueue(snap);
     showToast(paused ? 'Queue resumed' : snap.finishing_current ? 'Queue paused — finishing current job' : 'Queue paused', 'info', 2200);
@@ -239,13 +252,14 @@ async function stopCurrent(fromPill = false) {
     const sp = stopBtn?.querySelector('span');
     if (sp) sp.textContent = 'Confirm?';
     clearTimeout(armStopCurrentTimer);
-    armStopCurrentTimer = setTimeout(resetArmedButtons, 3500);
+    armStopCurrentTimer = setTimeout(resetArmedStopCurrent, 3500);
     return;
   }
-  resetArmedButtons();
+  resetArmedStopCurrent();
   try {
     const res = await apiFetch('/api/queue/stop-current', { method: 'POST' });
     if (res?.queue) {
+      queueLiveSeq++;
       setState({ queue: res.queue });
       renderQueue(res.queue);
     }
@@ -266,12 +280,13 @@ async function stopAll() {
     const sp = allBtn?.querySelector('span');
     if (sp) sp.textContent = 'Sure?';
     clearTimeout(armStopAllTimer);
-    armStopAllTimer = setTimeout(resetArmedButtons, 3500);
+    armStopAllTimer = setTimeout(resetArmedStopAll, 3500);
     return;
   }
-  resetArmedButtons();
+  resetArmedStopAll();
   try {
     const snap = await apiFetch('/api/queue/stop-all', { method: 'POST' });
+    queueLiveSeq++;
     setState({ queue: snap });
     renderQueue(snap);
     showToast('Queue cleared & current job stopping', 'warn', 2500);
@@ -293,9 +308,11 @@ async function moveWaitingJob(jobId, delta) {
   reorderingInFlight = true;
   try {
     const snap = await apiFetch('/api/queue/reorder', { method: 'POST', json: { order: ids } });
+    queueLiveSeq++;
     setState({ queue: snap });
     renderQueue(snap);
   } catch (err) {
+    lastSwapInfo = null;
     showToast(`Reorder failed: ${err.message}`, 'err', 2600);
   } finally {
     reorderingInFlight = false;
@@ -306,6 +323,7 @@ async function cancelWaitingJob(jobId) {
   try {
     const res = await apiFetch(`/api/queue/${encodeURIComponent(jobId)}/cancel`, { method: 'POST' });
     if (res?.queue) {
+      queueLiveSeq++;
       setState({ queue: res.queue });
       renderQueue(res.queue);
     }
@@ -345,7 +363,7 @@ export async function handleQueueAction(action, el, ev) {
     case 'queue-load-job': {
       const jid = el.dataset.jobId;
       if (!jid) return;
-      if (state.isDirty || state.editDirty) {
+      if (state.isDirty || state.editDirty || state.canvasHasImage) {
         const ok = await showConfirmModal({
           title: 'Replace current editor workspace?',
           message: 'Loading this queued job will overwrite your current canvas, mask, prompt, and references.',
@@ -363,11 +381,14 @@ export async function handleQueueAction(action, el, ev) {
   }
 }
 
-export async function initQueue() {
+export async function initQueue(onHydrated = null) {
   renderQueue(state.queue);
+  const startSeq = queueLiveSeq;
   try {
     const snap = await apiFetch('/api/queue');
+    if (queueLiveSeq !== startSeq) return;
     setState({ queue: snap });
     renderQueue(snap);
+    onHydrated?.(snap);
   } catch (_) {}
 }

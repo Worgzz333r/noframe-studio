@@ -138,6 +138,93 @@ class TestHistoryV2(unittest.TestCase):
                 self.assertFalse(managed_ref.is_file())
                 self.assertTrue(ext_ref.is_file())
 
+    def test_import_orphans_respects_history_limit_without_looping(self):
+        import os
+        import time
+
+        with tempfile.TemporaryDirectory() as tmp:
+            hdir = Path(tmp) / "history"
+            comfy_out = Path(tmp) / "comfy_out"
+            now = time.time()
+            names = [f"qwen_{i:05d}_.png" for i in range(1, 6)]
+            for idx, nm in enumerate(names):
+                p = comfy_out / nm
+                _make_png(p)
+                ts = now - (100 - idx * 10)
+                os.utime(p, (ts, ts))
+
+            with mock.patch.object(config, "history_dir", return_value=str(hdir)), mock.patch.object(
+                config, "comfy_output", return_value=str(comfy_out)
+            ), mock.patch.object(config, "history_limit", return_value=2), mock.patch.object(
+                config, "save_format", return_value="png"
+            ):
+                imported = history.import_orphans()
+                self.assertEqual(imported, 2)
+                recs = history.read_all()
+                self.assertEqual(len(recs), 2)
+                imported_sources = [r["params"]["orphan_source"] for r in recs]
+                self.assertEqual(imported_sources, ["qwen_00004_.png", "qwen_00005_.png"])
+                remaining_orphans = [o["filename"] for o in history.scan_orphans()]
+                self.assertEqual(remaining_orphans, ["qwen_00003_.png", "qwen_00002_.png", "qwen_00001_.png"])
+
+    def test_wave3_migration_newline_seq_and_case_insensitive_orphans(self):
+        import json
+        from fastapi.testclient import TestClient
+        from fs.api.app import app
+
+        with tempfile.TemporaryDirectory() as tmp:
+            hdir = Path(tmp) / "history"
+            comfy_out = Path(tmp) / "comfy_out"
+            comfy_out.mkdir(parents=True, exist_ok=True)
+            img1 = Path(tmp) / "o1.png"
+            img2 = Path(tmp) / "o2.png"
+            _make_png(img1)
+            _make_png(img2)
+
+            history._MIGRATED_PATH = None
+            history._invalidate_cache()
+            with mock.patch.object(config, "history_dir", return_value=str(hdir)), mock.patch.object(
+                config, "comfy_output", return_value=str(comfy_out)
+            ), mock.patch.object(config, "history_limit", return_value=0), mock.patch.object(
+                config, "save_format", return_value="png"
+            ):
+                # 1. Empty directory must NOT lock _MIGRATED_PATH
+                self.assertEqual(history.ensure_migrated(), [])
+                hfile = hdir / "history.jsonl"
+                hdir.mkdir(parents=True, exist_ok=True)
+                # Write legacy record WITHOUT trailing newline and WITHOUT id/bookmarked
+                hfile.write_text(json.dumps({"ts": "2026-01-01", "prompt": "old", "out": ""}), encoding="utf-8")
+                migrated = history.ensure_migrated()
+                self.assertEqual(len(migrated), 1)
+                self.assertTrue(migrated[0]["id"])
+                self.assertIn("bookmarked", migrated[0])
+
+                # 2. Simulate missing trailing newline before log_generation
+                hfile.write_text(json.dumps(migrated[0]), encoding="utf-8")
+                rec_a = history.log_generation("qwen", "missing out", {"seed": 1, "comfy_output_file": "QWEN_00001_.PNG"}, out_path=str(img1))
+                rec_b = history.log_generation("qwen", "visible out", {"seed": 2}, out_path=str(img2))
+                all_r = history.read_all()
+                self.assertEqual(len(all_r), 3)
+
+                # Remove img1's output file on disk so only legacy("") is invisible & rec_a is invisible
+                Path(rec_a["out"]).unlink()
+                listed = history.list_records()
+                detail_b = history.get_record_detail(rec_b["id"])
+                self.assertEqual(len(listed["items"]), 1)
+                self.assertEqual(detail_b["seq"], listed["items"][0]["seq"])
+
+                # 3. Case-insensitive orphan dedup on Windows
+                (comfy_out / "qwen_00001_.png").write_bytes(img2.read_bytes())
+                (comfy_out / "qwen_00002_.png").write_bytes(img2.read_bytes())
+                orphans = [o["filename"] for o in history.scan_orphans()]
+                self.assertEqual(orphans, ["qwen_00002_.png"])
+
+                # 4. /media/history/{id}/out returns 404 (not 500) if read_bytes raises FileNotFoundError
+                c = TestClient(app, base_url="http://127.0.0.1:7860")
+                with mock.patch.object(Path, "read_bytes", side_effect=FileNotFoundError("gone")):
+                    r = c.get(f"/media/history/{rec_b['id']}/out")
+                    self.assertEqual(r.status_code, 404)
+
 
 if __name__ == "__main__":
     unittest.main()

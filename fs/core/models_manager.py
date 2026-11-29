@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import socket
 import threading
 import time
 import urllib.error
@@ -19,6 +20,15 @@ _ALLOWED_HF_HOSTS = {"huggingface.co", "www.huggingface.co", "hf.co"}
 _MIN_FREE_BUFFER_BYTES = 100 * 1024 * 1024  # 100 MB safety buffer
 _CHUNK_BYTES = 256 * 1024
 _EMIT_INTERVAL_S = 0.35
+_WIN_FORBIDDEN_CHARS = set(':<>"|?*')
+_WIN_RESERVED_NAMES = {
+    "CON",
+    "PRN",
+    "AUX",
+    "NUL",
+    *(f"COM{i}" for i in range(1, 10)),
+    *(f"LPT{i}" for i in range(1, 10)),
+}
 
 MODEL_SLOTS: dict[str, dict[str, Any]] = {
     "unet": {
@@ -27,7 +37,7 @@ MODEL_SLOTS: dict[str, dict[str, Any]] = {
         "config_key": "comfy_unet",
         "scan_dirs": ("models/diffusion_models", "models/unet"),
         "primary_dir": "models/diffusion_models",
-        "exts": (".safetensors", ".gguf", ".ckpt"),
+        "exts": (".safetensors", ".ckpt"),
         "required": True,
         "label": "Diffusion UNET",
         "open_target": "comfy_unet",
@@ -38,7 +48,7 @@ MODEL_SLOTS: dict[str, dict[str, Any]] = {
         "config_key": "comfy_clip",
         "scan_dirs": ("models/text_encoders", "models/clip"),
         "primary_dir": "models/text_encoders",
-        "exts": (".safetensors", ".gguf", ".bin"),
+        "exts": (".safetensors", ".bin"),
         "required": True,
         "label": "Text / Vision Encoder",
         "open_target": "comfy_clip",
@@ -181,6 +191,7 @@ MODEL_CATALOG: list[dict[str, Any]] = [
         "group": "llm",
         "name": "Qwen3-VL 4B Official (Q4_K_M)",
         "filename": "Qwen3VL-4B-Instruct-Q4_K_M.gguf",
+        "aliases": ("Qwen3-VL-4B-Q4_K_M.gguf",),
         "size_gb": 2.3,
         "badge": "Official",
         "description": "Official Qwen3-VL 4B Instruct GGUF (may refuse NSFW prompts).",
@@ -340,11 +351,19 @@ def normalize_and_validate_download_url(raw_url: str, *, allow_localhost_for_tes
     if parsed.scheme == "https" and host in _ALLOWED_HF_HOSTS:
         parts = parsed.path.split("/")
         # Convert HuggingFace /owner/repo/blob/<rev>/file -> /owner/repo/resolve/<rev>/file
-        if len(parts) >= 5 and parts[3] == "blob":
+        if len(parts) >= 6 and parts[3] == "blob":
             parts[3] = "resolve"
             parsed = parsed._replace(path="/".join(parts))
-        if not parsed.path or parsed.path == "/":
-            raise ValueError("URL must point to a model file, not a repository root")
+        if (
+            len(parts) < 6
+            or parts[3] != "resolve"
+            or not parts[1]
+            or not parts[2]
+            or not parts[4]
+            or not parts[-1]
+            or not all(seg for seg in parts[5:])
+        ):
+            raise ValueError("URL must point to a model file (/owner/repo/resolve/<rev>/<file>)")
         return urlunparse(parsed)
     if allow_localhost_for_tests and parsed.scheme in ("http", "https") and host in ("127.0.0.1", "localhost"):
         return urlunparse(parsed)
@@ -352,17 +371,26 @@ def normalize_and_validate_download_url(raw_url: str, *, allow_localhost_for_tes
 
 
 def _validate_target_filename(filename: str, slot_id: str) -> str:
-    cleaned = (filename or "").strip().replace("\\", "/")
-    if not cleaned:
+    raw = (filename or "").strip()
+    if not raw:
         raise ValueError("Target filename cannot be empty")
-    if ".." in cleaned.split("/") or "/" in cleaned:
+    if "/" in raw or "\\" in raw or ".." in raw.replace("\\", "/").split("/"):
         raise ValueError("Filename must be a single file name without directory separators or '..'")
-    if cleaned.lower().endswith(".part"):
+    if os.path.isabs(raw):
+        raise ValueError("Filename cannot be an absolute path")
+    if any(ord(ch) < 32 or ch in _WIN_FORBIDDEN_CHARS for ch in raw):
+        raise ValueError("Filename contains invalid or forbidden characters")
+    if raw.endswith((".", " ")):
+        raise ValueError("Filename cannot end with a dot or space")
+    stem = raw.split(".", 1)[0].upper()
+    if stem in _WIN_RESERVED_NAMES:
+        raise ValueError(f"Filename uses a reserved Windows device name: {stem}")
+    if raw.lower().endswith(".part"):
         raise ValueError("Filename cannot end with .part")
     exts = MODEL_SLOTS[slot_id]["exts"]
-    if not any(cleaned.lower().endswith(ext) for ext in exts):
+    if not any(raw.lower().endswith(ext) for ext in exts):
         raise ValueError(f"Filename for '{slot_id}' must end with one of: {', '.join(exts)}")
-    return cleaned
+    return raw
 
 
 def _parse_content_range_total(header_val: str | None) -> int:
@@ -377,6 +405,27 @@ def _parse_content_range_total(header_val: str | None) -> int:
     return 0
 
 
+def _close_response_soft(resp: Any) -> None:
+    """Best-effort shutdown + close of an active urllib response to unblock read()."""
+    if resp is None:
+        return
+    try:
+        fp = getattr(resp, "fp", None)
+        raw = getattr(fp, "raw", None)
+        sock = getattr(raw, "_sock", None)
+        if sock is not None:
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except Exception:
+                pass
+    except Exception:
+        pass
+    try:
+        resp.close()
+    except Exception:
+        pass
+
+
 class ModelDownloadManager:
     """Thread-safe FIFO resumable model download manager with SSE progress emission."""
 
@@ -386,6 +435,8 @@ class ModelDownloadManager:
         self._items: dict[str, dict[str, Any]] = {}
         self._queue: deque[str] = deque()
         self._cancel_events: dict[str, threading.Event] = {}
+        self._discard_ids: set[str] = set()
+        self._active_resps: dict[str, Any] = {}
         self._stop_event = threading.Event()
         self._wake_event = threading.Event()
         self._worker: threading.Thread | None = None
@@ -477,14 +528,18 @@ class ModelDownloadManager:
 
         dest_dir = os.path.join(base_dir, slot_def["primary_dir"])
         dest_path = os.path.join(dest_dir, safe_filename)
+        abs_dir = os.path.abspath(dest_dir)
+        abs_dest = os.path.abspath(dest_path)
+        if os.path.commonpath([abs_dir, abs_dest]) != abs_dir or abs_dest == abs_dir:
+            raise ValueError("Target path escapes model directory")
         part_path = dest_path + ".part"
-        norm_dest = os.path.normcase(os.path.abspath(dest_path))
+        norm_dest = os.path.normcase(abs_dest)
 
         with self._lock:
             stale_ids: list[str] = []
             for existing_id, existing in self._items.items():
                 if os.path.normcase(os.path.abspath(existing["dest_path"])) == norm_dest:
-                    if existing["status"] in ("queued", "downloading"):
+                    if existing["status"] in ("queued", "downloading", "pausing", "cancelling"):
                         raise DownloadConflictError(f"{safe_filename} is already in the download queue")
                     stale_ids.append(existing_id)
 
@@ -528,6 +583,7 @@ class ModelDownloadManager:
             return snap
 
     def pause_download(self, dl_id: str) -> dict[str, Any] | None:
+        active_resp = None
         with self._lock:
             rec = self._items.get(dl_id)
             if not rec:
@@ -545,7 +601,141 @@ class ModelDownloadManager:
                 rec["eta_s"] = None
                 rec["updated_at"] = time.time()
                 self._emit(rec)
-            return self._public_rec(rec)
+            elif rec["status"] == "downloading":
+                rec["status"] = "pausing"
+                rec["speed_mbps"] = 0.0
+                rec["eta_s"] = None
+                rec["updated_at"] = time.time()
+                active_resp = self._active_resps.get(dl_id)
+                self._emit(rec)
+            snap = self._public_rec(rec)
+        if active_resp is not None:
+            _close_response_soft(active_resp)
+        return snap
+
+    @staticmethod
+    def _remove_part_file_safe(part_path: str) -> bool:
+        if not part_path or not os.path.isfile(part_path):
+            return False
+        for attempt in range(4):
+            try:
+                os.remove(part_path)
+                return True
+            except PermissionError:
+                time.sleep(0.05 * (attempt + 1))
+            except OSError:
+                return False
+        return False
+
+    def cancel_download(self, dl_id: str) -> dict[str, Any] | None:
+        """Cancel a queued, active, paused, or errored download and delete its .part file."""
+        active_resp = None
+        part_to_remove = ""
+        emit_rec: dict[str, Any] | None = None
+        snap: dict[str, Any] | None = None
+
+        with self._lock:
+            rec = self._items.get(dl_id)
+            if not rec:
+                return None
+            ev = self._cancel_events.get(dl_id)
+            if ev:
+                ev.set()
+
+            st = rec.get("status")
+            if st in ("downloading", "pausing", "cancelling"):
+                self._discard_ids.add(dl_id)
+                rec["status"] = "cancelling"
+                rec["speed_mbps"] = 0.0
+                rec["eta_s"] = None
+                rec["updated_at"] = time.time()
+                active_resp = self._active_resps.get(dl_id)
+                self._emit(rec)
+                snap = self._public_rec(rec)
+            else:
+                if st == "queued":
+                    try:
+                        self._queue.remove(dl_id)
+                    except ValueError:
+                        pass
+                if st in ("queued", "paused", "error"):
+                    part_to_remove = str(rec.get("part_path") or "")
+                self._discard_ids.discard(dl_id)
+                self._cancel_events.pop(dl_id, None)
+                self._items.pop(dl_id, None)
+                emit_rec = {
+                    **rec,
+                    "status": "cancelled",
+                    "downloaded_bytes": 0,
+                    "pct": 0.0,
+                    "speed_mbps": 0.0,
+                    "eta_s": None,
+                    "error": "",
+                    "updated_at": time.time(),
+                }
+                snap = self._public_rec(emit_rec)
+
+        if active_resp is not None:
+            _close_response_soft(active_resp)
+        if part_to_remove:
+            self._remove_part_file_safe(part_to_remove)
+        if emit_rec is not None:
+            with self._lock:
+                self._emit(emit_rec)
+        return snap
+
+    def discard_partial(self, catalog_id: str) -> dict[str, Any]:
+        """Cancel any active/tracked download for catalog_id and delete its partial .part file."""
+        item = _CATALOG_BY_ID.get((catalog_id or "").strip())
+        if not item:
+            raise ValueError(f"Unknown catalog model id: {catalog_id}")
+        base_dir = _slot_base_dir(item["slot"])
+        slot_def = MODEL_SLOTS[item["slot"]]
+        dest_dir = os.path.join(base_dir, slot_def["primary_dir"]) if base_dir else ""
+        part_path = os.path.join(dest_dir, item["filename"] + ".part") if dest_dir else ""
+        norm_part = os.path.normcase(os.path.abspath(part_path)) if part_path else ""
+
+        matching_id: str | None = None
+        with self._lock:
+            for dl_id, rec in self._items.items():
+                if rec.get("catalog_id") == item["id"] or (
+                    norm_part and os.path.normcase(os.path.abspath(str(rec.get("part_path") or ""))) == norm_part
+                ):
+                    matching_id = dl_id
+                    break
+        if matching_id:
+            snap = self.cancel_download(matching_id)
+            return {"ok": True, "cancelled_id": matching_id, "removed": True, "download": snap}
+
+        removed = self._remove_part_file_safe(part_path)
+        return {"ok": True, "removed": removed}
+
+    def _finalize_cancelled(self, dl_id: str, part_path: str) -> None:
+        self._remove_part_file_safe(part_path)
+        with self._lock:
+            self._discard_ids.discard(dl_id)
+            self._cancel_events.pop(dl_id, None)
+            rec = self._items.pop(dl_id, None)
+            if rec:
+                cancelled = {
+                    **rec,
+                    "status": "cancelled",
+                    "downloaded_bytes": 0,
+                    "pct": 0.0,
+                    "speed_mbps": 0.0,
+                    "eta_s": None,
+                    "error": "",
+                    "updated_at": time.time(),
+                }
+                self._emit(cancelled)
+
+    def _finish_cancelled_or_paused(self, dl_id: str, part_path: str, cur_bytes: int, total_bytes: int) -> None:
+        with self._lock:
+            is_discard = dl_id in self._discard_ids
+        if is_discard:
+            self._finalize_cancelled(dl_id, part_path)
+        else:
+            self._mark_paused(dl_id, cur_bytes, total_bytes)
 
     def clear_finished(self) -> int:
         with self._lock:
@@ -555,6 +745,7 @@ class ModelDownloadManager:
             for k in to_del:
                 self._items.pop(k, None)
                 self._cancel_events.pop(k, None)
+                self._discard_ids.discard(k)
             return len(to_del)
 
     def stop(self, timeout: float = 3.0) -> None:
@@ -562,7 +753,10 @@ class ModelDownloadManager:
         with self._lock:
             for ev in self._cancel_events.values():
                 ev.set()
+            active_resps = list(self._active_resps.values())
             worker = self._worker
+        for resp in active_resps:
+            _close_response_soft(resp)
         self._wake_event.set()
         if worker and worker.is_alive():
             worker.join(timeout=timeout)
@@ -590,38 +784,51 @@ class ModelDownloadManager:
             cancel_ev = self._cancel_events.get(dl_id)
             if not rec or not cancel_ev:
                 return
-            if cancel_ev.is_set() or self._stop_event.is_set():
-                rec["status"] = "paused"
+            part_path_early = str(rec.get("part_path") or "")
+            if cancel_ev.is_set() or self._stop_event.is_set() or dl_id in self._discard_ids:
+                is_discard = dl_id in self._discard_ids
+                cur_b = int(rec.get("downloaded_bytes") or 0)
+                tot_b = int(rec.get("total_bytes") or 0)
+            else:
+                is_discard = None
+                rec["status"] = "downloading"
+                rec["error"] = ""
                 rec["updated_at"] = time.time()
                 self._emit(rec)
-                return
-            rec["status"] = "downloading"
-            rec["error"] = ""
-            rec["updated_at"] = time.time()
-            self._emit(rec)
-            url = rec["url"]
-            dest_dir = rec["dest_dir"]
-            dest_path = rec["dest_path"]
-            part_path = rec["part_path"]
-            slot_id = rec["slot"]
-            safe_filename = rec["filename"]
-            activate = rec["activate"]
+                url = rec["url"]
+                dest_dir = rec["dest_dir"]
+                dest_path = rec["dest_path"]
+                part_path = rec["part_path"]
+                slot_id = rec["slot"]
+                safe_filename = rec["filename"]
+                activate = rec["activate"]
+        if is_discard is not None:
+            if is_discard:
+                self._finalize_cancelled(dl_id, part_path_early)
+            else:
+                self._mark_paused(dl_id, cur_b, tot_b)
+            return
 
+        cur_bytes = 0
+        total_bytes = 0
         try:
             os.makedirs(dest_dir, exist_ok=True)
             offset = os.path.getsize(part_path) if os.path.isfile(part_path) else 0
+            cur_bytes = offset
             resp = None
             mode = "wb"
             start_offset = 0
-            total_bytes = 0
 
             for attempt in range(2):
+                if cancel_ev.is_set() or self._stop_event.is_set():
+                    self._finish_cancelled_or_paused(dl_id, part_path, cur_bytes, total_bytes)
+                    return
                 headers = {"User-Agent": "NoFrameStudio/1.0"}
                 if offset > 0:
                     headers["Range"] = f"bytes={offset}-"
                 req = urllib.request.Request(url, headers=headers)
                 try:
-                    resp = urllib.request.urlopen(req, timeout=30.0)
+                    resp = urllib.request.urlopen(req, timeout=12.0)
                     status_code = getattr(resp, "status", 200) or 200
                     if status_code == 206 and offset > 0:
                         mode = "ab"
@@ -643,13 +850,23 @@ class ModelDownloadManager:
                             self._finish_success(dl_id, slot_id, safe_filename, activate, cr_total)
                             return
                         offset = 0
+                        cur_bytes = 0
                         continue
                     raise
 
             if resp is None:
                 raise RuntimeError("No HTTP response received")
 
+            with self._lock:
+                self._active_resps[dl_id] = resp
+
+            finished_ok = False
+            final_total = 0
             try:
+                if cancel_ev.is_set() or self._stop_event.is_set():
+                    self._finish_cancelled_or_paused(dl_id, part_path, cur_bytes, total_bytes)
+                    return
+
                 if total_bytes > 0:
                     remaining = max(0, total_bytes - start_offset)
                     free_bytes = shutil.disk_usage(dest_dir).free
@@ -666,12 +883,13 @@ class ModelDownloadManager:
                 with rec_update_ctx(self, dl_id, cur_bytes, total_bytes):
                     pass
 
+                aborted_loop = False
                 with open(part_path, mode) as out_f:
                     while True:
                         if cancel_ev.is_set() or self._stop_event.is_set():
                             out_f.flush()
-                            self._mark_paused(dl_id, cur_bytes, total_bytes)
-                            return
+                            aborted_loop = True
+                            break
                         chunk = resp.read(_CHUNK_BYTES)
                         if not chunk:
                             break
@@ -687,8 +905,8 @@ class ModelDownloadManager:
                             last_emit_at = now
                     out_f.flush()
 
-                if cancel_ev.is_set() or self._stop_event.is_set():
-                    self._mark_paused(dl_id, cur_bytes, total_bytes)
+                if aborted_loop or cancel_ev.is_set() or self._stop_event.is_set():
+                    self._finish_cancelled_or_paused(dl_id, part_path, cur_bytes, total_bytes)
                     return
 
                 if total_bytes > 0 and cur_bytes < total_bytes:
@@ -696,13 +914,17 @@ class ModelDownloadManager:
 
                 os.replace(part_path, dest_path)
                 final_total = total_bytes if total_bytes > 0 else cur_bytes
-                self._finish_success(dl_id, slot_id, safe_filename, activate, final_total)
+                finished_ok = True
             finally:
-                try:
-                    resp.close()
-                except Exception:
-                    pass
+                with self._lock:
+                    self._active_resps.pop(dl_id, None)
+                _close_response_soft(resp)
+            if finished_ok:
+                self._finish_success(dl_id, slot_id, safe_filename, activate, final_total)
         except Exception as exc:
+            if cancel_ev.is_set() or self._stop_event.is_set():
+                self._finish_cancelled_or_paused(dl_id, part_path, cur_bytes, total_bytes)
+                return
             with self._lock:
                 rec = self._items.get(dl_id)
                 if rec:
@@ -716,7 +938,7 @@ class ModelDownloadManager:
     def _update_progress(self, dl_id: str, cur_bytes: int, total_bytes: int, bps: float) -> None:
         with self._lock:
             rec = self._items.get(dl_id)
-            if not rec:
+            if not rec or rec["status"] != "downloading":
                 return
             rec["downloaded_bytes"] = cur_bytes
             if total_bytes > 0:
@@ -781,7 +1003,7 @@ class rec_update_ctx:
     def __enter__(self) -> None:
         with self._mgr._lock:
             rec = self._mgr._items.get(self._dl_id)
-            if rec:
+            if rec and rec["status"] == "downloading":
                 rec["downloaded_bytes"] = self._cur
                 if self._tot > 0:
                     rec["total_bytes"] = self._tot
@@ -838,11 +1060,23 @@ def build_inventory() -> dict[str, Any]:
         slot_id = item["slot"]
         fname = item["filename"]
         low = fname.lower()
+        aliases = [str(a).lower() for a in item.get("aliases", ())]
+        candidate_names = [low, *aliases]
+        candidate_set = set(candidate_names)
+        slot_files = all_local_names_by_slot[slot_id]
         local_match = next(
-            (f for f in all_local_names_by_slot[slot_id] if f["filename"].lower() == low or f["name"].lower() == low),
+            (f for f in slot_files if f["filename"].lower() == low or f["name"].lower() == low),
             None,
         )
-        partial_bytes = all_partials_by_slot[slot_id].get(low, 0)
+        if local_match is None and aliases:
+            local_match = next(
+                (f for f in slot_files if f["filename"].lower() in candidate_set or f["name"].lower() in candidate_set),
+                None,
+            )
+        partial_bytes = max(
+            (all_partials_by_slot[slot_id].get(name, 0) for name in candidate_names),
+            default=0,
+        )
         catalog_out.append(
             {
                 **item,

@@ -3,6 +3,7 @@
  */
 import { apiFetch } from './api.js';
 import { closeAllDropdowns, esc, showToast, formatDuration, copyImageUrlToClipboard } from './dom.js';
+import { state } from './state.js';
 import { openLightbox, openPairCompare, isViewerOpen, getViewerMode } from './viewer.js';
 import { sendImageToCanvas, sendMaskToCanvas, loadRecordInEditor } from './edit.js';
 
@@ -33,6 +34,18 @@ const selectedIds = new Set();
 
 let cmpPickMode = false;
 let cmpPickedIds = [];
+let cmpPickTimer = null;
+
+function clearCmpPickTimer() {
+  if (cmpPickTimer) {
+    clearTimeout(cmpPickTimer);
+    cmpPickTimer = null;
+  }
+}
+
+export function onLeaveLibraryTab() {
+  clearCmpPickTimer();
+}
 
 let deleteModalOpen = false;
 let pendingDeleteIds = [];
@@ -468,7 +481,8 @@ function renderInspector(detail) {
         </div>`
       : '';
 
-    const wasOpen = !hudBox.querySelector('#hud-drawer')?.classList.contains('is-collapsed');
+    const prevDrawer = hudBox.querySelector('#hud-drawer');
+    const wasOpen = Boolean(prevDrawer && !prevDrawer.classList.contains('is-collapsed'));
     hudBox.innerHTML = `
       <div class="hud-strip justify-between cursor-pointer" data-action="lib-toggle-hud">
         <button type="button" data-action="lib-copy-seed" data-seed="${esc(seed)}" class="hud-seed-btn flex items-center gap-1 cursor-pointer group shrink-0" title="Click to copy seed">
@@ -494,7 +508,7 @@ function renderInspector(detail) {
           <div class="flex justify-between items-start gap-2"><span class="shrink-0">Upscaler:</span> <span class="text-emerald-400 text-right">${esc(upsc)}</span></div>
           <div class="flex justify-between items-start gap-2"><span class="shrink-0">LoRA:</span> <span class="text-rose-300 text-right break-all">${esc(loraStr)}</span></div>
           <div class="flex justify-between items-start gap-2"><span class="shrink-0">Prompt Enhance:</span> <span class="text-white text-right">${esc(enhanceStr)}</span></div>
-          <div class="flex justify-between items-start gap-2"><span class="shrink-0">Inpaint Mask:</span> <span class="text-white/80 text-right">${esc(maskStr)}</span></div>
+          <div class="flex justify-between items-start gap-2"><span class="shrink-0">Inpaint Mask:</span> <span class="fs-hud-val text-right">${esc(maskStr)}</span></div>
           <div class="flex justify-between items-start gap-2"><span class="shrink-0">Extra Refs:</span> <span class="text-cyan-400 text-right">${detail.refs_count || 0}</span></div>
           ${regenHtml}
         </div>
@@ -539,7 +553,7 @@ function renderPromptBox() {
   const txt = document.getElementById('hist-prompt-text');
   const btnFinal = document.getElementById('tab-prompt-final');
   const btnRaw = document.getElementById('tab-prompt-raw');
-  const activeCls = 'px-2 py-0.5 rounded-md bg-[var(--fs-card-2)] text-[var(--fs-acc)] font-semibold shadow-xs transition-all cursor-pointer';
+  const activeCls = 'px-2 py-0.5 rounded-md bg-[var(--fs-card-2)] text-[var(--fs-acc)] font-semibold shadow-sm transition-all cursor-pointer';
   const idleCls = 'px-2 py-0.5 rounded-md text-[var(--fs-mut)] hover:text-white transition-all cursor-pointer';
   if (btnFinal) btnFinal.className = promptViewMode === 'final' ? activeCls : idleCls;
   if (btnRaw) btnRaw.className = promptViewMode === 'raw' ? activeCls : idleCls;
@@ -552,7 +566,7 @@ function renderPromptBox() {
   }
 }
 
-async function selectRecord(genId) {
+async function selectRecord(genId, { skipViewerSync = false } = {}) {
   if (!genId) {
     activeId = null;
     renderInspector(null);
@@ -566,7 +580,7 @@ async function selectRecord(genId) {
     const detail = await apiFetch(`/api/library/${encodeURIComponent(genId)}`);
     if (activeId === genId) {
       renderInspector(detail);
-      if (isViewerOpen()) {
+      if (!skipViewerSync && isViewerOpen()) {
         const keepMode =
           getViewerMode() === 'compare' && (detail?.urls?.ref || detail?.urls?.raw) ? 'compare' : 'view';
         openLightbox(detail, 'out', keepMode, navigateDelta);
@@ -588,11 +602,11 @@ function navigateDelta(delta) {
 
 let fetchSeq = 0;
 
-async function fetchLibraryPage(reset = false) {
+async function fetchLibraryPage(reset = false, { background = false } = {}) {
   if (!reset && loadingPage) return;
   if (!reset && items.length >= totalFiltered && totalFiltered > 0) return;
 
-  if (reset) {
+  if (reset && !background) {
     selectedIds.clear();
     cmpPickedIds = [];
   }
@@ -648,10 +662,10 @@ async function fetchLibraryPage(reset = false) {
 
     if (reset) {
       if (!activeId || !items.some((x) => x.id === activeId)) {
-        if (items[0]) selectRecord(items[0].id);
+        if (items[0]) selectRecord(items[0].id, { skipViewerSync: background });
         else renderInspector(null);
       } else {
-        selectRecord(activeId);
+        selectRecord(activeId, { skipViewerSync: background });
       }
     }
   } catch (err) {
@@ -722,6 +736,7 @@ function openDeleteModal(ids) {
     if (btn) btn.textContent = `Delete ${ids.length} Records`;
   }
   modal?.classList.add('is-open');
+  setTimeout(() => document.querySelector('#delete-confirm-modal [data-action="lib-delete-cancel"]')?.focus(), 20);
 }
 
 function closeDeleteModal() {
@@ -745,8 +760,8 @@ async function confirmDelete() {
   }
 }
 
-export function loadLibraryData() {
-  fetchLibraryPage(true);
+export function loadLibraryData({ background = false } = {}) {
+  fetchLibraryPage(true, { background });
 }
 
 export async function handleLibraryAction(action, el, ev) {
@@ -833,11 +848,13 @@ export async function handleLibraryAction(action, el, ev) {
           const [idA, idB] = cmpPickedIds;
           const a = items.find((x) => x.id === idA);
           const b = items.find((x) => x.id === idB);
-          setTimeout(() => {
+          clearCmpPickTimer();
+          cmpPickTimer = setTimeout(() => {
+            cmpPickTimer = null;
             cmpPickMode = false;
             cmpPickedIds = [];
             syncCardSelectionStates();
-            if (a && b) {
+            if (state.activeTab === 'library' && a && b) {
               openPairCompare(a.out_url, `GEN #${a.seq}`, b.out_url, `GEN #${b.seq}`);
             }
           }, 220);
@@ -860,6 +877,7 @@ export async function handleLibraryAction(action, el, ev) {
       selectMode = !selectMode;
       if (!selectMode) selectedIds.clear();
       if (selectMode) {
+        clearCmpPickTimer();
         cmpPickMode = false;
         cmpPickedIds = [];
       }
@@ -867,6 +885,7 @@ export async function handleLibraryAction(action, el, ev) {
       return;
 
     case 'lib-toggle-cmp2':
+      clearCmpPickTimer();
       cmpPickMode = !cmpPickMode;
       cmpPickedIds = [];
       if (cmpPickMode) {
@@ -877,6 +896,7 @@ export async function handleLibraryAction(action, el, ev) {
       return;
 
     case 'lib-cancel-cmp2':
+      clearCmpPickTimer();
       cmpPickMode = false;
       cmpPickedIds = [];
       syncCardSelectionStates();
@@ -1107,7 +1127,37 @@ export function handleLibraryKey(ev) {
       confirmDelete();
       return true;
     }
+    if (ev.key === ' ') {
+      const modal = document.getElementById('delete-confirm-modal');
+      if (!modal?.contains(document.activeElement)) {
+        ev.preventDefault();
+      }
+      return true;
+    }
+    if (ev.key === 'Tab') {
+      const cancelBtn = document.querySelector('#delete-confirm-modal [data-action="lib-delete-cancel"]');
+      const okBtn = document.getElementById('del-modal-confirm-btn');
+      if (cancelBtn && okBtn) {
+        ev.preventDefault();
+        if (document.activeElement === cancelBtn) okBtn.focus();
+        else cancelBtn.focus();
+      }
+      return true;
+    }
     return true;
+  }
+  if (ev.key === 'Escape' && (cmpPickMode || selectMode)) {
+    ev.preventDefault();
+    clearCmpPickTimer();
+    cmpPickMode = false;
+    cmpPickedIds = [];
+    selectMode = false;
+    selectedIds.clear();
+    syncCardSelectionStates();
+    return true;
+  }
+  if (ev.ctrlKey || ev.metaKey || ev.altKey) {
+    return false;
   }
   if (ev.key === 'ArrowLeft') {
     ev.preventDefault();

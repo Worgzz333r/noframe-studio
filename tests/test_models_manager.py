@@ -6,6 +6,7 @@ import http.server
 import os
 import shutil
 import socketserver
+import sys
 import tempfile
 import threading
 import time
@@ -15,7 +16,7 @@ from unittest import mock
 
 from fastapi.testclient import TestClient
 
-from fs.api import app as app_mod
+from fs.api import app as app_mod, routes_system
 from fs.core import comfy, config, models_manager, queue as queue_mod
 
 HEADERS = {
@@ -212,14 +213,23 @@ class TestModelsManager(unittest.TestCase):
             "http://127.0.0.1:8080/model.gguf",
             "https://evil.example.com/model.gguf",
             "https://huggingface.co/",
+            "https://huggingface.co/x",
+            "https://huggingface.co/owner/repo",
+            "https://huggingface.co/owner/repo/resolve/main/",
+            "https://huggingface.co/owner/repo/tree/main/model.gguf",
         ):
-            with self.assertRaises(ValueError):
+            with self.assertRaises(ValueError, msg=bad):
                 models_manager.normalize_and_validate_download_url(bad)
 
         blob_url = "https://huggingface.co/owner/repo/blob/main/models/test.gguf"
         self.assertEqual(
             models_manager.normalize_and_validate_download_url(blob_url),
             "https://huggingface.co/owner/repo/resolve/main/models/test.gguf",
+        )
+        branch_slash_url = "https://hf.co/owner/repo/blob/refs/pr/1/sub/model.gguf?download=true"
+        self.assertEqual(
+            models_manager.normalize_and_validate_download_url(branch_slash_url),
+            "https://hf.co/owner/repo/resolve/refs/pr/1/sub/model.gguf?download=true",
         )
 
         # API route must reject non-HF URLs with 400
@@ -229,6 +239,79 @@ class TestModelsManager(unittest.TestCase):
             json={"custom_url": "http://127.0.0.1:9999/test.gguf", "slot": "llm_model"},
         )
         self.assertEqual(r.status_code, 400)
+
+    def test_target_filename_windows_guard_and_slot_extensions(self) -> None:
+        for bad in (
+            "C:evil.gguf",
+            "x.gguf:ads.gguf",
+            "CON.gguf",
+            "nul.gguf",
+            "COM1.gguf",
+            "../a.gguf",
+            "a/b.gguf",
+            r"a\b.gguf",
+            "bad\x01.gguf",
+            "trail.gguf.",
+            "partial.gguf.part",
+        ):
+            with self.assertRaises(ValueError, msg=bad):
+                models_manager._validate_target_filename(bad, "llm_model")
+
+        # B2: .gguf must be rejected for ComfyUI unet/clip slots, accepted for llm_model
+        with self.assertRaises(ValueError):
+            models_manager._validate_target_filename("model.gguf", "unet")
+        with self.assertRaises(ValueError):
+            models_manager._validate_target_filename("enc.gguf", "clip")
+        self.assertEqual(models_manager._validate_target_filename("model.safetensors", "unet"), "model.safetensors")
+        self.assertEqual(models_manager._validate_target_filename("enc.safetensors", "clip"), "enc.safetensors")
+        self.assertEqual(models_manager._validate_target_filename("llm.gguf", "llm_model"), "llm.gguf")
+
+        r_gguf_unet = self.client.post(
+            "/api/models/download",
+            headers=HEADERS,
+            json={"custom_url": "https://huggingface.co/owner/repo/resolve/main/model.gguf", "slot": "unet"},
+        )
+        self.assertEqual(r_gguf_unet.status_code, 400)
+
+        mgr = models_manager.ModelDownloadManager()
+        with mock.patch.object(models_manager, "_validate_target_filename", return_value=r"..\escape.gguf"):
+            with self.assertRaises(ValueError):
+                mgr.enqueue(
+                    custom_url="https://huggingface.co/owner/repo/resolve/main/escape.gguf",
+                    slot="llm_model",
+                )
+
+    def test_inventory_alias_matching(self) -> None:
+        (self._llm_dir / "models/Qwen3-VL-4B-Q4_K_M.gguf").write_bytes(b"alias-llm")
+        r = self.client.get("/api/models/inventory", headers=HEADERS)
+        self.assertEqual(r.status_code, 200)
+        inv = r.json()
+        stock = next(c for c in inv["catalog"] if c["id"] == "stock_qwen3vl_4b_q4")
+        self.assertTrue(stock["installed"])
+        self.assertEqual(stock["local_name"], "Qwen3-VL-4B-Q4_K_M.gguf")
+
+    def test_subfolder_workflow_and_strict_preflight_matching(self) -> None:
+        wf = comfy.build_qwen_workflow(
+            image_names=[],
+            prompt="test",
+            seed=7,
+            lora="sub/my_lora.safetensors",
+            upscale=(1024, 1024),
+            upscale_method="ultrasharp",
+            unet_name="sub/unet.safetensors",
+            clip_name="sub/clip.safetensors",
+            vae_name="sub/vae.safetensors",
+            upscaler_name="sub/up.pth",
+        )
+        self.assertEqual(wf["3"]["inputs"]["unet_name"], "sub/unet.safetensors".replace("/", os.sep))
+        self.assertEqual(wf["1"]["inputs"]["clip_name"], "sub/clip.safetensors".replace("/", os.sep))
+        self.assertEqual(wf["2"]["inputs"]["vae_name"], "sub/vae.safetensors".replace("/", os.sep))
+        self.assertEqual(wf["3b"]["inputs"]["lora_name"], "sub/my_lora.safetensors".replace("/", os.sep))
+        self.assertEqual(wf["41"]["inputs"]["model_name"], "sub/up.pth".replace("/", os.sep))
+
+        self.assertFalse(routes_system._match_model_in_choices(["other/m.safetensors"], "sub/m.safetensors"))
+        self.assertTrue(routes_system._match_model_in_choices([r"sub\m.safetensors"], "sub/m.safetensors"))
+        self.assertTrue(routes_system._match_model_in_choices(["sub/m.safetensors"], "m.safetensors"))
 
     def test_downloader_200_resume_206_and_pause(self) -> None:
         payload = bytes((i % 251 for i in range(600 * 1024)))
@@ -310,9 +393,165 @@ class TestModelsManager(unittest.TestCase):
             srv.shutdown()
             srv.server_close()
 
+    def test_pause_emits_pausing_and_rejects_conflict(self) -> None:
+        payload = bytes((i % 251 for i in range(1024 * 1024)))
+        _RangeHandler.payload = payload
+        _RangeHandler.slow_chunk = True
+        _RangeHandler.requests_log = []
+
+        srv = _ThreadingHTTPServer(("127.0.0.1", 0), _RangeHandler)
+        port = srv.server_address[1]
+        th = threading.Thread(target=srv.serve_forever, daemon=True)
+        th.start()
+
+        mgr = models_manager.ModelDownloadManager(allow_localhost_for_tests=True)
+        statuses: list[str] = []
+        mgr.set_emitter(lambda _ev, data: statuses.append(data["status"]))
+        try:
+            dl = mgr.enqueue(
+                custom_url=f"http://127.0.0.1:{port}/pausing_model.gguf",
+                slot="llm_model",
+                activate=False,
+            )
+            deadline = time.monotonic() + 5.0
+            while time.monotonic() < deadline and "downloading" not in statuses:
+                time.sleep(0.02)
+            snap = mgr.pause_download(dl["id"])
+            self.assertIsNotNone(snap)
+            self.assertIn(snap["status"], ("pausing", "paused"))
+            with mgr._lock:
+                mgr._items[dl["id"]]["status"] = "pausing"
+                with self.assertRaises(models_manager.DownloadConflictError):
+                    mgr.enqueue(
+                        custom_url=f"http://127.0.0.1:{port}/pausing_model.gguf",
+                        slot="llm_model",
+                        activate=False,
+                    )
+            deadline = time.monotonic() + 5.0
+            while time.monotonic() < deadline:
+                cur = next(x for x in mgr.list_downloads() if x["id"] == dl["id"])
+                if cur["status"] == "paused":
+                    break
+                time.sleep(0.03)
+            self.assertEqual(cur["status"], "paused")
+            self.assertNotIn("error", statuses)
+        finally:
+            mgr.stop(timeout=2.0)
+            srv.shutdown()
+            srv.server_close()
+
     def test_open_folder_model_targets(self) -> None:
         with mock.patch("os.startfile", create=True) as m_start:
             for tgt in ("comfy_unet", "comfy_clip", "comfy_vae", "comfy_upscaler", "llm", "llm_models"):
                 r = self.client.post("/api/system/open-folder", headers=HEADERS, json={"target": tgt})
                 self.assertEqual(r.status_code, 200, msg=tgt)
             self.assertEqual(m_start.call_count, 6)
+
+            # B11: fallback to models/unet or models/clip when active model lives there
+            (self._comfy_dir / "models/unet").mkdir(parents=True, exist_ok=True)
+            (self._comfy_dir / "models/unet/legacy_unet.safetensors").write_bytes(b"u")
+            config.save_app_config({"comfy_unet": "legacy_unet.safetensors"})
+            r_unet = self.client.post("/api/system/open-folder", headers=HEADERS, json={"target": "comfy_unet"})
+            self.assertEqual(r_unet.status_code, 200)
+            self.assertEqual(Path(r_unet.json()["path"]), self._comfy_dir / "models/unet")
+
+            (self._comfy_dir / "models/clip").mkdir(parents=True, exist_ok=True)
+            (self._comfy_dir / "models/clip/legacy_clip.safetensors").write_bytes(b"c")
+            config.save_app_config({"comfy_clip": "legacy_clip.safetensors"})
+            r_clip = self.client.post("/api/system/open-folder", headers=HEADERS, json={"target": "comfy_clip"})
+            self.assertEqual(r_clip.status_code, 200)
+            self.assertEqual(Path(r_clip.json()["path"]), self._comfy_dir / "models/clip")
+
+    def test_config_windows_path_guards_and_python_fallback(self) -> None:
+        for bad_dir in (r"\/evil\share", r"/\evil\share", "C:relative", "D:"):
+            with self.assertRaises(ValueError, msg=bad_dir):
+                config.save_app_config({"comfy_dir": bad_dir})
+
+        for bad_model in (
+            r"C:\abs\model.safetensors",
+            "C:evil.safetensors",
+            r"\root\model.safetensors",
+            "model.safetensors:ads",
+            "CON.safetensors",
+            r"sub\..\model.safetensors",
+        ):
+            with self.assertRaises(ValueError, msg=bad_model):
+                config.save_app_config({"comfy_unet": bad_model})
+
+        with self.assertRaises(ValueError):
+            config.save_app_config({"history_limit": True})
+
+        with self.assertRaises(ValueError):
+            config.save_app_config({"comfy_extra_args": '--dir "unclosed'})
+
+        self.assertEqual(config.resolve_path(r"\/evil\share"), "")
+        self.assertEqual(config.resolve_path("C:evil"), "")
+        self.assertEqual(config.resolve_llm_file(str(self._llm_dir), "C:evil.gguf"), "")
+        self.assertEqual(config.resolve_llm_file(str(self._llm_dir), r"\Windows\win.ini"), "")
+
+        with mock.patch.object(config, "ROOT_DIR", self._tmp / "no_venv_root"), mock.patch.object(
+            config, "comfy_python", return_value=""
+        ):
+            resolved = config.resolve_comfy_python(str(self._tmp / "empty_comfy"))
+            self.assertEqual(resolved, sys.executable)
+
+    def test_cancel_download_and_discard_partial_routes(self) -> None:
+        payload = bytes((i % 251 for i in range(1024 * 1024)))
+        _RangeHandler.payload = payload
+        _RangeHandler.slow_chunk = True
+        _RangeHandler.requests_log = []
+
+        srv = _ThreadingHTTPServer(("127.0.0.1", 0), _RangeHandler)
+        port = srv.server_address[1]
+        th = threading.Thread(target=srv.serve_forever, daemon=True)
+        th.start()
+
+        mgr = models_manager.ModelDownloadManager(allow_localhost_for_tests=True)
+        events: list[dict] = []
+        mgr.set_emitter(lambda _ev, data: events.append(data))
+        try:
+            # 1. Cancel paused download removes item & .part
+            dl = mgr.enqueue(
+                custom_url=f"http://127.0.0.1:{port}/cancel_me.gguf",
+                slot="llm_model",
+                activate=False,
+            )
+            deadline = time.monotonic() + 5.0
+            while time.monotonic() < deadline and not any(e["status"] == "downloading" for e in events):
+                time.sleep(0.02)
+
+            # Cancel while actively downloading -> transitions through cancelling to cancelled & removes .part
+            snap = mgr.cancel_download(dl["id"])
+            self.assertIsNotNone(snap)
+            self.assertIn(snap["status"], ("cancelling", "cancelled"))
+            deadline = time.monotonic() + 5.0
+            while time.monotonic() < deadline:
+                if not any(x["id"] == dl["id"] for x in mgr.list_downloads()):
+                    break
+                time.sleep(0.03)
+            self.assertFalse(any(x["id"] == dl["id"] for x in mgr.list_downloads()))
+            self.assertFalse((self._llm_dir / "models/cancel_me.gguf.part").exists())
+            self.assertTrue(any(e["status"] == "cancelled" for e in events))
+
+            # 2. Discard orphaned .part via catalog API route
+            cat_item = models_manager.MODEL_CATALOG[0]
+            slot_def = models_manager.MODEL_SLOTS[cat_item["slot"]]
+            base_dir = Path(config.llm_dir() if slot_def["group"] == "llm" else config.comfy_dir())
+            orphan_part = base_dir / slot_def["primary_dir"] / (cat_item["filename"] + ".part")
+            orphan_part.parent.mkdir(parents=True, exist_ok=True)
+            orphan_part.write_bytes(b"partial-bytes")
+            with mock.patch("fs.api.routes_models.models_manager.get_downloader", return_value=mgr):
+                r_disc = self.client.post(
+                    f"/api/models/catalog/{cat_item['id']}/discard-partial",
+                    headers=HEADERS,
+                )
+                self.assertEqual(r_disc.status_code, 200)
+                self.assertTrue(r_disc.json()["removed"])
+                self.assertFalse(orphan_part.exists())
+
+                r_404 = self.client.post("/api/models/download/nonexistent_id/cancel", headers=HEADERS)
+                self.assertEqual(r_404.status_code, 404)
+        finally:
+            mgr.stop(timeout=2.0)
+            srv.shutdown()
+            srv.server_close()

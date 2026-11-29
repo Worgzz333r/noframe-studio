@@ -153,6 +153,88 @@ class TestStudioV2(unittest.TestCase):
                 self.assertEqual(len(r2.json()["pills"]), 3)
                 self.assertEqual(len(r2.json()["sliders"]), 2)
 
+    def test_wave3_non_finite_sliders_and_replace_guard(self):
+        # Non-finite / overflow slider scales must return empty or raise ValueError (never OverflowError)
+        self.assertEqual(sliders.scale_vals({"min": -1e308, "max": 1e308, "step": 1.0}), [])
+        self.assertEqual(sliders.scale_vals({"min": -1.0, "max": 1.0, "step": 1e-308}), [])
+        self.assertEqual(sliders.scale_vals({"min": float("nan"), "max": 1.0, "step": 1.0}), [])
+        with self.assertRaises(ValueError):
+            sliders.add([], label="Bad", min=-1e308, max=1e308, step=1.0, default=0.0)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            p_file = str(Path(tmp) / "pills.json")
+            s_file = str(Path(tmp) / "sliders.json")
+            with mock.patch.object(pills, "PILLS_FILE", p_file), mock.patch.object(
+                sliders, "SLIDERS_FILE", s_file
+            ):
+                c = TestClient(app, base_url="http://127.0.0.1:7860")
+                hdr = {"Origin": "http://127.0.0.1:7860"}
+
+                # Reject overflowing / invalid slider create & autocomplete with 400/422 instead of 500/502
+                r_sl = c.post(
+                    "/api/sliders",
+                    json={"label": "Big", "min": -1e308, "max": 1e308, "step": 1, "default": 0},
+                    headers=hdr,
+                )
+                self.assertEqual(r_sl.status_code, 400)
+
+                r_ac = c.post(
+                    "/api/sliders/autocomplete",
+                    json={"label": "Big", "min": 1, "max": 1, "step": 1, "default": 1},
+                    headers=hdr,
+                )
+                self.assertEqual(r_ac.status_code, 400)
+
+                # Seed 1 pill + 1 slider, then try destructive replace with invalid/empty pack
+                self.assertEqual(
+                    c.post("/api/pills", json={"label": "Keep", "text": "keep text"}, headers=hdr).status_code, 200
+                )
+                self.assertEqual(
+                    c.post("/api/sliders", json={"label": "KeepS", "min": -1, "max": 1, "step": 1}, headers=hdr).status_code,
+                    200,
+                )
+
+                r_empty = c.post(
+                    "/api/pack/import",
+                    json={"mode": "replace", "data": {"pills": [], "sliders": []}},
+                    headers=hdr,
+                )
+                self.assertEqual(r_empty.status_code, 400)
+
+                r_bad = c.post(
+                    "/api/pack/import",
+                    json={"mode": "replace", "data": {"pills": [{"label": "", "text": ""}]}},
+                    headers=hdr,
+                )
+                self.assertEqual(r_bad.status_code, 400)
+
+                # Existing items remain intact
+                self.assertEqual(len(c.get("/api/pills").json()["items"]), 1)
+                self.assertEqual(len(c.get("/api/sliders").json()["items"]), 1)
+
+                # Strict schema validation rejects unknown fields, wrong types, or missing required keys (merge & replace)
+                bad_packs = [
+                    {"unknown_root_key": 1, "pills": [{"label": "X", "text": "y"}]},
+                    {"pills": [{"label": "X", "text": "y", "extra_field": True}]},
+                    {"pills": [{"label": "MissingText"}]},
+                    {"sliders": [{"label": "NoScale"}]},
+                    {"sliders": [{"label": "BadSteps", "min": -1, "max": 1, "step": 1, "steps": ["a"]}]},
+                    {"sliders": [{"label": "ExtraField", "min": -1, "max": 1, "step": 1, "foo": 2}]},
+                ]
+                for mode in ("merge", "replace"):
+                    for payload in bad_packs:
+                        resp = c.post("/api/pack/import", json={"mode": mode, "data": payload}, headers=hdr)
+                        self.assertEqual(resp.status_code, 400, msg=f"{mode}: {payload}")
+                        self.assertFalse(resp.json()["ok"])
+
+                # Valid optional metadata keys on root object still succeed
+                r_meta = c.post(
+                    "/api/pack/import",
+                    json={"mode": "merge", "data": {"version": 1, "pills": [{"label": "Meta", "text": "ok"}]}},
+                    headers=hdr,
+                )
+                self.assertEqual(r_meta.status_code, 200)
+
 
 if __name__ == "__main__":
     unittest.main()

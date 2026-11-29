@@ -7,9 +7,12 @@ Does NOT touch legacy ui_settings.json so legacy/gradio branch stays 100% compat
 from __future__ import annotations
 
 import json
+import math
 import os
+import shlex
 import sys
 import threading
+import time
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -75,7 +78,14 @@ def _atomic_write_json(path: Path, data: dict[str, Any]) -> None:
     tmp = path.with_suffix(path.suffix + ".tmp")
     with open(tmp, "w", encoding="utf-8", newline="\n") as f:
         json.dump(data, f, ensure_ascii=False, indent=2)
-    os.replace(tmp, path)
+    for attempt in range(5):
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError:
+            if attempt >= 4:
+                raise
+            time.sleep(0.03)
 
 
 def _read_json(path: Path) -> dict[str, Any]:
@@ -133,12 +143,35 @@ def _validate_http_url(raw: str, field: str) -> str:
     return url
 
 
+_WIN_FORBIDDEN_CHARS = set(':<>"|?*')
+_WIN_RESERVED_NAMES = {
+    "CON",
+    "PRN",
+    "AUX",
+    "NUL",
+    *(f"COM{i}" for i in range(1, 10)),
+    *(f"LPT{i}" for i in range(1, 10)),
+}
+
+
+def _is_unc_path(raw: str) -> bool:
+    return len(raw) >= 2 and raw[0] in ("\\", "/") and raw[1] in ("\\", "/")
+
+
+def _is_drive_relative(raw: str) -> bool:
+    return len(raw) >= 2 and raw[0].isalpha() and raw[1] == ":" and (len(raw) == 2 or raw[2] not in ("\\", "/"))
+
+
+def _is_root_relative(raw: str) -> bool:
+    return bool(raw) and raw[0] in ("\\", "/") and not _is_unc_path(raw)
+
+
 def _validate_local_dir(raw: str, field: str) -> str:
     cleaned = raw.strip()
     if not cleaned:
         raise ValueError(f"{field} cannot be empty")
-    if cleaned.startswith("\\\\") or cleaned.startswith("//"):
-        raise ValueError(f"{field} cannot be a network UNC path")
+    if "\x00" in cleaned or _is_unc_path(cleaned) or _is_drive_relative(cleaned):
+        raise ValueError(f"{field} cannot be a network UNC or drive-relative path")
     return cleaned
 
 
@@ -146,8 +179,28 @@ def _validate_optional_local_path(raw: str, field: str) -> str:
     cleaned = raw.strip()
     if not cleaned:
         return ""
-    if cleaned.startswith("\\\\") or cleaned.startswith("//"):
-        raise ValueError(f"{field} cannot be a network UNC path")
+    if "\x00" in cleaned or _is_unc_path(cleaned) or _is_drive_relative(cleaned):
+        raise ValueError(f"{field} cannot be a network UNC or drive-relative path")
+    return cleaned
+
+
+def _validate_comfy_model_file(raw: str, field: str) -> str:
+    cleaned = raw.strip()
+    if not cleaned:
+        raise ValueError(f"{field} cannot be empty")
+    if _is_unc_path(cleaned) or os.path.isabs(cleaned) or _is_drive_relative(cleaned) or _is_root_relative(cleaned):
+        raise ValueError(f"{field} must be a relative model path inside ComfyUI models")
+    if any(ord(ch) < 32 or ch in _WIN_FORBIDDEN_CHARS for ch in cleaned):
+        raise ValueError(f"{field} contains invalid or forbidden characters")
+    parts = cleaned.replace("\\", "/").split("/")
+    if ".." in parts or any(not seg for seg in parts):
+        raise ValueError(f"{field} cannot contain '..' or empty path segments")
+    for seg in parts:
+        if seg.endswith((".", " ")):
+            raise ValueError(f"{field} contains a path segment ending with a dot or space")
+        stem = seg.split(".", 1)[0].upper()
+        if stem in _WIN_RESERVED_NAMES:
+            raise ValueError(f"{field} uses a reserved Windows device name: {stem}")
     return cleaned
 
 
@@ -155,11 +208,16 @@ def _validate_llm_file(raw: str, field: str) -> str:
     cleaned = raw.strip()
     if not cleaned:
         raise ValueError(f"{field} cannot be empty")
-    if cleaned.startswith("\\\\") or cleaned.startswith("//"):
-        raise ValueError(f"{field} cannot be a network UNC path")
+    if _is_unc_path(cleaned) or _is_drive_relative(cleaned) or _is_root_relative(cleaned):
+        raise ValueError(f"{field} cannot be a network UNC, drive-relative, or root-relative path")
+    if any(ord(ch) < 32 for ch in cleaned):
+        raise ValueError(f"{field} contains invalid control characters")
     parts = cleaned.replace("\\", "/").split("/")
     if ".." in parts:
         raise ValueError(f"{field} cannot contain '..' path segments")
+    rest = cleaned[3:] if (len(cleaned) >= 3 and cleaned[0].isalpha() and cleaned[1] == ":" and cleaned[2] in ("\\", "/")) else cleaned
+    if any(ch in _WIN_FORBIDDEN_CHARS for ch in rest):
+        raise ValueError(f"{field} contains forbidden characters")
     return cleaned
 
 
@@ -175,13 +233,18 @@ def _validate_extra_args(raw: str) -> str:
     cleaned = raw.strip()
     if len(cleaned) > 500:
         raise ValueError("comfy_extra_args cannot exceed 500 characters")
+    if cleaned:
+        try:
+            shlex.split(cleaned, posix=False)
+        except ValueError as exc:
+            raise ValueError(f"Invalid comfy_extra_args: {exc}") from exc
     return cleaned
 
 
 def resolve_path(raw: str) -> str:
     """Resolve a configured local path, interpreting relative paths relative to ROOT_DIR."""
     cleaned = str(raw or "").strip()
-    if not cleaned:
+    if not cleaned or _is_unc_path(cleaned) or _is_drive_relative(cleaned) or _is_root_relative(cleaned):
         return ""
     if os.path.isabs(cleaned):
         return cleaned
@@ -207,11 +270,31 @@ def get_app_config() -> dict[str, Any]:
         return merged
 
 
+def _read_existing_app_config() -> dict[str, Any]:
+    if not APP_CONFIG_PATH.is_file():
+        return {}
+    for attempt in range(3):
+        try:
+            with open(APP_CONFIG_PATH, "r", encoding="utf-8-sig") as f:
+                data = json.load(f)
+                return data if isinstance(data, dict) else {}
+        except PermissionError:
+            if attempt < 2:
+                time.sleep(0.03)
+                continue
+            if _CONFIG_CACHE is not None:
+                return dict(_CONFIG_CACHE)
+            raise
+        except Exception:
+            return {}
+    return {}
+
+
 def save_app_config(patch: dict[str, Any]) -> dict[str, Any]:
     """Validate, atomically save app_config.json, and refresh in-memory cache."""
     global _CONFIG_CACHE
     with _LOCK:
-        cur = _read_json(APP_CONFIG_PATH)
+        cur = _read_existing_app_config()
         allowed = set(DEFAULT_APP_CONFIG.keys())
         for k, v in patch.items():
             if k not in allowed:
@@ -236,13 +319,19 @@ def save_app_config(patch: dict[str, Any]) -> dict[str, Any]:
                 if not isinstance(v, str):
                     raise ValueError("comfy_extra_args must be a string")
                 cur[k] = _validate_extra_args(v)
-            elif k in ("llm_model", "llm_mmproj", "comfy_unet", "comfy_clip", "comfy_vae", "comfy_upscaler"):
+            elif k in ("comfy_unet", "comfy_clip", "comfy_vae", "comfy_upscaler"):
+                if not isinstance(v, str):
+                    raise ValueError(f"{k} must be a string")
+                cur[k] = _validate_comfy_model_file(v, k)
+            elif k in ("llm_model", "llm_mmproj"):
                 if not isinstance(v, str):
                     raise ValueError(f"{k} must be a string")
                 cur[k] = _validate_llm_file(v, k)
             elif k in ("auto_start_comfy", "auto_start_llm"):
                 cur[k] = _coerce_value(v, True)
             elif k == "history_limit":
+                if isinstance(v, bool):
+                    raise ValueError("history_limit must be a non-negative integer")
                 try:
                     cur[k] = max(0, int(v))
                 except (TypeError, ValueError):
@@ -332,6 +421,8 @@ def vram_profile_args(profile: str | None = None) -> tuple[list[str], int]:
 
 def resolve_llm_file(ldir: str, filename_or_path: str) -> str:
     cleaned = str(filename_or_path or "").strip()
+    if not cleaned or _is_unc_path(cleaned) or _is_drive_relative(cleaned) or _is_root_relative(cleaned):
+        return ""
     if os.path.isabs(cleaned):
         return cleaned
     return os.path.join(ldir, "models", cleaned)
@@ -356,7 +447,7 @@ def resolve_comfy_python(cdir: str | None = None) -> str:
             return str(cand)
 
     fallback = ROOT_DIR / ".venv" / "Scripts" / "python.exe"
-    return str(fallback) if fallback.is_file() or not sys.executable else str(fallback)
+    return str(fallback) if fallback.is_file() or not sys.executable else sys.executable
 
 
 def history_dir() -> str:
@@ -398,43 +489,46 @@ def _sanitize_ui_setting(key: str, val: Any, fallback: Any) -> Any:
         if s == "original":
             return "original"
         try:
-            n = max(256, min(2048, round(float(s) / 32) * 32))
+            fv = float(s)
+            if not math.isfinite(fv):
+                return str(fallback)
+            n = max(256, min(2048, round(fv / 32) * 32))
             return str(n)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             return str(fallback)
     if key in ("model", "lora", "locale"):
         return str(val or "").strip() if val is not None else str(fallback)
     if key == "seed":
+        if isinstance(val, bool):
+            return int(fallback)
         try:
             iv = int(val)
             return iv if iv >= -1 else -1
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             return int(fallback)
     if key == "steps":
+        if isinstance(val, bool):
+            return int(fallback)
         try:
             return max(1, min(100, int(val)))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             return int(fallback)
-    if key == "denoise":
-        try:
-            return round(max(0.05, min(1.0, float(val))), 3)
-        except (TypeError, ValueError):
-            return float(fallback)
-    if key == "cfg":
-        try:
-            return round(max(1.0, min(5.0, float(val))), 2)
-        except (TypeError, ValueError):
-            return float(fallback)
-    if key == "lora_strength":
-        try:
-            return round(max(0.0, min(2.0, float(val))), 3)
-        except (TypeError, ValueError):
-            return float(fallback)
-    if key == "feathering":
-        try:
-            return round(max(0.0, min(25.0, float(val))), 2)
-        except (TypeError, ValueError):
-            return float(fallback)
+    for fkey, lo, hi, digits in (
+        ("denoise", 0.05, 1.0, 3),
+        ("cfg", 1.0, 5.0, 2),
+        ("lora_strength", 0.0, 2.0, 3),
+        ("feathering", 0.0, 25.0, 2),
+    ):
+        if key == fkey:
+            if isinstance(val, bool):
+                return float(fallback)
+            try:
+                fv = float(val)
+                if not math.isfinite(fv):
+                    return float(fallback)
+                return round(max(lo, min(hi, fv)), digits)
+            except (TypeError, ValueError, OverflowError):
+                return float(fallback)
     if key == "pills":
         if isinstance(val, list):
             return [str(x).strip() for x in val if isinstance(x, (str, int)) and str(x).strip()]
@@ -443,9 +537,13 @@ def _sanitize_ui_setting(key: str, val: Any, fallback: Any) -> Any:
         if isinstance(val, dict):
             out: dict[str, float] = {}
             for sk, sv in val.items():
+                if isinstance(sv, bool):
+                    continue
                 try:
-                    out[str(sk)] = float(sv)
-                except (TypeError, ValueError):
+                    fv = float(sv)
+                    if math.isfinite(fv):
+                        out[str(sk)] = fv
+                except (TypeError, ValueError, OverflowError):
                     continue
             return out
         return dict(fallback)
