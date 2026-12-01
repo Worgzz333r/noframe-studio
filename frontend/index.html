@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>NoFrame Studio — Qwen Edit</title>
-  <link rel="icon" type="image/png" href="/assets/favicon.png">
+  <link rel="icon" type="image/png" href="/assets/favicon.png?v=2">
   <link rel="stylesheet" href="/css/fonts.css">
   <link rel="stylesheet" href="/css/tailwind.min.css">
   <link rel="stylesheet" href="/css/tokens.css">
@@ -23,14 +23,14 @@
 <body class="max-w-[1440px] mx-auto space-y-4">
 <!-- APP HEADER -->
   <header class="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-[var(--fs-line)]">
-    <div class="flex items-center gap-5 min-w-0">
-      <img src="/assets/logo_256.png" alt="NoFrame Studio" class="h-9 w-auto object-contain flex-none filter drop-shadow-[0_2px_8px_rgba(163,179,80,0.25)]">
+    <div class="flex items-center gap-4 min-w-0">
+      <img src="/assets/logo_header.png" alt="NoFrame Studio" style="height: 30px; width: auto;" class="object-contain flex-none filter drop-shadow-[0_2px_10px_rgba(163,179,80,0.35)]">
       <div class="min-w-0">
         <h1 class="text-xl font-bold font-brand tracking-tight text-[var(--fs-text-hi)] m-0">
           <span class="text-[#eaf0d4]">NoFrame</span> Studio
         </h1>
         <p class="text-xs text-[var(--fs-mut)] m-0 truncate">
-          Local image generation &amp; editing · <span id="hdr-model-subtitle">Qwen Image 2.1 UC int8</span>
+          Local image generation &amp; editing · <span id="hdr-model-subtitle">Loading…</span>
         </p>
       </div>
     </div>
@@ -38,7 +38,7 @@
     <!-- Status Badges (non-clickable indicators) + Global Help Button -->
     <div class="flex flex-wrap items-center gap-2">
       <span class="status-pill"><span id="hdr-comfy-dot" class="w-1.5 h-1.5 rounded-full bg-emerald-500 transition-colors"></span> <span id="hdr-comfy-label">ComfyUI :8188</span></span>
-      <span class="status-pill"><span id="hdr-llm-dot" class="w-1.5 h-1.5 rounded-full bg-emerald-500 transition-colors"></span> <span id="hdr-llm-label">Qwen VL :8081</span></span>
+      <span class="status-pill"><span id="hdr-llm-dot" class="w-1.5 h-1.5 rounded-full bg-emerald-500 transition-colors"></span> <span id="hdr-llm-label">LLM :8081</span></span>
       <span id="hdr-vram-pill" class="status-pill text-[var(--fs-acc)]" title="GPU VRAM usage"><span id="hdr-vram-dot" class="w-1.5 h-1.5 rounded-full bg-emerald-500 transition-colors"></span> <span id="hdr-vram-text">— VRAM</span></span>
       <button type="button" id="btn-global-help" data-action="open-guide" class="w-7 h-7 rounded-lg bg-[var(--fs-field)] border border-[var(--fs-line)] hover:border-[var(--fs-acc)] text-[var(--fs-mut)] hover:text-[var(--fs-acc)] flex items-center justify-center transition-colors ml-1" title="Guide &amp; Shortcuts (?)" aria-label="Guide and Shortcuts">
         <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
@@ -461,7 +461,6 @@
                     </div>
                     <div class="select-menu" id="select-upscale-menu">
                       <div class="select-opt selected" data-action="edit-select-opt" data-field="upscale_method" data-value="lanczos">Lanczos (clean scaling)</div>
-                      <div class="select-opt" data-action="edit-select-opt" data-field="upscale_method" data-value="ultrasharp">4x-UltraSharp (AI detail)</div>
                     </div>
                   </div>
                 </div>
@@ -1692,7 +1691,7 @@
                 <span id="set-models-summary-pill" class="fs-preflight-summary">Scanning…</span>
                 <button type="button" data-action="models-refresh" class="btn btn-sm btn-secondary text-xs !h-7 btn-compact flex items-center gap-1.5">
                   <svg class="w-3.5 h-3.5 text-[var(--fs-acc)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4.067 13.041a8 8 0 1 0 9.925 -8.788c-3.899 -1 -7.935 1.007 -9.425 4.747"/><path d="M4 4v5h5"/></svg>
-                  <span>Re-scan</span>
+                  <span>Re-check</span>
                 </button>
               </div>
             </div>
@@ -1710,6 +1709,7 @@
             <div id="set-downloads-wrap" class="fs-dl-drawer hidden">
               <div role="button" tabindex="0" data-action="model-downloads-toggle" class="fs-dl-header" id="set-downloads-toggle" aria-expanded="false">
                 <span class="w-2 h-2 rounded-full bg-[var(--fs-acc)] shrink-0" id="set-dl-bar-dot"></span>
+                <span class="fs-dl-kicker shrink-0">Download Queue</span>
                 <span id="set-dl-bar-summary" class="text-xs text-[var(--fs-text-hi)] truncate flex-1 min-w-0 font-mono">Downloads</span>
                 <div id="set-dl-bar-actions" class="flex items-center gap-1.5 shrink-0"></div>
                 <svg id="set-dl-bar-chevron" class="fs-dl-chevron w-3.5 h-3.5 text-[var(--fs-mut)] shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6"/></svg>
@@ -1720,8 +1720,19 @@
               <div id="set-downloads-list" class="fs-dl-body hidden"></div>
             </div>
 
-            <!-- ComfyUI Models -->
+            <!-- Runtime Environment (ComfyUI & llama.cpp) -->
             <div class="space-y-2.5">
+              <div class="flex items-center justify-between gap-2 flex-wrap">
+                <span class="text-[11px] font-semibold uppercase tracking-wider text-[var(--fs-mut)]">Runtime Environment · ComfyUI &amp; llama.cpp</span>
+                <span id="set-env-gpu-badge" class="text-[10.5px] font-mono text-[var(--fs-mut)]">Detecting GPU…</span>
+              </div>
+              <div id="set-env-engines" class="space-y-2.5">
+                <div class="text-xs text-[var(--fs-mut)] p-3 rounded-xl bg-[var(--fs-field)] border border-[var(--fs-line-0)]">Checking runtime environment…</div>
+              </div>
+            </div>
+
+            <!-- ComfyUI Models -->
+            <div class="space-y-2.5 pt-4 border-t border-[var(--fs-line)]">
               <div class="flex items-center justify-between gap-2">
                 <span class="text-[11px] font-semibold uppercase tracking-wider text-[var(--fs-mut)]">ComfyUI · Qwen Image 2.1</span>
               </div>
@@ -1731,7 +1742,7 @@
             </div>
 
             <!-- LLM Prompt Enhancer Models -->
-            <div class="space-y-2.5 pt-2 border-t border-[var(--fs-line-0)]">
+            <div class="space-y-2.5 pt-4 border-t border-[var(--fs-line)]">
               <div class="flex items-center justify-between gap-2 flex-wrap">
                 <span class="text-[11px] font-semibold uppercase tracking-wider text-[var(--fs-mut)]">LLM Prompt Enhancer · llama.cpp</span>
                 <span id="set-models-llm-exe" class="text-[10.5px] font-mono text-[var(--fs-mut)]">Checking llama-server.exe…</span>
@@ -1742,7 +1753,7 @@
             </div>
 
             <!-- Smart Magic Wand (SAM 2.1 CPU ONNX) -->
-            <div class="space-y-2.5 pt-2 border-t border-[var(--fs-line-0)]">
+            <div class="space-y-2.5 pt-4 border-t border-[var(--fs-line)]">
               <div class="flex items-center justify-between gap-2 flex-wrap">
                 <span class="text-[11px] font-semibold uppercase tracking-wider text-[var(--fs-mut)]">Smart Magic Wand · SAM 2.1 (CPU ONNX)</span>
                 <span id="set-models-sam-status" class="text-[10.5px] font-mono text-[var(--fs-mut)]">Checking…</span>

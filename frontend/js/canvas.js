@@ -713,8 +713,12 @@ function setTool(tool) {
 
   updateWandToolbar();
 
-  if (tool === 'wand' && S.hasImg && isSamActiveMode()) {
-    ensureSamEncoded();
+  if (tool === 'wand') {
+    if (samAvailable !== true) {
+      refreshSamAvailability();
+    } else if (S.hasImg && isSamActiveMode()) {
+      ensureSamEncoded();
+    }
   }
 
   updateButtonsAndBadges();
@@ -1284,21 +1288,43 @@ function clearWandWorkerImage() {
   }
 }
 
-async function probeSamAvailability() {
+export async function refreshSamAvailability() {
+  const prev = samAvailable;
   try {
     const res = await fetch('/api/wand/status');
     if (!res.ok) {
       samAvailable = false;
-      updateWandToolbar();
-      return;
+    } else {
+      const data = await res.json();
+      samAvailable = Boolean(data?.available);
     }
-    const data = await res.json();
-    samAvailable = Boolean(data?.available);
-    updateWandToolbar();
   } catch {
     samAvailable = false;
-    updateWandToolbar();
   }
+
+  if (samAvailable === true) {
+    samEncodedKey = '';
+    if (prev !== true) {
+      wandMode = 'sam';
+    }
+    updateWandToolbar();
+    updateButtonsAndBadges();
+    if (S.tool === 'wand' && S.hasImg && isSamActiveMode()) {
+      ensureSamEncoded();
+    }
+  } else {
+    samEncodedKey = '';
+    if (samSession.active || samSession.draggingBox) {
+      cancelSamSession();
+    }
+    updateWandToolbar();
+    updateButtonsAndBadges();
+  }
+  return samAvailable;
+}
+
+async function probeSamAvailability() {
+  return refreshSamAvailability();
 }
 
 function buildSamUploadBlob() {

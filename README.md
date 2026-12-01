@@ -56,6 +56,7 @@ NoFrameStudio/
 │   │   ├── comfy.py             # ComfyUI HTTP/WS client, VRAM without torch, /object_info, Qwen 2.1 workflow
 │   │   ├── enhancer.py          # Qwen3-VL 4B sidecar client, apply_pills / apply_sliders / slider_uc, autocomplete
 │   │   ├── models_manager.py    # Local model scanner, resumable HuggingFace downloader (SHA256 + HF_TOKEN), SAM 2.1 & delete
+│   │   ├── env_installer.py     # GPU/CUDA detector (cu130/cu128/cu124) & resumable ComfyUI / llama.cpp installer
 │   │   ├── sam_wand.py          # CPU ONNX SAM 2.1 (Base+ / Tiny) Smart Magic Wand inference (0 MB GPU VRAM)
 │   │   ├── pipeline.py          # mask_to_binary, OpenCV alignment/LAB/Laplacian stitch, enhance, submit/finish
 │   │   ├── queue.py             # Two-layer persistent queue (fs_jobs.json, depth=1 in ComfyUI, WS + HTTP fallback)
@@ -65,6 +66,7 @@ NoFrameStudio/
 │   ├── api/
 │   │   ├── app.py               # FastAPI, Host/Origin CSRF middleware, thread-safe SSE /api/events, static mount
 │   │   ├── routes_edit.py       # /api/enhance, /api/generate, /api/models, /api/wand/*, /api/queue/*, /media/queue/*
+│   │   ├── routes_env.py        # /api/env/status, /api/env/install/{comfy|llm}, /api/env/install/{target}/cancel
 │   │   ├── routes_library.py    # /api/library/*, /api/library/{id}/regenerate, /media/history/*, /api/system/orphans/*
 │   │   ├── routes_models.py     # /api/models/inventory|downloads|download|delete, /api/models/sam/*
 │   │   ├── routes_studio.py     # /api/pills/*, /api/sliders/*, /api/pack/demo, /api/pack/export|import
@@ -74,6 +76,7 @@ NoFrameStudio/
 │   └── js/
 │       ├── wand_algo.js         # Client-side contiguous Color Wand algorithm
 │       └── wand_worker.js       # Web Worker fallback when SAM 2.1 is unavailable or Off
+├── installer/                   # Inno Setup 6 script (NoFrameStudio.iss) + build_installer.ps1
 ├── tests/                       # Unit & integration tests + snippet_matrix
 └── history/                     # Local generation library (created at runtime)
 ```
@@ -109,11 +112,28 @@ NoFrameStudio/
 
 ## Quick Start
 
-1. Run **`setup.bat`** once to create `.venv`, install UI dependencies, and initialize `app_config.json`.
+### Option A — Windows Installer (Recommended)
+
+1. Run **`NoFrameStudio-Setup-<version>.exe`** (per-user install, no admin rights or system Python required; bundles `uv` for an isolated Python 3.12 runtime).
+2. During setup, optionally point to existing **ComfyUI** / **`llama.cpp`** folders, or leave them blank to install directly inside the app.
+3. Launch **NoFrame Studio** from the Start Menu or Desktop shortcut (default UI port `7870`, silent tray launcher with no console window).
+4. Open **Settings → Models & Setup** to:
+   - Install **ComfyUI** (auto-detects GPU/driver and selects `cu130`, `cu128`, `cu124`, or `cpu`) and **`llama.cpp`** with 1 click if you left them blank.
+   - Download the required Qwen 2.1 models (and optional LLM Sidecar / SAM 2.1).
+5. Click **Re-check** (or **Start** right next to an engine), then open **Qwen Edit** and generate!
+
+> **Building the installer from source** (requires [Inno Setup 6](https://jrsoftware.org/isinfo.php) and [`uv`](https://docs.astral.sh/uv/)):
+> ```powershell
+> powershell -ExecutionPolicy Bypass -File installer\build_installer.ps1
+> ```
+> Outputs `dist\NoFrameStudio-Setup-<version>.exe`.
+
+### Option B — From Source / Portable ZIP
+
+1. Run **`setup.bat`** once to create `.venv` (uses bundled `tools\uv.exe` if present, otherwise system Python 3.10+), install UI dependencies, and initialize `app_config.json`.
 2. Launch with **`start_studio.bat`** or **`noframe_studio.vbs`** (default UI port is `7870`; set `FS_PORT` if `7870` is busy).
-3. If the onboarding banner appears, click **Services & Paths** to point `ComfyUI Directory` to your ComfyUI `0.43+` installation and choose your **VRAM Profile**.
-4. Open **Settings → Models & Setup** to download the required Qwen 2.1 models (and optional LLM Sidecar / SAM 2.1) with 1 click.
-5. Check **Environment Check** (`Re-check`) until ComfyUI is ready, then open **Qwen Edit** and generate!
+3. If the onboarding banner appears, open **Settings → Models & Setup** or **Services & Paths** to configure or install **ComfyUI**, **`llama.cpp`**, and models.
+4. Click **Re-check** until ComfyUI is ready, then open **Qwen Edit** and generate!
 
 > **Dev / headless without tray:**
 > ```powershell
@@ -129,8 +149,8 @@ NoFrameStudio/
 To update an existing installation without touching your `app_config.json`, `ui_settings_v2.json`, `pills.json`, `sliders.json`, `history/`, or `models/`:
 
 1. Quit NoFrame Studio cleanly from the system tray (**Quit**).
-2. Either run **`update.bat`** (pulls clean git updates if `.git` is present, and updates `.venv` packages from `requirements.txt`), or extract a new release ZIP over your folder and run **`update.bat`**.
-3. Start the studio again and press **`Ctrl+Shift+R`** in your browser to refresh cached frontend assets.
+2. If installed via the Windows installer, run the newer **`NoFrameStudio-Setup-<version>.exe`** over the same folder; for source/ZIP installs, run **`update.bat`** (pulls clean git updates if `.git` is present, and updates `.venv` packages from `requirements.txt`).
+3. Start the studio again and press **`Ctrl+Shift+R`** in your browser if needed.
 
 ---
 

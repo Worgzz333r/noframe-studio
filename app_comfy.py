@@ -23,7 +23,7 @@ for _stream in (sys.stdout, sys.stderr):
 
 
 def _enforce_tray_guard() -> None:
-    """Tray is the single legitimate owner of the stack. Self-attach to FilthyStudiosJob."""
+    """Tray is the single legitimate owner of the stack. Self-attach to NoFrameStudioJob."""
     if sys.platform != "win32":
         return
     import ctypes as _ct
@@ -37,7 +37,7 @@ def _enforce_tray_guard() -> None:
     _k32.AssignProcessToJobObject.argtypes = (_ct.c_void_p, _ct.c_void_p)
     _k32.GetCurrentProcess.restype = _ct.c_void_p
 
-    _mutex = _k32.OpenMutexW(0x00100000, False, "FilthyStudiosTrayMutex")
+    _mutex = _k32.OpenMutexW(0x00100000, False, "NoFrameStudioTrayMutex")
     if not _mutex and os.environ.get("FS_ALLOW_NO_TRAY") != "1":
         print(
             "[FS] Tray manager is not running — UI cannot start directly. "
@@ -47,7 +47,7 @@ def _enforce_tray_guard() -> None:
         )
         sys.exit(1)
 
-    _hjob = _k32.OpenJobObjectW(0x0008, False, "FilthyStudiosJob")
+    _hjob = _k32.OpenJobObjectW(0x0008, False, "NoFrameStudioJob")
     if _hjob:
         _k32.AssignProcessToJobObject(_hjob, _k32.GetCurrentProcess())
         _k32.CloseHandle(_hjob)

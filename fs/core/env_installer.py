@@ -1,0 +1,818 @@
+# -*- coding: utf-8 -*-
+"""NoFrame Studio — Runtime environment inspector & installer (ComfyUI + llama.cpp)."""
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+import urllib.request
+import zipfile
+from pathlib import Path
+from typing import Any, Callable
+from urllib.parse import urlparse
+
+from fs.core import config
+
+_ALLOWED_HOSTS = {
+    "github.com",
+    "api.github.com",
+    "objects.githubusercontent.com",
+    "release-assets.githubusercontent.com",
+    "codeload.github.com",
+}
+_USER_AGENT = "NoFrameStudio/0.1.0-beta.1"
+_CHUNK_BYTES = 256 * 1024
+_EMIT_INTERVAL_S = 0.25
+_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
+_ALLOWED_CUDA_TAGS = {"cu124", "cu128", "cu130", "cpu"}
+_ALLOWED_LLM_BACKENDS = {"cuda-12.4", "cpu"}
+
+
+class InstallConflictError(RuntimeError):
+    """Raised when an environment install job for the target is already running."""
+
+
+def find_uv() -> str | None:
+    """Locate uv executable (bundled tools/uv.exe -> PATH -> ~/.local/bin/uv.exe)."""
+    candidates = [
+        config.ROOT_DIR / "tools" / ("uv.exe" if sys.platform == "win32" else "uv"),
+    ]
+    which_uv = shutil.which("uv")
+    if which_uv:
+        candidates.append(Path(which_uv))
+    candidates.append(Path.home() / ".local" / "bin" / ("uv.exe" if sys.platform == "win32" else "uv"))
+    for cand in candidates:
+        try:
+            if cand.is_file():
+                return str(cand)
+        except OSError:
+            continue
+    return None
+
+
+def parse_nvidia_smi_output(raw: str) -> dict[str, Any]:
+    """Parse `nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader,nounits`."""
+    lines = [ln.strip() for ln in (raw or "").splitlines() if ln.strip()]
+    if not lines:
+        return {
+            "found": False,
+            "name": "",
+            "vram_mb": 0,
+            "driver_version": "",
+            "driver_major": 0,
+            "recommended_torch_cuda": "cpu",
+            "recommended_llama_backend": "cpu",
+        }
+
+    # Pick the primary / highest-VRAM GPU line if multiple GPUs exist
+    best: tuple[int, str, str, int] | None = None
+    for ln in lines:
+        parts = [p.strip() for p in ln.split(",")]
+        if len(parts) < 3:
+            continue
+        name = parts[0]
+        try:
+            vram_mb = int(float(parts[1]))
+        except ValueError:
+            vram_mb = 0
+        driver_ver = parts[2]
+        m_drv = re.match(r"(\d+)", driver_ver)
+        driver_major = int(m_drv.group(1)) if m_drv else 0
+        if best is None or vram_mb > best[0]:
+            best = (vram_mb, name, driver_ver, driver_major)
+
+    if best is None:
+        return {
+            "found": False,
+            "name": "",
+            "vram_mb": 0,
+            "driver_version": "",
+            "driver_major": 0,
+            "recommended_torch_cuda": "cpu",
+            "recommended_llama_backend": "cpu",
+        }
+
+    vram_mb, name, driver_ver, driver_major = best
+    is_blackwell = bool(re.search(r"\bRTX\s*50\d\d\b", name, re.I))
+    if is_blackwell or driver_major >= 580:
+        torch_cuda = "cu130"
+    elif driver_major >= 570:
+        torch_cuda = "cu128"
+    else:
+        torch_cuda = "cu124"
+    llama_backend = "cuda-12.4" if driver_major >= 550 else "cpu"
+    return {
+        "found": True,
+        "name": name,
+        "vram_mb": vram_mb,
+        "driver_version": driver_ver,
+        "driver_major": driver_major,
+        "recommended_torch_cuda": torch_cuda,
+        "recommended_llama_backend": llama_backend,
+    }
+
+
+def _validate_https_url(url: str) -> str:
+    parsed = urlparse(str(url or "").strip())
+    host = (parsed.hostname or "").lower()
+    if parsed.scheme != "https" or host not in _ALLOWED_HOSTS:
+        raise ValueError(f"Blocked or invalid download URL host: {parsed.scheme}://{host}")
+    return url
+
+
+class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        _validate_https_url(newurl)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+_OPENER = urllib.request.build_opener(_SafeRedirectHandler())
+
+
+def _http_get_json_any(url: str, timeout: float = 20.0) -> Any:
+    _validate_https_url(url)
+    req = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": _USER_AGENT,
+            "Accept": "application/vnd.github+json",
+        },
+    )
+    with _OPENER.open(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8", errors="replace"))
+
+
+def _http_get_json(url: str, timeout: float = 20.0) -> dict[str, Any]:
+    data = _http_get_json_any(url, timeout=timeout)
+    return data if isinstance(data, dict) else {}
+
+
+def _download_file_resumable(
+    url: str,
+    dest_path: Path,
+    on_progress: Callable[[int, int], None],
+    cancel_ev: threading.Event,
+) -> None:
+    """Resumable HTTPS download (.part file) with up to 3 transient retries."""
+    _validate_https_url(url)
+    dest_path.parent.mkdir(parents=True, exist_ok=True)
+    part_path = dest_path.with_suffix(dest_path.suffix + ".part")
+
+    last_err: Exception | None = None
+    for attempt in range(3):
+        if cancel_ev.is_set():
+            raise InterruptedError("Cancelled")
+
+        offset = part_path.stat().st_size if part_path.is_file() else 0
+        headers = {"User-Agent": _USER_AGENT}
+        if offset > 0:
+            headers["Range"] = f"bytes={offset}-"
+
+        req = urllib.request.Request(url, headers=headers)
+        try:
+            with _OPENER.open(req, timeout=30.0) as resp:
+                status = getattr(resp, "status", 200)
+                if status == 200 and offset > 0:
+                    # Server ignored Range header; restart cleanly
+                    offset = 0
+                    mode = "wb"
+                elif status == 206:
+                    mode = "ab"
+                else:
+                    mode = "wb"
+
+                cl = resp.headers.get("Content-Length")
+                rem = int(cl) if cl and cl.isdigit() else 0
+                total = (offset + rem) if rem > 0 else 0
+
+                downloaded = offset
+                on_progress(downloaded, total)
+
+                with open(part_path, mode) as f:
+                    while True:
+                        if cancel_ev.is_set():
+                            raise InterruptedError("Cancelled")
+                        chunk = resp.read(_CHUNK_BYTES)
+                        if not chunk:
+                            break
+                        f.write(chunk)
+                        downloaded += len(chunk)
+                        on_progress(downloaded, total)
+
+            os.replace(part_path, dest_path)
+            return
+        except InterruptedError:
+            raise
+        except urllib.error.HTTPError as exc:
+            if exc.code == 416 and part_path.is_file():
+                # Existing .part matches or exceeds size; restart clean
+                part_path.unlink(missing_ok=True)
+                last_err = exc
+                continue
+            last_err = exc
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            last_err = exc
+
+        if attempt < 2:
+            time.sleep(1.5 * (attempt + 1))
+
+    raise RuntimeError(f"Download failed after retries: {last_err}")
+
+
+def safe_extract_zip(zip_path: Path, dest_dir: Path, strip_top_dir: bool = False) -> None:
+    """Safely extract zip into dest_dir, rejecting path traversal or absolute entries."""
+    dest_root = dest_dir.resolve()
+    dest_root.mkdir(parents=True, exist_ok=True)
+
+    with zipfile.ZipFile(zip_path, "r") as zf:
+        infos = zf.infolist()
+        top_prefix = ""
+        if strip_top_dir:
+            roots = set()
+            for info in infos:
+                norm = info.filename.replace("\\", "/").lstrip("/")
+                if not norm:
+                    continue
+                first = norm.split("/", 1)[0]
+                if first:
+                    roots.add(first)
+            if len(roots) == 1:
+                top_prefix = next(iter(roots)) + "/"
+
+        for info in infos:
+            raw_name = info.filename.replace("\\", "/")
+            if not raw_name or raw_name.startswith("/") or (len(raw_name) >= 2 and raw_name[1] == ":"):
+                raise ValueError(f"Unsafe zip member path: {info.filename}")
+
+            parts = [p for p in raw_name.split("/") if p]
+            if any(p == ".." for p in parts):
+                raise ValueError(f"Zip path traversal detected: {info.filename}")
+
+            rel = raw_name
+            if top_prefix and rel.startswith(top_prefix):
+                rel = rel[len(top_prefix):]
+            elif top_prefix and (rel + "/") == top_prefix:
+                continue
+            rel = rel.strip("/")
+            if not rel:
+                continue
+
+            target = (dest_root / rel).resolve()
+            if target != dest_root and dest_root not in target.parents:
+                raise ValueError(f"Zip entry escapes target directory: {info.filename}")
+
+            if info.is_dir():
+                target.mkdir(parents=True, exist_ok=True)
+                continue
+
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with zf.open(info, "r") as src, open(target, "wb") as dst:
+                shutil.copyfileobj(src, dst, length=256 * 1024)
+
+
+def select_llama_release_assets(assets: list[dict[str, Any]], backend: str) -> list[dict[str, Any]]:
+    """Select llama.cpp Windows x64 archive(s) from GitHub release assets."""
+    valid = [
+        a for a in (assets or [])
+        if isinstance(a, dict)
+        and str(a.get("name") or "").lower().endswith(".zip")
+        and str(a.get("browser_download_url") or "").startswith("https://")
+    ]
+    if not valid:
+        return []
+
+    def _find(pattern: str) -> dict[str, Any] | None:
+        rx = re.compile(pattern, re.I)
+        for a in valid:
+            if rx.match(str(a.get("name") or "")):
+                return a
+        return None
+
+    be = (backend or "cpu").strip().lower()
+    if be.startswith("cuda"):
+        main = _find(r"^llama-.*-bin-win-cuda-12\.4-x64\.zip$") or _find(r"^llama-.*-bin-win-cuda-12\.\d+-x64\.zip$")
+        if main is not None:
+            m_ver = re.search(r"cuda-(\d+\.\d+)", str(main.get("name") or ""), re.I)
+            cudart = None
+            if m_ver:
+                ver_esc = re.escape(m_ver.group(1))
+                cudart = _find(rf"^cudart-llama-bin-win-cuda-{ver_esc}-x64\.zip$")
+            if cudart is None:
+                cudart = _find(r"^cudart-llama-bin-win-cuda-12\.\d+-x64\.zip$")
+            return [main, cudart] if cudart is not None else [main]
+
+    cpu = _find(r"^llama-.*-bin-win-cpu-x64\.zip$") or _find(r"^llama-.*-bin-win-avx2-x64\.zip$")
+    return [cpu] if cpu is not None else []
+
+
+def select_llama_release_from_list(
+    releases: list[dict[str, Any]], backend: str
+) -> tuple[str, list[dict[str, Any]]]:
+    """Find the first release (including prereleases) with matching Windows x64 llama.cpp assets."""
+    for rel in releases or []:
+        if not isinstance(rel, dict):
+            continue
+        assets = select_llama_release_assets(rel.get("assets") or [], backend)
+        if assets:
+            tag = str(rel.get("tag_name") or "").strip()
+            return tag, assets
+    return "", []
+
+
+_TORCH_PKG_RX = re.compile(r"^\s*(torch|torchvision|torchaudio)(?:$|[^A-Za-z0-9_.-])", re.I)
+
+
+def filter_requirements_without_torch(raw_text: str) -> str:
+    """Drop direct torch/torchvision/torchaudio lines so PyPI cannot overwrite CUDA wheels."""
+    kept: list[str] = []
+    for line in (raw_text or "").splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            kept.append(line)
+            continue
+        if _TORCH_PKG_RX.match(stripped):
+            continue
+        kept.append(line)
+    return "\n".join(kept) + ("\n" if kept else "")
+
+
+class EnvInstaller:
+    """Thread-safe manager for ComfyUI and llama.cpp installation."""
+
+    def __init__(self) -> None:
+        self._lock = threading.RLock()
+        self._emitter: Callable[[str, dict[str, Any]], None] | None = None
+        self._gpu_cache: tuple[float, dict[str, Any]] | None = None
+        self._jobs: dict[str, dict[str, Any]] = {}
+        self._cancels: dict[str, threading.Event] = {}
+        self._procs: dict[str, subprocess.Popen[str] | None] = {}
+        self._last_emit: dict[str, float] = {}
+
+    def set_emitter(self, fn: Callable[[str, dict[str, Any]], None] | None) -> None:
+        with self._lock:
+            self._emitter = fn
+
+    def _emit(self, target: str, force: bool = False) -> None:
+        with self._lock:
+            fn = self._emitter
+            job = dict(self._jobs[target]) if target in self._jobs else None
+            now = time.monotonic()
+            if not force and (now - self._last_emit.get(target, 0.0)) < _EMIT_INTERVAL_S:
+                return
+            self._last_emit[target] = now
+        if fn and job:
+            try:
+                fn("env_install", job)
+            except Exception:
+                pass
+
+    def detect_gpu(self, force: bool = False) -> dict[str, Any]:
+        with self._lock:
+            if not force and self._gpu_cache and (time.monotonic() - self._gpu_cache[0]) < 30.0:
+                return dict(self._gpu_cache[1])
+        try:
+            out = subprocess.check_output(
+                [
+                    "nvidia-smi",
+                    "--query-gpu=name,memory.total,driver_version",
+                    "--format=csv,noheader,nounits",
+                ],
+                timeout=4.0,
+                creationflags=_NO_WINDOW,
+                text=True,
+                stderr=subprocess.DEVNULL,
+            )
+            info = parse_nvidia_smi_output(out)
+        except Exception:
+            info = parse_nvidia_smi_output("")
+        with self._lock:
+            self._gpu_cache = (time.monotonic(), dict(info))
+        return info
+
+    def get_env_status(self) -> dict[str, Any]:
+        gpu = self.detect_gpu()
+        uv_path = find_uv()
+        cdir = config.comfy_dir()
+        ldir = config.llm_dir()
+        c_path = Path(cdir) if cdir else None
+        l_path = Path(ldir) if ldir else None
+
+        comfy_installed = bool(c_path and (c_path / "main.py").is_file())
+        comfy_py = config.resolve_comfy_python(cdir) if cdir else ""
+        comfy_py_ok = bool(comfy_py and Path(comfy_py).is_file())
+        qwen_nodes_file = (c_path / "comfy_extras" / "nodes_qwen.py") if c_path else None
+        has_qwen21 = False
+        if qwen_nodes_file and qwen_nodes_file.is_file():
+            try:
+                has_qwen21 = "TextEncodeQwenImage21" in qwen_nodes_file.read_text(encoding="utf-8", errors="ignore")
+            except OSError:
+                has_qwen21 = False
+
+        llm_installed = bool(l_path and (l_path / "llama-server.exe").is_file())
+
+        with self._lock:
+            jobs = {
+                "comfy": dict(self._jobs["comfy"]) if "comfy" in self._jobs else None,
+                "llm": dict(self._jobs["llm"]) if "llm" in self._jobs else None,
+            }
+
+        return {
+            "gpu": gpu,
+            "uv": {"found": bool(uv_path), "path": uv_path or ""},
+            "comfy": {
+                "dir": cdir,
+                "installed": comfy_installed,
+                "python": comfy_py,
+                "python_ok": comfy_py_ok,
+                "has_qwen21": has_qwen21,
+            },
+            "llm": {
+                "dir": ldir,
+                "installed": llm_installed,
+            },
+            "jobs": jobs,
+        }
+
+    def _update_job(self, target: str, *, force_emit: bool = False, **fields: Any) -> None:
+        with self._lock:
+            job = self._jobs.get(target)
+            if not job:
+                return
+            job.update(fields)
+            job["updated_at"] = time.time()
+        self._emit(target, force=force_emit)
+
+    def _run_uv_command(
+        self,
+        target: str,
+        cmd: list[str],
+        cwd: Path,
+        env: dict[str, str],
+        cancel_ev: threading.Event,
+        pct_start: float,
+        pct_end: float,
+    ) -> None:
+        if cancel_ev.is_set():
+            raise InterruptedError("Cancelled")
+
+        proc = subprocess.Popen(
+            cmd,
+            cwd=str(cwd),
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            creationflags=_NO_WINDOW,
+        )
+        with self._lock:
+            self._procs[target] = proc
+
+        lines_seen = 0
+        last_line = ""
+        try:
+            assert proc.stdout is not None
+            for raw in proc.stdout:
+                if cancel_ev.is_set():
+                    proc.terminate()
+                    raise InterruptedError("Cancelled")
+                line = raw.strip()
+                if line:
+                    lines_seen += 1
+                    last_line = line[:140]
+                    # Gentle asymptotic progress inside the step range
+                    frac = min(0.95, lines_seen / (lines_seen + 25.0))
+                    pct = pct_start + (pct_end - pct_start) * frac
+                    self._update_job(target, pct=round(pct, 1), detail=last_line)
+            rc = proc.wait()
+        finally:
+            with self._lock:
+                self._procs[target] = None
+
+        if cancel_ev.is_set():
+            raise InterruptedError("Cancelled")
+        if rc != 0:
+            raise RuntimeError(f"Command failed (exit {rc}): {last_line or cmd[0]}")
+
+    def start_comfy_install(self, target_dir: str | None = None, cuda_tag: str | None = None) -> dict[str, Any]:
+        uv_path = find_uv()
+        if not uv_path:
+            raise RuntimeError("uv.exe not found — reinstall NoFrame Studio or install uv first")
+
+        resolved_dir = config.resolve_path(
+            config._validate_local_dir(target_dir, "comfy_dir") if target_dir and target_dir.strip() else config.comfy_dir()
+        )
+        if not resolved_dir:
+            raise ValueError("Invalid comfy_dir")
+
+        if (Path(resolved_dir) / ".venv" / "Scripts" / "python.exe").is_file():
+            try:
+                q_url = config.comfy_url().rstrip("/") + "/queue"
+                with urllib.request.urlopen(q_url, timeout=1.0) as resp:
+                    if getattr(resp, "status", 0) == 200:
+                        raise InstallConflictError(
+                            "ComfyUI is currently running — stop it first before reinstalling or updating."
+                        )
+            except InstallConflictError:
+                raise
+            except Exception:
+                pass
+
+        gpu = self.detect_gpu()
+        tag = (cuda_tag or gpu.get("recommended_torch_cuda") or "cu124").strip().lower()
+        if tag not in _ALLOWED_CUDA_TAGS:
+            raise ValueError(f"Unsupported cuda_tag: {tag}")
+
+        with self._lock:
+            cur = self._jobs.get("comfy")
+            if cur and cur.get("status") == "running":
+                raise InstallConflictError("ComfyUI installation is already running")
+            cancel_ev = threading.Event()
+            self._cancels["comfy"] = cancel_ev
+            job = {
+                "target": "comfy",
+                "status": "running",
+                "phase": "Starting…",
+                "detail": resolved_dir,
+                "pct": 0.0,
+                "target_dir": resolved_dir,
+                "cuda_tag": tag,
+                "error": "",
+                "started_at": time.time(),
+                "updated_at": time.time(),
+            }
+            self._jobs["comfy"] = job
+
+        self._emit("comfy", force=True)
+        t = threading.Thread(
+            target=self._run_comfy_install,
+            args=(uv_path, Path(resolved_dir), tag, cancel_ev),
+            daemon=True,
+            name="fs-install-comfy",
+        )
+        t.start()
+        return dict(job)
+
+    def _run_comfy_install(self, uv_path: str, dest: Path, cuda_tag: str, cancel_ev: threading.Event) -> None:
+        cache_dir = dest / "_install_cache"
+        zip_path = cache_dir / "comfyui.zip"
+        try:
+            self._update_job("comfy", force_emit=True, phase="Fetching latest ComfyUI release", pct=2.0, detail="Querying GitHub…")
+            zip_url = "https://github.com/Comfy-Org/ComfyUI/archive/refs/heads/master.zip"
+            tag_label = "master"
+            try:
+                rel = _http_get_json("https://api.github.com/repos/Comfy-Org/ComfyUI/releases/latest", timeout=15.0)
+                tag_name = str(rel.get("tag_name") or "").strip()
+                if tag_name:
+                    zip_url = f"https://github.com/Comfy-Org/ComfyUI/archive/refs/tags/{tag_name}.zip"
+                    tag_label = tag_name
+            except Exception:
+                pass
+
+            self._update_job("comfy", force_emit=True, phase=f"Downloading ComfyUI ({tag_label})", pct=5.0, detail=zip_url)
+            _download_file_resumable(
+                zip_url,
+                zip_path,
+                lambda dl, tot: self._update_job(
+                    "comfy",
+                    pct=round(5.0 + (15.0 * dl / tot) if tot > 0 else 12.0, 1),
+                    detail=f"{dl / (1024 * 1024):.1f} MB" + (f" / {tot / (1024 * 1024):.1f} MB" if tot > 0 else ""),
+                ),
+                cancel_ev,
+            )
+
+            self._update_job("comfy", force_emit=True, phase="Extracting ComfyUI", pct=22.0, detail=str(dest))
+            safe_extract_zip(zip_path, dest, strip_top_dir=True)
+
+            venv_dir = dest / ".venv"
+            venv_py = venv_dir / "Scripts" / "python.exe"
+            env = dict(os.environ)
+            env["UV_PYTHON_INSTALL_DIR"] = str(config.ROOT_DIR / "tools" / "python")
+
+            self._update_job("comfy", force_emit=True, phase="Creating Python 3.12 venv", pct=30.0, detail=str(venv_dir))
+            if not venv_py.is_file():
+                self._run_uv_command(
+                    "comfy",
+                    [uv_path, "venv", str(venv_dir), "--python", "3.12", "--seed"],
+                    dest,
+                    env,
+                    cancel_ev,
+                    30.0,
+                    40.0,
+                )
+
+            existing_torch = ""
+            if venv_py.is_file():
+                try:
+                    existing_torch = subprocess.check_output(
+                        [str(venv_py), "-c", "import torch; print(torch.__version__)"],
+                        timeout=10.0,
+                        creationflags=_NO_WINDOW,
+                        text=True,
+                        stderr=subprocess.DEVNULL,
+                    ).strip()
+                except Exception:
+                    existing_torch = ""
+
+            if cuda_tag != "cpu" and f"+{cuda_tag}" in existing_torch:
+                self._update_job(
+                    "comfy",
+                    force_emit=True,
+                    phase=f"PyTorch ({cuda_tag}) ready",
+                    pct=75.0,
+                    detail=f"PyTorch already matches {cuda_tag} ({existing_torch})",
+                )
+            else:
+                whl_url = f"https://download.pytorch.org/whl/{cuda_tag}"
+                self._update_job("comfy", force_emit=True, phase=f"Installing PyTorch ({cuda_tag})", pct=40.0, detail="This may take a few minutes…")
+                torch_cmd = [
+                    uv_path,
+                    "pip",
+                    "install",
+                    "--python",
+                    str(venv_py),
+                ]
+                if existing_torch:
+                    torch_cmd.extend([
+                        "--reinstall-package", "torch",
+                        "--reinstall-package", "torchvision",
+                        "--reinstall-package", "torchaudio",
+                    ])
+                torch_cmd.extend([
+                    "torch",
+                    "torchvision",
+                    "torchaudio",
+                    "--index-url",
+                    whl_url,
+                ])
+                self._run_uv_command(
+                    "comfy",
+                    torch_cmd,
+                    dest,
+                    env,
+                    cancel_ev,
+                    40.0,
+                    75.0,
+                )
+
+            req_file = dest / "requirements.txt"
+            if req_file.is_file():
+                self._update_job("comfy", force_emit=True, phase="Installing ComfyUI requirements", pct=75.0, detail="requirements.txt")
+                filtered_req = cache_dir / "comfy_requirements_no_torch.txt"
+                filtered_req.parent.mkdir(parents=True, exist_ok=True)
+                filtered_req.write_text(
+                    filter_requirements_without_torch(req_file.read_text(encoding="utf-8", errors="replace")),
+                    encoding="utf-8",
+                )
+                self._run_uv_command(
+                    "comfy",
+                    [uv_path, "pip", "install", "--python", str(venv_py), "-r", str(filtered_req)],
+                    dest,
+                    env,
+                    cancel_ev,
+                    75.0,
+                    95.0,
+                )
+
+            self._update_job("comfy", force_emit=True, phase="Finalizing configuration", pct=96.0, detail="Saving app_config.json")
+            config.save_app_config({"comfy_dir": str(dest), "comfy_python": ""})
+            shutil.rmtree(cache_dir, ignore_errors=True)
+            self._update_job("comfy", force_emit=True, status="done", phase="ComfyUI installed", pct=100.0, detail=str(dest))
+        except InterruptedError:
+            self._update_job("comfy", force_emit=True, status="cancelled", phase="Cancelled", detail="Installation cancelled")
+        except Exception as exc:
+            self._update_job("comfy", force_emit=True, status="error", phase="Failed", error=str(exc), detail=str(exc))
+
+    def start_llm_install(self, target_dir: str | None = None, backend: str | None = None) -> dict[str, Any]:
+        resolved_dir = config.resolve_path(
+            config._validate_local_dir(target_dir, "llm_dir") if target_dir and target_dir.strip() else config.llm_dir()
+        )
+        if not resolved_dir:
+            raise ValueError("Invalid llm_dir")
+
+        gpu = self.detect_gpu()
+        be = (backend or gpu.get("recommended_llama_backend") or "cpu").strip().lower()
+        if be not in _ALLOWED_LLM_BACKENDS:
+            raise ValueError(f"Unsupported backend: {be}")
+
+        with self._lock:
+            cur = self._jobs.get("llm")
+            if cur and cur.get("status") == "running":
+                raise InstallConflictError("llama.cpp installation is already running")
+            cancel_ev = threading.Event()
+            self._cancels["llm"] = cancel_ev
+            job = {
+                "target": "llm",
+                "status": "running",
+                "phase": "Starting…",
+                "detail": resolved_dir,
+                "pct": 0.0,
+                "target_dir": resolved_dir,
+                "backend": be,
+                "error": "",
+                "started_at": time.time(),
+                "updated_at": time.time(),
+            }
+            self._jobs["llm"] = job
+
+        self._emit("llm", force=True)
+        t = threading.Thread(
+            target=self._run_llm_install,
+            args=(Path(resolved_dir), be, cancel_ev),
+            daemon=True,
+            name="fs-install-llm",
+        )
+        t.start()
+        return dict(job)
+
+    def _run_llm_install(self, dest: Path, backend: str, cancel_ev: threading.Event) -> None:
+        cache_dir = dest / "_install_cache"
+        try:
+            self._update_job("llm", force_emit=True, phase="Fetching latest llama.cpp release", pct=3.0, detail="Querying GitHub…")
+            rels = _http_get_json_any("https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=10", timeout=20.0)
+            if not isinstance(rels, list):
+                rels = [rels] if isinstance(rels, dict) else []
+            tag_name, selected = select_llama_release_from_list(rels, backend)
+            if not selected:
+                raise RuntimeError(f"No matching Windows x64 llama.cpp release assets found for backend={backend}")
+
+            total_assets = len(selected)
+            downloaded_zips: list[Path] = []
+            for idx, asset in enumerate(selected):
+                name = str(asset.get("name") or f"llama_{idx}.zip")
+                url = str(asset.get("browser_download_url") or "")
+                zip_path = cache_dir / name
+                base_pct = 10.0 + (70.0 * idx / total_assets)
+                span_pct = 70.0 / total_assets
+                phase_lbl = f"Downloading {tag_name or 'llama.cpp'} ({name})"
+                self._update_job("llm", force_emit=True, phase=phase_lbl, pct=round(base_pct, 1), detail=name)
+                _download_file_resumable(
+                    url,
+                    zip_path,
+                    lambda dl, tot, b=base_pct, s=span_pct, n=name: self._update_job(
+                        "llm",
+                        pct=round(b + (s * dl / tot) if tot > 0 else b + s * 0.5, 1),
+                        detail=f"{n}: {dl / (1024 * 1024):.1f} MB" + (f" / {tot / (1024 * 1024):.1f} MB" if tot > 0 else ""),
+                    ),
+                    cancel_ev,
+                )
+                downloaded_zips.append(zip_path)
+
+            for idx, zip_path in enumerate(downloaded_zips):
+                pct = 80.0 + (14.0 * idx / max(1, len(downloaded_zips)))
+                self._update_job("llm", force_emit=True, phase=f"Extracting {zip_path.name}", pct=round(pct, 1), detail=str(dest))
+                safe_extract_zip(zip_path, dest, strip_top_dir=False)
+
+            if not (dest / "llama-server.exe").is_file():
+                raise RuntimeError("llama-server.exe was not found after extracting llama.cpp archive")
+
+            self._update_job("llm", force_emit=True, phase="Finalizing configuration", pct=96.0, detail="Saving app_config.json")
+            config.save_app_config({"llm_dir": str(dest)})
+            shutil.rmtree(cache_dir, ignore_errors=True)
+            self._update_job("llm", force_emit=True, status="done", phase="llama.cpp installed", pct=100.0, detail=str(dest))
+        except InterruptedError:
+            self._update_job("llm", force_emit=True, status="cancelled", phase="Cancelled", detail="Installation cancelled")
+        except Exception as exc:
+            self._update_job("llm", force_emit=True, status="error", phase="Failed", error=str(exc), detail=str(exc))
+
+    def cancel_install(self, target: str) -> dict[str, Any] | None:
+        key = str(target or "").strip().lower()
+        with self._lock:
+            job = self._jobs.get(key)
+            if not job:
+                return None
+            ev = self._cancels.get(key)
+            if ev:
+                ev.set()
+            proc = self._procs.get(key)
+            if proc and proc.poll() is None:
+                try:
+                    proc.terminate()
+                except Exception:
+                    pass
+            if job.get("status") == "running":
+                job["status"] = "cancelled"
+                job["phase"] = "Cancelling…"
+                job["updated_at"] = time.time()
+            snap = dict(job)
+        self._emit(key, force=True)
+        return snap
+
+
+_INSTALLER: EnvInstaller | None = None
+_INSTALLER_LOCK = threading.Lock()
+
+
+def get_installer() -> EnvInstaller:
+    global _INSTALLER
+    with _INSTALLER_LOCK:
+        if _INSTALLER is None:
+            _INSTALLER = EnvInstaller()
+        return _INSTALLER

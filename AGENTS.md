@@ -10,7 +10,7 @@
 | Шлях | Призначення |
 |---|---|
 | `app_comfy.py` | Entrypoint Uvicorn на `127.0.0.1:7870` (`FS_PORT`), UTF-8 stdout/stderr, перевірка зайнятості порту, tray mutex/Windows Job guard (`FS_ALLOW_NO_TRAY=1` для dev/тестів) |
-| `fs_tray.py` | Системний трей (власник Windows Job `FilthyStudiosJob` + локальний IPC `FS_TRAY_PORT`/`FS_TRAY_TOKEN` для керування сервісами й діалогу Browse) |
+| `fs_tray.py` | Системний трей (власник Windows Job `NoFrameStudioJob` + локальний IPC `FS_TRAY_PORT`/`FS_TRAY_TOKEN` для керування сервісами й діалогу Browse) |
 | `fs/core/config.py` | `ROOT_DIR`, `app_config.json` (`reload_config` + атомарний запис, `sam_variant`), `ui_settings_v2.json` |
 | `fs/core/comfy.py` | ComfyUI HTTP/WS клієнт (`submit_prompt`, `get_history`, `get_comfy_queue`, `comfy_ws_url`, `NODE_PHASES`), VRAM без `torch`, `free_vram()`, `list_loras()`, `fit_dimensions()` (за площею, кратність 32), `build_qwen_workflow()` (`TextEncodeQwenImage21` + `QwenImage21Cache`) |
 | `fs/core/enhancer.py` | Qwen3-VL 4B sidecar клієнт (`-c 8192`), `build_enhancer_system_prompt`, `enhancer_mode` (`strict`/`balanced`/`rich`), `enhance_prompt`, `complete_pill`, `complete_slider`, `apply_pills`, `apply_sliders`, `slider_uc` |

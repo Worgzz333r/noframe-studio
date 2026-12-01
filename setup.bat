@@ -2,10 +2,36 @@
 setlocal EnableExtensions
 cd /d "%~dp0"
 
+set "NO_PAUSE="
+if /i "%~1"=="--no-pause" set "NO_PAUSE=1"
+if "%FS_NO_PAUSE%"=="1" set "NO_PAUSE=1"
+
 echo ==================================================
 echo   NoFrame Studio - Setup
 echo ==================================================
 echo.
+
+if exist "%~dp0tools\uv.exe" (
+  set "UV_PYTHON_INSTALL_DIR=%~dp0tools\python"
+  if not exist ".venv\Scripts\python.exe" (
+    echo [1/3] Creating isolated Python 3.12 runtime via uv ...
+    "%~dp0tools\uv.exe" venv "%~dp0.venv" --python 3.12 --seed
+    if errorlevel 1 (
+      echo [ERROR] Failed to create .venv via uv.
+      goto fail
+    )
+  ) else (
+    echo [1/3] Existing .venv found - keeping it intact.
+  )
+
+  echo [2/3] Installing NoFrame Studio dependencies via uv ...
+  "%~dp0tools\uv.exe" pip install --python "%~dp0.venv\Scripts\python.exe" -r "%~dp0requirements.txt"
+  if errorlevel 1 (
+    echo [ERROR] Failed to install packages from requirements.txt via uv.
+    goto fail
+  )
+  goto check_config
+)
 
 set "SYS_PY="
 where python >nul 2>&1
@@ -26,8 +52,7 @@ if not defined SYS_PY (
   echo [ERROR] Python 3.10 or newer was not found in PATH.
   echo Please install Python 3.10+ from https://www.python.org/downloads/
   echo Make sure to check "Add Python to PATH" during installation.
-  pause
-  exit /b 1
+  goto fail
 )
 
 if not exist ".venv\Scripts\python.exe" (
@@ -35,8 +60,7 @@ if not exist ".venv\Scripts\python.exe" (
   %SYS_PY% -m venv .venv
   if errorlevel 1 (
     echo [ERROR] Failed to create .venv.
-    pause
-    exit /b 1
+    goto fail
   )
 ) else (
   echo [1/3] Existing .venv found - keeping it intact.
@@ -46,16 +70,15 @@ echo [2/3] Installing NoFrame Studio dependencies ...
 ".venv\Scripts\python.exe" -m pip install --upgrade pip
 if errorlevel 1 (
   echo [ERROR] Failed to upgrade pip.
-  pause
-  exit /b 1
+  goto fail
 )
 ".venv\Scripts\python.exe" -m pip install -r requirements.txt
 if errorlevel 1 (
   echo [ERROR] Failed to install packages from requirements.txt.
-  pause
-  exit /b 1
+  goto fail
 )
 
+:check_config
 echo [3/3] Checking configuration ...
 if not exist "app_config.json" (
   copy /y "app_config.example.json" "app_config.json" >nul
@@ -69,4 +92,9 @@ echo Setup complete!
 echo   1. Launch NoFrame Studio with start_studio.bat or noframe_studio.vbs
 echo   2. Open Settings in the UI to verify ComfyUI / LLM Sidecar paths
 echo.
-pause
+if not defined NO_PAUSE pause
+exit /b 0
+
+:fail
+if not defined NO_PAUSE pause
+exit /b 1

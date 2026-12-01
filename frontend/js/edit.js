@@ -51,8 +51,10 @@ const ENHANCER_MODE_LABELS = {
 
 let pillDefs = [];
 let sliderDefs = [];
-let modelDefs = [{ id: 'uc_int8', label: 'UC int8 (Q6) — Uncensored' }];
+let modelDefs = [];
 let loraList = [];
+let upscalerDefs = [];
+let activeUpscalerLabel = '';
 
 let activePillIds = new Set();
 let sliderValues = {}; // { slider_id: number }
@@ -658,12 +660,17 @@ function updateModifierSliderValue(slId, rawVal) {
 function renderModelsAndLoras() {
   const mMenu = document.getElementById('select-model-menu');
   if (mMenu) {
-    mMenu.innerHTML = modelDefs
-      .map((m) => {
-        const sel = m.id === currentSettings.model ? ' selected' : '';
-        return `<div class="select-opt${sel}" data-action="edit-select-opt" data-field="model" data-value="${esc(m.id)}">${esc(m.label)}</div>`;
-      })
-      .join('');
+    if (!modelDefs.length) {
+      mMenu.innerHTML = `<div class="select-opt selected" data-action="edit-select-opt" data-field="model" data-value="">(No model installed)</div>`;
+    } else {
+      mMenu.innerHTML = modelDefs
+        .map((m) => {
+          const sel = m.id === currentSettings.model ? ' selected' : '';
+          const suffix = m.installed === false ? ' (missing)' : '';
+          return `<div class="select-opt${sel}" data-action="edit-select-opt" data-field="model" data-value="${esc(m.id)}">${esc(m.label + suffix)}</div>`;
+        })
+        .join('');
+    }
   }
 
   // Validate saved lora against live disk list
@@ -682,6 +689,24 @@ function renderModelsAndLoras() {
       .join('');
   }
 
+  // Render upscalers strictly from actually installed files (+ built-in Lanczos)
+  const uMenu = document.getElementById('select-upscale-menu');
+  if (uMenu) {
+    const uOpts = [{ value: 'lanczos', label: 'Lanczos (clean scaling)' }];
+    if (upscalerDefs.length > 0) {
+      const upName = activeUpscalerLabel || upscalerDefs[0]?.label || 'AI Upscaler';
+      uOpts.push({ value: 'ultrasharp', label: `${upName} (AI detail)` });
+    } else if (currentSettings.upscale_method === 'ultrasharp') {
+      currentSettings.upscale_method = 'lanczos';
+    }
+    uMenu.innerHTML = uOpts
+      .map((o) => {
+        const sel = o.value === (currentSettings.upscale_method || 'lanczos') ? ' selected' : '';
+        return `<div class="select-opt${sel}" data-action="edit-select-opt" data-field="upscale_method" data-value="${esc(o.value)}">${esc(o.label)}</div>`;
+      })
+      .join('');
+  }
+
   syncSettingsToDOM();
 }
 
@@ -696,7 +721,14 @@ function syncSettingsToDOM() {
   // Model label
   const mObj = modelDefs.find((m) => m.id === currentSettings.model) || modelDefs[0];
   const mTxt = document.getElementById('selected-model-text');
-  if (mTxt && mObj) mTxt.textContent = mObj.label.split('—')[0].trim();
+  if (mTxt) {
+    if (!mObj) mTxt.textContent = 'No model installed';
+    else mTxt.textContent = mObj.label.split('—')[0].trim() + (mObj.installed === false ? ' (missing)' : '');
+  }
+  const hdrModelSub = document.getElementById('hdr-model-subtitle');
+  if (hdrModelSub && mObj) {
+    hdrModelSub.textContent = mObj.installed === false ? 'No diffusion model installed' : mObj.label.split('—')[0].trim();
+  }
 
   // LoRA label & strength visibility
   const loraVal = currentSettings.lora || '';
@@ -720,9 +752,15 @@ function syncSettingsToDOM() {
   if (rTxt) rTxt.textContent = RES_LABELS[resVal] || `${resVal} px`;
 
   // Upscale method label
-  const uVal = String(currentSettings.upscale_method || 'lanczos').toLowerCase();
+  let uVal = String(currentSettings.upscale_method || 'lanczos').toLowerCase();
+  if (uVal === 'ultrasharp' && !upscalerDefs.length) {
+    uVal = 'lanczos';
+    currentSettings.upscale_method = 'lanczos';
+  }
   const uTxt = document.getElementById('selected-upscale-text');
-  if (uTxt) uTxt.textContent = UPSCALE_LABELS[uVal] || 'Lanczos';
+  if (uTxt) {
+    uTxt.textContent = uVal === 'ultrasharp' && upscalerDefs.length ? activeUpscalerLabel || UPSCALE_LABELS.ultrasharp : 'Lanczos';
+  }
 
   // Enhancer mode label
   const emVal = String(currentSettings.enhancer_mode || 'balanced').toLowerCase();
@@ -2072,10 +2110,12 @@ export async function refreshEditCatalogs({ reloadSettings = false } = {}) {
     pillDefs = Array.isArray(results[0]?.items) ? results[0].items : Array.isArray(results[0]) ? results[0] : [];
     sliderDefs = Array.isArray(results[1]?.items) ? results[1].items : Array.isArray(results[1]) ? results[1] : [];
     const modelsRes = results[2] || {};
-    if (Array.isArray(modelsRes.models) && modelsRes.models.length) {
-      modelDefs = modelsRes.models;
-    }
+    modelDefs = Array.isArray(modelsRes.models) ? modelsRes.models : [];
     loraList = Array.isArray(modelsRes.loras) ? modelsRes.loras : [];
+    upscalerDefs = Array.isArray(modelsRes.upscalers) ? modelsRes.upscalers : [];
+    const activeUpObj =
+      upscalerDefs.find((u) => u.id === modelsRes.active_upscaler) || upscalerDefs[0] || null;
+    activeUpscalerLabel = activeUpObj ? activeUpObj.label : '';
 
     if (results[3] && typeof results[3] === 'object' && mySetSeq === editorSettingsSeq) {
       const s = results[3];

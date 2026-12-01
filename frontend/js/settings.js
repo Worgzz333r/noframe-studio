@@ -4,6 +4,7 @@
 import { apiFetch } from './api.js';
 import { closeAllDropdowns, esc, showToast, showConfirmModal } from './dom.js';
 import { state, setState, getLlmDisplayName } from './state.js';
+import { refreshSamAvailability } from './canvas.js';
 
 let currentConfig = null;
 let trayIpcAvailable = false;
@@ -22,6 +23,10 @@ let dlClearSeq = 0;
 let lastDlSseAt = 0;
 let pendingInventoryRefresh = false;
 let pendingPreflightRefresh = false;
+let lastEnvStatus = null;
+let envStatusInFlight = null;
+let envPollTimer = null;
+const envJobsMap = new Map();
 let initialHydrated = false;
 let downloadsExpanded = false;
 let onboardingDismissed = false;
@@ -362,6 +367,7 @@ export function renderSystemStats(stats) {
 
   renderHeaderBusyDots();
   renderRestartBanner();
+  if (lastEnvStatus) renderEnvStatus(lastEnvStatus);
   if (prevComfyOnline !== true && stats.comfy_online === true && state.activeTab === 'settings') {
     loadPreflight({ autoExpandOnIssue: false });
   }
@@ -1396,6 +1402,7 @@ function applyDownloadEvent(ev) {
     }
     loadModelsInventory({ force: true });
     loadPreflight({ autoExpandOnIssue: false, force: true });
+    if (ev.slot === 'sam2') refreshSamAvailability();
     apiFetch('/api/config').then((cfg) => {
       if (cfg) currentConfig = { ...cfg };
       refreshSystemStatusOnly();
@@ -1411,6 +1418,226 @@ function applyDownloadEvent(ev) {
 export function onModelDownloadEvent(ev) {
   lastDlSseAt = Date.now();
   applyDownloadEvent(ev);
+}
+
+/* ---------------- Runtime Environment Installer (ComfyUI & llama.cpp) ---------------- */
+
+function formatGpuSummary(gpu) {
+  if (!gpu?.found) return 'No NVIDIA GPU detected (CPU mode)';
+  const gb = gpu.vram_mb ? `${(gpu.vram_mb / 1024).toFixed(1)} GB` : '? GB';
+  const cuda =
+    gpu.recommended_torch_cuda === 'cu130'
+      ? 'CUDA 13.0'
+      : gpu.recommended_torch_cuda === 'cu128'
+        ? 'CUDA 12.8'
+        : gpu.recommended_torch_cuda === 'cu124'
+          ? 'CUDA 12.4'
+          : 'CPU';
+  return `${gpu.name} · ${gb} · ${cuda}`;
+}
+
+function renderEnvEngineRow({ key, title, subtitle, dir, installed, badgeText, badgeClass, installAction, browseAction, installLabel, reinstallLabel }) {
+  const job = envJobsMap.get(key) || lastEnvStatus?.jobs?.[key] || null;
+  const isRunning = job?.status === 'running';
+  const isError = job?.status === 'error';
+  const pct = Math.max(0, Math.min(100, Number(job?.pct || 0)));
+
+  let statusPill = `<span class="fs-model-status ${badgeClass}">${esc(badgeText)}</span>`;
+  if (isRunning) {
+    statusPill = `<span class="fs-model-status is-warn">Installing ${Math.round(pct)}%</span>`;
+  }
+
+  let actionsHtml = '';
+  if (isRunning) {
+    actionsHtml = `
+      <button type="button" disabled class="btn btn-sm btn-secondary text-xs !h-7 btn-compact">Installing…</button>
+      <button type="button" data-action="env-cancel-install" data-target="${esc(key)}" class="btn btn-sm btn-secondary fs-dl-cancel-btn text-xs !h-7 !px-2">Cancel</button>
+    `;
+  } else {
+    const primaryLabel = isError ? 'Retry Install' : installed ? reinstallLabel : installLabel;
+    const primaryCls = installed && !isError ? 'btn-secondary' : 'btn-primary';
+    const online = key === 'comfy' ? Boolean(state.system?.comfy_online) : Boolean(state.system?.llm_online);
+    let svcQuickHtml = '';
+    if (installed && !isError) {
+      if (online) {
+        svcQuickHtml = `<span class="text-[10.5px] font-mono text-emerald-400 px-1.5">Online</span>`;
+      } else if (trayIpcAvailable) {
+        svcQuickHtml = `<button type="button" data-action="svc-action" data-svc="${esc(key)}" data-svc-act="start" class="btn btn-sm btn-primary text-xs !h-7 btn-compact">Start</button>`;
+      }
+    }
+    actionsHtml = `
+      ${svcQuickHtml}
+      <button type="button" data-action="${esc(installAction)}" class="btn btn-sm ${primaryCls} text-xs !h-7 btn-compact">${esc(primaryLabel)}</button>
+      <button type="button" data-action="${esc(browseAction)}" class="btn btn-sm btn-secondary text-xs !h-7 btn-compact">Use Existing…</button>
+    `;
+  }
+
+  let progressHtml = '';
+  if (isRunning || isError) {
+    const fillClass = isError ? 'is-error' : '';
+    const msg = isError ? (job?.error || job?.detail || 'Installation failed') : `${job?.phase || 'Working…'}${job?.detail ? ` — ${job.detail}` : ''}`;
+    progressHtml = `
+      <div class="fs-cat-dl-progress mt-2">
+        <div class="flex items-center justify-between gap-2 text-[10.5px] font-mono">
+          <span class="${isError ? 'text-rose-400' : 'text-[var(--fs-mut)]'} truncate">${esc(msg)}</span>
+          <span class="text-[var(--fs-mut)] shrink-0">${Math.round(pct)}%</span>
+        </div>
+        <div class="fs-dl-bar">
+          <div class="fs-dl-fill ${fillClass}" style="width: ${pct}%;"></div>
+        </div>
+      </div>
+    `;
+  }
+
+  return `
+    <div class="fs-model-slot">
+      <div class="fs-model-slot-head">
+        <div class="fs-model-slot-title min-w-0">
+          ${statusPill}
+          <span class="text-xs font-semibold text-[var(--fs-text-hi)]">${esc(title)}</span>
+          <span class="text-[10.5px] font-mono text-[var(--fs-mut)] truncate" title="${esc(dir || '')}">${esc(dir || 'Not configured')}</span>
+        </div>
+        <div class="flex items-center gap-1.5 shrink-0">${actionsHtml}</div>
+      </div>
+      <p class="text-[11px] text-[var(--fs-mut)] m-0 leading-relaxed">${esc(subtitle)}</p>
+      ${progressHtml}
+    </div>
+  `;
+}
+
+export function renderEnvStatus(status = lastEnvStatus) {
+  if (!status) return;
+  lastEnvStatus = status;
+
+  const gpuBadge = document.getElementById('set-env-gpu-badge');
+  if (gpuBadge) {
+    gpuBadge.textContent = formatGpuSummary(status.gpu);
+    gpuBadge.className = status.gpu?.found
+      ? 'text-[10.5px] font-mono text-emerald-400'
+      : 'text-[10.5px] font-mono text-amber-400';
+  }
+
+  const wrap = document.getElementById('set-env-engines');
+  if (!wrap) return;
+
+  const comfy = status.comfy || {};
+  const llm = status.llm || {};
+  const uvOk = Boolean(status.uv?.found);
+
+  let comfyBadge = 'Not installed';
+  let comfyCls = 'is-missing';
+  if (comfy.installed && comfy.python_ok && comfy.has_qwen21) {
+    comfyBadge = 'Ready ✓';
+    comfyCls = 'is-ok';
+  } else if (comfy.installed && !comfy.has_qwen21) {
+    comfyBadge = 'Needs Qwen 2.1';
+    comfyCls = 'is-warn';
+  } else if (comfy.installed && !comfy.python_ok) {
+    comfyBadge = 'Missing Python';
+    comfyCls = 'is-warn';
+  }
+
+  const comfySub = uvOk
+    ? 'Image generation backend (ComfyUI + isolated Python 3.12 + PyTorch).'
+    : 'Image generation backend. Bundled uv.exe not found — install uv or point to existing ComfyUI.';
+
+  const llmBadge = llm.installed ? 'Ready ✓' : 'Optional';
+  const llmCls = llm.installed ? 'is-ok' : 'is-warn';
+  const llmSub = 'Optional llama.cpp sidecar for Auto-enhance, Enhance Prompt, and Studio AI.';
+
+  wrap.innerHTML = [
+    renderEnvEngineRow({
+      key: 'comfy',
+      title: 'ComfyUI Engine',
+      subtitle: comfySub,
+      dir: comfy.dir,
+      installed: Boolean(comfy.installed && comfy.python_ok),
+      badgeText: comfyBadge,
+      badgeClass: comfyCls,
+      installAction: 'env-install-comfy',
+      browseAction: 'env-browse-comfy',
+      installLabel: 'Install ComfyUI',
+      reinstallLabel: 'Reinstall / Update',
+    }),
+    renderEnvEngineRow({
+      key: 'llm',
+      title: 'LLM Sidecar · llama.cpp',
+      subtitle: llmSub,
+      dir: llm.dir,
+      installed: Boolean(llm.installed),
+      badgeText: llmBadge,
+      badgeClass: llmCls,
+      installAction: 'env-install-llm',
+      browseAction: 'env-browse-llm',
+      installLabel: 'Install llama.cpp',
+      reinstallLabel: 'Update Binaries',
+    }),
+  ].join('');
+
+  syncEnvPolling();
+}
+
+function syncEnvPolling() {
+  const anyRunning =
+    envJobsMap.get('comfy')?.status === 'running' ||
+    envJobsMap.get('llm')?.status === 'running' ||
+    lastEnvStatus?.jobs?.comfy?.status === 'running' ||
+    lastEnvStatus?.jobs?.llm?.status === 'running';
+
+  if (anyRunning && !envPollTimer) {
+    envPollTimer = setInterval(() => {
+      loadEnvStatus().catch(() => {});
+    }, 1500);
+  } else if (!anyRunning && envPollTimer) {
+    clearInterval(envPollTimer);
+    envPollTimer = null;
+  }
+}
+
+export async function loadEnvStatus() {
+  if (envStatusInFlight) return envStatusInFlight;
+  envStatusInFlight = (async () => {
+    try {
+      const data = await apiFetch('/api/env/status');
+      if (data?.jobs) {
+        for (const k of ['comfy', 'llm']) {
+          if (data.jobs[k]) envJobsMap.set(k, data.jobs[k]);
+        }
+      }
+      renderEnvStatus(data);
+      return data;
+    } catch (err) {
+      console.error('[env status]', err);
+      return null;
+    } finally {
+      envStatusInFlight = null;
+    }
+  })();
+  return envStatusInFlight;
+}
+
+export function onEnvInstallEvent(job) {
+  if (!job || !job.target) return;
+  const prev = envJobsMap.get(job.target);
+  envJobsMap.set(job.target, job);
+  if (lastEnvStatus) {
+    lastEnvStatus.jobs = { ...(lastEnvStatus.jobs || {}), [job.target]: job };
+  }
+  renderEnvStatus();
+
+  if (job.status === 'done' && prev?.status !== 'done') {
+    showToast(`${job.target === 'comfy' ? 'ComfyUI' : 'llama.cpp'} installed successfully`, 'ok', 3500);
+    loadEnvStatus();
+    loadModelsInventory({ force: true });
+    loadPreflight({ autoExpandOnIssue: false, force: true });
+    apiFetch('/api/config').then((cfg) => {
+      if (cfg) applyConfigToForm(cfg);
+    }).catch(() => {});
+  } else if (job.status === 'error' && prev?.status !== 'error') {
+    showToast(`${job.target === 'comfy' ? 'ComfyUI' : 'llama.cpp'} install failed: ${job.error || 'Unknown error'}`, 'err', 4500);
+  } else if (job.status === 'cancelled' && prev?.status !== 'cancelled') {
+    showToast(`Cancelled ${job.target === 'comfy' ? 'ComfyUI' : 'llama.cpp'} installation`, 'info', 2500);
+  }
 }
 
 async function refreshSystemStatusOnly() {
@@ -1435,6 +1662,7 @@ export async function loadSettingsData() {
       applyConfigToForm(cfg);
     }
     loadPreflight({ autoExpandOnIssue: true });
+    loadEnvStatus();
     loadModelsInventory();
   } catch (err) {
     console.error('[settings load]', err);
@@ -1515,6 +1743,7 @@ async function saveConfigPatch(patch, confirm = false) {
     }
     refreshSystemStatusOnly();
     loadPreflight({ autoExpandOnIssue: false, force: true });
+    loadEnvStatus();
     loadModelsInventory({ force: true });
     return true;
   } catch (err) {
@@ -1730,12 +1959,81 @@ export async function handleSettingsAction(action, el, ev) {
     case 'models-refresh':
       if (el) el.disabled = true;
       try {
-        await loadModelsInventory();
-        showToast('Model inventory refreshed', 'ok', 1800);
+        const [, , preflight] = await Promise.all([
+          loadEnvStatus(),
+          loadModelsInventory({ force: true }),
+          loadPreflight({ autoExpandOnIssue: false, force: true }),
+          refreshSystemStatusOnly(),
+        ]);
+        if (preflight?.summary?.ready) {
+          showToast('Environment & models ready', 'ok', 2200);
+        } else {
+          showToast('Environment & models refreshed', 'ok', 1800);
+        }
       } finally {
         if (el) el.disabled = false;
       }
       return;
+
+    case 'env-install-comfy':
+    case 'env-install-llm': {
+      const target = action === 'env-install-comfy' ? 'comfy' : 'llm';
+      if (el) el.disabled = true;
+      try {
+        const res = await apiFetch(`/api/env/install/${target}`, { method: 'POST', json: {} });
+        if (res?.job) {
+          onEnvInstallEvent(res.job);
+          showToast(`Started ${target === 'comfy' ? 'ComfyUI' : 'llama.cpp'} installation`, 'info', 2400);
+        }
+      } catch (err) {
+        showToast(`Install failed: ${err.message}`, 'err', 4200);
+      } finally {
+        if (el) el.disabled = false;
+      }
+      return;
+    }
+
+    case 'env-cancel-install': {
+      const target = el?.dataset?.target;
+      if (!target) return;
+      if (el) el.disabled = true;
+      try {
+        const res = await apiFetch(`/api/env/install/${encodeURIComponent(target)}/cancel`, { method: 'POST' });
+        if (res?.job) onEnvInstallEvent(res.job);
+      } catch (err) {
+        showToast(`Cancel failed: ${err.message}`, 'err', 3200);
+      } finally {
+        if (el) el.disabled = false;
+      }
+      return;
+    }
+
+    case 'env-browse-comfy':
+    case 'env-browse-llm': {
+      if (browseInFlight) {
+        showToast('Folder picker is already open — check your taskbar or Alt+Tab', 'info', 2600);
+        return;
+      }
+      const cfgKey = action === 'env-browse-comfy' ? 'comfy_dir' : 'llm_dir';
+      browseInFlight = true;
+      if (el) el.disabled = true;
+      try {
+        const cur = currentConfig?.[cfgKey] || '';
+        const res = await apiFetch('/api/system/browse-dir', {
+          method: 'POST',
+          json: { initial_dir: cur },
+        });
+        if (res?.path) {
+          await saveConfigPatch({ [cfgKey]: res.path });
+        }
+      } catch (err) {
+        showToast(`Browse failed: ${err.message}`, 'err', 3500);
+      } finally {
+        browseInFlight = false;
+        if (el) el.disabled = false;
+      }
+      return;
+    }
 
     case 'model-toggle-catalog': {
       const slot = el?.dataset?.slot;
@@ -1976,6 +2274,7 @@ export async function handleSettingsAction(action, el, ev) {
         if (res?.config) currentConfig = { ...res.config };
         showToast(val === 'off' ? 'SAM 2.1 disabled (Color Wand active)' : `SAM 2.1 switched to ${val}`, 'ok', 2200);
         await loadModelsInventory({ force: true });
+        refreshSamAvailability();
       } catch (err) {
         showToast(`Failed to switch SAM 2.1: ${err.message}`, 'err', 3500);
       }
@@ -2024,6 +2323,7 @@ export async function handleSettingsAction(action, el, ev) {
         });
         showToast(`Deleted ${variant}`, 'info', 2400);
         await loadModelsInventory({ force: true });
+        refreshSamAvailability();
       } catch (err) {
         showToast(`Delete failed: ${err.message}`, 'err', 3500);
       } finally {

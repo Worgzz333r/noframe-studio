@@ -27,7 +27,7 @@ log = logging.getLogger(__name__)
 MAX_UPLOAD_BYTES = 40 * 1024 * 1024  # 40 MB per image slot
 
 
-def _list_available_models() -> tuple[list[dict[str, str]], str]:
+def _list_available_models() -> tuple[list[dict[str, Any]], str]:
     """Build dynamic UNET dropdown options from local files + active config."""
     active_unet = config.comfy_unet()
     files, _ = models_manager.scan_slot_files("unet")
@@ -51,11 +51,14 @@ def _list_available_models() -> tuple[list[dict[str, str]], str]:
             return catalog_labels[base]
         return _stem(rel_name)
 
-    models = [{"id": f["name"], "label": _label_for_unet(f["name"])} for f in files]
+    models: list[dict[str, Any]] = [
+        {"id": f["name"], "label": _label_for_unet(f["name"]), "installed": True}
+        for f in files
+    ]
     if active_unet and not any(
         models_manager._matches_active(f["name"], f["path"], active_unet) for f in files
     ):
-        models.insert(0, {"id": active_unet, "label": _label_for_unet(active_unet)})
+        models.insert(0, {"id": active_unet, "label": _label_for_unet(active_unet), "installed": False})
 
     # Guarantee unique display labels when multiple UNET files exist
     counts: dict[str, int] = {}
@@ -65,6 +68,38 @@ def _list_available_models() -> tuple[list[dict[str, str]], str]:
         if counts.get(m["label"], 0) > 1:
             m["label"] = f"{m['label']} ({_stem(m['id'])})"
     return models, active_unet
+
+
+def _list_available_upscalers() -> tuple[list[dict[str, str]], str]:
+    """Return ONLY installed AI upscaler files from ComfyUI upscale_models/."""
+    active_cfg = config.comfy_upscaler()
+    files, _ = models_manager.scan_slot_files("upscaler")
+    if not files:
+        return [], ""
+
+    catalog_labels = {
+        str(item["filename"]).lower(): str(item.get("name") or item["filename"])
+        for item in models_manager.MODEL_CATALOG
+        if item.get("slot") == "upscaler"
+    }
+
+    def _label_for_up(rel_name: str) -> str:
+        base = os.path.basename(rel_name.replace("\\", "/")).lower()
+        if base in catalog_labels:
+            return catalog_labels[base]
+        for ext in (".pth", ".safetensors", ".pt"):
+            if rel_name.lower().endswith(ext):
+                return rel_name[: -len(ext)]
+        return rel_name
+
+    upscalers = [{"id": f["name"], "label": _label_for_up(f["name"])} for f in files]
+    active_up = files[0]["name"]
+    if active_cfg:
+        for f in files:
+            if models_manager._matches_active(f["name"], f["path"], active_cfg):
+                active_up = f["name"]
+                break
+    return upscalers, active_up
 
 
 class QueueReorderBody(BaseModel):
@@ -175,10 +210,13 @@ def _run_enhance_sync(
 @router.get("/api/models")
 def get_models():
     models, active_unet = _list_available_models()
+    upscalers, active_upscaler = _list_available_upscalers()
     return {
         "models": models,
         "active_model": active_unet,
         "loras": comfy.list_loras(),
+        "upscalers": upscalers,
+        "active_upscaler": active_upscaler,
     }
 
 

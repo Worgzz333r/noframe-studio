@@ -130,6 +130,14 @@ export function connectSSE(handlers = {}) {
     }
   });
 
+  es.addEventListener('env_install', (ev) => {
+    try {
+      handlers.onEnvInstall?.(JSON.parse(ev.data));
+    } catch (err) {
+      console.error('[SSE env_install]', err);
+    }
+  });
+
   es.onerror = () => {
     if (state.sseConnected) {
       hadDisconnect = true;

@@ -22,6 +22,7 @@ import {
   getActiveSettingsSection,
   switchSettingsSection,
   onModelDownloadEvent,
+  onEnvInstallEvent,
 } from './settings.js';
 import { initStudio, loadStudioData, handleStudioAction, switchStudioSubtab, syncStudioSubtabSlider, flushStudioDrafts } from './studio.js';
 import { initLibrary, loadLibraryData, handleLibraryAction, handleLibraryKey, isDeleteModalOpen, onLeaveLibraryTab } from './library.js';
@@ -317,6 +318,11 @@ function bindDelegatedActions() {
       case 'model-delete-local':
       case 'set-custom-dl-slot':
       case 'toggle-custom-dl':
+      case 'env-install-comfy':
+      case 'env-install-llm':
+      case 'env-cancel-install':
+      case 'env-browse-comfy':
+      case 'env-browse-llm':
         runSafeAction(handleSettingsAction(action, actionEl, ev));
         break;
 
@@ -567,6 +573,7 @@ function init() {
     },
     onSystemStats: renderSystemStats,
     onModelDownload: onModelDownloadEvent,
+    onEnvInstall: onEnvInstallEvent,
   });
 }
 

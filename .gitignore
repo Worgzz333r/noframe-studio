@@ -43,3 +43,7 @@ sliders.json.bak
 
 # локальні ONNX-моделі (SAM 2.1 тощо)
 models/
+
+# installer build outputs & staging
+dist/
+installer/stage/

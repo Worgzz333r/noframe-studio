@@ -97,8 +97,8 @@ SCALE = 1.0   # dpi/96, виставляється у __main__ після ств
 # «Нема трея — нема проги» гарантоване навіть при kill -9, а не логікою коду.
 _JOB_HANDLE = None
 _TRAY_MUTEX_HANDLE = None
-TRAY_MUTEX_NAME = "FilthyStudiosTrayMutex"
-TRAY_JOB_NAME = "FilthyStudiosJob"      # іменований: прямі запуски самопривʼязуються
+TRAY_MUTEX_NAME = "NoFrameStudioTrayMutex"
+TRAY_JOB_NAME = "NoFrameStudioJob"      # іменований: прямі запуски самопривʼязуються
 ERROR_ALREADY_EXISTS = 183
 
 # Явні прототипи kernel32: дефолтний restype c_int обрізає 64-бітні HANDLE
@@ -610,9 +610,9 @@ def _resolve_existing_dir(raw: str, fallback: str) -> str:
 # ── Підняти існуюче вікно браузера з вкладкою UI ────────────────────────────
 def _focus_ui_window(exact_only: bool = False) -> bool:
     """Шукає вікно браузера з відкритою вкладкою UI (за заголовком сторінки
-    «Filthy Studios — …») і виводить його наперед. False — такого вікна немає,
+    «NoFrame Studio — …») і виводить його наперед. False — такого вікна немає,
     треба відкривати нову вкладку. exact_only — приймати ТІЛЬКИ точну сторінку
-    апки («… Qwen Edit»), без фолбеку на будь-яку вкладку з «filthy studios»
+    апки («… Qwen Edit»), без фолбеку на будь-яку вкладку з «noframe studio»
     у заголовку (мокап тощо)."""
     if sys.platform != "win32":
         return False
@@ -634,7 +634,7 @@ def _focus_ui_window(exact_only: bool = False) -> bool:
                 buf = ctypes.create_unicode_buffer(n + 1)
                 user32.GetWindowTextW(hwnd, buf, n + 1)
                 t = buf.value.lower()
-                if "noframe studio" in t or "filthy studios" in t:
+                if "noframe studio" in t:
                     hits.append((0 if "qwen edit" in t else 1, hwnd))
             return True
 
@@ -945,6 +945,7 @@ def _open_ui_in_browser() -> None:
 
 
 def _start_ui() -> bool:
+    from_splash = os.environ.pop("FS_STARTUP_BROWSER", "") == "1"
     ui_port = _get_service_port("ui", UI_PORT)
     if _port_alive(ui_port) or _tcp_port_in_use(ui_port):
         if _is_noframe_ui_alive(ui_port):
@@ -977,7 +978,8 @@ def _start_ui() -> bool:
             # UI вже стартує (повторний клік / «Запустити все») — другий
             # процес не спавнимо, просто чекаємо порт
             _clear_service_error("ui")
-            threading.Thread(target=_wait_open_ui, daemon=True).start()
+            if not from_splash:
+                threading.Thread(target=_wait_open_ui, daemon=True).start()
             return True
     if not os.path.isfile(VENV_PYC):
         _log_service_error("ui", "ui_log.txt", f"UI Python executable not found: {VENV_PYC}")
@@ -994,7 +996,8 @@ def _start_ui() -> bool:
                 stdout=lf, stderr=subprocess.STDOUT, creationflags=NO_WINDOW)
         _job_assign_handle(int(proc._handle))     # смерть трею = смерть UI
         _clear_service_error("ui")
-        threading.Thread(target=_wait_open_ui, daemon=True).start()
+        if not from_splash:
+            threading.Thread(target=_wait_open_ui, daemon=True).start()
         return True
     except OSError as exc:
         _log_service_error("ui", "ui_log.txt", f"Failed to launch UI server: {exc}")

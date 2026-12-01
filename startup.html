@@ -4,49 +4,351 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Starting NoFrame Studio</title>
+<link rel="icon" type="image/png" href="frontend/assets/favicon.png?v=2">
 <style>
-:root{color-scheme:dark;font-family:Segoe UI,Arial,sans-serif;background:#111318;color:#eef0f4}
-*{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;background:radial-gradient(ellipse at 50% 35%,#252a35 0,#111318 65%)}
-main{width:min(440px,calc(100vw - 36px));padding:34px;border:1px solid #373d49;border-radius:18px;background:#191c23;box-shadow:0 24px 80px #0008}
-h1{font-size:25px;margin:0 0 8px}p{color:#aab1bf;margin:0 0 26px}.row{display:flex;align-items:center;justify-content:space-between;padding:14px 0;border-top:1px solid #303540}.label{color:#aab1bf}.state{font-size:14px}.dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:#edb85c;margin-right:9px;animation:pulse 1.2s infinite}.ready .dot{background:#62ce91;animation:none}.failed .dot{background:#ed7c76;animation:none}.hint{font-size:12px;margin:20px 0 0}@keyframes pulse{50%{opacity:.35}}
+  @font-face {
+    font-family: 'Inter';
+    font-style: normal;
+    font-weight: 400;
+    font-display: swap;
+    src: url('frontend/assets/fonts/inter-400-latin.woff2') format('woff2');
+  }
+  @font-face {
+    font-family: 'Inter';
+    font-style: normal;
+    font-weight: 500;
+    font-display: swap;
+    src: url('frontend/assets/fonts/inter-500-latin.woff2') format('woff2');
+  }
+  @font-face {
+    font-family: 'Space Grotesk';
+    font-style: normal;
+    font-weight: 700;
+    font-display: swap;
+    src: url('frontend/assets/fonts/space-grotesk-700-latin.woff2') format('woff2');
+  }
+  :root {
+    color-scheme: dark;
+    --fs-bg: #09090a;
+    --fs-card: #141417;
+    --fs-card-2: #0e0e11;
+    --fs-line-0: #1e1e23;
+    --fs-line: #28282f;
+    --fs-text: #ececee;
+    --fs-text-hi: #f4f4f6;
+    --fs-mid: #b4b4bb;
+    --fs-mut: #8e8e96;
+    --fs-acc: #a3b350;
+    --fs-ok: #22c55e;
+    --fs-warn: #f59e0b;
+    --fs-danger: #e05252;
+    --fs-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', monospace;
+  }
+
+  * { box-sizing: border-box; }
+
+  body {
+    margin: 0;
+    min-height: 100vh;
+    display: grid;
+    place-items: center;
+    padding: 20px;
+    background:
+      radial-gradient(ellipse 68% 52% at 50% 34%, rgba(163, 179, 80, 0.075) 0%, rgba(163, 179, 80, 0.015) 45%, transparent 72%),
+      var(--fs-bg);
+    color: var(--fs-text);
+    font-family: 'Inter', 'Segoe UI', -apple-system, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .card {
+    width: min(460px, 100%);
+    background: var(--fs-card);
+    border: 1px solid var(--fs-line);
+    border-radius: 16px;
+    padding: 24px;
+    box-shadow: 0 24px 72px rgba(0, 0, 0, 0.72), 0 0 0 1px rgba(255, 255, 255, 0.02) inset;
+  }
+
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    margin-bottom: 18px;
+  }
+
+  .brand-logo {
+    height: 28px;
+    width: auto;
+    object-fit: contain;
+    flex: none;
+    filter: drop-shadow(0 2px 10px rgba(163, 179, 80, 0.35));
+  }
+
+  .brand-title {
+    margin: 0;
+    font-family: 'Space Grotesk', 'Inter', sans-serif;
+    font-size: 20px;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+    line-height: 1.2;
+    color: var(--fs-text-hi);
+  }
+
+  .brand-title span {
+    color: #eaf0d4;
+  }
+
+  .brand-sub {
+    margin: 3px 0 0;
+    font-size: 12px;
+    color: var(--fs-mut);
+  }
+
+  .bar-track {
+    position: relative;
+    height: 2px;
+    border-radius: 999px;
+    background: var(--fs-line-0);
+    overflow: hidden;
+    margin-bottom: 16px;
+  }
+
+  .bar-fill {
+    position: absolute;
+    inset: 0 auto 0 0;
+    width: 38%;
+    border-radius: 999px;
+    background: linear-gradient(90deg, transparent, var(--fs-acc), #eaf0d4, transparent);
+    animation: slide 1.35s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  }
+
+  .bar-track.is-ready .bar-fill {
+    width: 100%;
+    background: var(--fs-ok);
+    animation: none;
+    transition: width 0.25s ease, background 0.25s ease;
+  }
+
+  .bar-track.is-failed .bar-fill {
+    width: 100%;
+    background: var(--fs-danger);
+    animation: none;
+  }
+
+  @keyframes slide {
+    0%   { transform: translateX(-110%); }
+    100% { transform: translateX(300%); }
+  }
+
+  .services {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .svc-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 11px 14px;
+    background: var(--fs-card-2);
+    border: 1px solid var(--fs-line-0);
+    border-radius: 12px;
+    transition: border-color 0.2s ease;
+  }
+
+  .svc-row.ready {
+    border-color: rgba(34, 197, 94, 0.28);
+  }
+
+  .svc-row.failed {
+    border-color: rgba(224, 82, 82, 0.4);
+  }
+
+  .svc-left {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+  }
+
+  .svc-name {
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--fs-text-hi);
+  }
+
+  .svc-port {
+    font-family: var(--fs-mono);
+    font-size: 11px;
+    color: var(--fs-mut);
+  }
+
+  .svc-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    padding: 4px 10px;
+    border-radius: 999px;
+    background: var(--fs-card);
+    border: 1px solid var(--fs-line);
+    font-family: var(--fs-mono);
+    font-size: 11px;
+    color: var(--fs-mid);
+    white-space: nowrap;
+  }
+
+  .dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--fs-warn);
+    animation: pulse 1.2s ease-in-out infinite;
+  }
+
+  .svc-row.ready .dot {
+    background: var(--fs-ok);
+    animation: none;
+  }
+
+  .svc-row.ready .svc-pill {
+    color: #86efac;
+    border-color: rgba(34, 197, 94, 0.35);
+  }
+
+  .svc-row.failed .dot {
+    background: var(--fs-danger);
+    animation: none;
+  }
+
+  .svc-row.failed .svc-pill {
+    color: #fca5a5;
+    border-color: rgba(224, 82, 82, 0.45);
+  }
+
+  @keyframes pulse {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.35; }
+  }
+
+  .footer {
+    margin-top: 16px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    font-size: 11.5px;
+    color: var(--fs-mut);
+  }
+
+  .open-link {
+    display: none;
+    color: var(--fs-acc);
+    text-decoration: none;
+    font-weight: 500;
+    white-space: nowrap;
+  }
+
+  .open-link:hover {
+    text-decoration: underline;
+  }
+
+  .open-link.visible {
+    display: inline-block;
+  }
 </style>
 </head>
-<body><main>
-<h1>NoFrame Studio</h1><p>Starting local studio</p>
-<div class="row" id="uirow"><span class="label">Interface</span><span class="state"><i class="dot"></i><span id="ui">Starting…</span></span></div>
-<div class="row" id="comfyrow"><span class="label">ComfyUI</span><span class="state"><i class="dot"></i><span id="comfy">Checking…</span></span></div>
-<p class="hint" id="hint">This page will open the interface automatically once it is ready.</p>
-</main>
+<body>
+  <main class="card">
+    <div class="brand">
+      <img src="frontend/assets/logo_header.png" alt="NoFrame Studio" class="brand-logo">
+      <div>
+        <h1 class="brand-title"><span>NoFrame</span> Studio</h1>
+        <p class="brand-sub">Local image generation &amp; editing · Starting studio</p>
+      </div>
+    </div>
+
+    <div class="bar-track" id="bar"><div class="bar-fill"></div></div>
+
+    <div class="services">
+      <div class="svc-row" id="uirow">
+        <div class="svc-left">
+          <span class="svc-name">NoFrame UI</span>
+          <span class="svc-port">:7870</span>
+        </div>
+        <span class="svc-pill"><i class="dot"></i><span id="ui">Starting…</span></span>
+      </div>
+
+      <div class="svc-row" id="comfyrow">
+        <div class="svc-left">
+          <span class="svc-name">ComfyUI</span>
+          <span class="svc-port">:8188</span>
+        </div>
+        <span class="svc-pill"><i class="dot"></i><span id="comfy">Checking…</span></span>
+      </div>
+    </div>
+
+    <div class="footer">
+      <span id="hint">Opening interface automatically once ready…</span>
+      <a id="open-now" class="open-link" href="http://127.0.0.1:7870">Open now ↗</a>
+    </div>
+  </main>
+
 <script>
-const appUrl='http://127.0.0.1:7870';
-const appHealthUrl='http://127.0.0.1:7870/api/health';
-const comfyUrl='http://127.0.0.1:8188/queue';
-const began=Date.now();
-let probing=false, timerId=null;
-async function probe(url){try{await fetch(url+'?_='+Date.now(),{mode:'no-cors',cache:'no-store'});return true}catch(_){return false}}
-async function tick(){
-  if(probing)return;
-  probing=true;
-  try{
-    const states=await Promise.all([probe(appHealthUrl),probe(comfyUrl)]);
-    const uiUp=states[0], comfyUp=states[1];
-    document.getElementById('comfy').textContent=comfyUp?'Ready':'Starting…';
-    document.getElementById('comfyrow').className='row '+(comfyUp?'ready':'');
-    if(uiUp){
-      if(timerId)clearInterval(timerId);
-      document.getElementById('ui').textContent='Ready, opening…';
-      document.getElementById('uirow').className='row ready';
+const appUrl = 'http://127.0.0.1:7870';
+const appHealthUrl = 'http://127.0.0.1:7870/api/health';
+const comfyUrl = 'http://127.0.0.1:8188/queue';
+const began = Date.now();
+let probing = false;
+let timerId = null;
+
+async function probe(url) {
+  try {
+    await fetch(url + '?_=' + Date.now(), { mode: 'no-cors', cache: 'no-store' });
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+async function tick() {
+  if (probing) return;
+  probing = true;
+  try {
+    const [uiUp, comfyUp] = await Promise.all([probe(appHealthUrl), probe(comfyUrl)]);
+    document.getElementById('comfy').textContent = comfyUp ? 'Online' : 'Waiting…';
+    document.getElementById('comfyrow').className = 'svc-row ' + (comfyUp ? 'ready' : '');
+
+    if (uiUp) {
+      if (timerId) clearInterval(timerId);
+      document.getElementById('ui').textContent = 'Ready';
+      document.getElementById('uirow').className = 'svc-row ready';
+      document.getElementById('bar').className = 'bar-track is-ready';
+      document.getElementById('hint').textContent = 'Connected — launching workspace…';
       location.replace(appUrl);
       return;
     }
-    if(Date.now()-began>360000){
-      if(timerId)clearInterval(timerId);
-      document.getElementById('ui').textContent='Not responding';
-      document.getElementById('uirow').className='row failed';
-      document.getElementById('hint').textContent='Check startup logs in logs/ui_log.txt.';
+
+    if (Date.now() - began > 15000) {
+      document.getElementById('open-now').classList.add('visible');
     }
-  }finally{probing=false}
+
+    if (Date.now() - began > 360000) {
+      if (timerId) clearInterval(timerId);
+      document.getElementById('ui').textContent = 'Not responding';
+      document.getElementById('uirow').className = 'svc-row failed';
+      document.getElementById('bar').className = 'bar-track is-failed';
+      document.getElementById('hint').textContent = 'Check startup logs in logs/ui_log.txt.';
+    }
+  } finally {
+    probing = false;
+  }
 }
-tick();timerId=setInterval(tick,1200);
+
+tick();
+timerId = setInterval(tick, 1000);
 </script>
-</body></html>
+</body>
+</html>

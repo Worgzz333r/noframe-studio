@@ -1,0 +1,301 @@
+; NoFrame Studio — Inno Setup 6 Installer Script (per-user, zero admin required)
+; Build via: installer\build_installer.ps1
+
+#ifndef MyAppVersion
+  #define MyAppVersion "0.1.0-beta.1"
+#endif
+
+#define MyAppName "NoFrame Studio"
+#define MyAppPublisher "NoFrame Studio"
+#define MyAppURL "https://github.com/Worgzz333r/filthy-studios"
+
+[Setup]
+AppId={{8F3D9E4A-2B74-4C9E-A510-7D4C2F91B203}
+AppName={#MyAppName}
+AppVersion={#MyAppVersion}
+AppVerName={#MyAppName} {#MyAppVersion}
+AppPublisher={#MyAppPublisher}
+AppPublisherURL={#MyAppURL}
+AppSupportURL={#MyAppURL}
+DefaultDirName={localappdata}\NoFrameStudio
+AppendDefaultDirName=yes
+DisableDirPage=no
+DisableProgramGroupPage=yes
+PrivilegesRequired=lowest
+SetupIconFile=..\noframe_studio.ico
+UninstallDisplayIcon={app}\noframe_studio.ico
+OutputDir=..\dist
+OutputBaseFilename=NoFrameStudio-Setup-{#MyAppVersion}
+Compression=lzma2/normal
+SolidCompression=yes
+WizardStyle=modern
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+CloseApplications=yes
+
+[Languages]
+Name: "english"; MessagesFile: "compiler:Default.isl"
+
+[Tasks]
+Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
+
+[Files]
+Source: "..\app_comfy.py"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\fs_tray.py"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\start_studio.bat"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\noframe_studio.vbs"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\setup.bat"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\update.bat"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\startup.html"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\requirements.txt"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\app_config.example.json"; DestDir: "{app}"; Flags: ignoreversion; AfterInstall: WriteAppConfig
+Source: "..\noframe_studio.ico"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\INSTALL.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\CHANGELOG.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\fs\*"; DestDir: "{app}\fs"; Excludes: "__pycache__,*.pyc"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\frontend\*"; DestDir: "{app}\frontend"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "stage\tools\uv.exe"; DestDir: "{app}\tools"; Flags: ignoreversion
+
+[Icons]
+Name: "{autoprograms}\{#MyAppName}\{#MyAppName}"; Filename: "{sys}\wscript.exe"; Parameters: """{app}\noframe_studio.vbs"" --splash"; WorkingDir: "{app}"; IconFilename: "{app}\noframe_studio.ico"
+Name: "{autoprograms}\{#MyAppName}\{#MyAppName} (Silent Tray)"; Filename: "{sys}\wscript.exe"; Parameters: """{app}\noframe_studio.vbs"""; WorkingDir: "{app}"; IconFilename: "{app}\noframe_studio.ico"
+Name: "{autoprograms}\{#MyAppName}\Uninstall {#MyAppName}"; Filename: "{uninstallexe}"
+Name: "{autodesktop}\{#MyAppName}"; Filename: "{sys}\wscript.exe"; Parameters: """{app}\noframe_studio.vbs"" --splash"; WorkingDir: "{app}"; IconFilename: "{app}\noframe_studio.ico"; Tasks: desktopicon
+
+[Run]
+Filename: "{app}\setup.bat"; Parameters: "--no-pause"; WorkingDir: "{app}"; StatusMsg: "Setting up isolated Python 3.12 runtime and dependencies..."; Flags: runhidden waituntilterminated
+Filename: "{sys}\wscript.exe"; Parameters: """{app}\noframe_studio.vbs"" --splash"; WorkingDir: "{app}"; Description: "Launch {#MyAppName}"; Flags: postinstall nowait skipifsilent
+
+[UninstallDelete]
+Type: filesandordirs; Name: "{app}\.venv"
+Type: filesandordirs; Name: "{app}\tools"
+Type: filesandordirs; Name: "{app}\logs"
+Type: files; Name: "{app}\fs_jobs.json"
+Type: files; Name: "{app}\fs_pending.json"
+
+[Code]
+var
+  EnginesPage: TWizardPage;
+  ComfyEdit, LlmEdit: TNewEdit;
+  ComfyHintLbl, LlmHintLbl: TNewStaticText;
+
+function JsonEscape(const S: String): String;
+var
+  I: Integer;
+  Ch: Char;
+begin
+  Result := '';
+  for I := 1 to Length(S) do
+  begin
+    Ch := S[I];
+    if Ch = '\' then
+      Result := Result + '\\'
+    else if Ch = '"' then
+      Result := Result + '\"'
+    else
+      Result := Result + Ch;
+  end;
+end;
+
+procedure UpdateEngineHints;
+var
+  BaseDir, ComfyVal, LlmVal: String;
+begin
+  BaseDir := AddBackslash(WizardDirValue);
+
+  ComfyVal := Trim(ComfyEdit.Text);
+  if ComfyVal = '' then
+    ComfyHintLbl.Caption := 'Will use: ' + BaseDir + 'ComfyUI'
+  else
+    ComfyHintLbl.Caption := 'Will use: ' + ComfyVal;
+
+  LlmVal := Trim(LlmEdit.Text);
+  if LlmVal = '' then
+    LlmHintLbl.Caption := 'Will use: ' + BaseDir + 'llm'
+  else
+    LlmHintLbl.Caption := 'Will use: ' + LlmVal;
+end;
+
+procedure OnEngineEditChange(Sender: TObject);
+begin
+  UpdateEngineHints;
+end;
+
+procedure OnBrowseComfyClick(Sender: TObject);
+var
+  Dir: String;
+begin
+  Dir := Trim(ComfyEdit.Text);
+  if BrowseForFolder('Select existing ComfyUI folder', Dir, True) then
+  begin
+    ComfyEdit.Text := Dir;
+    UpdateEngineHints;
+  end;
+end;
+
+procedure OnBrowseLlmClick(Sender: TObject);
+var
+  Dir: String;
+begin
+  Dir := Trim(LlmEdit.Text);
+  if BrowseForFolder('Select existing llama.cpp folder', Dir, True) then
+  begin
+    LlmEdit.Text := Dir;
+    UpdateEngineHints;
+  end;
+end;
+
+procedure InitializeWizard;
+var
+  DescLbl, ComfyLbl, LlmLbl: TNewStaticText;
+  ComfyBtn, LlmBtn: TNewButton;
+  BtnW, EditW, TopY: Integer;
+begin
+  EnginesPage := CreateCustomPage(
+    wpSelectDir,
+    'Existing AI Engines (Optional)',
+    'Connect existing ComfyUI / llama.cpp folders if you already have them'
+  );
+
+  DescLbl := TNewStaticText.Create(EnginesPage);
+  DescLbl.Parent := EnginesPage.Surface;
+  DescLbl.Left := 0;
+  DescLbl.Top := 0;
+  DescLbl.Width := EnginesPage.SurfaceWidth;
+  DescLbl.WordWrap := True;
+  DescLbl.AutoSize := True;
+  DescLbl.Caption := 'Leave blank to install ComfyUI and llama.cpp inside NoFrame Studio (Settings -> Models && Setup) after launch.';
+
+  BtnW := ScaleX(82);
+  EditW := EnginesPage.SurfaceWidth - BtnW - ScaleX(8);
+  TopY := DescLbl.Top + DescLbl.Height + ScaleY(14);
+
+  ComfyLbl := TNewStaticText.Create(EnginesPage);
+  ComfyLbl.Parent := EnginesPage.Surface;
+  ComfyLbl.Left := 0;
+  ComfyLbl.Top := TopY;
+  ComfyLbl.Width := EnginesPage.SurfaceWidth;
+  ComfyLbl.Caption := 'ComfyUI folder (optional):';
+
+  ComfyEdit := TNewEdit.Create(EnginesPage);
+  ComfyEdit.Parent := EnginesPage.Surface;
+  ComfyEdit.Left := 0;
+  ComfyEdit.Top := ComfyLbl.Top + ComfyLbl.Height + ScaleY(4);
+  ComfyEdit.Width := EditW;
+  ComfyEdit.Text := '';
+  ComfyEdit.OnChange := @OnEngineEditChange;
+
+  ComfyBtn := TNewButton.Create(EnginesPage);
+  ComfyBtn.Parent := EnginesPage.Surface;
+  ComfyBtn.Left := EditW + ScaleX(8);
+  ComfyBtn.Top := ComfyEdit.Top - ScaleY(1);
+  ComfyBtn.Width := BtnW;
+  ComfyBtn.Height := ScaleY(23);
+  ComfyBtn.Caption := 'Browse...';
+  ComfyBtn.OnClick := @OnBrowseComfyClick;
+
+  ComfyHintLbl := TNewStaticText.Create(EnginesPage);
+  ComfyHintLbl.Parent := EnginesPage.Surface;
+  ComfyHintLbl.Left := 0;
+  ComfyHintLbl.Top := ComfyEdit.Top + ComfyEdit.Height + ScaleY(4);
+  ComfyHintLbl.Width := EnginesPage.SurfaceWidth;
+  ComfyHintLbl.Font.Color := clGrayText;
+  ComfyHintLbl.Caption := '';
+
+  LlmLbl := TNewStaticText.Create(EnginesPage);
+  LlmLbl.Parent := EnginesPage.Surface;
+  LlmLbl.Left := 0;
+  LlmLbl.Top := ComfyHintLbl.Top + ComfyHintLbl.Height + ScaleY(14);
+  LlmLbl.Width := EnginesPage.SurfaceWidth;
+  LlmLbl.Caption := 'LLM Sidecar (llama.cpp) folder (optional):';
+
+  LlmEdit := TNewEdit.Create(EnginesPage);
+  LlmEdit.Parent := EnginesPage.Surface;
+  LlmEdit.Left := 0;
+  LlmEdit.Top := LlmLbl.Top + LlmLbl.Height + ScaleY(4);
+  LlmEdit.Width := EditW;
+  LlmEdit.Text := '';
+  LlmEdit.OnChange := @OnEngineEditChange;
+
+  LlmBtn := TNewButton.Create(EnginesPage);
+  LlmBtn.Parent := EnginesPage.Surface;
+  LlmBtn.Left := EditW + ScaleX(8);
+  LlmBtn.Top := LlmEdit.Top - ScaleY(1);
+  LlmBtn.Width := BtnW;
+  LlmBtn.Height := ScaleY(23);
+  LlmBtn.Caption := 'Browse...';
+  LlmBtn.OnClick := @OnBrowseLlmClick;
+
+  LlmHintLbl := TNewStaticText.Create(EnginesPage);
+  LlmHintLbl.Parent := EnginesPage.Surface;
+  LlmHintLbl.Left := 0;
+  LlmHintLbl.Top := LlmEdit.Top + LlmEdit.Height + ScaleY(4);
+  LlmHintLbl.Width := EnginesPage.SurfaceWidth;
+  LlmHintLbl.Font.Color := clGrayText;
+  LlmHintLbl.Caption := '';
+end;
+
+procedure CurPageChanged(CurPageID: Integer);
+begin
+  if CurPageID = EnginesPage.ID then
+    UpdateEngineHints;
+end;
+
+function InitializeSetup(): Boolean;
+begin
+  Result := True;
+  while CheckForMutexes('NoFrameStudioTrayMutex') or CheckForMutexes('FilthyStudiosTrayMutex') do
+  begin
+    if MsgBox(
+      'NoFrame Studio is currently running in the background.' + #13#10 + #13#10 +
+      'Please right-click the NoFrame Studio tray icon and select Quit, then click Retry.',
+      mbError,
+      MB_RETRYCANCEL
+    ) = IDCANCEL then
+    begin
+      Result := False;
+      Exit;
+    end;
+  end;
+end;
+
+procedure WriteAppConfig;
+var
+  CfgPath, ComfyDir, LlmDir, OutDir, JsonText: String;
+begin
+  CfgPath := ExpandConstant('{app}\app_config.json');
+  if not FileExists(CfgPath) then
+  begin
+    ComfyDir := Trim(ComfyEdit.Text);
+    if ComfyDir = '' then
+      ComfyDir := ExpandConstant('{app}\ComfyUI');
+
+    LlmDir := Trim(LlmEdit.Text);
+    if LlmDir = '' then
+      LlmDir := ExpandConstant('{app}\llm');
+
+    OutDir := ExpandConstant('{app}\history');
+
+    JsonText :=
+      '{' + #10 +
+      '  "comfy_dir": "' + JsonEscape(ComfyDir) + '",' + #10 +
+      '  "comfy_python": "",' + #10 +
+      '  "comfy_url": "http://127.0.0.1:8188",' + #10 +
+      '  "comfy_unet": "qwen-image-2.1-UC-int8_convrot.safetensors",' + #10 +
+      '  "llm_dir": "' + JsonEscape(LlmDir) + '",' + #10 +
+      '  "llm_url": "http://127.0.0.1:8081",' + #10 +
+      '  "llm_model": "Huihui-Qwen3-VL-4B-Instruct-abliterated-Q4_K_M.gguf",' + #10 +
+      '  "llm_mmproj": "mmproj-F16.gguf",' + #10 +
+      '  "vram_profile": "8gb",' + #10 +
+      '  "comfy_extra_args": "",' + #10 +
+      '  "output_dir": "' + JsonEscape(OutDir) + '",' + #10 +
+      '  "auto_start_comfy": true,' + #10 +
+      '  "auto_start_llm": true,' + #10 +
+      '  "history_limit": 0,' + #10 +
+      '  "save_format": "png"' + #10 +
+      '}' + #10;
+
+    SaveStringToFile(CfgPath, UTF8Encode(JsonText), False);
+  end;
+end;

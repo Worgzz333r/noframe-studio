@@ -73,6 +73,30 @@ class TestEditAndQueueAPI(unittest.TestCase):
         self.assertEqual(body["models"][0]["id"], config.comfy_unet())
         self.assertEqual(body["active_model"], config.comfy_unet())
         self.assertEqual(body["loras"], ["detail_v1.safetensors"])
+        self.assertIn("upscalers", body)
+        self.assertIn("active_upscaler", body)
+
+    def test_get_models_upscalers_reflects_disk(self) -> None:
+        cdir = self._tmp / "ComfyUI_upscale"
+        udir = cdir / "models" / "upscale_models"
+        udir.mkdir(parents=True)
+        with mock.patch.object(config, "comfy_dir", return_value=str(cdir)), mock.patch.object(
+            comfy, "list_loras", return_value=[]
+        ):
+            r_empty = self.client.get("/api/models", headers={"Host": "127.0.0.1:7870"})
+        self.assertEqual(r_empty.status_code, 200)
+        self.assertEqual(r_empty.json()["upscalers"], [])
+        self.assertEqual(r_empty.json()["active_upscaler"], "")
+
+        (udir / "4x-UltraSharp.pth").write_bytes(b"up1")
+        with mock.patch.object(config, "comfy_dir", return_value=str(cdir)), mock.patch.object(
+            comfy, "list_loras", return_value=[]
+        ):
+            r_has = self.client.get("/api/models", headers={"Host": "127.0.0.1:7870"})
+        self.assertEqual(r_has.status_code, 200)
+        self.assertEqual(len(r_has.json()["upscalers"]), 1)
+        self.assertEqual(r_has.json()["upscalers"][0]["id"], "4x-UltraSharp.pth")
+        self.assertEqual(r_has.json()["active_upscaler"], "4x-UltraSharp.pth")
 
     def test_get_models_disambiguates_distinct_unet_files(self) -> None:
         cdir = self._tmp / "ComfyUI_unets"

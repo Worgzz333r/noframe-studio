@@ -1521,19 +1521,33 @@ img[src=""] {
   border-color: var(--fs-line-2);
 }
 
-/* Active Downloads (compact collapsible drawer + cards) */
+/* Active Downloads (elevated collapsible queue drawer + cards) */
 .fs-dl-drawer {
-  border-radius: 10px;
-  background: var(--fs-field);
-  border: 1px solid var(--fs-line);
+  border-radius: 12px;
+  background: linear-gradient(180deg, rgba(163, 179, 80, 0.085) 0%, #0e0e11 54px);
+  border: 1px solid rgba(163, 179, 80, 0.34);
+  border-left: 3px solid var(--fs-acc);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.42);
+  margin: 2px 0 6px;
   overflow: hidden;
+}
+.fs-dl-kicker {
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(163, 179, 80, 0.14);
+  border: 1px solid rgba(163, 179, 80, 0.35);
+  color: #dce89b;
 }
 .fs-dl-header {
   position: relative;
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 8px 12px;
+  padding: 10px 14px;
   cursor: pointer;
   user-select: none;
   transition: background 0.15s ease;
@@ -1552,16 +1566,16 @@ img[src=""] {
   left: 0;
   right: 0;
   bottom: 0;
-  height: 2px;
+  height: 3px;
   background: rgba(255, 255, 255, 0.05);
 }
 .fs-dl-body {
-  border-top: 1px solid var(--fs-line-0);
-  padding: 8px 10px;
+  border-top: 1px solid var(--fs-line);
+  padding: 10px 12px;
   display: flex;
   flex-direction: column;
   gap: 8px;
-  background: rgba(0, 0, 0, 0.14);
+  background: #0a0a0c;
 }
 .fs-dl-body.hidden {
   display: none;

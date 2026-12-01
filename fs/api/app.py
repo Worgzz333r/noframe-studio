@@ -32,8 +32,8 @@ ALLOWED_ORIGINS = {
 MUTATING_METHODS = {"POST", "PUT", "DELETE", "PATCH"}
 
 from fs import APP_VERSION
-from fs.api import routes_edit, routes_library, routes_models, routes_studio, routes_system
-from fs.core import history as history_core, models_manager, queue as queue_core, sam_wand
+from fs.api import routes_edit, routes_env, routes_library, routes_models, routes_studio, routes_system
+from fs.core import env_installer, history as history_core, models_manager, queue as queue_core, sam_wand
 
 _shutdown_event: asyncio.Event | None = None
 _event_loop: asyncio.AbstractEventLoop | None = None
@@ -115,6 +115,8 @@ async def lifespan(_app: FastAPI):
     jq.start(recover_async=True)
     dm = models_manager.get_downloader()
     dm.set_emitter(broadcast_event)
+    ei = env_installer.get_installer()
+    ei.set_emitter(broadcast_event)
     sam_wand.preload_async()
     _stats_task = asyncio.create_task(_system_stats_loop())
     _cleanup_task = asyncio.create_task(asyncio.to_thread(history_core.cleanup_temp_and_logs))
@@ -139,6 +141,7 @@ async def lifespan(_app: FastAPI):
 app = FastAPI(title="NoFrame Studio", docs_url=None, redoc_url=None, lifespan=lifespan)
 app.include_router(routes_system.router)
 app.include_router(routes_models.router)
+app.include_router(routes_env.router)
 app.include_router(routes_studio.router)
 app.include_router(routes_library.router)
 app.include_router(routes_edit.router)
@@ -156,7 +159,10 @@ async def host_and_csrf_guard(request: Request, call_next):
         if origin not in ALLOWED_ORIGINS:
             return JSONResponse({"error": "invalid_origin"}, status_code=403)
 
-    return await call_next(request)
+    response = await call_next(request)
+    if request.url.path == "/" or request.url.path.startswith(("/js/", "/css/")):
+        response.headers.setdefault("Cache-Control", "no-cache")
+    return response
 
 
 @app.get("/", include_in_schema=False)
