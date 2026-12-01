@@ -445,9 +445,9 @@ class TestAuditRegressions(unittest.TestCase):
                 headers=HEADERS,
                 json={"comfy_dir": r"..\portable\ComfyUI", "llm_dir": r"..\llm", "output_dir": "hist"},
             )
-            self.assertEqual(Path(config.comfy_dir()), comfy.resolve())
-            self.assertEqual(Path(config.llm_dir()), (fake_root / ".." / "llm").resolve())
-            self.assertEqual(Path(config.resolve_path(config.cfg("output_dir", ""))), (fake_root / "hist").resolve())
+            self.assertEqual(Path(config.comfy_dir()).resolve(), comfy.resolve())
+            self.assertEqual(Path(config.llm_dir()).resolve(), (fake_root / ".." / "llm").resolve())
+            self.assertEqual(Path(config.resolve_path(config.cfg("output_dir", ""))).resolve(), (fake_root / "hist").resolve())
 
             # Priority: explicit -> ../python_embeded -> comfy/python_embeded -> comfy/.venv -> app/.venv
             self.assertEqual(Path(config.resolve_comfy_python()), outer_emb_py)
