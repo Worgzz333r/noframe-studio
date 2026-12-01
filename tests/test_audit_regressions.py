@@ -17,8 +17,8 @@ from fs.api import app as app_mod
 from fs.core import config, enhancer, history, pills, queue as queue_mod, sliders
 
 HEADERS = {
-    "Host": "127.0.0.1:7860",
-    "Origin": "http://127.0.0.1:7860",
+    "Host": "127.0.0.1:7870",
+    "Origin": "http://127.0.0.1:7870",
 }
 
 
@@ -263,6 +263,39 @@ class TestAuditRegressions(unittest.TestCase):
         self.assertNotIn("medium-full", ex1_n_no_size["prompt"])
         self.assertGreater(len(ex1_n_rich["prompt"]), len(ex1_n_bal["prompt"]))
         self.assertGreater(len(ex1_n_bal["prompt"]), len(ex1_n_strict["prompt"]))
+
+        # Back-view topless grounding & cast-shadow continuity
+        topless_bal = enhancer.build_enhancer_system_prompt(has_image=True, mode="balanced", instruction="topless", infer_breast_size=True)
+        self.assertIn("back/rear view", topless_bal)
+        self.assertIn("NEVER mention breasts", topless_bal)
+        self.assertIn("cast shadows", topless_bal)
+        ex2_n_bal = json.loads(topless_bal.split("Example 2:\n", 1)[1])
+        self.assertIn("bare back", ex2_n_bal["prompt"])
+        self.assertNotIn("breasts", ex2_n_bal["prompt"].lower())
+        self.assertNotIn("nipples", ex2_n_bal["prompt"].lower())
+
+        # Universal multi-intent routing + valid JSON examples + observed extraction
+        self.assertEqual(enhancer._detect_edit_intent("add text 'OPEN' on the sign"), "text")
+        self.assertEqual(enhancer._detect_edit_intent("change lighting to neon night"), "lighting")
+        self.assertEqual(enhancer._detect_edit_intent("replace background with Tokyo street"), "background")
+        self.assertEqual(enhancer._detect_edit_intent("change car color to matte black"), "object")
+        self.assertEqual(enhancer._detect_edit_intent("topless"), "nudity")
+        self.assertEqual(enhancer._detect_edit_intent("replace denim jacket with red blazer"), "general")
+        for sample_instr in (
+            "add text 'OPEN' on the sign",
+            "change lighting to neon night",
+            "replace background with Tokyo street",
+            "change car color to matte black",
+            "replace denim jacket with red blazer",
+            "topless",
+        ):
+            for m_name in ("strict", "balanced", "rich"):
+                sp = enhancer.build_enhancer_system_prompt(has_image=True, mode=m_name, instruction=sample_instr)
+                ex1_obj = json.loads(sp.split("Example 1:\n", 1)[1].split("\nExample 2:", 1)[0])
+                self.assertTrue(ex1_obj.get("observed") and ex1_obj.get("prompt"))
+        pr, obs = enhancer._parse_enhancer_json('{"observed": "back view, window light", "prompt": "remove t-shirt"}')
+        self.assertEqual(pr, "remove t-shirt")
+        self.assertEqual(obs, "back view, window light")
 
         # 2. JSON {observed, prompt} parser + malformed/truncated JSON fallbacks + plain text fallback
         self.assertEqual(
@@ -588,14 +621,23 @@ class TestAuditRegressions(unittest.TestCase):
                 self.assertGreaterEqual(d_on["summary"]["warnings"], 1)
 
     def test_open_folder_logs_and_diagnostics_report(self) -> None:
+        from fs import APP_VERSION
         from fs.core import comfy
 
         fake_root = self._tmp / "root_diag"
         logs_dir = fake_root / "logs"
         logs_dir.mkdir(parents=True)
-        (logs_dir / "ui_log.txt").write_text("line1\nsample-ui-log-entry\n", encoding="utf-8")
+        (logs_dir / "ui_log.txt").write_text(
+            'line1\nsample-ui-log-entry at C:\\Users\\SecretUserName\\app\n{"prompt": "private secret prompt"}\n',
+            encoding="utf-8",
+        )
 
-        with mock.patch.object(config, "ROOT_DIR", fake_root), mock.patch(
+        fake_cfg = {**config.DEFAULT_APP_CONFIG, "comfy_dir": r"C:\Users\SecretUserName\ComfyUI"}
+        with mock.patch.object(config, "ROOT_DIR", fake_root), mock.patch.object(
+            config, "get_app_config", return_value=fake_cfg
+        ), mock.patch.object(
+            config, "comfy_dir", return_value=r"C:\Users\SecretUserName\ComfyUI"
+        ), mock.patch(
             "os.startfile", create=True
         ) as m_startfile, mock.patch.object(comfy, "check_comfy_online", return_value=False), mock.patch.object(
             comfy, "check_llm_online", return_value=False
@@ -609,9 +651,15 @@ class TestAuditRegressions(unittest.TestCase):
             self.assertEqual(r_diag.status_code, 200)
             txt = r_diag.json()["text"]
             self.assertIn("NoFrame Studio Diagnostics", txt)
+            self.assertIn(f"Version: {APP_VERSION}", txt)
             self.assertIn("=== Config ===", txt)
             self.assertIn("=== Preflight", txt)
             self.assertIn("sample-ui-log-entry", txt)
+            self.assertNotIn("SecretUserName", txt)
+            self.assertIn(r"C:\Users\<USER>\app", txt)
+            self.assertIn(r"C:\\Users\\<USER>\\ComfyUI", txt)
+            self.assertNotIn("private secret prompt", txt)
+            self.assertIn("<REDACTED>", txt)
 
     def test_format_comfy_error_mappings(self) -> None:
         from fs.core import pipeline

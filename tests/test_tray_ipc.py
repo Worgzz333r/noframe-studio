@@ -379,6 +379,25 @@ class TestTrayIPC(unittest.TestCase):
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
+    def test_start_ui_detects_port_conflict_with_foreign_app(self):
+        fs_tray._SERVICE_ERRORS.clear()
+        try:
+            with mock.patch.object(fs_tray, "_port_alive", return_value=True), mock.patch.object(
+                fs_tray, "_is_noframe_ui_alive", return_value=False
+            ), mock.patch.object(
+                fs_tray, "_show_port_conflict_alert"
+            ) as m_alert, mock.patch.object(
+                fs_tray, "_log_service_error", wraps=fs_tray._log_service_error
+            ):
+                # Avoid writing to real logs/ui_log.txt during test
+                with mock.patch("builtins.open", mock.mock_open()):
+                    ok = fs_tray._start_ui()
+            self.assertFalse(ok)
+            self.assertIn("already in use", fs_tray._SERVICE_ERRORS.get("ui", ""))
+            m_alert.assert_called_once_with(fs_tray._get_service_port("ui", fs_tray.UI_PORT))
+        finally:
+            fs_tray._SERVICE_ERRORS.clear()
+
 
 if __name__ == "__main__":
     unittest.main()

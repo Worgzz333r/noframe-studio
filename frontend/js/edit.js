@@ -1206,6 +1206,22 @@ function restoreIdleOrLastStatus() {
   }
 }
 
+function setEnhanceObserved(text) {
+  const row = document.getElementById('enhance-observed-row');
+  const txt = document.getElementById('enhance-observed-text');
+  if (!row || !txt) return;
+  const clean = String(text || '').trim();
+  if (!clean) {
+    txt.textContent = '';
+    row.title = '';
+    row.classList.add('hidden');
+    return;
+  }
+  txt.textContent = clean;
+  row.title = `VLM observed: ${clean}`;
+  row.classList.remove('hidden');
+}
+
 function applyEnhancedPromptResponse(res) {
   const fIn = document.getElementById('final-prompt');
   if (fIn && res?.final_prompt !== undefined) {
@@ -1213,6 +1229,7 @@ function applyEnhancedPromptResponse(res) {
     finalPromptManuallyEdited = false;
     syncClearButtons();
   }
+  setEnhanceObserved(res?.observed || '');
   showToast('Prompt enhanced', 'ok', 2200);
   if (state.queue?.running) {
     enhancing = false;
@@ -1558,6 +1575,7 @@ function applyParamsToEditor(params, { promptRaw = '', finalPrompt = '', preserv
   if (fIn) {
     fIn.value = preserveFinal ? trimmedFinal : (!trimmedRaw && trimmedFinal ? trimmedFinal : '');
   }
+  setEnhanceObserved('');
   finalPromptManuallyEdited = false;
   syncClearButtons();
 
@@ -1706,6 +1724,7 @@ export async function handleEditAction(action, el, ev) {
         inp.value = '';
         inp.focus();
       }
+      setEnhanceObserved('');
       finalPromptManuallyEdited = false;
       syncClearButtons();
       return;
@@ -2067,6 +2086,13 @@ export async function refreshEditCatalogs({ reloadSettings = false } = {}) {
       activePillIds = new Set(Array.isArray(s.pills) ? s.pills : []);
       sliderValues = s.sliders && typeof s.sliders === 'object' ? { ...s.sliders } : {};
       hydrated = true;
+    }
+
+    if (modelDefs.length && !modelDefs.some((m) => m.id === currentSettings.model)) {
+      currentSettings.model =
+        modelsRes.active_model && modelDefs.some((m) => m.id === modelsRes.active_model)
+          ? modelsRes.active_model
+          : modelDefs[0].id;
     }
 
     renderPills();

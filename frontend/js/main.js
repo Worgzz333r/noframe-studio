@@ -14,6 +14,8 @@ import { connectSSE } from './api.js';
 import {
   initSettings,
   loadSettingsData,
+  loadPreflight,
+  dismissOnboardingBanner,
   renderSystemStats,
   renderHeaderBusyDots,
   handleSettingsAction,
@@ -199,6 +201,17 @@ function bindDelegatedActions() {
       case 'switch-tab':
         switchTab(actionEl.dataset.tab);
         break;
+      case 'onboarding-goto-models':
+        switchTab('settings');
+        switchSettingsSection('models');
+        break;
+      case 'onboarding-goto-services':
+        switchTab('settings');
+        switchSettingsSection('services');
+        break;
+      case 'onboarding-dismiss':
+        dismissOnboardingBanner();
+        break;
       case 'open-guide':
         openGuideModal();
         break;
@@ -298,6 +311,10 @@ function bindDelegatedActions() {
       case 'model-downloads-toggle':
       case 'model-downloads-clear':
       case 'model-toggle-catalog':
+      case 'model-download-sam':
+      case 'model-select-sam':
+      case 'model-delete-sam':
+      case 'model-delete-local':
       case 'set-custom-dl-slot':
       case 'toggle-custom-dl':
         runSafeAction(handleSettingsAction(action, actionEl, ev));
@@ -391,6 +408,11 @@ function bindDelegatedActions() {
       // Mask Canvas Editor
       case 'mc-open':
       case 'mc-tool':
+      case 'mc-wand-mode':
+      case 'mc-wand-op':
+      case 'mc-wand-level':
+      case 'mc-wand-apply':
+      case 'mc-wand-cancel':
       case 'mc-grow':
       case 'mc-shrink':
       case 'mc-invert':
@@ -521,7 +543,11 @@ function init() {
   });
 
   const hashTab = (location.hash || '').replace(/^#/, '').split('/')[0];
-  switchTab(TAB_PAGES[hashTab] ? hashTab : 'qwen', { animate: false });
+  const initialTab = TAB_PAGES[hashTab] ? hashTab : 'qwen';
+  switchTab(initialTab, { animate: false });
+  if (initialTab !== 'settings') {
+    loadPreflight({ autoExpandOnIssue: false }).catch(() => {});
+  }
 
   connectSSE({
     onQueueState: (q) => {

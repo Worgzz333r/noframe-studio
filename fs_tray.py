@@ -1,13 +1,11 @@
 """
-Filthy Studios — системний трей-менеджер сервісів.
-Запуск: .venv/Scripts/pythonw.exe fs_tray.py   (без консольного вікна)
-       або через filthy_studios.vbs (ярлик робочого столу)
-
-Дизайн popup — 1:1 з HTML-макета (C:\\Users\\<USER>\\Downloads\\tray_popup.py).
+NoFrame Studio — system tray service manager.
+Launch: .venv/Scripts/pythonw.exe fs_tray.py   (no console window)
+        or via noframe_studio.vbs / start_studio.bat
 """
 
 from __future__ import annotations
-import os, sys, time, json, queue, secrets, shlex, threading, webbrowser, subprocess, ctypes, ctypes.wintypes, atexit
+import os, sys, time, json, queue, secrets, shlex, socket, threading, webbrowser, subprocess, ctypes, ctypes.wintypes, atexit
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import tkinter as tk
 from tkinter import filedialog
@@ -43,8 +41,8 @@ try:
     LLM_DIR   = _cfg.llm_dir()
 except Exception:
     _cfg = None
-    COMFY_DIR = r"D:\AI\ComfyUI"
-    LLM_DIR   = r"D:\AI\llm"
+    COMFY_DIR = os.path.abspath(os.path.join(APP_DIR, "..", "ComfyUI"))
+    LLM_DIR   = os.path.abspath(os.path.join(APP_DIR, "..", "llm"))
 
 _IPC_PORT = 0
 _IPC_TOKEN = ""
@@ -52,7 +50,7 @@ IPC_FILE_PATH = os.path.join(APP_DIR, "logs", "tray_ipc.json")
 
 COMFY_PORT = 8188
 LLM_PORT   = 8081
-UI_PORT    = 7860
+UI_PORT    = int(os.environ.get("FS_PORT", "7870") or "7870")
 NO_WINDOW  = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 BG_WORKER_FLAGS = NO_WINDOW | getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)
 
@@ -446,6 +444,26 @@ def _port_alive(port: int, path: str = "/api/health") -> bool:
         return False
 
 
+def _tcp_port_in_use(port: int, timeout: float = 0.4) -> bool:
+    try:
+        with socket.create_connection(("127.0.0.1", int(port)), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+def _is_noframe_ui_alive(port: int, timeout: float = 1.2) -> bool:
+    """Verify port is served specifically by NoFrame Studio (status=='ok' and non-empty build_id)."""
+    try:
+        with urlopen(f"http://127.0.0.1:{port}/api/health", timeout=timeout) as r:
+            if getattr(r, "status", 200) != 200:
+                return False
+            data = json.loads(r.read(4096).decode("utf-8"))
+        return isinstance(data, dict) and data.get("status") == "ok" and bool(str(data.get("build_id") or "").strip())
+    except Exception:
+        return False
+
+
 # ── Завершення процесу на порту ──────────────────────────────────────────────
 def _kill_port(port: int) -> None:
     try:
@@ -684,6 +702,37 @@ _SERVICE_ERRORS: dict[str, str] = {}
 _SERVICE_ERR_LOCK = threading.Lock()
 _ICON_LOCK = threading.Lock()
 _SERVICE_LOCKS = {k: threading.Lock() for k in ("ui", "comfy", "llm")}
+_PORT_ALERT_OPEN = False
+_PORT_ALERT_LOCK = threading.Lock()
+
+
+def _show_port_conflict_alert(port: int) -> None:
+    """Show a non-blocking Windows warning dialog (one at a time) when UI port is occupied."""
+    global _PORT_ALERT_OPEN
+    if sys.platform != "win32" or os.environ.get("FS_NO_POPUP") == "1":
+        return
+    with _PORT_ALERT_LOCK:
+        if _PORT_ALERT_OPEN:
+            return
+        _PORT_ALERT_OPEN = True
+
+    def _popup() -> None:
+        global _PORT_ALERT_OPEN
+        try:
+            ctypes.windll.user32.MessageBoxW(
+                0,
+                f"NoFrame Studio UI cannot start because port {port} is already in use by another application.\n\n"
+                "Close the conflicting app or set FS_PORT to another port.",
+                "NoFrame Studio — Port Conflict",
+                0x30,
+            )
+        except Exception:
+            pass
+        finally:
+            with _PORT_ALERT_LOCK:
+                _PORT_ALERT_OPEN = False
+
+    threading.Thread(target=_popup, daemon=True).start()
 
 
 def _clear_service_error(key: str) -> None:
@@ -897,13 +946,19 @@ def _open_ui_in_browser() -> None:
 
 def _start_ui() -> bool:
     ui_port = _get_service_port("ui", UI_PORT)
-    if _port_alive(ui_port):
-        _clear_service_error("ui")
-        # Існуюча вкладка: підняти вікно браузера з нею. Нова вкладка —
-        # тільки якщо вікна з заголовком «Filthy Studios» немає.
-        if not _focus_ui_window():
-            webbrowser.open(f"http://127.0.0.1:{ui_port}")
-        return True
+    if _port_alive(ui_port) or _tcp_port_in_use(ui_port):
+        if _is_noframe_ui_alive(ui_port):
+            _clear_service_error("ui")
+            if not _focus_ui_window():
+                webbrowser.open(f"http://127.0.0.1:{ui_port}")
+            return True
+        _log_service_error(
+            "ui",
+            "ui_log.txt",
+            f"Port {ui_port} is already in use by another application. Close it or set FS_PORT to another port.",
+        )
+        _show_port_conflict_alert(ui_port)
+        return False
     procs = _ui_procs()
     if procs:
         try:
@@ -1436,7 +1491,10 @@ class FSTray:
         # 1. ЗУПИНЯЄТЬСЯ — жовтий ПОНАД УСЕ
         if now - last_stop < _STOP_SECS:
             return "wait"
-        alive = _port_alive(eff_port, path) if path else _port_alive(eff_port)
+        if key == "ui":
+            alive = _is_noframe_ui_alive(eff_port)
+        else:
+            alive = _port_alive(eff_port, path) if path else _port_alive(eff_port)
         if alive:
             return "on"
         # 2. СТАРТУЄ або ПІДВИСАЄ (порт таймаутить, але процес живий) — жовтий
@@ -1846,9 +1904,8 @@ if __name__ == "__main__":
     _TRAY_MUTEX_HANDLE = _tray_mutex
     if _k32 and not _tray_mutex:
         from_bat = os.environ.get("FS_STARTUP_BROWSER") == "1"
-        # 1. Якщо UI вже працює на порті 7860 — не показуємо діалогів і не дублюємо вкладку,
-        # якщо запуск із start_studio.bat (який сам уже відкрив startup.html).
-        if _port_alive(UI_PORT):
+        # 1. If NoFrame UI is already serving on UI_PORT — focus it without duplicating tabs.
+        if _is_noframe_ui_alive(UI_PORT):
             if not from_bat:
                 _open_ui_in_browser()
             _try_activate_existing_instance(open_browser=False)

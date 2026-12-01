@@ -40,3 +40,6 @@ fs_jobs.json.tmp
 sliders.json
 sliders.json.tmp
 sliders.json.bak
+
+# локальні ONNX-моделі (SAM 2.1 тощо)
+models/

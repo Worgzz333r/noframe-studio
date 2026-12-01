@@ -967,7 +967,7 @@ class TestJobQueue(_SandboxMixin, unittest.TestCase):
         detail = q.get_job_detail(rec["job_id"])
         staged_img = Path(detail["files"]["image"])
         with mock.patch("fs.api.routes_edit.queue_core.get_queue", return_value=q):
-            c = TestClient(app, base_url="http://127.0.0.1:7860")
+            c = TestClient(app, base_url="http://127.0.0.1:7870")
             # Simulate race where os.path.isfile returned True or path disappeared right before read_bytes
             with mock.patch.object(Path, "read_bytes", side_effect=FileNotFoundError("vanished")):
                 r = c.get(f"/media/queue/{rec['job_id']}/image")

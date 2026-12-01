@@ -500,6 +500,46 @@ def _is_nudity_instruction(instruction: str) -> bool:
     return bool(instruction and _NUDITY_RE.search(instruction))
 
 
+_TEXT_INTENT_RE = re.compile(
+    r'(?:["\'«»][^"\'«»]{1,60}["\'«»]|\b(?:text|typography|lettering|logo|sign(?:board)?|caption|headline|banner|poster|watermark|subtitle|напис\w*|текст\w*|логотип\w*|вивіск\w*|шрифт\w*)\b)',
+    re.IGNORECASE,
+)
+_LIGHTING_INTENT_RE = re.compile(
+    r'\b(?:relight\w*|lighting|light\s+source|backlight\w*|rim\s+light|sunlight|sunset|sunrise|golden\s+hour|moonlight|neon|nighttime|night\s+time|daylight|cast\s+shadow\w*|освітл\w*|світл\w*|неон\w*|захід\s+сонц\w*|тінь|тіней|тіні)\b',
+    re.IGNORECASE,
+)
+_BG_INTENT_RE = re.compile(
+    r'\b(?:background|backdrop|scenery|location|environment|bokeh|blur\s+(?:the\s+)?(?:bg|background)|задн[іь]\w*\s+план\w*|фон\w*|локаці\w*|розмий\w*\s+фон\w*)\b',
+    re.IGNORECASE,
+)
+_CLOTHING_WORDS_RE = re.compile(
+    r'\b(?:clothes|clothing|outfit|dress|jacket|coat|shirt|t-shirt|tee|top|blouse|sweater|hoodie|pants|jeans|shorts|skirt|suit|bra|underwear|bikini|swimwear|lingerie|одяг\w*|сукн\w*|куртк\w*|футболк\w*|майк\w*|штан\w*|джинс\w*|шорт\w*|спідниц\w*|костюм\w*)\b',
+    re.IGNORECASE,
+)
+_OBJECT_INTENT_RE = re.compile(
+    r'\b(?:car|vehicle|bike|motorcycle|table|chair|sofa|couch|bed|cup|mug|glass|bottle|phone|laptop|camera|book|flower|tree|building|house|room|wall|floor|window|door|sky|cloud|water|dog|cat|animal|glasses|sunglasses|hat|watch|bag|ring|tattoo|авто\w*|машин\w*|стіл|стол\w*|крісл\w*|диван\w*|чашк\w*|пляшк\w*|телефон\w*|будин\w*|стін\w*|небо|дерев\w*|окуляр\w*|капелюх\w*|сумк\w*|тату\w*)\b',
+    re.IGNORECASE,
+)
+
+
+def _detect_edit_intent(instruction: str) -> str:
+    """Classify an edit instruction into a broad visual intent for tailored few-shot grounding."""
+    s = (instruction or "").strip()
+    if not s:
+        return "general"
+    if _is_nudity_instruction(s):
+        return "nudity"
+    if _TEXT_INTENT_RE.search(s):
+        return "text"
+    if _BG_INTENT_RE.search(s):
+        return "background"
+    if _LIGHTING_INTENT_RE.search(s):
+        return "lighting"
+    if _OBJECT_INTENT_RE.search(s) and not _CLOTHING_WORDS_RE.search(s):
+        return "object"
+    return "general"
+
+
 def normalize_enhancer_mode(mode: Any) -> str:
     m = str(mode or "balanced").strip().lower()
     return m if m in ENHANCER_MODES else "balanced"
@@ -554,8 +594,9 @@ def build_enhancer_system_prompt(
     )
 
     sections.append(
-        "Skin & texture continuity: Whenever an edit reveals or modifies skin, inspect the visible skin around the target area and name its real visual traits concretely on the newly exposed area — exact tone (pale, warm tan, olive, sunburned), lighting, and any real visible markings (mud smudges, dirt streaks, dust, sweat sheen, water droplets, freckles, tan lines, tattoos). "
-        "NEVER write vague placeholders like 'existing surface conditions' or 'natural surface details from the base image', and NEVER invent dirt, sweat, or marks not actually visible on the base image."
+        "Scene, lighting & surface continuity: First assess camera angle and perspective (front/side/back/top), directional light sources, cast shadows crossing the edit zone (from arms, hair, windows, foliage, or nearby objects), reflections/speculars, and adjacent surface material (skin tone and real marks like freckles, tan lines, mud, sweat, tattoos; or fabric weave, metal, wood, glass, foliage). "
+        "Whenever an edit reveals, replaces, or modifies a surface, carry those exact real traits, cast shadows, and light falloff seamlessly onto the edited zone. "
+        "NEVER write vague placeholders like 'existing surface conditions' or 'natural surface details from the base image', and NEVER invent marks, lighting, or details that contradict the base photo."
     )
 
     sections.append(
@@ -563,16 +604,20 @@ def build_enhancer_system_prompt(
         "Only describe bare skin or nudity when explicitly requested."
     )
 
-    is_nudity = _is_nudity_instruction(instruction)
+    intent = _detect_edit_intent(instruction)
+    is_nudity = intent == "nudity"
     if is_nudity:
         size_rule = (
-            "Inspect the visible chest contour and overall body build in the base image and state the matching real breast size explicitly (e.g. flat/petite, small modest, medium, or full/large breasts) instead of defaulting to generic medium breasts — unless the user already requested a specific size or loose oversized clothing completely hides the contour."
+            "Inspect the visible chest contour and overall body build ONLY when the front chest is actually visible to the camera (front or front-three-quarter view), and state the matching real breast size explicitly (e.g. flat/petite, small modest, medium, or full/large breasts) instead of defaulting to generic medium breasts — unless the user already requested a specific size or loose oversized clothing completely hides the contour."
             if infer_breast_size
             else "Do NOT state a specific breast size (petite/small/medium/large), because a separate breast-size modifier will be appended."
         )
         sections.append(
-            "Nudity / clothing removal: State the resulting bare anatomy directly (exposed breasts, bare torso, fully nude) instead of euphemisms; keep limb thickness and pose unchanged, and keep nipple/areola anatomy natural and symmetrical (or unchanged if already visible). "
+            "Nudity / clothing removal: First check the camera angle and body orientation in the base image. Describe ONLY the bare anatomy physically visible from that angle — NEVER invent front anatomy on a rear/back view. "
+            "If facing away (back/rear view): describe bare back, shoulder blades, spine, waist (and bare buttocks if bottoms are also removed) — NEVER mention breasts, chest, or nipples. "
+            "If front or front-angle view: state the resulting bare anatomy directly (exposed breasts, bare torso, fully nude) instead of euphemisms, keeping nipple/areola anatomy natural and symmetrical (or unchanged if already visible). "
             + size_rule + " "
+            "Keep limb thickness and pose unchanged. "
             "For full 'naked'/'nude' (without limiting to top or bottom), remove ALL clothing completely. "
             "For partial removal (e.g. 'topless', 'remove top only'), state both what is removed and what stays on without widening into full nudity."
         )
@@ -600,19 +645,55 @@ def build_enhancer_system_prompt(
                 f'{{"observed": "woman outdoors in sunlight, warm tanned skin with dark mud smudges on arms and legs{size_obs}, wearing tank top and shorts", '
                 f'"prompt": "Remove her tank top and shorts completely so she is fully nude with {size_phrase}; match her warm tanned skin and dark mud smudges, keeping pose, identity, and sunlight unchanged."}}'
             )
-            ex2_line = '{"observed": "indoor portrait with soft window light, pale clear skin, cluttered room behind", "prompt": "Keep facial identity, pose, and window light unchanged; blur the cluttered room behind into soft bokeh."}'
+            ex2_line = '{"observed": "back view of woman facing away indoors, directional window light casting a diagonal shadow across her upper back, pale skin, wearing a black t-shirt and jeans", "prompt": "Remove her black t-shirt so her bare back, shoulder blades, and waist are exposed while her jeans, pose, and diagonal window shadow stay unchanged across her pale skin."}'
         elif mode == "rich":
             ex1_line = (
                 f'{{"observed": "woman outdoors in late-afternoon sunlight, warm tanned skin with smeared dark mud streaks on arms and legs{size_obs}, wearing a fitted tank top and shorts", '
                 f'"prompt": "Remove her tank top and shorts completely, leaving her fully nude with {size_phrase} and unchanged limb thickness while preserving her exact pose, facial identity, and outdoor setting. Warm golden sunlight rakes across her skin, casting soft directional shadows that highlight her bare chest, torso, and hips in the same warm tanned tone with smeared dark mud streaks matching her arms and legs. Natural film-like grain, realistic skin pores, and shallow depth of field stay cohesive across the entire photograph."}}'
             )
-            ex2_line = '{"observed": "indoor portrait with directional soft window light, pale clear skin with subtle freckles, cluttered room behind", "prompt": "Preserve her facial identity, expression, posture, and the cool directional window light falling gently across her cheekbones and pale freckled skin. Transform the cluttered room behind her into a creamy, out-of-focus background with smooth circular bokeh highlights and natural ambient falloff, keeping the foreground sharp with authentic 50mm lens depth and organic shadow transitions."}'
+            ex2_line = '{"observed": "back view of woman facing away indoors, directional window light casting a diagonal shadow across her upper back, pale skin, wearing a black t-shirt and jeans", "prompt": "Remove her black t-shirt completely, exposing her bare back, shoulder blades, and waist while keeping her jeans, hair, posture, and indoor setting unchanged. Directional window light and the dark diagonal cast shadow continue uninterrupted across her newly exposed pale skin with natural shadow falloff, fine skin texture, and authentic camera grain."}'
         else:
             ex1_line = (
                 f'{{"observed": "woman outdoors in warm sunlight, warm tanned skin with dark mud smudges on arms and legs{size_obs}, wearing a fitted tank top and shorts", '
                 f'"prompt": "Remove her tank top and shorts completely, leaving her fully nude with {size_phrase} while her pose, facial identity, warm sunlight, and background stay unchanged; the newly exposed chest, torso, and hips continue the same warm tanned skin tone and smeared dark mud smudges visible on her arms and legs, with unchanged limb thickness."}}'
             )
-            ex2_line = '{"observed": "indoor portrait with soft window light, pale clear skin, cluttered room behind", "prompt": "Keep the person\'s facial identity, pose, framing, and soft window lighting unchanged; soften the cluttered room behind them into a smooth shallow-depth bokeh."}'
+            ex2_line = '{"observed": "back view of woman facing away indoors, directional window light casting a diagonal shadow across her upper back, pale skin, wearing a black t-shirt and jeans", "prompt": "Remove her black t-shirt completely so her bare back, shoulder blades, and waist are exposed while her jeans, hair, pose, and background stay unchanged; her pale skin tone and the diagonal window light and cast shadow continue uninterrupted across her bare back."}'
+        examples_block = f"Example 1:\n{ex1_line}\nExample 2:\n{ex2_line}"
+    elif intent == "text":
+        if mode == "strict":
+            ex1_line = '{"observed": "angled storefront glass window in overcast daylight, weathered wooden frame, existing painted text", "prompt": "Replace the painted window text with crisp white serif lettering reading \\"OPEN DAILY\\", matching the glass angle, subtle reflections, and overcast lighting."}'
+        elif mode == "rich":
+            ex1_line = '{"observed": "angled storefront glass window in soft overcast daylight, subtle street reflections across the glass, weathered dark wooden frame", "prompt": "Replace the existing storefront lettering with clean, hand-painted white serif text reading \\"OPEN DAILY\\" aligned accurately to the window perspective. Keep the weathered dark wooden frame, subtle daytime street reflections gliding across the glass surface, and soft overcast shadow depth unchanged with natural photographic sharpness."}'
+        else:
+            ex1_line = '{"observed": "angled storefront glass window in overcast daylight with subtle reflections and weathered wooden frame", "prompt": "Replace the existing lettering on the glass window with crisp white serif text reading \\"OPEN DAILY\\" aligned to the window perspective, preserving the wooden frame and subtle glass reflections."}'
+        ex2_line = '{"observed": "indoor portrait with soft window light, pale clear skin, cluttered room behind", "prompt": "Keep facial identity, pose, and window light unchanged; soften the cluttered room behind into smooth bokeh."}'
+        examples_block = f"Example 1:\n{ex1_line}\nExample 2:\n{ex2_line}"
+    elif intent == "lighting":
+        if mode == "strict":
+            ex1_line = '{"observed": "portrait on overcast city street, flat cool daylight, dark coat, neutral concrete background", "prompt": "Relight the scene with warm golden sunset light from the right, casting soft warm highlights across her face and coat with cool blue-gray ambient shadows, keeping pose and identity unchanged."}'
+        elif mode == "rich":
+            ex1_line = '{"observed": "outdoor portrait on an overcast city street, cool flat ambient light, dark wool coat, concrete buildings behind", "prompt": "Transform the flat overcast lighting into warm late-afternoon golden sunlight raking across the scene from the right, creating soft amber highlights along her cheekbone, hair, and wool coat while deep cool ambient shadows settle naturally on the opposite side. Keep her facial identity, expression, pose, clothing, and city background unchanged with authentic photographic contrast and natural film grain."}'
+        else:
+            ex1_line = '{"observed": "outdoor portrait in flat cool overcast daylight, dark wool coat, city street behind", "prompt": "Relight the scene with warm golden sunset light coming from the right, adding natural amber rim highlights and soft directional shadows across her face and coat while keeping her identity, pose, outfit, and street background intact."}'
+        ex2_line = '{"observed": "indoor portrait with soft window light, pale clear skin, cluttered room behind", "prompt": "Keep facial identity, pose, and window light unchanged; soften the cluttered room behind into smooth bokeh."}'
+        examples_block = f"Example 1:\n{ex1_line}\nExample 2:\n{ex2_line}"
+    elif intent == "background":
+        if mode == "strict":
+            ex1_line = '{"observed": "close-up subject in front of plain gray wall, soft cool overhead light, sharp focus", "prompt": "Replace the plain gray wall with a blurred evening Tokyo street glowing with warm neon signs, adding subtle matching rim light along the subject\'s edges while keeping identity and pose unchanged."}'
+        elif mode == "rich":
+            ex1_line = '{"observed": "medium portrait against a plain gray indoor wall, soft cool top light, crisp foreground focus", "prompt": "Replace the plain gray wall behind the subject with a vibrant evening Tokyo street filled with softly out-of-focus neon signs, wet pavement reflections, and warm shopfront glow. Preserve the subject\'s exact facial identity, pose, clothing, and foreground sharpness while blending subtle warm magenta and cyan rim light naturally along their shoulders and hair."}'
+        else:
+            ex1_line = '{"observed": "medium portrait against a plain gray wall under soft cool lighting", "prompt": "Replace the plain gray background with a shallow-depth evening Tokyo street glowing with out-of-focus neon lights, wrapping subtle matching rim light onto the subject\'s edges while keeping their identity, pose, and clothing unchanged."}'
+        ex2_line = '{"observed": "indoor portrait with soft window light, pale clear skin, cluttered room behind", "prompt": "Keep facial identity, pose, and window light unchanged; soften the cluttered room behind into smooth bokeh."}'
+        examples_block = f"Example 1:\n{ex1_line}\nExample 2:\n{ex2_line}"
+    elif intent == "object":
+        if mode == "strict":
+            ex1_line = '{"observed": "red sedan parked on wet asphalt under cloudy sky, crisp reflections, soft contact shadow beneath", "prompt": "Repaint the red sedan matte charcoal black while keeping all sky reflections, body lines, wheels, wet asphalt, and contact shadow underneath unchanged."}'
+        elif mode == "rich":
+            ex1_line = '{"observed": "glossy red sedan parked on damp asphalt under an overcast sky, soft diffused reflections along the hood and doors, dark contact shadow underneath", "prompt": "Change the red sedan\'s body paint to a sleek matte charcoal black finish while keeping the chrome trim, headlights, wheels, license plate, damp asphalt, and surrounding street unchanged. Diffused cloudy-sky reflections follow the matte contours softly and the dark contact shadow beneath the car stays grounded and natural."}'
+        else:
+            ex1_line = '{"observed": "glossy red sedan parked on damp asphalt under overcast sky with sky reflections and dark shadow beneath", "prompt": "Repaint the red sedan matte charcoal black while keeping its body shape, trim, wheels, damp asphalt, and dark contact shadow underneath unchanged, with soft overcast sheen across the matte panels."}'
+        ex2_line = '{"observed": "indoor portrait with soft window light, pale clear skin, cluttered room behind", "prompt": "Keep facial identity, pose, and window light unchanged; soften the cluttered room behind into smooth bokeh."}'
         examples_block = f"Example 1:\n{ex1_line}\nExample 2:\n{ex2_line}"
     elif mode == "strict":
         examples_block = (
@@ -638,43 +719,61 @@ def build_enhancer_system_prompt(
 
     sections.append(
         'Output format: Return ONLY a single valid JSON object with two string keys and nothing else:\n'
-        '{"observed": "brief factual note of what is visibly on the base image in/around the edit zone (skin tone, lighting, clothing, any real dirt/sweat/tattoos)", "prompt": "final English edit prompt for Qwen Image Edit grounded in observed details"}\n\n'
+        '{"observed": "brief factual note of camera angle/orientation (front/side/back view) and what is visibly on/around the edit zone (skin tone, directional light & cast shadows, clothing, any real dirt/sweat/tattoos)", "prompt": "final English edit prompt for Qwen Image Edit grounded in observed details"}\n\n'
         + examples_block
     )
     return "\n\n".join(sections)
 
 
-def _parse_enhancer_output(raw_text: str) -> str:
-    """Extract the final prompt string from JSON ({observed, prompt}) or plain-text fallback."""
+def _extract_json_str_field(text: str, pattern: str, trunc_pattern: str | None = None) -> str:
+    m = re.search(pattern, text, flags=re.S)
+    if m:
+        try:
+            return str(json.loads(f'"{m.group(1)}"')).strip()
+        except ValueError:
+            return m.group(1).replace('\\"', '"').replace("\\n", " ").strip()
+    if trunc_pattern:
+        m_trunc = re.search(trunc_pattern, text, flags=re.S)
+        if m_trunc:
+            raw_val = m_trunc.group(1).rstrip("\\")
+            try:
+                val = str(json.loads(f'"{raw_val}"'))
+            except ValueError:
+                val = raw_val.replace('\\"', '"').replace("\\n", " ")
+            return val.strip().rstrip(",").strip()
+    return ""
+
+
+def _parse_enhancer_json(raw_text: str) -> tuple[str, str]:
+    """Extract (prompt, observed) from JSON ({observed, prompt}) or plain-text fallback."""
     text = _strip_think(raw_text or "")
     text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text, flags=re.S).strip()
     if not text:
-        return ""
+        return "", ""
     if text.startswith("{"):
         try:
             parsed = json.loads(text)
             if isinstance(parsed, dict):
                 val = str(parsed.get("prompt") or parsed.get("rewritten_prompt") or "").strip()
+                obs = str(parsed.get("observed") or "").strip()
                 if val:
-                    return val
+                    return val, obs
         except ValueError:
-            # Regex fallback if 4B produced slightly malformed/truncated JSON
-            m = re.search(r'"(?:prompt|rewritten_prompt)"\s*:\s*"((?:\\.|[^"\\])*)"', text, flags=re.S)
-            if m:
-                try:
-                    return json.loads(f'"{m.group(1)}"').strip()
-                except ValueError:
-                    return m.group(1).replace('\\"', '"').replace("\\n", " ").strip()
-            m_trunc = re.search(r'"(?:prompt|rewritten_prompt)"\s*:\s*"((?:\\.|[^"\\])+)$', text, flags=re.S)
-            if m_trunc:
-                raw_val = m_trunc.group(1).rstrip("\\")
-                try:
-                    val = json.loads(f'"{raw_val}"')
-                except ValueError:
-                    val = raw_val.replace('\\"', '"').replace("\\n", " ")
-                return val.strip().rstrip(",").strip()
-        return ""
-    return text
+            obs = _extract_json_str_field(text, r'"observed"\s*:\s*"((?:\\.|[^"\\])*)"')
+            val = _extract_json_str_field(
+                text,
+                r'"(?:prompt|rewritten_prompt)"\s*:\s*"((?:\\.|[^"\\])*)"',
+                r'"(?:prompt|rewritten_prompt)"\s*:\s*"((?:\\.|[^"\\])+)$',
+            )
+            if val:
+                return val, obs
+        return "", ""
+    return text, ""
+
+
+def _parse_enhancer_output(raw_text: str) -> str:
+    """Extract the final prompt string from JSON ({observed, prompt}) or plain-text fallback."""
+    return _parse_enhancer_json(raw_text)[0]
 
 
 def _post_llm_json(
@@ -759,6 +858,7 @@ def enhance_prompt(
     mode: str = "balanced",
     infer_breast_size: bool = True,
     cancel_event: threading.Event | None = None,
+    meta_out: dict[str, str] | None = None,
 ) -> str:
     """Expand short user edit instruction into a detailed photographic prompt using Qwen3-VL 4B."""
     instr = (prompt or "").strip()
@@ -871,12 +971,14 @@ def enhance_prompt(
             timeout=300,
             cancel_event=cancel_event,
         )
-        candidate = _parse_enhancer_output(_extract_choice_content(out))
+        candidate, observed = _parse_enhancer_json(_extract_choice_content(out))
         if is_llm_refusal(candidate):
             refused = True
             continue
         text = candidate
         if text and not re.search(r"[\u4e00-\u9fff]", text):
+            if meta_out is not None and observed:
+                meta_out["observed"] = observed
             break
     if not text and refused:
         raise RuntimeError("LLM refused this prompt — edit manually or switch to an uncensored GGUF.")

@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import asyncio
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Body
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
-from fs.core import models_manager
+from fs.core import models_manager, queue as queue_core
 
 router = APIRouter(prefix="/api", tags=["models"])
 
@@ -19,6 +19,15 @@ class ModelDownloadBody(BaseModel):
     slot: str | None = None
     filename: str | None = None
     activate: bool = True
+
+
+class ModelDeleteBody(BaseModel):
+    slot: str
+    name: str
+
+
+class SamVariantBody(BaseModel):
+    variant: str = "sam2.1-tiny"
 
 
 @router.get("/models/inventory")
@@ -78,3 +87,49 @@ async def post_models_catalog_discard_partial(catalog_id: str):
 async def post_models_downloads_clear():
     cleared = await asyncio.to_thread(models_manager.get_downloader().clear_finished)
     return {"ok": True, "cleared": cleared}
+
+
+@router.post("/models/delete")
+async def post_models_delete(body: ModelDeleteBody):
+    snap = await asyncio.to_thread(queue_core.get_queue().snapshot)
+    if snap.get("running") or snap.get("current_job") or (snap.get("items") or []):
+        return JSONResponse(
+            {
+                "ok": False,
+                "error": "queue_active",
+                "message": "Cannot delete a model while the generation queue is active.",
+            },
+            status_code=409,
+        )
+    try:
+        return await asyncio.to_thread(models_manager.delete_local_model, body.slot, body.name)
+    except FileNotFoundError as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=404)
+    except models_manager.DownloadConflictError as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=409)
+    except ValueError as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+
+
+@router.post("/models/sam/download")
+async def post_models_sam_download(body: SamVariantBody | None = Body(default=None)):
+    variant = body.variant if body is not None else "sam2.1-tiny"
+    try:
+        dl = await asyncio.to_thread(models_manager.get_downloader().enqueue_sam2_variant, variant)
+        return {"ok": True, "download": dl}
+    except models_manager.DownloadConflictError as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=409)
+    except ValueError as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+
+
+@router.post("/models/sam/delete")
+async def post_models_sam_delete(body: SamVariantBody):
+    try:
+        return await asyncio.to_thread(models_manager.delete_sam2_variant, body.variant)
+    except FileNotFoundError as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=404)
+    except models_manager.DownloadConflictError as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=409)
+    except ValueError as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)

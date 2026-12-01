@@ -16,7 +16,7 @@ from typing import Any
 
 from fs.core import config as cfg
 
-QWEN_UNET_UC_INT8 = "qwen-image-2.1-UC-Q6_K-int8.safetensors"
+QWEN_UNET_UC_INT8 = "qwen-image-2.1-UC-int8_convrot.safetensors"
 QWEN_CLIP = "qwen3vl_8b_w4a8.safetensors"
 QWEN_VAE = "qwen_image_2.1_vae_bf16.safetensors"
 

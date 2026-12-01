@@ -35,13 +35,13 @@ DEFAULT_APP_CONFIG: dict[str, Any] = {
     "comfy_dir": str(ROOT_DIR.parent / "ComfyUI"),
     "comfy_python": "",
     "comfy_url": "http://127.0.0.1:8188",
-    "comfy_unet": "qwen-image-2.1-UC-Q6_K-int8.safetensors",
+    "comfy_unet": "qwen-image-2.1-UC-int8_convrot.safetensors",
     "comfy_clip": "qwen3vl_8b_w4a8.safetensors",
     "comfy_vae": "qwen_image_2.1_vae_bf16.safetensors",
     "comfy_upscaler": "4x-UltraSharp.pth",
     "llm_dir": str(ROOT_DIR.parent / "llm"),
     "llm_url": "http://127.0.0.1:8081",
-    "llm_model": "Qwen3-VL-4B-Q4_K_M.gguf",
+    "llm_model": "Huihui-Qwen3-VL-4B-Instruct-abliterated-Q4_K_M.gguf",
     "llm_mmproj": "mmproj-F16.gguf",
     "vram_profile": "8gb",
     "comfy_extra_args": "",
@@ -50,6 +50,7 @@ DEFAULT_APP_CONFIG: dict[str, Any] = {
     "auto_start_llm": True,
     "history_limit": 0,  # 0 = Unlimited until user picks a cap
     "save_format": "png",  # "png" | "webp"
+    "sam_variant": "auto",  # "auto" | "sam2.1-base-plus" | "sam2.1-tiny" | "off"
 }
 
 DEFAULT_UI_SETTINGS: dict[str, Any] = {
@@ -229,6 +230,17 @@ def _validate_vram_profile(raw: str) -> str:
     return cleaned
 
 
+_SAM_VARIANTS = ("auto", "sam2.1-base-plus", "sam2.1-tiny", "off")
+
+
+def _validate_sam_variant(raw: str) -> str:
+    cleaned = raw.strip().lower().replace("_", "-")
+    if cleaned not in _SAM_VARIANTS:
+        allowed = ", ".join(_SAM_VARIANTS)
+        raise ValueError(f"sam_variant must be one of: {allowed}")
+    return cleaned
+
+
 def _validate_extra_args(raw: str) -> str:
     cleaned = raw.strip()
     if len(cleaned) > 500:
@@ -338,6 +350,10 @@ def save_app_config(patch: dict[str, Any]) -> dict[str, Any]:
                     raise ValueError("history_limit must be a non-negative integer")
             elif k == "save_format":
                 cur[k] = "webp" if str(v).lower() == "webp" else "png"
+            elif k == "sam_variant":
+                if not isinstance(v, str):
+                    raise ValueError("sam_variant must be a string")
+                cur[k] = _validate_sam_variant(v)
         _atomic_write_json(APP_CONFIG_PATH, cur)
         _CONFIG_CACHE = cur
         return get_app_config()
@@ -469,6 +485,11 @@ def history_limit() -> int:
 def save_format() -> str:
     fmt = str(cfg("save_format", "png")).lower()
     return "webp" if fmt == "webp" else "png"
+
+
+def sam_variant() -> str:
+    val = str(cfg("sam_variant", "auto") or "auto").strip().lower().replace("_", "-")
+    return val if val in _SAM_VARIANTS else "auto"
 
 
 # ── UI settings v2 (ui_settings_v2.json) ─────────────────────────────────────

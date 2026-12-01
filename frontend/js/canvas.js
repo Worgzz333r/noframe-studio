@@ -13,6 +13,7 @@
 import { state, setState } from './state.js';
 import { showToast, showConfirmModal, isConfirmModalOpen } from './dom.js';
 import { isViewerOpen } from './viewer.js';
+import { computeWandMask } from './wand_algo.js';
 
 const MAXSIDE = 2560;
 const MAX_UNDO = 30;
@@ -29,11 +30,14 @@ const IDB_IMG_KEY = 'canvas_image';
 const IDB_MASK_KEY = 'canvas_mask';
 const IMAGE_PERSIST_DEBOUNCE_MS = 250;
 const MASK_PERSIST_DEBOUNCE_MS = 1200;
+const SAM_CLIENT_ID = Math.random().toString(36).slice(2, 8);
 
 const S = {
   tool: 'brush', // brush | eraser | lasso | wand
   size: 64,
   tolerance: 32,
+  maskEpoch: 0,
+  imageUid: '',
   w: 0,
   h: 0,
   s: 1,
@@ -696,6 +700,9 @@ function cancelActiveStroke() {
 function setTool(tool) {
   if (!['brush', 'eraser', 'lasso', 'wand'].includes(tool)) return;
   if (S.drawing) cancelActiveStroke();
+  if (S.tool === 'wand' && tool !== 'wand' && samSession.active) {
+    commitSamSession();
+  }
   S.tool = tool;
   if (!els) return;
   els.root.querySelectorAll('[data-tool]').forEach((b) => {
@@ -704,17 +711,25 @@ function setTool(tool) {
   els.stage.classList.remove('brush', 'eraser', 'lasso', 'wand');
   els.stage.classList.add(tool);
 
-  const isWand = tool === 'wand';
-  els.sizeWrap?.classList.toggle('hidden', isWand);
-  els.tolWrap?.classList.toggle('hidden', !isWand);
+  updateWandToolbar();
 
+  if (tool === 'wand' && S.hasImg && isSamActiveMode()) {
+    ensureSamEncoded();
+  }
+
+  updateButtonsAndBadges();
   cursorUpdate();
 }
 
 function updateButtonsAndBadges() {
   if (!els) return;
   const hasAnyPaint = S.hasMask || S.maskPixels > 0;
-  if (els.btnUndo) els.btnUndo.disabled = !S.undo.length;
+  if (els.btnUndo) {
+    els.btnUndo.disabled = !(S.undo.length || samSession.active);
+    els.btnUndo.title = samSession.active
+      ? 'Undo last SAM point/box (Ctrl+Z / Backspace)'
+      : 'Undo (Ctrl+Z)';
+  }
   if (els.btnRedo) els.btnRedo.disabled = !S.redo.length;
   if (els.btnGrow) els.btnGrow.disabled = !hasAnyPaint;
   if (els.btnShrink) els.btnShrink.disabled = !hasAnyPaint;
@@ -733,6 +748,29 @@ function updateButtonsAndBadges() {
       els.statusDot.style.background = 'var(--fs-line-3)';
       els.statusBadge.textContent = 'No image loaded';
       els.statusBadge.style.color = 'var(--fs-mut)';
+    } else if (samEncoding) {
+      els.statusDot.style.background = '#fbbf24';
+      els.statusBadge.textContent = 'SAM analyzing image…';
+      els.statusBadge.style.color = '#fcd34d';
+    } else if (samSession.active) {
+      const pCount = samSession.points.length;
+      const promptDesc = pCount
+        ? `${pCount} pt${pCount > 1 ? 's' : ''}${samSession.box ? ' + box' : ''}`
+        : 'box';
+      const opDesc = samSession.subtract ? ' · sub' : '';
+      els.statusDot.style.background = '#38bdf8';
+      els.statusBadge.textContent = `${promptDesc}${opDesc} · LMB + / RMB − · Click dot or Ctrl+Z: undo · Enter: apply`;
+      els.statusBadge.style.color = '#7dd3fc';
+    } else if (S.tool === 'wand' && isSamActiveMode()) {
+      if (S.hasMask) {
+        els.statusDot.style.background = 'var(--fs-acc)';
+        els.statusBadge.textContent = 'Mask active · Click: +pt · Drag: box · Alt/RMB: −exclude';
+        els.statusBadge.style.color = 'var(--fs-acc)';
+      } else {
+        els.statusDot.style.background = '#38bdf8';
+        els.statusBadge.textContent = 'Smart Wand · Click: +pt · Drag: box · Right-click: −exclude';
+        els.statusBadge.style.color = '#7dd3fc';
+      }
     } else if (S.hasMask) {
       els.statusDot.style.background = 'var(--fs-acc)';
       els.statusBadge.textContent = 'Mask active — red zone only';
@@ -802,6 +840,9 @@ function zoomAt(factor, cx, cy) {
   S.s = ns;
   S.userZoomed = true;
   applyView();
+  if (samSession.active || samSession.draggingBox) {
+    renderSamOverlay();
+  }
 }
 
 function stageCenter() {
@@ -979,6 +1020,7 @@ function commitDirtyStroke(strokeSpec = null) {
   }
 
   if (changed) {
+    S.maskEpoch++;
     pushUndoEntry({ kind: 'patch', x: bx, y: by, w: bw, h: bh, before, after });
   }
   commitMaskChange({ persist: true, maskOnly: true });
@@ -1013,6 +1055,8 @@ function applyHistoryEntry(entry, useBefore) {
 
 function undo() {
   if (!S.hasImg || !S.undo.length) return;
+  if (samSession.active) cancelSamSession();
+  S.maskEpoch++;
   const entry = S.undo.pop();
   applyHistoryEntry(entry, true);
   S.redo.push(entry);
@@ -1021,6 +1065,8 @@ function undo() {
 
 function redo() {
   if (!S.hasImg || !S.redo.length) return;
+  if (samSession.active) cancelSamSession();
+  S.maskEpoch++;
   const entry = S.redo.pop();
   applyHistoryEntry(entry, false);
   S.undo.push(entry);
@@ -1125,131 +1171,596 @@ function lassoPreview() {
  * 1. Robust seed sampling: average 3x3 patch around click point to reject single-pixel noise/grain.
  * 2. Perceptual color space: weighted YCbCr separating Luminance from Chrominance.
  *    Smooth lighting transitions & natural shadows don't break selection, while real color differences stop it.
- * 3. 4-connected BFS flood fill with bounding-box tracking.
+ * 3. Contiguous (4-connected BFS flood fill) or Global (full-image color match).
  * 4. Morphological hole filling: closes isolated 1-2px noise gaps & JPEG compression artifacts.
  * 5. Anti-aliased edge smoothing + subpixel grow: 3x3 box coverage feathering produces soft,
  *    halo-free borders ideal for AI inpainting without harsh 1-bit staircases.
+ * Runs off the main thread in `wand_worker.js` with synchronous fallback if Worker is unavailable.
  */
-function magicWandAt(x, y, subtract = false) {
-  if (!S.hasImg || !S.w || !S.h || !S.alpha) return;
-  const ix = Math.floor(x);
-  const iy = Math.floor(y);
-  if (ix < 0 || iy < 0 || ix >= S.w || iy >= S.h) return;
 
-  const baseData = getBasePixelData();
-  if (!baseData) return;
+let wandWorker = null;
+let wandWorkerFailed = false;
+let wandWorkerSeq = -1;
+let wandReqSeq = 0;
+let wandPending = 0;
+let wandBusyTimer = 0;
+const wandInFlightMeta = new Map();
 
-  const w = S.w;
-  const h = S.h;
-  const total = w * h;
+let samAvailable = null; // null = unknown, true = ready on backend, false = fallback to local worker
+let wandMode = 'sam'; // 'sam' | 'color'
+let wandSubtractPref = false;
+let samEncoding = false;
+let samEncodedKey = '';
+let samEncodePromise = null;
+let samEncodeKeyInFlight = '';
 
-  // 1. Robust seed color sampling (average 3x3 window around click point)
-  let srSum = 0;
-  let sgSum = 0;
-  let sbSum = 0;
-  let sCount = 0;
-  for (let dy = -1; dy <= 1; dy++) {
-    const sy = iy + dy;
-    if (sy < 0 || sy >= h) continue;
-    const srow = sy * w;
-    for (let dx = -1; dx <= 1; dx++) {
-      const sx = ix + dx;
-      if (sx < 0 || sx >= w) continue;
-      const soff = (srow + sx) * 4;
-      srSum += baseData[soff];
-      sgSum += baseData[soff + 1];
-      sbSum += baseData[soff + 2];
-      sCount++;
+let samOverlayCanvas = null;
+let samOverlayCtx = null;
+
+const samSession = {
+  active: false,
+  points: [], // { x, y, label }
+  box: null, // [x1, y1, x2, y2] | null
+  subtract: false,
+  _tempSub: false,
+  level: 'auto', // 'auto' | 's' | 'm' | 'l'
+  resolvedLevel: null,
+  preview: null, // { bMinX, bMinY, bw, bh, maskAlpha } | null
+  history: [], // { type: 'point' } | { type: 'box', prevBox }
+  dragStart: null,
+  dragCurrent: null,
+  dragAlt: false,
+  draggingBox: false,
+  hoveredPointIdx: -1,
+  abortCtrl: null,
+};
+
+function isSamActiveMode() {
+  return samAvailable !== false && wandMode === 'sam';
+}
+
+function updateWandToolbar() {
+  if (!els) return;
+  const isWand = S.tool === 'wand';
+  const samActive = isSamActiveMode();
+  els.toolVsep?.classList.toggle('hidden', isWand && samActive);
+  els.sizeWrap?.classList.toggle('hidden', isWand);
+  els.samWrap?.classList.toggle('hidden', !(isWand && samActive && S.hasImg));
+  els.tolWrap?.classList.toggle('hidden', !isWand || samActive);
+  els.wandToAiBtn?.classList.toggle('hidden', !(isWand && !samActive && samAvailable === true));
+
+  if (els.wandModeBtn) {
+    els.wandModeBtn.textContent = wandMode === 'sam' ? 'AI' : 'Color';
+    els.wandModeBtn.classList.toggle('on', wandMode === 'sam');
+  }
+  if (els.wandOpBtn) {
+    const sub = samSession.active ? samSession.subtract : wandSubtractPref;
+    els.wandOpBtn.textContent = sub ? 'Sub' : 'Add';
+    els.wandOpBtn.classList.toggle('op-sub', sub);
+  }
+  if (els.wandLevelBtns) {
+    els.wandLevelBtns.forEach((btn) => {
+      const lvl = btn.dataset.level;
+      btn.classList.toggle('on', lvl === samSession.level);
+      btn.classList.toggle(
+        'resolved-hint',
+        Boolean(samSession.active && samSession.level === 'auto' && lvl === samSession.resolvedLevel),
+      );
+    });
+  }
+  if (els.wandApplyBtn) {
+    const ready = Boolean(samSession.active && samSession.preview);
+    els.wandApplyBtn.disabled = !ready;
+    els.wandApplyBtn.classList.toggle('apply-ready', ready);
+  }
+  if (els.wandCancelBtn) {
+    els.wandCancelBtn.disabled = !samSession.active;
+  }
+}
+
+function setWandBusy(busy) {
+  if (wandBusyTimer) {
+    clearTimeout(wandBusyTimer);
+    wandBusyTimer = 0;
+  }
+  els?.stage?.classList.toggle('wand-busy', Boolean(busy));
+}
+
+function clearWandWorkerImage() {
+  wandWorkerSeq = -1;
+  wandInFlightMeta.clear();
+  wandPending = 0;
+  samEncoding = false;
+  samEncodedKey = '';
+  samEncodePromise = null;
+  samEncodeKeyInFlight = '';
+  setWandBusy(false);
+  if (wandWorker) {
+    try {
+      wandWorker.postMessage({ type: 'clearImage' });
+    } catch {
+      /* ignore */
     }
   }
-  const sr = Math.round(srSum / sCount);
-  const sg = Math.round(sgSum / sCount);
-  const sb = Math.round(sbSum / sCount);
+}
 
-  // Convert seed to YCbCr
-  const sy = 0.299 * sr + 0.587 * sg + 0.114 * sb;
-  const scb = -0.168736 * sr - 0.331264 * sg + 0.5 * sb;
-  const scr = 0.5 * sr - 0.418688 * sg - 0.081312 * sb;
-  const maxDistSq = S.tolerance * S.tolerance;
-
-  // 2. BFS flood fill with bounding-box tracking
-  const startIdx = iy * w + ix;
-  const visited = new Uint8Array(total);
-  const queue = new Int32Array(total);
-  let head = 0;
-  let tail = 0;
-  visited[startIdx] = 1;
-  queue[tail++] = startIdx;
-
-  let minX = ix;
-  let maxX = ix;
-  let minY = iy;
-  let maxY = iy;
-
-  function tryVisit(nIdx) {
-    if (visited[nIdx]) return;
-    const no = nIdx * 4;
-    const r = baseData[no];
-    const g = baseData[no + 1];
-    const b = baseData[no + 2];
-    const ny = 0.299 * r + 0.587 * g + 0.114 * b;
-    const ncb = -0.168736 * r - 0.331264 * g + 0.5 * b;
-    const ncr = 0.5 * r - 0.418688 * g - 0.081312 * b;
-    const dy = ny - sy;
-    const dcb = ncb - scb;
-    const dcr = ncr - scr;
-    if (0.4 * (dy * dy) + 2.0 * (dcb * dcb + dcr * dcr) <= maxDistSq) {
-      visited[nIdx] = 1;
-      queue[tail++] = nIdx;
+async function probeSamAvailability() {
+  try {
+    const res = await fetch('/api/wand/status');
+    if (!res.ok) {
+      samAvailable = false;
+      updateWandToolbar();
+      return;
     }
+    const data = await res.json();
+    samAvailable = Boolean(data?.available);
+    updateWandToolbar();
+  } catch {
+    samAvailable = false;
+    updateWandToolbar();
+  }
+}
+
+function buildSamUploadBlob() {
+  return new Promise((resolve) => {
+    if (!S.hasImg || !S.w || !S.h || !els?.base) {
+      resolve(null);
+      return;
+    }
+    const maxSide = 1024;
+    const scale = Math.min(1, maxSide / Math.max(S.w, S.h));
+    const tw = Math.max(1, Math.round(S.w * scale));
+    const th = Math.max(1, Math.round(S.h * scale));
+    const tmp = document.createElement('canvas');
+    tmp.width = tw;
+    tmp.height = th;
+    const tctx = tmp.getContext('2d');
+    tctx.drawImage(els.base, 0, 0, tw, th);
+    tmp.toBlob(
+      (blob) => {
+        tmp.width = 0;
+        tmp.height = 0;
+        resolve(blob);
+      },
+      'image/jpeg',
+      0.92,
+    );
+  });
+}
+
+function currentSamImageKey() {
+  return S.imageUid || `wand-${SAM_CLIENT_ID}-${S.loadSeq}-${S.w}x${S.h}`;
+}
+
+async function ensureSamEncoded() {
+  if (!S.hasImg || !S.w || !S.h || samAvailable === false) return false;
+  const key = currentSamImageKey();
+  if (samEncodedKey === key) return true;
+  if (samEncodePromise && samEncodeKeyInFlight === key) {
+    return samEncodePromise;
   }
 
-  while (head < tail) {
-    const idx = queue[head++];
-    const px = idx % w;
-    const py = (idx - px) / w;
-
-    if (px < minX) minX = px;
-    if (px > maxX) maxX = px;
-    if (py < minY) minY = py;
-    if (py > maxY) maxY = py;
-
-    if (px > 0) tryVisit(idx - 1);
-    if (px + 1 < w) tryVisit(idx + 1);
-    if (py > 0) tryVisit(idx - w);
-    if (py + 1 < h) tryVisit(idx + w);
-  }
-
-  // 3. Morphological hole filling within bounding box
-  const bMinX = Math.max(0, minX - 2);
-  const bMaxX = Math.min(w - 1, maxX + 2);
-  const bMinY = Math.max(0, minY - 2);
-  const bMaxY = Math.min(h - 1, maxY + 2);
-
-  const stage1 = new Uint8Array(visited);
-  for (let y = bMinY; y <= bMaxY; y++) {
-    const row = y * w;
-    for (let x = bMinX; x <= bMaxX; x++) {
-      const idx = row + x;
-      if (visited[idx]) continue;
-      let neighbors = 0;
-      if (x > 0 && visited[idx - 1]) neighbors++;
-      if (x + 1 < w && visited[idx + 1]) neighbors++;
-      if (y > 0 && visited[idx - w]) neighbors++;
-      if (y + 1 < h && visited[idx + w]) neighbors++;
-      if (x > 0 && y > 0 && visited[idx - w - 1]) neighbors++;
-      if (x + 1 < w && y > 0 && visited[idx - w + 1]) neighbors++;
-      if (x > 0 && y + 1 < h && visited[idx + w - 1]) neighbors++;
-      if (x + 1 < w && y + 1 < h && visited[idx + w + 1]) neighbors++;
-      if (neighbors >= 5) {
-        stage1[idx] = 1;
+  const seq = S.loadSeq;
+  const w0 = S.w;
+  const h0 = S.h;
+  samEncodeKeyInFlight = key;
+  samEncoding = true;
+  updateButtonsAndBadges();
+  const p = (async () => {
+    try {
+      const blob = await buildSamUploadBlob();
+      if (!blob || seq !== S.loadSeq) return false;
+      const fd = new FormData();
+      fd.append('image', blob, 'wand.jpg');
+      fd.append('image_key', key);
+      fd.append('orig_w', String(w0));
+      fd.append('orig_h', String(h0));
+      const res = await fetch('/api/wand/encode', { method: 'POST', body: fd });
+      if (res.status === 503) {
+        samAvailable = false;
+        updateWandToolbar();
+        return false;
+      }
+      if (!res.ok) return false;
+      samAvailable = true;
+      if (seq === S.loadSeq) samEncodedKey = key;
+      return seq === S.loadSeq;
+    } catch {
+      return false;
+    } finally {
+      if (samEncodeKeyInFlight === key) {
+        samEncodePromise = null;
+        samEncodeKeyInFlight = '';
+        samEncoding = false;
+        updateButtonsAndBadges();
       }
     }
+  })();
+  samEncodePromise = p;
+  return p;
+}
+
+async function decodeMaskPngAlpha(blob, bw, bh) {
+  const bmp = await createImageBitmap(blob);
+  try {
+    const tmp = document.createElement('canvas');
+    tmp.width = bw;
+    tmp.height = bh;
+    const tctx = tmp.getContext('2d', { willReadFrequently: true });
+    tctx.drawImage(bmp, 0, 0, bw, bh);
+    const rgba = tctx.getImageData(0, 0, bw, bh).data;
+    tmp.width = 0;
+    tmp.height = 0;
+    const out = new Uint8Array(bw * bh);
+    for (let i = 0; i < out.length; i++) {
+      out[i] = rgba[i * 4];
+    }
+    return out;
+  } finally {
+    bmp.close();
+  }
+}
+
+function renderSamOverlay() {
+  if (!lctx || !S.hasImg || !S.w || !S.h) return;
+  if (!samSession.active && !samSession.draggingBox) {
+    lctx.clearRect(0, 0, S.w, S.h);
+    deactivateLassoLayer();
+    return;
   }
 
-  // 4. Anti-aliasing with 3x3 subpixel box coverage & clean compositing
-  const bw = bMaxX - bMinX + 1;
-  const bh = bMaxY - bMinY + 1;
+  activateLassoLayer();
+  lctx.clearRect(0, 0, S.w, S.h);
+
+  const pv = samSession.preview;
+  if (pv && pv.maskAlpha && pv.bw > 0 && pv.bh > 0) {
+    if (!samOverlayCanvas) {
+      samOverlayCanvas = document.createElement('canvas');
+      samOverlayCtx = samOverlayCanvas.getContext('2d');
+    }
+    if (samOverlayCanvas.width !== pv.bw || samOverlayCanvas.height !== pv.bh) {
+      samOverlayCanvas.width = pv.bw;
+      samOverlayCanvas.height = pv.bh;
+    }
+    const imgData = samOverlayCtx.createImageData(pv.bw, pv.bh);
+    const dst = imgData.data;
+    const src = pv.maskAlpha;
+    const [pr, pg, pb] = samSession.subtract ? [251, 146, 60] : [56, 189, 248];
+    for (let i = 0, off = 0; i < src.length; i++, off += 4) {
+      const a = src[i];
+      if (!a) continue;
+      dst[off] = pr;
+      dst[off + 1] = pg;
+      dst[off + 2] = pb;
+      dst[off + 3] = Math.round(a * 0.52);
+    }
+    samOverlayCtx.putImageData(imgData, 0, 0);
+    lctx.drawImage(samOverlayCanvas, pv.bMinX, pv.bMinY);
+  }
+
+  const drawBox = samSession.draggingBox && samSession.dragStart && samSession.dragCurrent
+    ? [
+        Math.min(samSession.dragStart[0], samSession.dragCurrent[0]),
+        Math.min(samSession.dragStart[1], samSession.dragCurrent[1]),
+        Math.max(samSession.dragStart[0], samSession.dragCurrent[0]),
+        Math.max(samSession.dragStart[1], samSession.dragCurrent[1]),
+      ]
+    : samSession.box;
+
+  if (drawBox) {
+    const [bx1, by1, bx2, by2] = drawBox;
+    const lw = Math.max(1.2, 2 / S.s);
+    lctx.save();
+    lctx.lineWidth = lw + 1 / S.s;
+    lctx.setLineDash([]);
+    lctx.strokeStyle = 'rgba(0, 0, 0, 0.65)';
+    lctx.strokeRect(bx1, by1, bx2 - bx1, by2 - by1);
+
+    lctx.lineWidth = lw;
+    lctx.setLineDash([6 / S.s, 4 / S.s]);
+    lctx.strokeStyle = '#38bdf8';
+    lctx.strokeRect(bx1, by1, bx2 - bx1, by2 - by1);
+    lctx.restore();
+  }
+
+  if (samSession.points.length) {
+    const baseR = Math.max(3.5, 5.5 / S.s);
+    const strokeW = Math.max(1.2, 2 / S.s);
+    lctx.save();
+    for (let i = 0; i < samSession.points.length; i++) {
+      const pt = samSession.points[i];
+      const hovered = i === samSession.hoveredPointIdx;
+      const r = hovered ? baseR * 1.32 : baseR;
+      if (hovered) {
+        lctx.beginPath();
+        lctx.arc(pt.x, pt.y, r + 2.5 / S.s, 0, Math.PI * 2);
+        lctx.strokeStyle = '#fbbf24';
+        lctx.lineWidth = Math.max(1.5, 2.2 / S.s);
+        lctx.stroke();
+      }
+      lctx.beginPath();
+      lctx.arc(pt.x, pt.y, r, 0, Math.PI * 2);
+      lctx.fillStyle = pt.label > 0 ? '#22c55e' : '#ef4444';
+      lctx.fill();
+      lctx.lineWidth = strokeW;
+      lctx.strokeStyle = '#ffffff';
+      lctx.stroke();
+      if (hovered) {
+        const xr = r * 0.42;
+        lctx.beginPath();
+        lctx.moveTo(pt.x - xr, pt.y - xr);
+        lctx.lineTo(pt.x + xr, pt.y + xr);
+        lctx.moveTo(pt.x + xr, pt.y - xr);
+        lctx.lineTo(pt.x - xr, pt.y + xr);
+        lctx.lineWidth = Math.max(1.2, 1.8 / S.s);
+        lctx.strokeStyle = '#ffffff';
+        lctx.stroke();
+      }
+    }
+    lctx.restore();
+  }
+}
+
+function findSamPointAt(imgX, imgY) {
+  if (!samSession.active || !samSession.points.length) return -1;
+  const hitR = Math.max(8, 11 / S.s);
+  const hitRSq = hitR * hitR;
+  for (let i = samSession.points.length - 1; i >= 0; i--) {
+    const pt = samSession.points[i];
+    const dx = pt.x - imgX;
+    const dy = pt.y - imgY;
+    if (dx * dx + dy * dy <= hitRSq) return i;
+  }
+  return -1;
+}
+
+function removeSamPointAt(idx) {
+  if (idx < 0 || idx >= samSession.points.length) return false;
+  const [removed] = samSession.points.splice(idx, 1);
+  samSession.hoveredPointIdx = -1;
+  els?.stage?.classList.remove('wand-pt-hover');
+  samSession.history = samSession.history.filter((h) => !(h.type === 'point' && h.pt === removed));
+  if (!samSession.points.length && !samSession.box) {
+    cancelSamSession();
+    return true;
+  }
+  renderSamOverlay();
+  updateWandToolbar();
+  updateButtonsAndBadges();
+  runSamSegment();
+  return true;
+}
+
+function resetSamSessionState({ keepPref = true } = {}) {
+  if (samSession.abortCtrl) {
+    try {
+      samSession.abortCtrl.abort();
+    } catch {
+      /* ignore */
+    }
+    samSession.abortCtrl = null;
+  }
+  samSession.active = false;
+  samSession.points = [];
+  samSession.box = null;
+  samSession.resolvedLevel = null;
+  samSession.preview = null;
+  samSession.history = [];
+  samSession.dragStart = null;
+  samSession.dragCurrent = null;
+  samSession.dragAlt = false;
+  samSession.draggingBox = false;
+  samSession.hoveredPointIdx = -1;
+  els?.stage?.classList.remove('wand-pt-hover');
+  samSession._tempSub = false;
+  samSession.subtract = keepPref ? wandSubtractPref : false;
+  if (samOverlayCanvas && samOverlayCanvas.width > 1) {
+    samOverlayCanvas.width = 1;
+    samOverlayCanvas.height = 1;
+  }
+}
+
+function cancelSamSession() {
+  const hadSession = samSession.active || samSession.draggingBox;
+  resetSamSessionState({ keepPref: true });
+  if (lctx && S.w && S.h) {
+    lctx.clearRect(0, 0, S.w, S.h);
+  }
+  deactivateLassoLayer();
+  if (hadSession) {
+    updateWandToolbar();
+    updateButtonsAndBadges();
+  }
+}
+
+function commitSamSession() {
+  if (!samSession.active) return false;
+  const pv = samSession.preview;
+  const subtract = samSession.subtract;
+  resetSamSessionState({ keepPref: true });
+  if (lctx && S.w && S.h) {
+    lctx.clearRect(0, 0, S.w, S.h);
+  }
+  deactivateLassoLayer();
+  if (pv && pv.maskAlpha && S.hasImg && S.alpha) {
+    applyWandPatch({ ...pv, subtract });
+  }
+  updateWandToolbar();
+  updateButtonsAndBadges();
+  return Boolean(pv);
+}
+
+function undoSamStep() {
+  if (!samSession.active || !samSession.history.length) return false;
+  const last = samSession.history.pop();
+  if (last.type === 'point') {
+    const pIdx = last.pt ? samSession.points.indexOf(last.pt) : samSession.points.length - 1;
+    if (pIdx >= 0) samSession.points.splice(pIdx, 1);
+    else samSession.points.pop();
+  } else if (last.type === 'box') {
+    samSession.box = last.prevBox || null;
+  }
+  samSession.hoveredPointIdx = -1;
+  els?.stage?.classList.remove('wand-pt-hover');
+  if (!samSession.points.length && !samSession.box) {
+    cancelSamSession();
+    return true;
+  }
+  renderSamOverlay();
+  updateWandToolbar();
+  updateButtonsAndBadges();
+  runSamSegment();
+  return true;
+}
+
+async function runSamSegment() {
+  if (!S.hasImg || !S.w || !S.h || !S.alpha || !samSession.active) return;
+  if (!samSession.points.length && !samSession.box) return;
+
+  if (samSession.abortCtrl) {
+    try {
+      samSession.abortCtrl.abort();
+    } catch {
+      /* ignore */
+    }
+  }
+  const ctrl = new AbortController();
+  samSession.abortCtrl = ctrl;
+
+  const seq = S.loadSeq;
+  const maskEpoch = S.maskEpoch;
+  wandPending++;
+  if (!wandBusyTimer) {
+    wandBusyTimer = setTimeout(() => {
+      wandBusyTimer = 0;
+      if (wandPending > 0) els?.stage?.classList.add('wand-busy');
+    }, 80);
+  }
+
+  try {
+    const encoded = await ensureSamEncoded();
+    if (ctrl.signal.aborted || !S.hasImg || !S.alpha || seq !== S.loadSeq || maskEpoch !== S.maskEpoch || !samSession.active) {
+      return;
+    }
+    if (!encoded) {
+      const firstPt = samSession.points[0];
+      const wasSub = samSession.subtract;
+      cancelSamSession();
+      if (samAvailable === false) {
+        updateWandToolbar();
+        showToast('AI Wand unavailable — switched to Color Wand', 'warn', 2400);
+        if (firstPt) magicWandWithWorkerOrSync(Math.floor(firstPt.x), Math.floor(firstPt.y), wasSub);
+      }
+      return;
+    }
+
+    const key = currentSamImageKey();
+    const payload = {
+      image_key: key,
+      points: samSession.points.map((pt) => ({ x: pt.x, y: pt.y, label: pt.label })),
+      box: samSession.box,
+      level: samSession.level,
+    };
+
+    let res = await fetch('/api/wand/segment', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      signal: ctrl.signal,
+    });
+
+    if (res.status === 404 && !ctrl.signal.aborted && seq === S.loadSeq) {
+      samEncodedKey = '';
+      const reEncoded = await ensureSamEncoded();
+      if (!reEncoded || ctrl.signal.aborted || seq !== S.loadSeq || !samSession.active) return;
+      res = await fetch('/api/wand/segment', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+        signal: ctrl.signal,
+      });
+    }
+
+    if (ctrl.signal.aborted || seq !== S.loadSeq || maskEpoch !== S.maskEpoch || !samSession.active) {
+      return;
+    }
+
+    if (res.status === 204) {
+      samSession.preview = null;
+      samSession.resolvedLevel = null;
+      renderSamOverlay();
+      updateWandToolbar();
+      updateButtonsAndBadges();
+      return;
+    }
+
+    if (!res.ok) {
+      if (res.status === 503) {
+        samAvailable = false;
+        const firstPt = samSession.points[0];
+        const wasSub = samSession.subtract;
+        cancelSamSession();
+        updateWandToolbar();
+        showToast('AI Wand unavailable — switched to Color Wand', 'warn', 2400);
+        if (firstPt) magicWandWithWorkerOrSync(Math.floor(firstPt.x), Math.floor(firstPt.y), wasSub);
+      }
+      return;
+    }
+
+    const x0 = Number(res.headers.get('X-Wand-X'));
+    const y0 = Number(res.headers.get('X-Wand-Y'));
+    const bw = Number(res.headers.get('X-Wand-W'));
+    const bh = Number(res.headers.get('X-Wand-H'));
+    const resolvedLvl = res.headers.get('X-Wand-Level') || null;
+    if (!Number.isFinite(x0) || !Number.isFinite(y0) || bw <= 0 || bh <= 0) return;
+
+    const blob = await res.blob();
+    const maskAlpha = await decodeMaskPngAlpha(blob, bw, bh);
+    if (ctrl.signal.aborted || !S.hasImg || !S.alpha || seq !== S.loadSeq || maskEpoch !== S.maskEpoch || !samSession.active) {
+      return;
+    }
+
+    samSession.preview = { bMinX: x0, bMinY: y0, bw, bh, maskAlpha };
+    samSession.resolvedLevel = resolvedLvl;
+    renderSamOverlay();
+    updateWandToolbar();
+    updateButtonsAndBadges();
+  } catch (err) {
+    if (err?.name === 'AbortError') return;
+    console.warn('[SAM wand failed]', err);
+    if (!ctrl.signal.aborted && S.hasImg && S.alpha && seq === S.loadSeq && maskEpoch === S.maskEpoch) {
+      const firstPt = samSession.points[0];
+      const wasSub = samSession.subtract;
+      cancelSamSession();
+      if (firstPt) {
+        magicWandWithWorkerOrSync(Math.floor(firstPt.x), Math.floor(firstPt.y), wasSub);
+      }
+    }
+  } finally {
+    if (samSession.abortCtrl === ctrl) {
+      samSession.abortCtrl = null;
+    }
+    wandPending = Math.max(0, wandPending - 1);
+    if (wandPending === 0) setWandBusy(false);
+  }
+}
+
+function readBasePixelsFresh() {
+  if (!S.hasImg || !S.w || !S.h || !els?.base) return null;
+  const tmp = document.createElement('canvas');
+  tmp.width = S.w;
+  tmp.height = S.h;
+  const tctx = tmp.getContext('2d', { willReadFrequently: true });
+  tctx.drawImage(els.base, 0, 0, S.w, S.h);
+  const data = tctx.getImageData(0, 0, S.w, S.h).data;
+  tmp.width = 0;
+  tmp.height = 0;
+  return data;
+}
+
+function applyWandPatch({ bMinX, bMinY, bw, bh, maskAlpha, subtract }) {
+  if (!S.hasImg || !S.w || !S.h || !S.alpha || !maskAlpha) return;
+  const w = S.w;
   const before = new Uint8Array(bw * bh);
   const after = new Uint8Array(bw * bh);
   for (let dy = 0; dy < bh; dy++) {
@@ -1258,32 +1769,18 @@ function magicWandAt(x, y, subtract = false) {
     before.set(sub, dy * bw);
     after.set(sub, dy * bw);
   }
+
   let changed = false;
-
-  for (let py = bMinY; py <= bMaxY; py++) {
-    const row = py * w;
-    const pRow = (py - bMinY) * bw;
-    for (let px = bMinX; px <= bMaxX; px++) {
-      let sum = 0;
-      for (let dy = -1; dy <= 1; dy++) {
-        const ny = py + dy;
-        if (ny < 0 || ny >= h) continue;
-        const nrow = ny * w;
-        for (let dx = -1; dx <= 1; dx++) {
-          const nx = px + dx;
-          if (nx < 0 || nx >= w) continue;
-          if (stage1[nrow + nx]) sum++;
-        }
-      }
-      const inside = stage1[row + px];
-      if (!inside && sum < 3) continue;
-
-      const alpha = sum === 9 ? 255 : Math.max(inside ? 128 : 0, Math.round(((sum - 2) / 7) * 255));
-      const aIdx = row + px;
-      const pIdx = pRow + (px - bMinX);
+  for (let dy = 0; dy < bh; dy++) {
+    const aRow = (bMinY + dy) * w + bMinX;
+    const pRow = dy * bw;
+    for (let dx = 0; dx < bw; dx++) {
+      const alpha = maskAlpha[pRow + dx];
+      if (!alpha) continue;
+      const aIdx = aRow + dx;
+      const pIdx = pRow + dx;
       const oldA = S.alpha[aIdx];
       const newA = subtract ? Math.max(0, oldA - alpha) : Math.max(oldA, alpha);
-
       if (oldA !== newA) {
         changed = true;
         const wasOn = oldA > ALPHA_THRESHOLD;
@@ -1297,15 +1794,166 @@ function magicWandAt(x, y, subtract = false) {
   }
 
   if (changed) {
+    S.maskEpoch++;
     restorePatchToCanvas(bMinX, bMinY, bw, bh, after);
     pushUndoEntry({ kind: 'patch', x: bMinX, y: bMinY, w: bw, h: bh, before, after });
     commitMaskChange({ persist: true, maskOnly: true });
   }
 }
 
+function ensureWandWorker() {
+  if (wandWorkerFailed || typeof Worker === 'undefined') return null;
+  if (wandWorker) return wandWorker;
+  try {
+    const workerUrl = new URL('./wand_worker.js', import.meta.url);
+    wandWorker = new Worker(workerUrl, { type: 'module' });
+    wandWorker.onmessage = (ev) => {
+      const msg = ev.data;
+      if (!msg || msg.type !== 'result') return;
+      const meta = wandInFlightMeta.get(msg.reqId);
+      wandInFlightMeta.delete(msg.reqId);
+      wandPending = Math.max(0, wandPending - 1);
+      if (wandPending === 0) setWandBusy(false);
+
+      if (!S.hasImg || !S.alpha || msg.seq !== S.loadSeq || msg.maskEpoch !== S.maskEpoch) {
+        return;
+      }
+      if (msg.reason === 'stale-image' && meta) {
+        wandWorkerSeq = -1;
+        magicWandSyncFallback(meta.ix, meta.iy, meta.subtract, meta.contiguous, meta.tolerance);
+        return;
+      }
+      if (!msg.empty && msg.maskAlpha) {
+        applyWandPatch({
+          bMinX: msg.bMinX,
+          bMinY: msg.bMinY,
+          bw: msg.bw,
+          bh: msg.bh,
+          maskAlpha: msg.maskAlpha,
+          subtract: msg.subtract,
+        });
+      }
+    };
+    wandWorker.onerror = (err) => {
+      console.warn('[magic wand worker error, falling back to sync]', err);
+      wandWorkerFailed = true;
+      const pending = Array.from(wandInFlightMeta.values());
+      wandInFlightMeta.clear();
+      wandPending = 0;
+      wandWorkerSeq = -1;
+      setWandBusy(false);
+      try {
+        wandWorker?.terminate();
+      } catch {
+        /* ignore */
+      }
+      wandWorker = null;
+      for (const meta of pending) {
+        if (S.hasImg && S.alpha && meta.seq === S.loadSeq && meta.maskEpoch === S.maskEpoch) {
+          magicWandSyncFallback(meta.ix, meta.iy, meta.subtract, meta.contiguous, meta.tolerance);
+        }
+      }
+    };
+    return wandWorker;
+  } catch (err) {
+    console.warn('[magic wand worker init failed, using sync]', err);
+    wandWorkerFailed = true;
+    wandWorker = null;
+    return null;
+  }
+}
+
+function magicWandSyncFallback(ix, iy, subtract = false, contiguous = true, tolerance = S.tolerance) {
+  if (!S.hasImg || !S.w || !S.h || !S.alpha) return;
+  const baseData = getBasePixelData();
+  if (!baseData) return;
+  const res = computeWandMask(
+    { ix, iy, w: S.w, h: S.h, tolerance, contiguous },
+    baseData,
+  );
+  if (!res.empty && res.maskAlpha) {
+    applyWandPatch({
+      bMinX: res.bMinX,
+      bMinY: res.bMinY,
+      bw: res.bw,
+      bh: res.bh,
+      maskAlpha: res.maskAlpha,
+      subtract,
+    });
+  }
+}
+
+function magicWandAt(x, y, subtract = false) {
+  if (!S.hasImg || !S.w || !S.h || !S.alpha) return;
+  const ix = Math.floor(x);
+  const iy = Math.floor(y);
+  if (ix < 0 || iy < 0 || ix >= S.w || iy >= S.h) return;
+  magicWandWithWorkerOrSync(ix, iy, subtract);
+}
+
+function magicWandWithWorkerOrSync(ix, iy, subtract = false) {
+
+  const worker = ensureWandWorker();
+  if (!worker) {
+    magicWandSyncFallback(ix, iy, subtract, true, S.tolerance);
+    return;
+  }
+
+  const seq = S.loadSeq;
+  const maskEpoch = S.maskEpoch;
+  const reqId = ++wandReqSeq;
+  const contiguous = true;
+  const tolerance = S.tolerance;
+
+  const payload = {
+    type: 'run',
+    reqId,
+    seq,
+    maskEpoch,
+    w: S.w,
+    h: S.h,
+    ix,
+    iy,
+    tolerance,
+    contiguous,
+    subtract: Boolean(subtract),
+  };
+
+  let transfer = [];
+  if (wandWorkerSeq !== seq) {
+    const px = readBasePixelsFresh();
+    if (!px) return;
+    wandWorkerSeq = seq;
+    payload.buffer = px.buffer;
+    transfer = [px.buffer];
+  }
+
+  wandInFlightMeta.set(reqId, { ix, iy, subtract: Boolean(subtract), contiguous, tolerance, seq, maskEpoch });
+  wandPending++;
+  if (!wandBusyTimer) {
+    wandBusyTimer = setTimeout(() => {
+      wandBusyTimer = 0;
+      if (wandPending > 0) els?.stage?.classList.add('wand-busy');
+    }, 80);
+  }
+
+  try {
+    worker.postMessage(payload, transfer);
+  } catch (err) {
+    console.warn('[magic wand postMessage failed, using sync]', err);
+    wandInFlightMeta.delete(reqId);
+    wandPending = Math.max(0, wandPending - 1);
+    if (wandPending === 0) setWandBusy(false);
+    wandWorkerSeq = -1;
+    magicWandSyncFallback(ix, iy, subtract, contiguous, tolerance);
+  }
+}
+
 export function morphMask(radius = 2) {
   if (!S.hasImg || !S.w || !S.h || !S.alpha || !radius) return;
   if (S.drawing) cancelActiveStroke();
+  if (samSession.active) commitSamSession();
+  S.maskEpoch++;
   const w = S.w;
   const h = S.h;
   const total = w * h;
@@ -1364,6 +2012,8 @@ export function morphMask(radius = 2) {
 export function invertMask() {
   if (!S.hasImg || !S.w || !S.h || !S.alpha) return;
   if (S.drawing) cancelActiveStroke();
+  if (samSession.active) commitSamSession();
+  S.maskEpoch++;
   const total = S.w * S.h;
   const before = S.alpha.slice();
   const after = new Uint8Array(total);
@@ -1431,6 +2081,8 @@ export async function loadCanvasImage(
     S.panLast = null;
   }
   const seq = ++S.loadSeq;
+  S.imageUid = `${SAM_CLIENT_ID}-${seq}-${Date.now().toString(36)}`;
+  cancelSamSession();
   const im = await loadHtmlImage(source);
   if (seq !== S.loadSeq) return null;
 
@@ -1466,6 +2118,9 @@ export async function loadCanvasImage(
   S.strokeErase = false;
   S.strokeSize = S.size;
   S.basePixelData = null;
+  S.maskEpoch++;
+  cancelSamSession();
+  clearWandWorkerImage();
   S.baseBlob = null;
   S.baseBlobPromise = null;
   S.persistBlob = null;
@@ -1507,7 +2162,11 @@ export async function loadCanvasImage(
 
   els.stage.classList.add('has');
   fit();
+  updateWandToolbar();
   commitMaskChange({ persist, maskOnly: false });
+  if (S.tool === 'wand' && isSamActiveMode()) {
+    ensureSamEncoded();
+  }
 
   return { w, h };
 }
@@ -1527,13 +2186,16 @@ export async function loadCanvasMask(maskSource, { persist = true } = {}) {
   if (!applied || seq !== S.loadSeq || S.w !== w0 || S.h !== h0 || !S.alpha || S.alpha.length !== before.length) {
     return false;
   }
+  S.maskEpoch++;
   pushUndoEntry({ kind: 'full', before, after: S.alpha.slice() });
   commitMaskChange({ persist, maskOnly: true });
   return true;
 }
 
 export function clearCanvasMask({ persist = true } = {}) {
+  if (samSession.active) cancelSamSession();
   if (!S.hasImg || !S.alpha || (!S.hasMask && S.maskPixels === 0)) return false;
+  S.maskEpoch++;
   const before = S.alpha.slice();
   S.alpha.fill(0);
   S.maskPixels = 0;
@@ -1573,6 +2235,9 @@ export function clearCanvasAll({ persist = true } = {}) {
   S.alpha = null;
   S.dirty = null;
   S.basePixelData = null;
+  S.maskEpoch++;
+  cancelSamSession();
+  clearWandWorkerImage();
   S.drawing = false;
   S.pan = null;
   S.last = null;
@@ -1604,6 +2269,7 @@ export function clearCanvasAll({ persist = true } = {}) {
     els.zoomVal.textContent = '100%';
   }
   cursorUpdate();
+  updateWandToolbar();
   updateButtonsAndBadges();
   emitChange();
   if (persist) schedulePersist({ maskOnly: false });
@@ -1611,8 +2277,12 @@ export function clearCanvasAll({ persist = true } = {}) {
 
 async function handleClearButton() {
   if (!S.hasImg) return;
-  if (S.hasMask || S.maskPixels > 0) {
-    clearCanvasMask();
+  if (S.hasMask || S.maskPixels > 0 || samSession.active) {
+    if (S.hasMask || S.maskPixels > 0) {
+      clearCanvasMask();
+    } else {
+      cancelSamSession();
+    }
     return;
   }
   const ok = await showConfirmModal({
@@ -1738,6 +2408,9 @@ export async function exportImageBlob() {
  */
 export async function exportMaskBlob() {
   if (!S.hasImg || !S.w || !S.h || !S.alpha) return null;
+  if (samSession.active && samSession.preview) {
+    commitSamSession();
+  }
   const total = S.w * S.h;
   const off = document.createElement('canvas');
   off.width = S.w;
@@ -1802,6 +2475,45 @@ export function handleCanvasAction(action, el) {
     case 'mc-tool':
       setTool(el.dataset.tool);
       return;
+    case 'mc-wand-mode':
+      if (samAvailable !== true) return;
+      if (wandMode === 'sam') {
+        if (samSession.active) commitSamSession();
+        wandMode = 'color';
+      } else {
+        wandMode = 'sam';
+        if (S.hasImg) ensureSamEncoded();
+      }
+      updateWandToolbar();
+      updateButtonsAndBadges();
+      return;
+    case 'mc-wand-op':
+      if (samSession.active) {
+        samSession.subtract = !samSession.subtract;
+        samSession._tempSub = false;
+        renderSamOverlay();
+      } else {
+        wandSubtractPref = !wandSubtractPref;
+        samSession.subtract = wandSubtractPref;
+      }
+      updateWandToolbar();
+      updateButtonsAndBadges();
+      return;
+    case 'mc-wand-level': {
+      const lvl = el?.dataset?.level;
+      if (['auto', 's', 'm', 'l'].includes(lvl) && samSession.level !== lvl) {
+        samSession.level = lvl;
+        updateWandToolbar();
+        if (samSession.active) runSamSegment();
+      }
+      return;
+    }
+    case 'mc-wand-apply':
+      commitSamSession();
+      return;
+    case 'mc-wand-cancel':
+      cancelSamSession();
+      return;
     case 'mc-grow':
       morphMask(2);
       return;
@@ -1815,7 +2527,8 @@ export function handleCanvasAction(action, el) {
       handleClearButton();
       return;
     case 'mc-undo':
-      undo();
+      if (samSession.active) undoSamStep();
+      else undo();
       return;
     case 'mc-redo':
       redo();
@@ -1852,11 +2565,18 @@ export function handleCanvasAction(action, el) {
 export function handleCanvasKey(ev) {
   if (!els) return false;
 
-  // Escape exits fullscreen canvas regardless of activeElement
-  if (ev.key === 'Escape' && isCanvasFullscreen()) {
-    ev.preventDefault();
-    exitCanvasFullscreen();
-    return true;
+  // Escape cancels active SAM session first, or exits fullscreen canvas
+  if (ev.key === 'Escape') {
+    if (samSession.active && (state.activeTab === 'qwen' || isCanvasFullscreen())) {
+      ev.preventDefault();
+      cancelSamSession();
+      return true;
+    }
+    if (isCanvasFullscreen()) {
+      ev.preventDefault();
+      exitCanvasFullscreen();
+      return true;
+    }
   }
 
   if (state.activeTab !== 'qwen' && !isCanvasFullscreen()) return false;
@@ -1880,6 +2600,10 @@ export function handleCanvasKey(ev) {
     if (!S.hasImg) return false;
     ev.preventDefault();
     if (S.drawing) cancelActiveStroke();
+    if (!ev.shiftKey && samSession.active) {
+      undoSamStep();
+      return true;
+    }
     if (ev.shiftKey) redo();
     else undo();
     return true;
@@ -1893,6 +2617,17 @@ export function handleCanvasKey(ev) {
   }
 
   if (ev.ctrlKey || ev.metaKey || ev.altKey) return false;
+
+  if (ev.key === 'Enter' && samSession.active) {
+    ev.preventDefault();
+    commitSamSession();
+    return true;
+  }
+  if ((ev.key === 'Backspace' || ev.key === 'Delete') && samSession.active) {
+    ev.preventDefault();
+    undoSamStep();
+    return true;
+  }
 
   // Space pan (only when hovering canvas, focused inside canvas, or fullscreen)
   if (code === 'Space') {
@@ -1936,13 +2671,43 @@ export function handleCanvasKey(ev) {
     return true;
   }
   if (code === 'BracketLeft' || ev.key === '[') {
-    if (S.tool === 'wand') setTolerance(S.tolerance - 4);
-    else setSize(S.size - (S.size > 64 ? 16 : 4));
+    if (S.tool === 'wand') {
+      if (isSamActiveMode()) {
+        const order = ['s', 'm', 'l'];
+        const cur = order.includes(samSession.level)
+          ? samSession.level
+          : order.includes(samSession.resolvedLevel)
+            ? samSession.resolvedLevel
+            : 'm';
+        samSession.level = order[Math.max(0, order.indexOf(cur) - 1)];
+        updateWandToolbar();
+        if (samSession.active) runSamSegment();
+      } else {
+        setTolerance(S.tolerance - 4);
+      }
+    } else {
+      setSize(S.size - (S.size > 64 ? 16 : 4));
+    }
     return true;
   }
   if (code === 'BracketRight' || ev.key === ']') {
-    if (S.tool === 'wand') setTolerance(S.tolerance + 4);
-    else setSize(S.size + (S.size >= 64 ? 16 : 4));
+    if (S.tool === 'wand') {
+      if (isSamActiveMode()) {
+        const order = ['s', 'm', 'l'];
+        const cur = order.includes(samSession.level)
+          ? samSession.level
+          : order.includes(samSession.resolvedLevel)
+            ? samSession.resolvedLevel
+            : 'm';
+        samSession.level = order[Math.min(2, order.indexOf(cur) + 1)];
+        updateWandToolbar();
+        if (samSession.active) runSamSegment();
+      } else {
+        setTolerance(S.tolerance + 4);
+      }
+    } else {
+      setSize(S.size + (S.size >= 64 ? 16 : 4));
+    }
     return true;
   }
   if ((code === 'Digit0' || ev.key === '0') && S.hasImg && (S.hover || S.rootHover || isCanvasFullscreen())) {
@@ -1972,10 +2737,23 @@ function bindEvents() {
   });
   stage.addEventListener('pointerleave', () => {
     S.hover = false;
+    if (samSession.hoveredPointIdx !== -1) {
+      samSession.hoveredPointIdx = -1;
+      stage.classList.remove('wand-pt-hover');
+      renderSamOverlay();
+    }
     cursorUpdate();
   });
 
+  stage.addEventListener('contextmenu', (e) => {
+    if (e.target.closest('#mc-sam-wrap')) return;
+    if (S.tool === 'wand' && isSamActiveMode() && S.hasImg) {
+      e.preventDefault();
+    }
+  });
+
   stage.addEventListener('pointerdown', (e) => {
+    if (e.target.closest('#mc-sam-wrap')) return;
     if (document.activeElement !== stage) {
       stage.focus({ preventScroll: true });
     }
@@ -1994,6 +2772,42 @@ function bindEvents() {
       e.preventDefault();
       return;
     }
+
+    if (S.tool === 'wand' && isSamActiveMode()) {
+      if (e.button === 2) {
+        if (samSession.active) {
+          const p = toImg(e);
+          const hitIdx = findSamPointAt(p[0], p[1]);
+          if (hitIdx >= 0) {
+            removeSamPointAt(hitIdx);
+            return;
+          }
+          const ix = Math.floor(p[0]);
+          const iy = Math.floor(p[1]);
+          if (ix >= 0 && iy >= 0 && ix < S.w && iy < S.h) {
+            const pt = { x: ix, y: iy, label: 0 };
+            samSession.points.push(pt);
+            samSession.history.push({ type: 'point', pt });
+            renderSamOverlay();
+            updateWandToolbar();
+            updateButtonsAndBadges();
+            runSamSegment();
+          }
+        }
+        return;
+      }
+      if (e.button !== 0) return;
+      const p = toImg(e);
+      samSession.dragStart = p;
+      samSession.dragCurrent = p;
+      samSession.dragAlt = e.altKey;
+      samSession.draggingBox = false;
+      try {
+        stage.setPointerCapture(e.pointerId);
+      } catch (_) {}
+      return;
+    }
+
     if (e.button !== 0) return;
 
     const p = toImg(e);
@@ -2035,7 +2849,33 @@ function bindEvents() {
       scheduleViewUpdate();
       return;
     }
+    if (samSession.dragStart) {
+      const p = toImg(e);
+      samSession.dragCurrent = p;
+      if (!samSession.dragAlt) {
+        const distPx = Math.hypot(p[0] - samSession.dragStart[0], p[1] - samSession.dragStart[1]) * S.s;
+        if (distPx >= 8) {
+          samSession.draggingBox = true;
+        }
+      }
+      if (samSession.draggingBox) {
+        renderSamOverlay();
+      } else {
+        scheduleCursorUpdate(e);
+      }
+      return;
+    }
     if (!S.drawing) {
+      if (e.target.closest('#mc-sam-wrap')) return;
+      if (S.tool === 'wand' && isSamActiveMode() && samSession.active) {
+        const p = toImg(e);
+        const idx = findSamPointAt(p[0], p[1]);
+        if (idx !== samSession.hoveredPointIdx) {
+          samSession.hoveredPointIdx = idx;
+          stage.classList.toggle('wand-pt-hover', idx >= 0);
+          renderSamOverlay();
+        }
+      }
       scheduleCursorUpdate(e);
       return;
     }
@@ -2079,6 +2919,81 @@ function bindEvents() {
       stage.classList.remove('panning');
       if (!S.space) stage.classList.remove('pan');
       cursorUpdate(e);
+      return;
+    }
+    if (samSession.dragStart) {
+      const wasDraggingBox = samSession.draggingBox;
+      const start = samSession.dragStart;
+      const cur = samSession.dragCurrent || start;
+      const alt = samSession.dragAlt;
+      samSession.dragStart = null;
+      samSession.dragCurrent = null;
+      samSession.dragAlt = false;
+      samSession.draggingBox = false;
+      if (e?.type === 'pointercancel') {
+        renderSamOverlay();
+        return;
+      }
+      if (wasDraggingBox) {
+        const x1 = Math.max(0, Math.min(S.w - 1, Math.min(start[0], cur[0])));
+        const y1 = Math.max(0, Math.min(S.h - 1, Math.min(start[1], cur[1])));
+        const x2 = Math.max(0, Math.min(S.w, Math.max(start[0], cur[0])));
+        const y2 = Math.max(0, Math.min(S.h, Math.max(start[1], cur[1])));
+        if (x2 - x1 >= 2 && y2 - y1 >= 2) {
+          if (!samSession.active) {
+            samSession.subtract = wandSubtractPref;
+            samSession._tempSub = false;
+          }
+          samSession.active = true;
+          samSession.history.push({ type: 'box', prevBox: samSession.box });
+          samSession.box = [x1, y1, x2, y2];
+          renderSamOverlay();
+          updateWandToolbar();
+          updateButtonsAndBadges();
+          runSamSegment();
+        } else {
+          renderSamOverlay();
+        }
+        return;
+      }
+      const hitIdx = findSamPointAt(cur[0], cur[1]);
+      if (hitIdx >= 0) {
+        removeSamPointAt(hitIdx);
+        return;
+      }
+      const ix = Math.floor(cur[0]);
+      const iy = Math.floor(cur[1]);
+      if (ix < 0 || iy < 0 || ix >= S.w || iy >= S.h) {
+        renderSamOverlay();
+        return;
+      }
+      if (alt) {
+        if (samSession.active) {
+          const pt = { x: ix, y: iy, label: 0 };
+          samSession.points.push(pt);
+          samSession.history.push({ type: 'point', pt });
+        } else {
+          samSession.active = true;
+          samSession.subtract = true;
+          samSession._tempSub = true;
+          const pt = { x: ix, y: iy, label: 1 };
+          samSession.points.push(pt);
+          samSession.history.push({ type: 'point', pt });
+        }
+      } else {
+        if (!samSession.active) {
+          samSession.subtract = wandSubtractPref;
+          samSession._tempSub = false;
+        }
+        samSession.active = true;
+        const pt = { x: ix, y: iy, label: 1 };
+        samSession.points.push(pt);
+        samSession.history.push({ type: 'point', pt });
+      }
+      renderSamOverlay();
+      updateWandToolbar();
+      updateButtonsAndBadges();
+      runSamSegment();
       return;
     }
     if (!S.drawing) return;
@@ -2143,6 +3058,7 @@ function bindEvents() {
   stage.addEventListener(
     'wheel',
     (e) => {
+      if (e.target.closest('#mc-sam-wrap')) return;
       if (!S.hasImg) return;
       e.preventDefault();
       const r = cachedStageRect || refreshStageRect();
@@ -2360,12 +3276,20 @@ export function initCanvas() {
     lasso,
     cursor: document.getElementById('mc-cursor'),
     fileInput: document.getElementById('mc-file-input'),
+    toolVsep: document.getElementById('mc-tool-vsep'),
     sizeWrap: document.getElementById('mc-size-wrap'),
     sizeSlider: document.getElementById('mc-size-slider'),
     sizeVal: document.getElementById('brush-size-val'),
     tolWrap: document.getElementById('mc-tol-wrap'),
     tolSlider: document.getElementById('mc-tol-slider'),
     tolVal: document.getElementById('wand-tol-val'),
+    samWrap: document.getElementById('mc-sam-wrap'),
+    wandModeBtn: document.getElementById('mc-wand-mode-btn'),
+    wandToAiBtn: document.getElementById('mc-wand-to-ai-btn'),
+    wandOpBtn: document.getElementById('mc-wand-op-btn'),
+    wandApplyBtn: document.getElementById('mc-wand-apply'),
+    wandCancelBtn: document.getElementById('mc-wand-cancel'),
+    wandLevelBtns: Array.from(root.querySelectorAll('[data-action="mc-wand-level"]')),
     zoomVal: document.getElementById('canvas-zoom-val'),
     dimsBadge: document.getElementById('mc-dims-badge'),
     statusDot: document.getElementById('mask-status-dot'),
@@ -2385,6 +3309,7 @@ export function initCanvas() {
   setSize(64);
   setTolerance(32);
   setTool('brush');
+  probeSamAvailability();
   updateButtonsAndBadges();
   bindEvents();
   restoreSessionFromIDB();

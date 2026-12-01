@@ -220,7 +220,7 @@ class TestHistoryV2(unittest.TestCase):
                 self.assertEqual(orphans, ["qwen_00002_.png"])
 
                 # 4. /media/history/{id}/out returns 404 (not 500) if read_bytes raises FileNotFoundError
-                c = TestClient(app, base_url="http://127.0.0.1:7860")
+                c = TestClient(app, base_url="http://127.0.0.1:7870")
                 with mock.patch.object(Path, "read_bytes", side_effect=FileNotFoundError("gone")):
                     r = c.get(f"/media/history/{rec_b['id']}/out")
                     self.assertEqual(r.status_code, 404)

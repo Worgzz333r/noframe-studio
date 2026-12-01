@@ -4,6 +4,7 @@ rem NoFrame Studio — shows startup splash immediately, then launches tray mana
 rem Tray owns the service process tree (Windows Job Object).
 cd /d "%~dp0"
 set "FS_STARTUP_BROWSER=1"
+if not defined FS_PORT set "FS_PORT=7870"
 set /a WAIT_COUNT=0
 
 if not exist "%~dp0.venv\Scripts\pythonw.exe" (
@@ -18,7 +19,7 @@ start "" /b "%~dp0.venv\Scripts\pythonw.exe" "%~dp0fs_tray.py"
 
 set /a UI_WAIT=0
 :wait_ui
-curl -sf -o nul http://127.0.0.1:7860/api/health
+curl -sf -o nul http://127.0.0.1:%FS_PORT%/api/health
 if errorlevel 1 (
   timeout /t 2 /nobreak >nul
   set /a UI_WAIT+=1

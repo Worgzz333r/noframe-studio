@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""NoFrame Studio — thin Uvicorn entrypoint on 127.0.0.1:7860.
+"""NoFrame Studio — thin Uvicorn entrypoint on 127.0.0.1:7870.
 
 Compatible with fs_tray.py (Windows Job + Tray Mutex guard + startup.html).
 Direct dev launch: set FS_ALLOW_NO_TRAY=1 && .venv/Scripts/python app_comfy.py
@@ -7,6 +7,7 @@ Direct dev launch: set FS_ALLOW_NO_TRAY=1 && .venv/Scripts/python app_comfy.py
 from __future__ import annotations
 
 import os
+import socket
 import sys
 import threading
 import time
@@ -67,13 +68,35 @@ def _maybe_open_browser(url: str) -> None:
     threading.Thread(target=_open, daemon=True).start()
 
 
+def _check_port_available(host: str, port: int) -> bool:
+    """Return True if (host, port) can be bound exclusively on this machine."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            try:
+                s.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+            except OSError:
+                pass
+        try:
+            s.bind((host, port))
+            return True
+        except OSError:
+            return False
+
+
 def main() -> None:
     _enforce_tray_guard()
 
     import uvicorn
 
     host = "127.0.0.1"
-    port = int(os.environ.get("FS_PORT", "7860"))
+    port = int(os.environ.get("FS_PORT", "7870"))
+    if not _check_port_available(host, port):
+        print(
+            f"[FS] Port {port} is already in use by another application. "
+            "Close the conflicting app or set FS_PORT to another port.",
+            flush=True,
+        )
+        sys.exit(1)
     _maybe_open_browser(f"http://{host}:{port}/")
 
     uvicorn.run(

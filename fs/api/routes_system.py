@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import platform
+import re
 import subprocess
 import sys
 import time
@@ -17,7 +18,8 @@ from fastapi import APIRouter
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
-from fs.core import comfy, config, history, queue as queue_core
+from fs import APP_VERSION
+from fs.core import comfy, config, history, queue as queue_core, sam_wand
 
 router = APIRouter(prefix="/api", tags=["system"])
 
@@ -445,6 +447,34 @@ def get_system_preflight():
     return collect_preflight()
 
 
+_WIN_USER_PATH_RE = re.compile(r"([A-Za-z]:(?:\\\\|\\|/)+Users(?:\\\\|\\|/)+)([^\\/\s\"']+)", re.IGNORECASE)
+_LOG_PROMPT_JSON_RE = re.compile(
+    r'("(?:prompt|final_prompt|negative_prompt|prompt_raw|content)"\s*:\s*")((?:\\.|[^"\\])*)(")',
+    re.IGNORECASE,
+)
+
+
+def sanitize_diagnostics_text(text: str) -> str:
+    """Mask local Windows usernames/home paths and potential user prompts in log tails."""
+    masked = _WIN_USER_PATH_RE.sub(r"\1<USER>", text)
+    home = os.path.expanduser("~")
+    if home and len(home) > 3 and "users" not in home.lower():
+        for variant in dict.fromkeys((home, home.replace("\\", "/"), home.replace("\\", "\\\\"))):
+            masked = masked.replace(variant, "<HOME>")
+
+    out_lines: list[str] = []
+    in_log_section = False
+    for line in masked.splitlines():
+        if line.startswith("=== ") and "_log.txt" in line:
+            in_log_section = True
+            out_lines.append(line)
+            continue
+        if in_log_section:
+            line = _LOG_PROMPT_JSON_RE.sub(r"\1<REDACTED>\3", line)
+        out_lines.append(line)
+    return "\n".join(out_lines)
+
+
 @router.get("/system/diagnostics")
 def get_system_diagnostics():
     ts = time.strftime("%Y-%m-%d %H:%M:%S")
@@ -455,6 +485,7 @@ def get_system_diagnostics():
 
     lines = [
         f"NoFrame Studio Diagnostics ({ts})",
+        f"Version: {APP_VERSION}",
         f"OS: {platform.platform()}",
         f"Python: {sys.version.split()[0]}",
         f"GPU: {stats.get('gpu_name')} | VRAM: {stats.get('vram_used_gb')} / {stats.get('vram_total_gb')} GB ({stats.get('vram_pct')}%)",
@@ -482,7 +513,7 @@ def get_system_diagnostics():
         lines.extend(["", f"=== {fname} (last {len(tail)} lines) ==="])
         lines.extend(tail if tail else ["<empty or missing>"])
 
-    return {"text": "\n".join(lines), "generated_at": ts}
+    return {"text": sanitize_diagnostics_text("\n".join(lines)), "generated_at": ts}
 
 
 def _resolve_model_folder(cdir: str, primary_rel: str, fallback_rel: str, active_name: str) -> str:
@@ -518,6 +549,8 @@ def post_open_folder(body: OpenFolderBody):
         folder = config.llm_dir()
     elif target == "llm_models":
         folder = os.path.join(config.llm_dir(), "models")
+    elif target == "sam2":
+        folder = str(config.ROOT_DIR / "models")
     elif target == "logs":
         folder = str(config.ROOT_DIR / "logs")
     else:
@@ -614,6 +647,7 @@ class ConfigUpdateBody(BaseModel):
     auto_start_llm: bool | None = None
     history_limit: int | None = None
     save_format: str | None = None
+    sam_variant: str | None = None
     confirm: bool = False
 
 
@@ -651,6 +685,9 @@ def put_config(body: ConfigUpdateBody):
     trimmed = 0
     if "history_limit" in patch and int(patch["history_limit"]) > 0:
         trimmed = history.apply_retention(int(patch["history_limit"]))
+    if "sam_variant" in patch:
+        sam_wand.reset_sessions()
+        sam_wand.preload_async()
     _invalidate_history_stats_cache()
     return {"ok": True, "config": updated, "trimmed": trimmed}
 

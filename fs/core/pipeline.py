@@ -14,6 +14,8 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable
 
+import cv2
+import numpy as np
 from PIL import Image, ImageFile, ImageFilter
 
 from fs.core import comfy, config, enhancer, history as history_core, pills as pills_mod, sliders as sliders_mod
@@ -105,12 +107,17 @@ def format_comfy_error(raw: Any) -> str:
         return "Missing required ComfyUI node for Qwen Image 2.1. Update ComfyUI and check Settings -> Environment Check."
     if "4x-ultrasharp.pth" in low:
         return "4x-UltraSharp.pth not found in ComfyUI/models/upscale_models. Disable UltraSharp upscale or install the model."
-    for model_file in (
-        comfy.QWEN_UNET_UC_INT8,
-        comfy.QWEN_CLIP,
-        comfy.QWEN_VAE,
+    for model_file in dict.fromkeys(
+        (
+            config.comfy_unet(),
+            config.comfy_clip(),
+            config.comfy_vae(),
+            comfy.QWEN_UNET_UC_INT8,
+            comfy.QWEN_CLIP,
+            comfy.QWEN_VAE,
+        )
     ):
-        if model_file.lower() in low:
+        if model_file and model_file.lower() in low:
             return f"Missing model file in ComfyUI ({model_file}). Check Settings -> Environment Check."
     if "not in list" in low:
         m = re.search(r"['\"]([^'\"]+\.(?:safetensors|ckpt|pth|pt|gguf))['\"]", text, re.IGNORECASE)
@@ -327,12 +334,203 @@ def prepare_masked_qwen_crop(
     }
 
 
+def _align_rendered_to_original(orig_rgb: np.ndarray, rend_rgb: np.ndarray, bin_mask_u8: np.ndarray) -> np.ndarray:
+    """Recover small global (dx, dy) drift from Qwen diffusion using unmasked background pixels."""
+    h, w = orig_rgb.shape[:2]
+    k_excl = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (17, 17))
+    unmasked = cv2.dilate(bin_mask_u8, k_excl) <= 127
+    if float(unmasked.mean()) < 0.15:
+        return rend_rgb
+
+    scale = min(1.0, 512.0 / max(1, h, w))
+    sw = max(16, int(round(w * scale)))
+    sh = max(16, int(round(h * scale)))
+
+    orig_g = cv2.cvtColor(orig_rgb, cv2.COLOR_RGB2GRAY)
+    rend_g = cv2.cvtColor(rend_rgb, cv2.COLOR_RGB2GRAY)
+    if sw != w or sh != h:
+        orig_g = cv2.resize(orig_g, (sw, sh), interpolation=cv2.INTER_AREA)
+        rend_g = cv2.resize(rend_g, (sw, sh), interpolation=cv2.INTER_AREA)
+        unmasked_s = cv2.resize((unmasked.astype(np.uint8) * 255), (sw, sh), interpolation=cv2.INTER_NEAREST)
+    else:
+        unmasked_s = unmasked.astype(np.uint8) * 255
+
+    unmasked_b = unmasked_s > 0
+    if int(unmasked_b.sum()) < 256:
+        return rend_rgb
+
+    og_f = orig_g.astype(np.float32)
+    rg_f = rend_g.astype(np.float32)
+    if float(og_f[unmasked_b].std()) < 2.0:
+        return rend_rgb
+
+    og_z = np.where(unmasked_b, og_f - float(og_f[unmasked_b].mean()), 0.0).astype(np.float32)
+    rg_z = np.where(unmasked_b, rg_f - float(rg_f[unmasked_b].mean()), 0.0).astype(np.float32)
+    hann = cv2.createHanningWindow((sw, sh), cv2.CV_32F)
+    (dx_s, dy_s), resp = cv2.phaseCorrelate(og_z * hann, rg_z * hann)
+
+    max_shift_full = max(24.0, max(h, w) * 0.03)
+    max_shift_s = max_shift_full * scale
+    if resp < 0.15 or math.hypot(dx_s, dy_s) > max_shift_s:
+        dx_s, dy_s = 0.0, 0.0
+
+    warp = np.array([[1.0, 0.0, float(dx_s)], [0.0, 1.0, float(dy_s)]], dtype=np.float32)
+    criteria = (cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 40, 1e-4)
+    try:
+        cv2.findTransformECC(og_f, rg_f, warp, cv2.MOTION_TRANSLATION, criteria, inputMask=unmasked_s)
+        dx = float(warp[0, 2]) / scale
+        dy = float(warp[1, 2]) / scale
+    except cv2.error:
+        if resp >= 0.25 and math.hypot(dx_s, dy_s) > 0.0:
+            dx = float(dx_s) / scale
+            dy = float(dy_s) / scale
+        else:
+            return rend_rgb
+
+    shift_mag = math.hypot(dx, dy)
+    if shift_mag < 0.35 or shift_mag > max_shift_full:
+        return rend_rgb
+
+    full_warp = np.array([[1.0, 0.0, dx], [0.0, 1.0, dy]], dtype=np.float32)
+    return cv2.warpAffine(
+        rend_rgb,
+        full_warp,
+        (w, h),
+        flags=cv2.INTER_CUBIC | cv2.WARP_INVERSE_MAP,
+        borderMode=cv2.BORDER_REPLICATE,
+    )
+
+
+def _match_boundary_tone_lab(orig_rgb: np.ndarray, rend_rgb: np.ndarray, bin_mask_u8: np.ndarray) -> np.ndarray:
+    """Match exposure and skin/background color drift using a ring just outside the mask."""
+    h, w = orig_rgb.shape[:2]
+    r_in = 4
+    r_out = max(12, min(32, round(max(h, w) * 0.025)))
+    k_in = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (r_in * 2 + 1, r_in * 2 + 1))
+    k_out = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (r_out * 2 + 1, r_out * 2 + 1))
+    ring = (cv2.dilate(bin_mask_u8, k_out) > 127) & (cv2.dilate(bin_mask_u8, k_in) <= 127)
+    if int(ring.sum()) < 120:
+        return rend_rgb
+
+    orig_lab = cv2.cvtColor(orig_rgb, cv2.COLOR_RGB2LAB).astype(np.float32)
+    rend_lab = cv2.cvtColor(rend_rgb, cv2.COLOR_RGB2LAB).astype(np.float32)
+    raw_dL = float(np.median(orig_lab[ring, 0] - rend_lab[ring, 0]))
+    raw_da = float(np.median(orig_lab[ring, 1] - rend_lab[ring, 1]))
+    raw_db = float(np.median(orig_lab[ring, 2] - rend_lab[ring, 2]))
+
+    if math.sqrt(raw_dL * raw_dL + raw_da * raw_da + raw_db * raw_db) > 35.0:
+        return rend_rgb
+
+    dL = float(np.clip(raw_dL, -16.0, 16.0))
+    da = float(np.clip(raw_da, -10.0, 10.0))
+    db = float(np.clip(raw_db, -10.0, 10.0))
+    if abs(dL) < 0.4 and abs(da) < 0.3 and abs(db) < 0.3:
+        return rend_rgb
+
+    rend_lab[..., 0] += dL
+    rend_lab[..., 1] += da
+    rend_lab[..., 2] += db
+    np.clip(rend_lab, 0.0, 255.0, out=rend_lab)
+    return cv2.cvtColor(rend_lab.astype(np.uint8), cv2.COLOR_LAB2RGB)
+
+
+def _laplacian_pyramid_blend(
+    orig_f: np.ndarray,
+    rend_f: np.ndarray,
+    alpha_f: np.ndarray,
+    levels: int = 3,
+) -> np.ndarray:
+    """Multi-band Laplacian pyramid blend for smooth lighting transitions and crisp edges."""
+    gp_o = [orig_f]
+    gp_r = [rend_f]
+    gp_a = [alpha_f]
+    for _ in range(levels):
+        gp_o.append(cv2.pyrDown(gp_o[-1]))
+        gp_r.append(cv2.pyrDown(gp_r[-1]))
+        gp_a.append(cv2.pyrDown(gp_a[-1]))
+
+    lp_o: list[np.ndarray] = []
+    lp_r: list[np.ndarray] = []
+    for i in range(levels):
+        th, tw = gp_o[i].shape[:2]
+        lp_o.append(gp_o[i] - cv2.pyrUp(gp_o[i + 1], dstsize=(tw, th)))
+        lp_r.append(gp_r[i] - cv2.pyrUp(gp_r[i + 1], dstsize=(tw, th)))
+    lp_o.append(gp_o[levels])
+    lp_r.append(gp_r[levels])
+
+    blended_pyr: list[np.ndarray] = []
+    for i in range(levels + 1):
+        a = gp_a[i][..., None]
+        blended_pyr.append(lp_r[i] * a + lp_o[i] * (1.0 - a))
+
+    out = blended_pyr[levels]
+    for i in range(levels - 1, -1, -1):
+        th, tw = blended_pyr[i].shape[:2]
+        out = cv2.pyrUp(out, dstsize=(tw, th)) + blended_pyr[i]
+    return np.clip(out, 0.0, 255.0).astype(np.uint8)
+
+
+def _composite_masked_seamless(
+    orig_img: Image.Image,
+    rend_img: Image.Image,
+    mask_l: Image.Image,
+    feathering: float = 4.0,
+) -> Image.Image:
+    """Align rendered image to original, match boundary skin/lighting tone, and blend seamlessly."""
+    orig_rgb_im = orig_img.convert("RGB")
+    w, h = orig_rgb_im.size
+    rend_rgb_im = rend_img.convert("RGB")
+    if rend_rgb_im.size != (w, h):
+        rend_rgb_im = rend_rgb_im.resize((w, h), Image.Resampling.LANCZOS)
+    mask_l_im = mask_l.convert("L")
+    if mask_l_im.size != (w, h):
+        mask_l_im = mask_l_im.resize((w, h), Image.Resampling.BILINEAR)
+
+    orig_rgb = np.asarray(orig_rgb_im, dtype=np.uint8)
+    rend_rgb = np.asarray(rend_rgb_im, dtype=np.uint8)
+    bin_mask_u8 = (np.asarray(mask_l_im, dtype=np.uint8) > 127).astype(np.uint8) * 255
+
+    rend_rgb = _align_rendered_to_original(orig_rgb, rend_rgb, bin_mask_u8)
+    rend_rgb = _match_boundary_tone_lab(orig_rgb, rend_rgb, bin_mask_u8)
+
+    try:
+        pct = max(1.0, min(6.0, float(feathering)))
+    except (TypeError, ValueError):
+        pct = 4.0
+    blur_r = max(2, min(28, round(max(w, h) * pct / 300)))
+    expand_px = max(1, min(10, round(blur_r * 0.35)))
+    k_exp = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (expand_px * 2 + 1, expand_px * 2 + 1))
+    expanded = cv2.dilate(bin_mask_u8, k_exp)
+    sigma = max(1.5, blur_r * 0.6)
+    soft_u8 = cv2.GaussianBlur(expanded, (0, 0), sigmaX=sigma, sigmaY=sigma)
+    alpha_f = soft_u8.astype(np.float32) / 255.0
+
+    if min(w, h) >= 64 and blur_r >= 3:
+        out_u8 = _laplacian_pyramid_blend(
+            orig_rgb.astype(np.float32),
+            rend_rgb.astype(np.float32),
+            alpha_f,
+            levels=3,
+        )
+    else:
+        a3 = alpha_f[..., None]
+        out_u8 = np.clip(
+            rend_rgb.astype(np.float32) * a3 + orig_rgb.astype(np.float32) * (1.0 - a3),
+            0.0,
+            255.0,
+        ).astype(np.uint8)
+
+    out_u8[alpha_f <= 1e-4] = orig_rgb[alpha_f <= 1e-4]
+    out_u8[alpha_f >= 0.999] = rend_rgb[alpha_f >= 0.999]
+    return Image.fromarray(out_u8, mode="RGB")
+
+
 def apply_crop_stitch(
     rendered_path: str,
     crop_ctx: dict[str, Any],
     out_dir: str | Path | None = None,
 ) -> str:
-    """Composite the rendered masked crop back into work_image using a soft mask so unmasked pixels stay untouched."""
+    """Composite the rendered masked crop back into work_image using alignment, LAB tone match, and soft blend."""
     crop_box = tuple(int(v) for v in crop_ctx["crop_box"])
     wip = crop_ctx.get("work_image_path")
     if not wip or not os.path.isfile(wip):
@@ -352,18 +550,14 @@ def apply_crop_stitch(
         cmp_mask_path = crop_ctx.get("crop_mask_path")
         if cmp_mask_path and os.path.isfile(cmp_mask_path):
             with Image.open(cmp_mask_path) as cm:
-                soft_mask = cm.convert("L")
-            if soft_mask.size != target_size:
-                soft_mask = soft_mask.resize(target_size, Image.Resampling.BILINEAR)
-            try:
-                pct = max(1.0, min(6.0, float(crop_ctx.get("feathering", 4.0))))
-            except (TypeError, ValueError):
-                pct = 4.0
-            blur_r = max(2, min(28, round(max(target_size) * pct / 300)))
-            expand_px = max(1, min(14, round(blur_r * 0.5)))
-            soft_mask = soft_mask.filter(ImageFilter.MaxFilter(size=expand_px * 2 + 1))
-            soft_mask = soft_mask.filter(ImageFilter.GaussianBlur(radius=max(1.5, blur_r * 0.6)))
-            work_image.paste(rendered, (x0, y0), soft_mask)
+                orig_crop = work_image.crop((x0, y0, x1, y1))
+                blended = _composite_masked_seamless(
+                    orig_crop,
+                    rendered,
+                    cm,
+                    feathering=crop_ctx.get("feathering", 4.0),
+                )
+            work_image.paste(blended, (x0, y0))
         else:
             work_image.paste(rendered, (x0, y0))
 
@@ -372,6 +566,36 @@ def apply_crop_stitch(
     stitched = str(target_dir / f"qwen_stitched_{uuid.uuid4().hex[:10]}.png")
     work_image.save(stitched, "PNG")
     return stitched
+
+
+def apply_masked_composite(
+    rendered_path: str,
+    composite_ctx: dict[str, Any],
+    out_dir: str | Path | None = None,
+) -> str:
+    """Composite a full-frame masked render onto the original image with alignment and tone matching."""
+    orig_path = composite_ctx.get("orig_path")
+    mask_path = composite_ctx.get("mask_path")
+    if not orig_path or not mask_path or not os.path.isfile(orig_path) or not os.path.isfile(mask_path):
+        return rendered_path
+
+    with Image.open(orig_path) as orig_im, Image.open(rendered_path) as rend_im, Image.open(mask_path) as mask_im:
+        orig_rgb = orig_im.convert("RGB")
+        rend_rgb = rend_im.convert("RGB")
+        if not composite_ctx.get("up_size") and orig_rgb.size != rend_rgb.size:
+            orig_rgb = orig_rgb.resize(rend_rgb.size, Image.Resampling.LANCZOS)
+        blended = _composite_masked_seamless(
+            orig_rgb,
+            rend_rgb,
+            mask_im,
+            feathering=composite_ctx.get("feathering", 4.0),
+        )
+
+    target_dir = Path(out_dir) if out_dir else Path(tempfile.gettempdir())
+    target_dir.mkdir(parents=True, exist_ok=True)
+    out_path = str(target_dir / f"qwen_comp_{uuid.uuid4().hex[:10]}.png")
+    blended.save(out_path, "PNG")
+    return out_path
 
 
 def _has_active_breast_slider(s_defs: list[dict[str, Any]], slider_vals: Any) -> bool:
@@ -401,6 +625,7 @@ def enhance_edit_prompt(
     work_dir: str | Path | None = None,
     enhancer_mode: str = "balanced",
     cancel_event: threading.Event | None = None,
+    meta_out: dict[str, str] | None = None,
 ) -> str:
     """Rule 2: Enhance Final Prompt (if non-empty) else Prompt, passing mask, then append pills & sliders."""
     image_paths, eff_mask = resolve_inputs(image_path, mask_path, ref2_path, ref3_path)
@@ -431,6 +656,8 @@ def enhance_edit_prompt(
             }
             if cancel_event is not None:
                 enh_kwargs["cancel_event"] = cancel_event
+            if meta_out is not None:
+                enh_kwargs["meta_out"] = meta_out
             enhanced = enhancer.enhance_prompt(src_text, **enh_kwargs)
             enhanced = enhancer.strip_addons(enhanced, p_defs, s_defs)
         else:
@@ -508,7 +735,15 @@ def prepare_and_submit(
     if upscale_method not in ("lanczos", "ultrasharp"):
         upscale_method = "lanczos"
 
-    model = str(params.get("model") or "uc_int8").strip() or "uc_int8"
+    raw_model = str(params.get("model") or "").strip()
+    if raw_model and raw_model.lower() != "uc_int8":
+        try:
+            effective_unet = config._validate_comfy_model_file(raw_model, "model")
+        except ValueError:
+            effective_unet = config.comfy_unet()
+    else:
+        effective_unet = config.comfy_unet()
+    model = effective_unet
     lora_name = _norm_lora(params.get("lora"))
     auto_enhance = bool(params.get("auto_enhance", True))
     enhancer_mode = enhancer.normalize_enhancer_mode(params.get("enhancer_mode", "balanced"))
@@ -602,11 +837,15 @@ def prepare_and_submit(
             _check_abort()
             uploaded_names.append(comfy.upload_image(p, timeout=20.0))
         _check_abort()
-        wf_mask_name = (
-            comfy.upload_image(work_mask_path, timeout=20.0)
-            if (work_mask_path and not crop_ctx)
-            else None
-        )
+        composite_ctx: dict[str, Any] | None = None
+        if work_mask_path and not crop_ctx and original_ref_path:
+            composite_ctx = {
+                "orig_path": original_ref_path,
+                "mask_path": work_mask_path,
+                "feathering": float(feathering),
+                "up_size": list(up_size) if up_size else None,
+            }
+        wf_mask_name = None
 
         _check_abort()
         wf = comfy.build_qwen_workflow(
@@ -624,10 +863,10 @@ def prepare_and_submit(
             upscale=up_size,
             mask_feather_pct=feathering,
             upscale_method=upscale_method,
-            model=model,
+            model=effective_unet,
             negative_prompt=negative_prompt,
             ref_sizes=ref_sizes,
-            unet_name=config.comfy_unet(),
+            unet_name=effective_unet,
             clip_name=config.comfy_clip(),
             vae_name=config.comfy_vae(),
             upscaler_name=config.comfy_upscaler(),
@@ -659,6 +898,7 @@ def prepare_and_submit(
         "seed": seed,
         "steps": steps,
         "crop_ctx": crop_ctx,
+        "composite_ctx": composite_ctx,
         "up_size": list(up_size) if up_size else None,
         "original_ref_path": original_ref_path,
         "orig_mask_path": orig_mask_path,
@@ -736,6 +976,7 @@ def check_and_finish(
     final_out_path = out_dl
     final_raw_path = raw_dl
     crop_ctx = ctx.get("crop_ctx")
+    composite_ctx = ctx.get("composite_ctx")
     try:
         if crop_ctx:
             stitched_path = apply_crop_stitch(out_dl, crop_ctx)
@@ -746,6 +987,9 @@ def check_and_finish(
                     final_raw_path = stitched_raw_path
                 except Exception as exc:
                     print(f"[PIPELINE] raw crop stitch warning: {exc}", flush=True)
+        elif composite_ctx:
+            stitched_path = apply_masked_composite(out_dl, composite_ctx)
+            final_out_path = stitched_path
 
         log_params = dict(ctx.get("log") or {})
         out_imgs = ((entry.get("outputs") or {}).get("23") or {}).get("images") or []

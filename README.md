@@ -1,9 +1,17 @@
-# NoFrame Studio
+# NoFrame Studio (`v0.1.0-beta.1`)
 
-Local image generator and masked editor built for **Qwen Image 2.1 UC int8**:
-**FastAPI + Vanilla HTML/CSS/JS** (`:7860`, 100% offline) → **ComfyUI** (`:8188`) → **Qwen3-VL 4B sidecar** (`:8081`, optional).
+Local image generator and masked editor built for **Qwen Image 2.1**:
+**FastAPI + Vanilla HTML/CSS/JS** (`:7870`, 100% offline) → **ComfyUI** (`:8188`) → **Qwen3-VL 4B sidecar** (`:8081`, optional).
 
-For step-by-step beta setup on a fresh Windows machine, see **[INSTALL.md](INSTALL.md)**.
+> **Platform:** **Windows 10 / 11 (64-bit) only** (uses Windows Job Objects, native system tray via `pystray`/Tkinter, `.bat`/`.vbs` launchers, and Explorer integration).
+>
+> For step-by-step beta setup on a fresh Windows machine, see **[INSTALL.md](INSTALL.md)**.
+
+---
+
+## Content & Responsible Use
+
+- **18+ Notice:** NoFrame Studio supports local uncensored / abliterated models (`qwen-image-2.1-UC` and `Huihui-Qwen3-VL-4B-Instruct-abliterated`). All generation runs 100% locally on your hardware; you are solely responsible for the prompts you write, the models you download, and complying with local laws.
 
 ---
 
@@ -11,7 +19,7 @@ For step-by-step beta setup on a fresh Windows machine, see **[INSTALL.md](INSTA
 
 ```mermaid
 flowchart LR
-    Tray["fs_tray.py (Windows Job + Tk IPC)"] -->|spawns| App["app_comfy.py (Uvicorn :7860)"]
+    Tray["fs_tray.py (Windows Job + Tk IPC)"] -->|spawns| App["app_comfy.py (Uvicorn :7870)"]
     Tray -->|spawns| Comfy["ComfyUI (:8188)"]
     Tray -->|spawns| LLM["Qwen3-VL 4B (:8081)"]
 
@@ -26,6 +34,7 @@ flowchart LR
     Queue --> History["fs/core/history.py"]
     API --> History
     API --> Studio["fs/core/pills.py & sliders.py"]
+    API --> Models["fs/core/models_manager.py & sam_wand.py"]
     API --> Config["fs/core/config.py"]
 ```
 
@@ -34,29 +43,37 @@ flowchart LR
 ```text
 NoFrameStudio/
 ├── setup.bat                    # Creates .venv, installs UI deps, initializes app_config.json
+├── update.bat                   # Safe update (git pull if clean + pip install -r requirements.txt)
 ├── start_studio.bat             # Main launcher (startup.html + fs_tray.py)
 ├── noframe_studio.vbs           # Silent tray launcher (no console window)
-├── startup.html                 # Local startup splash that redirects to :7860
-├── app_comfy.py                 # Thin Uvicorn entrypoint (127.0.0.1:7860, tray mutex/job guard)
+├── startup.html                 # Local startup splash that redirects to :7870
+├── app_comfy.py                 # Thin Uvicorn entrypoint (127.0.0.1:7870, FS_PORT override, tray guard)
 ├── fs_tray.py                   # System tray manager (Windows Job + IPC for Services & Browse)
 ├── fs/
+│   ├── __init__.py              # APP_VERSION ("0.1.0-beta.1")
 │   ├── core/
-│   │   ├── config.py            # app_config.json (VRAM profiles, comfy_python auto-detect), ui_settings_v2.json
+│   │   ├── config.py            # app_config.json (VRAM profiles, sam_variant, comfy_python auto-detect), ui_settings_v2.json
 │   │   ├── comfy.py             # ComfyUI HTTP/WS client, VRAM without torch, /object_info, Qwen 2.1 workflow
 │   │   ├── enhancer.py          # Qwen3-VL 4B sidecar client, apply_pills / apply_sliders / slider_uc, autocomplete
-│   │   ├── pipeline.py          # mask_to_binary, crop/stitch, enhance, prepare_and_submit, check_and_finish, friendly errors
+│   │   ├── models_manager.py    # Local model scanner, resumable HuggingFace downloader (SHA256 + HF_TOKEN), SAM 2.1 & delete
+│   │   ├── sam_wand.py          # CPU ONNX SAM 2.1 (Base+ / Tiny) Smart Magic Wand inference (0 MB GPU VRAM)
+│   │   ├── pipeline.py          # mask_to_binary, OpenCV alignment/LAB/Laplacian stitch, enhance, submit/finish
 │   │   ├── queue.py             # Two-layer persistent queue (fs_jobs.json, depth=1 in ComfyUI, WS + HTTP fallback)
 │   │   ├── history.py           # history.jsonl, Keep last N, lazy WebP thumbs, orphans scan/import
 │   │   ├── pills.py             # CRUD pills.json (unlimited, RLock + atomic write)
 │   │   └── sliders.py           # CRUD sliders.json (dict-addressed {id: val}, clean start, RLock + atomic write)
 │   ├── api/
 │   │   ├── app.py               # FastAPI, Host/Origin CSRF middleware, thread-safe SSE /api/events, static mount
-│   │   ├── routes_edit.py       # /api/enhance, /api/generate, /api/models, /api/queue/*, /media/queue/*
+│   │   ├── routes_edit.py       # /api/enhance, /api/generate, /api/models, /api/wand/*, /api/queue/*, /media/queue/*
 │   │   ├── routes_library.py    # /api/library/*, /api/library/{id}/regenerate, /media/history/*, /api/system/orphans/*
+│   │   ├── routes_models.py     # /api/models/inventory|downloads|download|delete, /api/models/sam/*
 │   │   ├── routes_studio.py     # /api/pills/*, /api/sliders/*, /api/pack/demo, /api/pack/export|import
 │   │   └── routes_system.py     # /api/system/status|preflight|diagnostics, /api/config, /api/ui-settings
 │   └── prompts/                 # System prompts for Qwen3-VL 4B
 ├── frontend/                    # 100% offline UI (0 CDN, 0 build step)
+│   └── js/
+│       ├── wand_algo.js         # Client-side contiguous Color Wand algorithm
+│       └── wand_worker.js       # Web Worker fallback when SAM 2.1 is unavailable or Off
 ├── tests/                       # Unit & integration tests + snippet_matrix
 └── history/                     # Local generation library (created at runtime)
 ```
@@ -66,27 +83,54 @@ NoFrameStudio/
 ## Key Features
 
 - **Qwen Edit + Mask Canvas Editor (`frontend/js/canvas.js`):**
-  - Brush (`B`), Eraser (`E`), polygonal Lasso (`L`, `Alt+drag` erases), Magic Wand (`W`, `Alt+click` subtracts, tolerance `1..128`), Grow/Shrink/Peek, Invert (`I`).
+  - Brush (`B`), Eraser (`E`), polygonal Lasso (`L`, `Alt+drag` erases), **Smart Magic Wand** (`W`) powered by **SAM 2.1 Hiera Base+ / Tiny** on CPU ONNX (0 MB GPU VRAM, selectable/downloadable/deletable in Settings, with automatic fallback to client-side Color Wand Web Worker), Grow/Shrink/Peek, Invert (`I`).
   - Zoom to cursor (`wheel`, `1:1`, `+`/`-`, `0`/`Fit`), `Space`/MMB pan, `MAXSIDE=2560`, 30-step Undo/Redo, fullscreen (`Esc`), drag&drop and `Ctrl+V`.
-  - Auto-persisted session in `IndexedDB` (`noframe_studio_db`) and lossless PNG `Blob` uploads.
+  - Auto-persisted session in `IndexedDB` (`noframe_studio_db`), lossless PNG `Blob` uploads, and seamless OpenCV alignment + LAB boundary tone match + Laplacian pyramid compositing.
 - **Two-Layer Queue (`fs/core/queue.py`):**
   - Persistent `fs_jobs.json` + `history/queue_staging/{job_id}/`, depth=1 in ComfyUI, live WebSocket progress (`NODE_PHASES` + `Sampling step/total`) with HTTP fallback, honest pause, reorder, and crash recovery.
 - **Library & Unified Viewer:** filters (`All`, `Bookmarked`, `Model`, `LoRA`), text/seed search, `8x/6x/4x` grid, infinite scroll, lazy WebP thumbs, `Keep last N` protecting bookmarks and shared files, Lightbox Zoom/Pan + Split Compare (`Pick 2` and `Ref vs Result`), `Load in Editor`, `Regenerate (new seed)`.
 - **Studio:** unlimited Prompt Pills and Modifier Sliders (clean start with 1-click **Load Starter Demo Pack**), AI autocomplete with field locks, Export/Import packs (`Merge`/`Replace`).
-- **Settings & Diagnostics:** live header status pills, VRAM telemetry without `torch`, tray-backed service controls and native `Browse` dialogs, **VRAM Profiles** (`8gb` / `12gb` / `16gb+` / `custom`), **Environment Check** (preflight), **Open Logs**, and **Copy Diagnostics**.
+- **Models & Setup Manager (`fs/core/models_manager.py`):**
+  - Built-in resumable HuggingFace downloads (`.part`), `X-Linked-Etag` SHA256 integrity verification, optional `HF_TOKEN` / `HUGGINGFACE_HUB_TOKEN` support, 1-click deletion of local models, SAM 2.1 Base+/Tiny management, and live sync between active UNET and **Qwen Edit → Diffusion Model**.
+- **First-Run Onboarding, Diagnostics & Settings:**
+  - Startup onboarding banner when required paths/models are missing, live header status pills, VRAM telemetry without `torch`, tray-backed service controls and native `Browse` dialogs, **VRAM Profiles**, **Environment Check**, **Open Logs**, and **Sanitized Copy Diagnostics** (automatically masks local Windows usernames and log prompt payloads).
+
+---
+
+## GPU & VRAM Guide
+
+| GPU VRAM | Recommended Profile | CLIP / Text Encoder | Comfortable Resolution | Notes |
+|---|---|---|---|---|
+| **8 GB** | `8 GB · Low VRAM` | `qwen3vl_8b_w4a8.safetensors` | `768` – `1024` px | Passes `--cache-none --disable-cuda-malloc --disable-async-offload --reserve-vram 2.5`; LLM `-ngl 6`. |
+| **12 GB** | `12 GB · Balanced` | `qwen3vl_8b_w4a8.safetensors` or `qwen3vl_8b_int8_convrot.safetensors` | `1024` – `1280` px | Passes `--reserve-vram 1.5`; LLM `-ngl 16`. |
+| **16+ GB** | `16+ GB · Full Speed` | `qwen3vl_8b_int8_convrot.safetensors` | `1280` – `1536` px / `Original` | No VRAM cap flags; LLM `-ngl 99`. |
 
 ---
 
 ## Quick Start
 
 1. Run **`setup.bat`** once to create `.venv`, install UI dependencies, and initialize `app_config.json`.
-2. Start with **`start_studio.bat`** or **`noframe_studio.vbs`**.
-3. Dev / headless without tray:
-   ```powershell
-   $env:FS_ALLOW_NO_TRAY="1"
-   .venv\Scripts\python.exe app_comfy.py
-   ```
-   Open `http://127.0.0.1:7860/`.
+2. Launch with **`start_studio.bat`** or **`noframe_studio.vbs`** (default UI port is `7870`; set `FS_PORT` if `7870` is busy).
+3. If the onboarding banner appears, click **Services & Paths** to point `ComfyUI Directory` to your ComfyUI `0.43+` installation and choose your **VRAM Profile**.
+4. Open **Settings → Models & Setup** to download the required Qwen 2.1 models (and optional LLM Sidecar / SAM 2.1) with 1 click.
+5. Check **Environment Check** (`Re-check`) until ComfyUI is ready, then open **Qwen Edit** and generate!
+
+> **Dev / headless without tray:**
+> ```powershell
+> $env:FS_ALLOW_NO_TRAY="1"
+> .venv\Scripts\python.exe app_comfy.py
+> ```
+> Open `http://127.0.0.1:7870/`.
+
+---
+
+## Updating
+
+To update an existing installation without touching your `app_config.json`, `ui_settings_v2.json`, `pills.json`, `sliders.json`, `history/`, or `models/`:
+
+1. Quit NoFrame Studio cleanly from the system tray (**Quit**).
+2. Either run **`update.bat`** (pulls clean git updates if `.git` is present, and updates `.venv` packages from `requirements.txt`), or extract a new release ZIP over your folder and run **`update.bat`**.
+3. Start the studio again and press **`Ctrl+Shift+R`** in your browser to refresh cached frontend assets.
 
 ---
 
@@ -94,6 +138,7 @@ NoFrameStudio/
 
 ```powershell
 # Unit & integration tests
+$env:FS_NO_POPUP="1"
 .venv\Scripts\python.exe -m unittest discover -s tests -p "test_*.py"
 
 # Pill & slider snippet matrix (160 combinations)

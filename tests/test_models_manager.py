@@ -20,14 +20,16 @@ from fs.api import app as app_mod, routes_system
 from fs.core import comfy, config, models_manager, queue as queue_mod
 
 HEADERS = {
-    "Host": "127.0.0.1:7860",
-    "Origin": "http://127.0.0.1:7860",
+    "Host": "127.0.0.1:7870",
+    "Origin": "http://127.0.0.1:7870",
 }
 
 
 class _RangeHandler(http.server.BaseHTTPRequestHandler):
     payload: bytes = b""
     slow_chunk: bool = False
+    etag_sha256: str = ""
+    cdn_etag: str = ""
     requests_log: list[dict[str, str]] = []
 
     def log_message(self, _format: str, *_args) -> None:
@@ -47,6 +49,8 @@ class _RangeHandler(http.server.BaseHTTPRequestHandler):
             if start >= total or start < 0:
                 self.send_response(416)
                 self.send_header("Content-Range", f"bytes */{total}")
+                if self.etag_sha256:
+                    self.send_header("X-Linked-Etag", f'"{self.etag_sha256}"')
                 self.end_headers()
                 return
             end = min(end, total - 1)
@@ -54,12 +58,18 @@ class _RangeHandler(http.server.BaseHTTPRequestHandler):
             self.send_response(206)
             self.send_header("Content-Range", f"bytes {start}-{end}/{total}")
             self.send_header("Content-Length", str(len(slice_bytes)))
+            if self.etag_sha256:
+                self.send_header("X-Linked-Etag", f'"{self.etag_sha256}"')
             self.end_headers()
             self._write_bytes(slice_bytes)
             return
 
         self.send_response(200)
         self.send_header("Content-Length", str(total))
+        if self.etag_sha256:
+            self.send_header("X-Linked-Etag", f'"{self.etag_sha256}"')
+        if self.cdn_etag:
+            self.send_header("ETag", f'"{self.cdn_etag}"')
         self.end_headers()
         self._write_bytes(data)
 
@@ -135,7 +145,7 @@ class TestModelsManager(unittest.TestCase):
         shutil.rmtree(self._tmp, ignore_errors=True)
 
     def test_inventory_scans_slots_mmproj_and_partials(self) -> None:
-        (self._comfy_dir / "models/diffusion_models/qwen-image-2.1-UC-Q6_K-int8.safetensors").write_bytes(b"unet")
+        (self._comfy_dir / "models/diffusion_models/qwen-image-2.1-UC-int8_convrot.safetensors").write_bytes(b"unet")
         (self._comfy_dir / "models/text_encoders/qwen3vl_8b_w4a8.safetensors").write_bytes(b"clip")
         (self._comfy_dir / "models/vae/qwen_image_2.1_vae_bf16.safetensors").write_bytes(b"vae")
         (self._llm_dir / "llama-server.exe").write_bytes(b"exe")
@@ -143,6 +153,11 @@ class TestModelsManager(unittest.TestCase):
         (self._llm_dir / "models/mmproj-F16.gguf").write_bytes(b"mm1")
         (self._llm_dir / "models/Huihui-Qwen3-VL-4B-Instruct-abliterated-Q4_K_M.gguf.part").write_bytes(b"123456")
 
+        self.client.put(
+            "/api/config",
+            headers=HEADERS,
+            json={"llm_model": "Qwen3-VL-4B-Q4_K_M.gguf"},
+        )
         r = self.client.get("/api/models/inventory", headers=HEADERS)
         self.assertEqual(r.status_code, 200)
         inv = r.json()
@@ -420,6 +435,7 @@ class TestModelsManager(unittest.TestCase):
             self.assertIsNotNone(snap)
             self.assertIn(snap["status"], ("pausing", "paused"))
             with mgr._lock:
+                prev_status = mgr._items[dl["id"]]["status"]
                 mgr._items[dl["id"]]["status"] = "pausing"
                 with self.assertRaises(models_manager.DownloadConflictError):
                     mgr.enqueue(
@@ -427,6 +443,8 @@ class TestModelsManager(unittest.TestCase):
                         slot="llm_model",
                         activate=False,
                     )
+                if prev_status == "paused":
+                    mgr._items[dl["id"]]["status"] = prev_status
             deadline = time.monotonic() + 5.0
             while time.monotonic() < deadline:
                 cur = next(x for x in mgr.list_downloads() if x["id"] == dl["id"])
@@ -555,3 +573,179 @@ class TestModelsManager(unittest.TestCase):
             mgr.stop(timeout=2.0)
             srv.shutdown()
             srv.server_close()
+
+    def test_delete_local_model_api_and_guards(self) -> None:
+        target = self._comfy_dir / "models/diffusion_models/removable.safetensors"
+        target.write_bytes(b"weights")
+
+        r_bad = self.client.post(
+            "/api/models/delete",
+            headers=HEADERS,
+            json={"slot": "unet", "name": "../escape.safetensors"},
+        )
+        self.assertEqual(r_bad.status_code, 400)
+
+        r_404 = self.client.post(
+            "/api/models/delete",
+            headers=HEADERS,
+            json={"slot": "unet", "name": "nonexistent.safetensors"},
+        )
+        self.assertEqual(r_404.status_code, 404)
+
+        with mock.patch.object(self._q, "snapshot", return_value={"running": True, "current_job": "j1", "items": []}):
+            r_busy = self.client.post(
+                "/api/models/delete",
+                headers=HEADERS,
+                json={"slot": "unet", "name": "removable.safetensors"},
+            )
+            self.assertEqual(r_busy.status_code, 409)
+            self.assertTrue(target.is_file())
+
+        r_ok = self.client.post(
+            "/api/models/delete",
+            headers=HEADERS,
+            json={"slot": "unet", "name": "removable.safetensors"},
+        )
+        self.assertEqual(r_ok.status_code, 200)
+        self.assertTrue(r_ok.json()["ok"])
+        self.assertFalse(target.exists())
+
+    def test_download_sha256_etag_mismatch_removes_part(self) -> None:
+        _RangeHandler.payload = b"hello-corrupted-payload"
+        _RangeHandler.slow_chunk = False
+        _RangeHandler.etag_sha256 = "0" * 64
+        _RangeHandler.requests_log = []
+
+        srv = _ThreadingHTTPServer(("127.0.0.1", 0), _RangeHandler)
+        port = srv.server_address[1]
+        th = threading.Thread(target=srv.serve_forever, daemon=True)
+        th.start()
+
+        mgr = models_manager.ModelDownloadManager(allow_localhost_for_tests=True)
+        try:
+            dl = mgr.enqueue(
+                custom_url=f"http://127.0.0.1:{port}/bad_hash.gguf",
+                slot="llm_model",
+                activate=False,
+            )
+            deadline = time.monotonic() + 5.0
+            final_rec = None
+            while time.monotonic() < deadline:
+                cur = next((x for x in mgr.list_downloads() if x["id"] == dl["id"]), None)
+                if cur and cur["status"] in ("done", "error"):
+                    final_rec = cur
+                    break
+                time.sleep(0.03)
+            self.assertIsNotNone(final_rec)
+            self.assertEqual(final_rec["status"], "error")
+            self.assertIn("SHA256 mismatch", final_rec["error"])
+            self.assertEqual(final_rec["downloaded_bytes"], 0)
+            self.assertEqual(final_rec["pct"], 0.0)
+            self.assertFalse((self._llm_dir / "models/bad_hash.gguf").exists())
+            self.assertFalse((self._llm_dir / "models/bad_hash.gguf.part").exists())
+        finally:
+            _RangeHandler.etag_sha256 = ""
+            mgr.stop(timeout=2.0)
+            srv.shutdown()
+            srv.server_close()
+
+    def test_download_ignores_cdn_etag_xet_hash(self) -> None:
+        _RangeHandler.payload = b"valid-model-bytes-from-xet-cdn"
+        _RangeHandler.slow_chunk = False
+        _RangeHandler.etag_sha256 = ""
+        _RangeHandler.cdn_etag = "f" * 64  # Simulates HF XetHub CDN ETag (Xet Merkle hash, NOT SHA256)
+        _RangeHandler.requests_log = []
+
+        srv = _ThreadingHTTPServer(("127.0.0.1", 0), _RangeHandler)
+        port = srv.server_address[1]
+        th = threading.Thread(target=srv.serve_forever, daemon=True)
+        th.start()
+
+        mgr = models_manager.ModelDownloadManager(allow_localhost_for_tests=True)
+        try:
+            dl = mgr.enqueue(
+                custom_url=f"http://127.0.0.1:{port}/xet_ok.gguf",
+                slot="llm_model",
+                activate=False,
+            )
+            deadline = time.monotonic() + 5.0
+            final_rec = None
+            while time.monotonic() < deadline:
+                cur = next((x for x in mgr.list_downloads() if x["id"] == dl["id"]), None)
+                if cur and cur["status"] in ("done", "error"):
+                    final_rec = cur
+                    break
+                time.sleep(0.03)
+            self.assertIsNotNone(final_rec)
+            self.assertEqual(final_rec["status"], "done")
+            self.assertTrue((self._llm_dir / "models/xet_ok.gguf").is_file())
+        finally:
+            _RangeHandler.cdn_etag = ""
+            mgr.stop(timeout=2.0)
+            srv.shutdown()
+            srv.server_close()
+
+    def test_sam2_variant_select_and_delete(self) -> None:
+        from fs.core import sam_wand
+
+        models_root = self._tmp / "sam_models_root"
+        tiny_dir = models_root / "models" / "sam2" / "onnx"
+        base_dir = models_root / "models" / "sam2_base_plus" / "onnx"
+        tiny_dir.mkdir(parents=True)
+        base_dir.mkdir(parents=True)
+        for d in (tiny_dir, base_dir):
+            for fname in (
+                "vision_encoder.onnx",
+                "vision_encoder.onnx_data",
+                "prompt_encoder_mask_decoder.onnx",
+                "prompt_encoder_mask_decoder.onnx_data",
+            ):
+                (d / fname).write_bytes(b"onnx")
+
+        orig_cands = list(sam_wand._CANDIDATES)
+        sam_wand._CANDIDATES[:] = [
+            ("sam2.1-base-plus", models_root / "models" / "sam2_base_plus"),
+            ("sam2.1-tiny", models_root / "models" / "sam2"),
+        ]
+        try:
+            with mock.patch.object(config, "ROOT_DIR", models_root), mock.patch.object(
+                sam_wand, "ROOT_DIR", models_root
+            ), mock.patch.object(sam_wand, "preload_async"):
+                sam_wand.reset_sessions()
+                # Switch to tiny
+                r_tiny = self.client.put("/api/config", headers=HEADERS, json={"sam_variant": "sam2.1-tiny"})
+                self.assertEqual(r_tiny.status_code, 200)
+                self.assertEqual(sam_wand.active_model_name(), "sam2.1-tiny")
+
+                inv = self.client.get("/api/models/inventory", headers=HEADERS).json()
+                self.assertEqual(inv["sam"]["configured_variant"], "sam2.1-tiny")
+                v_by_id = {v["id"]: v for v in inv["sam"]["variants"]}
+                self.assertTrue(v_by_id["sam2.1-tiny"]["active"])
+                self.assertFalse(v_by_id["sam2.1-base-plus"]["active"])
+
+                # Switch off
+                r_off = self.client.put("/api/config", headers=HEADERS, json={"sam_variant": "off"})
+                self.assertEqual(r_off.status_code, 200)
+                self.assertFalse(sam_wand.is_sam_available())
+
+                # Switch back to auto and delete tiny
+                self.client.put("/api/config", headers=HEADERS, json={"sam_variant": "auto"})
+                r_del = self.client.post("/api/models/sam/delete", headers=HEADERS, json={"variant": "sam2.1-tiny"})
+                self.assertEqual(r_del.status_code, 200)
+                self.assertFalse((models_root / "models" / "sam2").exists())
+                self.assertEqual(sam_wand.active_model_name(), "sam2.1-base-plus")
+        finally:
+            sam_wand._CANDIDATES[:] = orig_cands
+            sam_wand.reset_sessions()
+
+    def test_hf_token_header_attached_for_hf_host(self) -> None:
+        with mock.patch.dict(os.environ, {"HF_TOKEN": "hf_test_secret_123"}):
+            hf_headers = models_manager._hf_auth_headers(
+                "https://huggingface.co/owner/repo/resolve/main/model.gguf"
+            )
+            self.assertEqual(hf_headers.get("Authorization"), "Bearer hf_test_secret_123")
+
+            other_headers = models_manager._hf_auth_headers(
+                "http://127.0.0.1:8000/model.gguf"
+            )
+            self.assertNotIn("Authorization", other_headers)

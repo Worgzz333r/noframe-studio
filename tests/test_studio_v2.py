@@ -62,8 +62,8 @@ class TestStudioV2(unittest.TestCase):
             with mock.patch.object(pills, "PILLS_FILE", p_file), mock.patch.object(
                 sliders, "SLIDERS_FILE", s_file
             ):
-                c = TestClient(app, base_url="http://127.0.0.1:7860")
-                hdr = {"Origin": "http://127.0.0.1:7860"}
+                c = TestClient(app, base_url="http://127.0.0.1:7870")
+                hdr = {"Origin": "http://127.0.0.1:7870"}
 
                 # Create pill
                 r = c.post(
@@ -124,8 +124,8 @@ class TestStudioV2(unittest.TestCase):
             with mock.patch.object(pills, "PILLS_FILE", p_file), mock.patch.object(
                 sliders, "SLIDERS_FILE", s_file
             ):
-                c = TestClient(app, base_url="http://127.0.0.1:7860")
-                hdr = {"Origin": "http://127.0.0.1:7860"}
+                c = TestClient(app, base_url="http://127.0.0.1:7870")
+                hdr = {"Origin": "http://127.0.0.1:7870"}
 
                 # Clean start -> both empty
                 self.assertEqual(c.get("/api/pills").json()["items"], [])
@@ -167,8 +167,8 @@ class TestStudioV2(unittest.TestCase):
             with mock.patch.object(pills, "PILLS_FILE", p_file), mock.patch.object(
                 sliders, "SLIDERS_FILE", s_file
             ):
-                c = TestClient(app, base_url="http://127.0.0.1:7860")
-                hdr = {"Origin": "http://127.0.0.1:7860"}
+                c = TestClient(app, base_url="http://127.0.0.1:7870")
+                hdr = {"Origin": "http://127.0.0.1:7870"}
 
                 # Reject overflowing / invalid slider create & autocomplete with 400/422 instead of 500/502
                 r_sl = c.post(

@@ -2,7 +2,9 @@
 """NoFrame Studio — Model registry, local inventory scanner, and resumable HF downloader."""
 from __future__ import annotations
 
+import hashlib
 import os
+import re
 import shutil
 import socket
 import threading
@@ -14,7 +16,7 @@ from collections import deque
 from typing import Any, Callable
 from urllib.parse import urlparse, urlunparse
 
-from fs.core import config
+from fs.core import config, sam_wand
 
 _ALLOWED_HF_HOSTS = {"huggingface.co", "www.huggingface.co", "hf.co"}
 _MIN_FREE_BUFFER_BYTES = 100 * 1024 * 1024  # 100 MB safety buffer
@@ -213,6 +215,104 @@ MODEL_CATALOG: list[dict[str, Any]] = [
 ]
 
 _CATALOG_BY_ID: dict[str, dict[str, Any]] = {item["id"]: item for item in MODEL_CATALOG}
+
+SAM2_TINY_BASE_URL = "https://huggingface.co/onnx-community/sam2.1-hiera-tiny-ONNX/resolve/main"
+SAM2_TINY_FILES: tuple[tuple[str, int], ...] = (
+    ("preprocessor_config.json", 749),
+    ("onnx/vision_encoder.onnx", 354_238),
+    ("onnx/vision_encoder.onnx_data", 134_084_864),
+    ("onnx/prompt_encoder_mask_decoder.onnx", 213_114),
+    ("onnx/prompt_encoder_mask_decoder.onnx_data", 20_958_208),
+)
+SAM2_TINY_TOTAL_BYTES = sum(sz for _, sz in SAM2_TINY_FILES)
+
+SAM2_VARIANTS: dict[str, dict[str, Any]] = {
+    "sam2.1-base-plus": {
+        "id": "sam2.1-base-plus",
+        "catalog_id": "sam2_base_plus",
+        "name": "SAM 2.1 Hiera Base+",
+        "badge": "Higher Accuracy · ~327 MB",
+        "description": "Higher-accuracy CPU ONNX segmentation model for Magic Wand (preferred when Auto is active).",
+        "size_mb": 327,
+        "dir_name": "sam2_base_plus",
+        "base_url": "https://huggingface.co/onnx-community/sam2.1-hiera-base-plus-ONNX/resolve/main",
+        "page_url": "https://huggingface.co/onnx-community/sam2.1-hiera-base-plus-ONNX",
+        "files": (
+            ("preprocessor_config.json", 749),
+            ("onnx/vision_encoder.onnx", 702_836),
+            ("onnx/vision_encoder.onnx_data", 305_746_496),
+            ("onnx/prompt_encoder_mask_decoder.onnx", 213_114),
+            ("onnx/prompt_encoder_mask_decoder.onnx_data", 20_958_208),
+        ),
+    },
+    "sam2.1-tiny": {
+        "id": "sam2.1-tiny",
+        "catalog_id": "sam2_tiny",
+        "name": "SAM 2.1 Hiera Tiny",
+        "badge": "Fast · ~148 MB",
+        "description": "Lightweight CPU ONNX segmentation model for fast Magic Wand clicks.",
+        "size_mb": 148,
+        "dir_name": "sam2",
+        "base_url": SAM2_TINY_BASE_URL,
+        "page_url": "https://huggingface.co/onnx-community/sam2.1-hiera-tiny-ONNX",
+        "files": SAM2_TINY_FILES,
+    },
+}
+
+_SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$", re.IGNORECASE)
+
+
+def _hf_auth_headers(url: str) -> dict[str, str]:
+    headers = {"User-Agent": "NoFrameStudio/1.0"}
+    token = (os.environ.get("HF_TOKEN") or os.environ.get("HUGGINGFACE_HUB_TOKEN") or "").strip()
+    host = (urlparse(url).hostname or "").lower()
+    if token and host in _ALLOWED_HF_HOSTS:
+        headers["Authorization"] = f"Bearer {token}"
+    return headers
+
+
+def _extract_expected_sha256(headers: Any) -> str | None:
+    if not headers:
+        return None
+    # Only trust X-Linked-Etag (HuggingFace Git-LFS/Xet SHA256); CDN ETag is a Xet Merkle hash, not SHA256.
+    raw = (headers.get("X-Linked-Etag") or "").strip()
+    if raw.startswith("W/"):
+        raw = raw[2:].strip()
+    raw = raw.strip('"').strip("'").strip()
+    if _SHA256_HEX_RE.fullmatch(raw):
+        return raw.lower()
+    return None
+
+
+class _HFRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Capture X-Linked-Etag from HF 302 redirects and strip Bearer token off-HF."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.linked_sha256: str | None = None
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if self.linked_sha256 is None:
+            sha = _extract_expected_sha256(headers)
+            if sha:
+                self.linked_sha256 = sha
+        new_req = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new_req is not None:
+            host = (urlparse(newurl).hostname or "").lower()
+            if host not in _ALLOWED_HF_HOSTS:
+                new_req.remove_header("Authorization")
+        return new_req
+
+
+def _hash_file_sha256(path: str) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        while True:
+            chunk = f.read(1024 * 1024)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest().lower()
 
 
 class DownloadConflictError(RuntimeError):
@@ -631,6 +731,7 @@ class ModelDownloadManager:
         """Cancel a queued, active, paused, or errored download and delete its .part file."""
         active_resp = None
         part_to_remove = ""
+        sam2_dir_to_clean = ""
         emit_rec: dict[str, Any] | None = None
         snap: dict[str, Any] | None = None
 
@@ -660,6 +761,8 @@ class ModelDownloadManager:
                         pass
                 if st in ("queued", "paused", "error"):
                     part_to_remove = str(rec.get("part_path") or "")
+                    if rec.get("sam2_files") and rec.get("dest_dir"):
+                        sam2_dir_to_clean = str(rec["dest_dir"])
                 self._discard_ids.discard(dl_id)
                 self._cancel_events.pop(dl_id, None)
                 self._items.pop(dl_id, None)
@@ -679,6 +782,8 @@ class ModelDownloadManager:
             _close_response_soft(active_resp)
         if part_to_remove:
             self._remove_part_file_safe(part_to_remove)
+        if sam2_dir_to_clean:
+            self._cleanup_sam2_parts(sam2_dir_to_clean)
         if emit_rec is not None:
             with self._lock:
                 self._emit(emit_rec)
@@ -710,13 +815,94 @@ class ModelDownloadManager:
         removed = self._remove_part_file_safe(part_path)
         return {"ok": True, "removed": removed}
 
-    def _finalize_cancelled(self, dl_id: str, part_path: str) -> None:
-        self._remove_part_file_safe(part_path)
+    def enqueue_sam2_variant(self, variant: str = "sam2.1-tiny") -> dict[str, Any]:
+        """Enqueue sequential download of a SAM 2.1 ONNX variant bundle."""
+        key = (variant or "sam2.1-tiny").strip().lower().replace("_", "-")
+        vdef = SAM2_VARIANTS.get(key)
+        if not vdef:
+            raise ValueError(f"Unknown SAM 2.1 variant: {variant}")
+        installed = sam_wand.list_installed_variants().get(key, {})
+        if installed.get("installed"):
+            raise DownloadConflictError(f"{vdef['name']} is already installed")
+        dest_dir = str(config.ROOT_DIR / "models" / vdef["dir_name"])
+        total_bytes = sum(sz for _, sz in vdef["files"])
+        with self._lock:
+            stale_ids: list[str] = []
+            for existing_id, existing in self._items.items():
+                if existing.get("catalog_id") == vdef["catalog_id"]:
+                    if existing["status"] in ("queued", "downloading", "pausing", "cancelling"):
+                        raise DownloadConflictError(f"{vdef['name']} is already in the download queue")
+                    stale_ids.append(existing_id)
+            for sid in stale_ids:
+                self._items.pop(sid, None)
+                self._cancel_events.pop(sid, None)
+
+            dl_id = f"dl_{uuid.uuid4().hex[:10]}"
+            rec = {
+                "id": dl_id,
+                "catalog_id": vdef["catalog_id"],
+                "slot": "sam2",
+                "label": f"{vdef['name']} (CPU ONNX)",
+                "filename": vdef["id"],
+                "url": vdef["base_url"],
+                "dest_dir": dest_dir,
+                "dest_path": dest_dir,
+                "part_path": "",
+                "sam2_files": list(vdef["files"]),
+                "activate": False,
+                "status": "queued",
+                "downloaded_bytes": 0,
+                "total_bytes": total_bytes,
+                "pct": 0.0,
+                "speed_mbps": 0.0,
+                "eta_s": None,
+                "error": "",
+                "updated_at": time.time(),
+            }
+            self._items[dl_id] = rec
+            self._cancel_events[dl_id] = threading.Event()
+            self._queue.append(dl_id)
+            self._ensure_worker_locked()
+            self._wake_event.set()
+            snap = self._public_rec(rec)
+            self._emit(rec)
+            return snap
+
+    def enqueue_sam2_tiny(self) -> dict[str, Any]:
+        """Enqueue sequential download of the 5-file SAM 2.1 Hiera Tiny ONNX bundle."""
+        return self.enqueue_sam2_variant("sam2.1-tiny")
+
+    def is_dest_active(self, path: str) -> bool:
+        norm = os.path.normcase(os.path.abspath(path))
+        with self._lock:
+            for rec in self._items.values():
+                if rec.get("status") in ("queued", "downloading", "pausing", "cancelling"):
+                    dest = str(rec.get("dest_path") or "")
+                    if dest and os.path.normcase(os.path.abspath(dest)) == norm:
+                        return True
+        return False
+
+    @staticmethod
+    def _cleanup_sam2_parts(dest_dir: str) -> None:
+        if not dest_dir or not os.path.isdir(dest_dir):
+            return
+        for root, _dirs, files in os.walk(dest_dir):
+            for fname in files:
+                if fname.lower().endswith(".part"):
+                    ModelDownloadManager._remove_part_file_safe(os.path.join(root, fname))
+
+    def _finalize_cancelled(self, dl_id: str, part_path: str, dest_dir: str = "") -> None:
+        if part_path:
+            self._remove_part_file_safe(part_path)
+        if dest_dir:
+            self._cleanup_sam2_parts(dest_dir)
         with self._lock:
             self._discard_ids.discard(dl_id)
             self._cancel_events.pop(dl_id, None)
             rec = self._items.pop(dl_id, None)
             if rec:
+                if rec.get("sam2_files") and rec.get("dest_dir"):
+                    self._cleanup_sam2_parts(str(rec["dest_dir"]))
                 cancelled = {
                     **rec,
                     "status": "cancelled",
@@ -778,6 +964,206 @@ class ModelDownloadManager:
                 continue
             self._download_item(dl_id)
 
+    def _stream_http_to_part(
+        self,
+        dl_id: str,
+        url: str,
+        dest_dir: str,
+        dest_path: str,
+        part_path: str,
+        cancel_ev: threading.Event,
+        *,
+        on_progress: Callable[[int, int, float], None] | None = None,
+    ) -> tuple[str, int, int]:
+        """Resumable HTTP download into part_path with HF_TOKEN auth and SHA256 ETag verification."""
+        os.makedirs(os.path.dirname(dest_path), exist_ok=True)
+        offset = os.path.getsize(part_path) if os.path.isfile(part_path) else 0
+        cur_bytes = offset
+        total_bytes = 0
+        resp = None
+        mode = "wb"
+        start_offset = 0
+        expected_sha256: str | None = None
+
+        for attempt in range(2):
+            if cancel_ev.is_set() or self._stop_event.is_set():
+                return ("aborted", cur_bytes, total_bytes)
+            headers = _hf_auth_headers(url)
+            if offset > 0:
+                headers["Range"] = f"bytes={offset}-"
+            req = urllib.request.Request(url, headers=headers)
+            try:
+                redir_handler = _HFRedirectHandler()
+                opener = urllib.request.build_opener(redir_handler)
+                resp = opener.open(req, timeout=12.0)
+                status_code = getattr(resp, "status", 200) or 200
+                expected_sha256 = redir_handler.linked_sha256 or _extract_expected_sha256(resp.headers)
+                if status_code == 206 and offset > 0:
+                    mode = "ab"
+                    start_offset = offset
+                    c_len = int(resp.headers.get("Content-Length") or 0)
+                    cr_total = _parse_content_range_total(resp.headers.get("Content-Range"))
+                    total_bytes = cr_total or (start_offset + c_len if c_len > 0 else 0)
+                else:
+                    mode = "wb"
+                    start_offset = 0
+                    c_len = int(resp.headers.get("Content-Length") or 0)
+                    total_bytes = c_len if c_len > 0 else 0
+                break
+            except urllib.error.HTTPError as exc:
+                if exc.code == 416 and offset > 0 and attempt == 0:
+                    cr_total = _parse_content_range_total(exc.headers.get("Content-Range") if exc.headers else None)
+                    expected_416_sha = _extract_expected_sha256(exc.headers)
+                    if cr_total > 0 and offset == cr_total:
+                        if expected_416_sha and _hash_file_sha256(part_path) != expected_416_sha:
+                            self._remove_part_file_safe(part_path)
+                            raise RuntimeError(
+                                "Integrity check failed (SHA256 mismatch) — corrupted partial file removed. Please retry."
+                            )
+                        os.replace(part_path, dest_path)
+                        return ("ok", cr_total, cr_total)
+                    offset = 0
+                    cur_bytes = 0
+                    continue
+                raise
+
+        if resp is None:
+            raise RuntimeError("No HTTP response received")
+
+        with self._lock:
+            self._active_resps[dl_id] = resp
+
+        try:
+            if cancel_ev.is_set() or self._stop_event.is_set():
+                return ("aborted", cur_bytes, total_bytes)
+
+            if total_bytes > 0:
+                remaining = max(0, total_bytes - start_offset)
+                free_bytes = shutil.disk_usage(dest_dir).free
+                if free_bytes < remaining + _MIN_FREE_BUFFER_BYTES:
+                    need_gb = round((remaining + _MIN_FREE_BUFFER_BYTES) / (1024 ** 3), 2)
+                    free_gb = round(free_bytes / (1024 ** 3), 2)
+                    raise RuntimeError(f"Insufficient disk space: {free_gb} GB free, need at least {need_gb} GB")
+
+            cur_bytes = start_offset
+            session_bytes = 0
+            started_at = time.monotonic()
+            last_emit_at = started_at
+            incremental_hash = hashlib.sha256() if (expected_sha256 and start_offset == 0) else None
+
+            if on_progress:
+                on_progress(cur_bytes, total_bytes, 0.0)
+
+            aborted_loop = False
+            with open(part_path, mode) as out_f:
+                while True:
+                    if cancel_ev.is_set() or self._stop_event.is_set():
+                        out_f.flush()
+                        aborted_loop = True
+                        break
+                    chunk = resp.read(_CHUNK_BYTES)
+                    if not chunk:
+                        break
+                    out_f.write(chunk)
+                    if incremental_hash is not None:
+                        incremental_hash.update(chunk)
+                    cur_bytes += len(chunk)
+                    session_bytes += len(chunk)
+
+                    now = time.monotonic()
+                    if (now - last_emit_at) >= _EMIT_INTERVAL_S:
+                        elapsed = max(0.05, now - started_at)
+                        bps = session_bytes / elapsed
+                        if on_progress:
+                            on_progress(cur_bytes, total_bytes, bps)
+                        last_emit_at = now
+                out_f.flush()
+
+            if aborted_loop or cancel_ev.is_set() or self._stop_event.is_set():
+                return ("aborted", cur_bytes, total_bytes)
+
+            if total_bytes > 0 and cur_bytes < total_bytes:
+                raise RuntimeError(f"Download interrupted early ({cur_bytes} / {total_bytes} bytes)")
+
+            if expected_sha256:
+                actual_sha = incremental_hash.hexdigest().lower() if incremental_hash is not None else _hash_file_sha256(part_path)
+                if actual_sha != expected_sha256:
+                    self._remove_part_file_safe(part_path)
+                    raise RuntimeError(
+                        "Integrity check failed (SHA256 mismatch) — corrupted partial file removed. Please retry."
+                    )
+
+            os.replace(part_path, dest_path)
+            final_total = total_bytes if total_bytes > 0 else cur_bytes
+            return ("ok", final_total, final_total)
+        finally:
+            with self._lock:
+                self._active_resps.pop(dl_id, None)
+            _close_response_soft(resp)
+
+    def _download_sam2_bundle(self, dl_id: str, rec_snapshot: dict[str, Any], cancel_ev: threading.Event) -> None:
+        dest_dir = str(rec_snapshot["dest_dir"])
+        base_url = str(rec_snapshot.get("url") or SAM2_TINY_BASE_URL).rstrip("/")
+        sam_files: list[tuple[str, int]] = list(rec_snapshot["sam2_files"])
+        total_bundle_bytes = int(rec_snapshot.get("total_bytes") or sum(sz for _, sz in sam_files))
+        completed_base = 0
+        try:
+            os.makedirs(dest_dir, exist_ok=True)
+            for rel_path, _est_size in sam_files:
+                target_path = os.path.join(dest_dir, rel_path.replace("/", os.sep))
+                part_path = target_path + ".part"
+                if os.path.isfile(target_path) and os.path.getsize(target_path) > 0:
+                    completed_base += os.path.getsize(target_path)
+                    continue
+                file_url = f"{base_url}/{rel_path}"
+
+                def _on_prog(f_cur: int, _f_tot: int, bps: float, base_b: int = completed_base) -> None:
+                    self._update_progress(dl_id, base_b + f_cur, total_bundle_bytes, bps)
+
+                status, f_final, _ = self._stream_http_to_part(
+                    dl_id,
+                    file_url,
+                    dest_dir,
+                    target_path,
+                    part_path,
+                    cancel_ev,
+                    on_progress=_on_prog,
+                )
+                if status == "aborted":
+                    self._finish_cancelled_or_paused(dl_id, part_path, completed_base + f_final, total_bundle_bytes)
+                    return
+                completed_base += f_final
+
+            sam_wand.reset_sessions()
+            sam_wand.preload_async()
+            with self._lock:
+                rec = self._items.get(dl_id)
+                if rec:
+                    rec["status"] = "done"
+                    rec["downloaded_bytes"] = completed_base
+                    rec["total_bytes"] = completed_base
+                    rec["pct"] = 100.0
+                    rec["speed_mbps"] = 0.0
+                    rec["eta_s"] = 0
+                    rec["error"] = ""
+                    rec["updated_at"] = time.time()
+                    self._emit(rec)
+        except Exception as exc:
+            if cancel_ev.is_set() or self._stop_event.is_set():
+                self._finish_cancelled_or_paused(dl_id, "", completed_base, total_bundle_bytes)
+                return
+            with self._lock:
+                rec = self._items.get(dl_id)
+                if rec:
+                    rec["status"] = "error"
+                    rec["downloaded_bytes"] = completed_base
+                    rec["pct"] = round(min(99.9, (completed_base / total_bundle_bytes) * 100.0), 1) if total_bundle_bytes > 0 and completed_base > 0 else 0.0
+                    rec["speed_mbps"] = 0.0
+                    rec["eta_s"] = None
+                    rec["error"] = str(exc)
+                    rec["updated_at"] = time.time()
+                    self._emit(rec)
+
     def _download_item(self, dl_id: str) -> None:
         with self._lock:
             rec = self._items.get(dl_id)
@@ -789,146 +1175,66 @@ class ModelDownloadManager:
                 is_discard = dl_id in self._discard_ids
                 cur_b = int(rec.get("downloaded_bytes") or 0)
                 tot_b = int(rec.get("total_bytes") or 0)
+                dest_dir_early = str(rec.get("dest_dir") or "") if rec.get("sam2_files") else ""
             else:
                 is_discard = None
                 rec["status"] = "downloading"
                 rec["error"] = ""
                 rec["updated_at"] = time.time()
                 self._emit(rec)
-                url = rec["url"]
-                dest_dir = rec["dest_dir"]
-                dest_path = rec["dest_path"]
-                part_path = rec["part_path"]
-                slot_id = rec["slot"]
-                safe_filename = rec["filename"]
-                activate = rec["activate"]
+                rec_snap = dict(rec)
         if is_discard is not None:
             if is_discard:
-                self._finalize_cancelled(dl_id, part_path_early)
+                self._finalize_cancelled(dl_id, part_path_early, dest_dir_early)
             else:
                 self._mark_paused(dl_id, cur_b, tot_b)
             return
 
-        cur_bytes = 0
-        total_bytes = 0
-        try:
-            os.makedirs(dest_dir, exist_ok=True)
-            offset = os.path.getsize(part_path) if os.path.isfile(part_path) else 0
-            cur_bytes = offset
-            resp = None
-            mode = "wb"
-            start_offset = 0
+        if rec_snap.get("sam2_files"):
+            self._download_sam2_bundle(dl_id, rec_snap, cancel_ev)
+            return
 
-            for attempt in range(2):
-                if cancel_ev.is_set() or self._stop_event.is_set():
-                    self._finish_cancelled_or_paused(dl_id, part_path, cur_bytes, total_bytes)
-                    return
-                headers = {"User-Agent": "NoFrameStudio/1.0"}
-                if offset > 0:
-                    headers["Range"] = f"bytes={offset}-"
-                req = urllib.request.Request(url, headers=headers)
-                try:
-                    resp = urllib.request.urlopen(req, timeout=12.0)
-                    status_code = getattr(resp, "status", 200) or 200
-                    if status_code == 206 and offset > 0:
-                        mode = "ab"
-                        start_offset = offset
-                        c_len = int(resp.headers.get("Content-Length") or 0)
-                        cr_total = _parse_content_range_total(resp.headers.get("Content-Range"))
-                        total_bytes = cr_total or (start_offset + c_len if c_len > 0 else 0)
-                    else:
-                        mode = "wb"
-                        start_offset = 0
-                        c_len = int(resp.headers.get("Content-Length") or 0)
-                        total_bytes = c_len if c_len > 0 else 0
-                    break
-                except urllib.error.HTTPError as exc:
-                    if exc.code == 416 and offset > 0 and attempt == 0:
-                        cr_total = _parse_content_range_total(exc.headers.get("Content-Range") if exc.headers else None)
-                        if cr_total > 0 and offset == cr_total:
-                            os.replace(part_path, dest_path)
-                            self._finish_success(dl_id, slot_id, safe_filename, activate, cr_total)
-                            return
-                        offset = 0
-                        cur_bytes = 0
-                        continue
-                    raise
+        url = rec_snap["url"]
+        dest_dir = rec_snap["dest_dir"]
+        dest_path = rec_snap["dest_path"]
+        part_path = rec_snap["part_path"]
+        slot_id = rec_snap["slot"]
+        safe_filename = rec_snap["filename"]
+        activate = rec_snap["activate"]
 
-            if resp is None:
-                raise RuntimeError("No HTTP response received")
-
-            with self._lock:
-                self._active_resps[dl_id] = resp
-
-            finished_ok = False
-            final_total = 0
-            try:
-                if cancel_ev.is_set() or self._stop_event.is_set():
-                    self._finish_cancelled_or_paused(dl_id, part_path, cur_bytes, total_bytes)
-                    return
-
-                if total_bytes > 0:
-                    remaining = max(0, total_bytes - start_offset)
-                    free_bytes = shutil.disk_usage(dest_dir).free
-                    if free_bytes < remaining + _MIN_FREE_BUFFER_BYTES:
-                        need_gb = round((remaining + _MIN_FREE_BUFFER_BYTES) / (1024 ** 3), 2)
-                        free_gb = round(free_bytes / (1024 ** 3), 2)
-                        raise RuntimeError(f"Insufficient disk space: {free_gb} GB free, need at least {need_gb} GB")
-
-                cur_bytes = start_offset
-                session_bytes = 0
-                started_at = time.monotonic()
-                last_emit_at = started_at
-
-                with rec_update_ctx(self, dl_id, cur_bytes, total_bytes):
+        def _on_prog(cur_b: int, tot_b: int, bps: float) -> None:
+            if bps <= 0.0:
+                with rec_update_ctx(self, dl_id, cur_b, tot_b):
                     pass
+            else:
+                self._update_progress(dl_id, cur_b, tot_b, bps)
 
-                aborted_loop = False
-                with open(part_path, mode) as out_f:
-                    while True:
-                        if cancel_ev.is_set() or self._stop_event.is_set():
-                            out_f.flush()
-                            aborted_loop = True
-                            break
-                        chunk = resp.read(_CHUNK_BYTES)
-                        if not chunk:
-                            break
-                        out_f.write(chunk)
-                        cur_bytes += len(chunk)
-                        session_bytes += len(chunk)
-
-                        now = time.monotonic()
-                        if (now - last_emit_at) >= _EMIT_INTERVAL_S:
-                            elapsed = max(0.05, now - started_at)
-                            bps = session_bytes / elapsed
-                            self._update_progress(dl_id, cur_bytes, total_bytes, bps)
-                            last_emit_at = now
-                    out_f.flush()
-
-                if aborted_loop or cancel_ev.is_set() or self._stop_event.is_set():
-                    self._finish_cancelled_or_paused(dl_id, part_path, cur_bytes, total_bytes)
-                    return
-
-                if total_bytes > 0 and cur_bytes < total_bytes:
-                    raise RuntimeError(f"Download interrupted early ({cur_bytes} / {total_bytes} bytes)")
-
-                os.replace(part_path, dest_path)
-                final_total = total_bytes if total_bytes > 0 else cur_bytes
-                finished_ok = True
-            finally:
-                with self._lock:
-                    self._active_resps.pop(dl_id, None)
-                _close_response_soft(resp)
-            if finished_ok:
-                self._finish_success(dl_id, slot_id, safe_filename, activate, final_total)
+        try:
+            status, final_bytes, total_bytes = self._stream_http_to_part(
+                dl_id,
+                url,
+                dest_dir,
+                dest_path,
+                part_path,
+                cancel_ev,
+                on_progress=_on_prog,
+            )
+            if status == "aborted":
+                self._finish_cancelled_or_paused(dl_id, part_path, final_bytes, total_bytes)
+                return
+            self._finish_success(dl_id, slot_id, safe_filename, activate, final_bytes)
         except Exception as exc:
             if cancel_ev.is_set() or self._stop_event.is_set():
-                self._finish_cancelled_or_paused(dl_id, part_path, cur_bytes, total_bytes)
+                cur_b = os.path.getsize(part_path) if os.path.isfile(part_path) else 0
+                self._finish_cancelled_or_paused(dl_id, part_path, cur_b, 0)
                 return
             with self._lock:
                 rec = self._items.get(dl_id)
                 if rec:
                     rec["status"] = "error"
+                    if not os.path.isfile(part_path):
+                        rec["downloaded_bytes"] = 0
+                        rec["pct"] = 0.0
                     rec["speed_mbps"] = 0.0
                     rec["eta_s"] = None
                     rec["error"] = str(exc)
@@ -1027,6 +1333,72 @@ def get_downloader() -> ModelDownloadManager:
         return _DOWNLOADER
 
 
+def delete_local_model(slot_id: str, rel_name: str) -> dict[str, Any]:
+    """Safely delete an installed model file from a configured slot directory."""
+    if slot_id not in MODEL_SLOTS:
+        raise ValueError(f"Unknown model slot: {slot_id}")
+    raw = (rel_name or "").strip().replace("\\", "/")
+    if not raw:
+        raise ValueError("Model filename cannot be empty")
+    if os.path.isabs(raw) or raw.startswith("/"):
+        raise ValueError("Model filename must be relative")
+    parts = raw.split("/")
+    if ".." in parts or any(not seg for seg in parts):
+        raise ValueError("Model filename cannot contain '..' or empty path segments")
+
+    files, _ = scan_slot_files(slot_id)
+    matched = next((f for f in files if f["name"].lower() == raw.lower()), None)
+    if matched is None:
+        raise FileNotFoundError(f"Model file not found: {rel_name}")
+
+    base_dir = _slot_base_dir(slot_id)
+    abs_base = os.path.abspath(base_dir)
+    abs_target = os.path.abspath(matched["path"])
+    if os.path.commonpath([abs_base, abs_target]) != abs_base or abs_target == abs_base:
+        raise ValueError("Target path escapes model directory")
+
+    if get_downloader().is_dest_active(abs_target):
+        raise DownloadConflictError(f"{matched['filename']} is currently downloading")
+
+    os.remove(abs_target)
+    return {
+        "ok": True,
+        "slot": slot_id,
+        "deleted": matched["name"],
+        "was_active": bool(matched["active"]),
+    }
+
+
+def delete_sam2_variant(variant: str) -> dict[str, Any]:
+    """Safely delete an installed SAM 2.1 ONNX variant directory."""
+    key = (variant or "").strip().lower().replace("_", "-")
+    vdef = SAM2_VARIANTS.get(key)
+    if not vdef:
+        raise ValueError(f"Unknown SAM 2.1 variant: {variant}")
+    dl_mgr = get_downloader()
+    with dl_mgr._lock:
+        for rec in dl_mgr._items.values():
+            if rec.get("catalog_id") == vdef["catalog_id"] and rec.get("status") in (
+                "queued",
+                "downloading",
+                "pausing",
+                "cancelling",
+            ):
+                raise DownloadConflictError(f"{vdef['name']} is currently downloading")
+
+    target_dir = config.ROOT_DIR / "models" / vdef["dir_name"]
+    if not target_dir.is_dir():
+        raise FileNotFoundError(f"SAM 2.1 variant directory not found: {key}")
+
+    sam_wand.reset_sessions()
+    shutil.rmtree(target_dir)
+
+    if config.sam_variant() == key:
+        config.save_app_config({"sam_variant": "auto"})
+    sam_wand.preload_async()
+    return {"ok": True, "deleted": key}
+
+
 def build_inventory() -> dict[str, Any]:
     """Return full local model inventory, curated catalog status, and active downloads."""
     active_map = get_active_model_map()
@@ -1094,11 +1466,41 @@ def build_inventory() -> dict[str, Any]:
     llm_slots = ["llm_model", "llm_mmproj"]
     llm_ready = sum(1 for sid in llm_slots if slots_out[sid]["active_exists"])
 
+    installed_sam = sam_wand.list_installed_variants()
+    active_sam_name = sam_wand.active_model_name()
+    sam_variants_out = []
+    for vid in ("sam2.1-base-plus", "sam2.1-tiny"):
+        vdef = SAM2_VARIANTS[vid]
+        inst = installed_sam.get(vid, {})
+        is_inst = bool(inst.get("installed"))
+        sam_variants_out.append(
+            {
+                "id": vdef["id"],
+                "catalog_id": vdef["catalog_id"],
+                "name": vdef["name"],
+                "badge": vdef["badge"],
+                "description": vdef["description"],
+                "size_mb": vdef["size_mb"],
+                "size_mb_actual": round(int(inst.get("size_bytes") or 0) / (1024 * 1024), 1),
+                "page_url": vdef["page_url"],
+                "installed": is_inst,
+                "active": bool(is_inst and active_sam_name == vid),
+            }
+        )
+
     return {
         "active": active_map,
         "slots": slots_out,
         "catalog": catalog_out,
         "downloads": get_downloader().list_downloads(),
+        "sam": {
+            "available": sam_wand.is_sam_available(),
+            "loaded": sam_wand.is_sam_loaded(),
+            "model": active_sam_name,
+            "configured_variant": config.sam_variant(),
+            "open_target": "sam2",
+            "variants": sam_variants_out,
+        },
         "summary": {
             "comfy_ready": comfy_ready,
             "comfy_total": len(comfy_req_slots),

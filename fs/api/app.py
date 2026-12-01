@@ -21,18 +21,19 @@ FRONTEND_DIR = ROOT_DIR / "frontend"
 # Unique per server boot so browser clients detect restarts via SSE hello
 BUILD_ID = f"{int(time.time())}-{secrets.token_hex(4)}"
 
-_DEFAULT_PORT = os.environ.get("FS_PORT", "7860").strip() or "7860"
-ALLOWED_HOSTS = {f"127.0.0.1:{_DEFAULT_PORT}", f"localhost:{_DEFAULT_PORT}", "127.0.0.1:7860", "localhost:7860"}
+_DEFAULT_PORT = os.environ.get("FS_PORT", "7870").strip() or "7870"
+ALLOWED_HOSTS = {f"127.0.0.1:{_DEFAULT_PORT}", f"localhost:{_DEFAULT_PORT}", "127.0.0.1:7870", "localhost:7870"}
 ALLOWED_ORIGINS = {
     f"http://127.0.0.1:{_DEFAULT_PORT}",
     f"http://localhost:{_DEFAULT_PORT}",
-    "http://127.0.0.1:7860",
-    "http://localhost:7860",
+    "http://127.0.0.1:7870",
+    "http://localhost:7870",
 }
 MUTATING_METHODS = {"POST", "PUT", "DELETE", "PATCH"}
 
+from fs import APP_VERSION
 from fs.api import routes_edit, routes_library, routes_models, routes_studio, routes_system
-from fs.core import history as history_core, models_manager, queue as queue_core
+from fs.core import history as history_core, models_manager, queue as queue_core, sam_wand
 
 _shutdown_event: asyncio.Event | None = None
 _event_loop: asyncio.AbstractEventLoop | None = None
@@ -114,6 +115,7 @@ async def lifespan(_app: FastAPI):
     jq.start(recover_async=True)
     dm = models_manager.get_downloader()
     dm.set_emitter(broadcast_event)
+    sam_wand.preload_async()
     _stats_task = asyncio.create_task(_system_stats_loop())
     _cleanup_task = asyncio.create_task(asyncio.to_thread(history_core.cleanup_temp_and_logs))
     try:
@@ -169,7 +171,7 @@ def serve_favicon():
 
 @app.get("/api/health")
 def api_health():
-    return {"status": "ok", "build_id": BUILD_ID}
+    return {"status": "ok", "version": APP_VERSION, "build_id": BUILD_ID}
 
 
 @app.get("/api/events")

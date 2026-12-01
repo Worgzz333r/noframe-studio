@@ -1193,3 +1193,67 @@
 .fs-dis-none:disabled {
   pointer-events: none;
 }
+
+/* First-Run Onboarding Banner */
+.fs-onboarding-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: var(--fs-card);
+  border: 1px solid rgba(245, 158, 11, 0.35);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.25);
+}
+.fs-onboarding-banner.hidden {
+  display: none;
+}
+.fs-onboarding-main {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  flex: 1 1 260px;
+}
+.fs-onboarding-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: #f59e0b;
+  box-shadow: 0 0 8px rgba(245, 158, 11, 0.55);
+  flex: none;
+}
+.fs-onboarding-text {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--fs-text-hi);
+  line-height: 1.4;
+}
+.fs-onboarding-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.fs-onboarding-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--fs-mut);
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+  transition: color 0.15s ease, background 0.15s ease, border-color 0.15s ease;
+}
+.fs-onboarding-close:hover {
+  color: var(--fs-text-hi);
+  background: var(--fs-field);
+  border-color: var(--fs-line);
+}

@@ -5,27 +5,66 @@ from __future__ import annotations
 import asyncio
 import io
 import json
+import logging
+import math
 import mimetypes
 import os
 import shutil
 import tempfile
 import threading
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, File, Form, Request, UploadFile
 from fastapi.responses import JSONResponse, Response
 from PIL import Image, UnidentifiedImageError
 from pydantic import BaseModel
 
-from fs.core import comfy, enhancer, pipeline, queue as queue_core
+from fs.core import comfy, config, enhancer, models_manager, pipeline, queue as queue_core, sam_wand
 
 router = APIRouter(tags=["edit"])
+log = logging.getLogger(__name__)
 MAX_UPLOAD_BYTES = 40 * 1024 * 1024  # 40 MB per image slot
 
-AVAILABLE_MODELS = [
-    {"id": "uc_int8", "label": "UC int8 (Q6) — Uncensored"},
-]
+
+def _list_available_models() -> tuple[list[dict[str, str]], str]:
+    """Build dynamic UNET dropdown options from local files + active config."""
+    active_unet = config.comfy_unet()
+    files, _ = models_manager.scan_slot_files("unet")
+
+    catalog_labels: dict[str, str] = {}
+    for item in models_manager.MODEL_CATALOG:
+        if item.get("slot") != "unet":
+            continue
+        lbl = str(item.get("name") or item["filename"])
+        catalog_labels[str(item["filename"]).lower()] = lbl
+
+    def _stem(rel_name: str) -> str:
+        for ext in (".safetensors", ".ckpt"):
+            if rel_name.lower().endswith(ext):
+                return rel_name[: -len(ext)]
+        return rel_name
+
+    def _label_for_unet(rel_name: str) -> str:
+        base = os.path.basename(rel_name.replace("\\", "/")).lower()
+        if base in catalog_labels:
+            return catalog_labels[base]
+        return _stem(rel_name)
+
+    models = [{"id": f["name"], "label": _label_for_unet(f["name"])} for f in files]
+    if active_unet and not any(
+        models_manager._matches_active(f["name"], f["path"], active_unet) for f in files
+    ):
+        models.insert(0, {"id": active_unet, "label": _label_for_unet(active_unet)})
+
+    # Guarantee unique display labels when multiple UNET files exist
+    counts: dict[str, int] = {}
+    for m in models:
+        counts[m["label"]] = counts.get(m["label"], 0) + 1
+    for m in models:
+        if counts.get(m["label"], 0) > 1:
+            m["label"] = f"{m['label']} ({_stem(m['id'])})"
+    return models, active_unet
 
 
 class QueueReorderBody(BaseModel):
@@ -84,7 +123,7 @@ def _run_enhance_sync(
     p: dict[str, Any],
     file_bytes: dict[str, bytes | None],
     cancel_event: threading.Event | None = None,
-) -> str:
+) -> tuple[str, str]:
     raw_pills = p.get("pills")
     if raw_pills is None:
         pill_ids: list[str] = []
@@ -111,6 +150,7 @@ def _run_enhance_sync(
                 dst.write_bytes(b)
                 saved[slot] = str(dst)
 
+        meta_out: dict[str, str] = {}
         enh_kwargs: dict[str, Any] = {
             "prompt": str(p.get("prompt") or ""),
             "final_prompt": str(p.get("final_prompt") or ""),
@@ -122,18 +162,22 @@ def _run_enhance_sync(
             "slider_vals": slider_vals,
             "work_dir": tmp_dir,
             "enhancer_mode": str(p.get("enhancer_mode") or "balanced"),
+            "meta_out": meta_out,
         }
         if cancel_event is not None:
             enh_kwargs["cancel_event"] = cancel_event
-        return pipeline.enhance_edit_prompt(**enh_kwargs)
+        final_prompt = pipeline.enhance_edit_prompt(**enh_kwargs)
+        return final_prompt, meta_out.get("observed", "")
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
 @router.get("/api/models")
 def get_models():
+    models, active_unet = _list_available_models()
     return {
-        "models": list(AVAILABLE_MODELS),
+        "models": models,
+        "active_model": active_unet,
         "loras": comfy.list_loras(),
     }
 
@@ -162,8 +206,12 @@ async def post_enhance(
                 cancel_event.set()
                 break
             await asyncio.sleep(0.12)
-        final_prompt = await task
-        return {"final_prompt": final_prompt}
+        res = await task
+        if isinstance(res, tuple):
+            final_prompt, observed = res
+        else:
+            final_prompt, observed = res, ""
+        return {"final_prompt": final_prompt, "observed": observed}
     except enhancer.EnhanceCancelledError:
         return JSONResponse({"cancelled": True, "error": "Enhance cancelled"}, status_code=499)
     except enhancer.SidecarOfflineError as exc:
@@ -277,3 +325,107 @@ def post_queue_cancel(job_id: str):
     if not ok:
         return JSONResponse({"error": "not_found"}, status_code=404)
     return {"ok": True, "queue": q.snapshot()}
+
+
+class WandPoint(BaseModel):
+    x: float
+    y: float
+    label: int = 1
+
+
+class WandSegmentBody(BaseModel):
+    image_key: str
+    points: list[WandPoint] = []
+    box: list[float] | None = None
+    level: Literal["auto", "s", "m", "l"] = "auto"
+    x: float | None = None
+    y: float | None = None
+
+
+@router.get("/api/wand/status")
+def get_wand_status():
+    return {
+        "available": sam_wand.is_sam_available(),
+        "loaded": sam_wand.is_sam_loaded(),
+        "model": sam_wand.active_model_name(),
+    }
+
+
+@router.post("/api/wand/encode")
+async def post_wand_encode(
+    image: UploadFile = File(...),
+    image_key: str = Form(...),
+    orig_w: int = Form(0),
+    orig_h: int = Form(0),
+):
+    if not sam_wand.is_sam_available():
+        return JSONResponse({"error": "sam_unavailable"}, status_code=503)
+    if not image_key or len(image_key) > 128 or orig_w < 0 or orig_h < 0 or orig_w > 8192 or orig_h > 8192:
+        return JSONResponse({"error": "invalid_params"}, status_code=400)
+    data = await image.read()
+    if len(data) > MAX_UPLOAD_BYTES:
+        return JSONResponse({"error": "image_too_large"}, status_code=413)
+    try:
+        res = await asyncio.to_thread(sam_wand.encode_image, data, image_key, orig_w, orig_h)
+        return res
+    except (ValueError, UnidentifiedImageError):
+        return JSONResponse({"error": "invalid_image"}, status_code=400)
+    except Exception as exc:
+        log.warning("SAM encode failed: %s", exc)
+        return JSONResponse({"error": "encode_failed"}, status_code=500)
+
+
+@router.post("/api/wand/segment")
+async def post_wand_segment(body: WandSegmentBody):
+    if not sam_wand.is_sam_available():
+        return JSONResponse({"error": "sam_unavailable"}, status_code=503)
+
+    pts: list[tuple[float, float, int]] = []
+    for p in body.points:
+        if not (math.isfinite(p.x) and math.isfinite(p.y)):
+            return JSONResponse({"error": "invalid_prompt"}, status_code=400)
+        pts.append((p.x, p.y, 1 if p.label > 0 else 0))
+
+    if not pts and body.x is not None and body.y is not None:
+        if not (math.isfinite(body.x) and math.isfinite(body.y)):
+            return JSONResponse({"error": "invalid_prompt"}, status_code=400)
+        pts.append((body.x, body.y, 1))
+
+    box_tuple: tuple[float, float, float, float] | None = None
+    if body.box is not None:
+        if len(body.box) != 4 or not all(math.isfinite(v) for v in body.box):
+            return JSONResponse({"error": "invalid_prompt"}, status_code=400)
+        box_tuple = (float(body.box[0]), float(body.box[1]), float(body.box[2]), float(body.box[3]))
+
+    if not pts and box_tuple is None:
+        return JSONResponse({"error": "empty_prompt"}, status_code=400)
+
+    try:
+        res = await asyncio.to_thread(
+            sam_wand.segment_prompt,
+            body.image_key,
+            pts,
+            box_tuple,
+            body.level,
+        )
+    except KeyError:
+        return JSONResponse({"error": "not_encoded"}, status_code=404)
+    except ValueError:
+        return JSONResponse({"error": "invalid_prompt"}, status_code=400)
+    except Exception as exc:
+        log.warning("SAM segment failed: %s", exc)
+        return JSONResponse({"error": "segment_failed"}, status_code=500)
+
+    if res is None:
+        return Response(status_code=204)
+    return Response(
+        content=res["png_bytes"],
+        media_type="image/png",
+        headers={
+            "X-Wand-X": str(res["x"]),
+            "X-Wand-Y": str(res["y"]),
+            "X-Wand-W": str(res["w"]),
+            "X-Wand-H": str(res["h"]),
+            "X-Wand-Level": str(res["level"]),
+        },
+    )

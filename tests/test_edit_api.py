@@ -18,8 +18,8 @@ from fs.api import app as app_mod
 from fs.core import comfy, config, history as history_core, queue as queue_mod
 
 HEADERS = {
-    "Host": "127.0.0.1:7860",
-    "Origin": "http://127.0.0.1:7860",
+    "Host": "127.0.0.1:7870",
+    "Origin": "http://127.0.0.1:7870",
 }
 
 
@@ -67,16 +67,34 @@ class TestEditAndQueueAPI(unittest.TestCase):
 
     def test_get_models_and_loras(self) -> None:
         with mock.patch.object(comfy, "list_loras", return_value=["detail_v1.safetensors"]):
-            r = self.client.get("/api/models", headers={"Host": "127.0.0.1:7860"})
+            r = self.client.get("/api/models", headers={"Host": "127.0.0.1:7870"})
         self.assertEqual(r.status_code, 200)
         body = r.json()
-        self.assertEqual(body["models"][0]["id"], "uc_int8")
+        self.assertEqual(body["models"][0]["id"], config.comfy_unet())
+        self.assertEqual(body["active_model"], config.comfy_unet())
         self.assertEqual(body["loras"], ["detail_v1.safetensors"])
+
+    def test_get_models_disambiguates_distinct_unet_files(self) -> None:
+        cdir = self._tmp / "ComfyUI_unets"
+        ddir = cdir / "models" / "diffusion_models"
+        ddir.mkdir(parents=True)
+        (ddir / "qwen-image-2.1-UC-int8_convrot.safetensors").write_bytes(b"u1")
+        (ddir / "qwen-image-2.1-UC-Q6_K-int8.safetensors").write_bytes(b"u2")
+        with mock.patch.object(config, "comfy_dir", return_value=str(cdir)), mock.patch.object(
+            config, "comfy_unet", return_value="qwen-image-2.1-UC-int8_convrot.safetensors"
+        ), mock.patch.object(comfy, "list_loras", return_value=[]):
+            r = self.client.get("/api/models", headers={"Host": "127.0.0.1:7870"})
+        self.assertEqual(r.status_code, 200)
+        models = r.json()["models"]
+        self.assertEqual(len(models), 2)
+        labels = [m["label"] for m in models]
+        self.assertEqual(len(set(labels)), 2)
+        self.assertIn("qwen-image-2.1-UC-Q6_K-int8", labels)
 
     def test_csrf_blocks_missing_origin_on_generate(self) -> None:
         r = self.client.post(
             "/api/generate",
-            headers={"Host": "127.0.0.1:7860"},
+            headers={"Host": "127.0.0.1:7870"},
             data={"params": json.dumps({"prompt": "hi"})},
         )
         self.assertEqual(r.status_code, 403)
@@ -143,11 +161,11 @@ class TestEditAndQueueAPI(unittest.TestCase):
         j2 = r2.json()["job_id"]
 
         # Queue snapshot & detail + staged media URLs
-        q_snap = self.client.get("/api/queue", headers={"Host": "127.0.0.1:7860"}).json()
+        q_snap = self.client.get("/api/queue", headers={"Host": "127.0.0.1:7870"}).json()
         self.assertTrue(q_snap["paused"])
         self.assertEqual([it["job_id"] for it in q_snap["items"]], [j1, j2])
 
-        det = self.client.get(f"/api/queue/{j1}", headers={"Host": "127.0.0.1:7860"})
+        det = self.client.get(f"/api/queue/{j1}", headers={"Host": "127.0.0.1:7870"})
         self.assertEqual(det.status_code, 200)
         dj = det.json()
         self.assertEqual(dj["params"]["steps"], 16)
@@ -157,7 +175,7 @@ class TestEditAndQueueAPI(unittest.TestCase):
         self.assertIsNone(dj["urls"]["ref3"])
 
         # Fetch staged PNG bytes directly
-        m_res = self.client.get(dj["urls"]["image"], headers={"Host": "127.0.0.1:7860"})
+        m_res = self.client.get(dj["urls"]["image"], headers={"Host": "127.0.0.1:7870"})
         self.assertEqual(m_res.status_code, 200)
         self.assertEqual(m_res.headers["content-type"], "image/png")
         with Image.open(io.BytesIO(m_res.content)) as loaded:
@@ -171,7 +189,7 @@ class TestEditAndQueueAPI(unittest.TestCase):
         # Cancel j1 -> 404 on subsequent detail request
         cn = self.client.post(f"/api/queue/{j1}/cancel", headers=HEADERS)
         self.assertEqual(cn.status_code, 200)
-        self.assertEqual(self.client.get(f"/api/queue/{j1}", headers={"Host": "127.0.0.1:7860"}).status_code, 404)
+        self.assertEqual(self.client.get(f"/api/queue/{j1}", headers={"Host": "127.0.0.1:7870"}).status_code, 404)
 
         # Stop all clears remaining waiting j2
         sa = self.client.post("/api/queue/stop-all", headers=HEADERS)
@@ -231,7 +249,7 @@ class TestEditAndQueueAPI(unittest.TestCase):
         self.assertEqual(r_bad_img.status_code, 400)
 
         # Queue snapshot remains healthy
-        q_res = self.client.get("/api/queue", headers={"Host": "127.0.0.1:7860"})
+        q_res = self.client.get("/api/queue", headers={"Host": "127.0.0.1:7870"})
         self.assertEqual(q_res.status_code, 200)
         self.assertEqual(q_res.json()["items"], [])
 
