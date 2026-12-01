@@ -42,12 +42,19 @@ if (-not $Iscc) {
     throw "ISCC.exe (Inno Setup 6) not found. Install via: winget install JRSoftware.InnoSetup"
 }
 
-# 4. Compile installer
+# 4. Compile installer & clean up temporary stage
 $IssFile = Join-Path $ScriptDir "NoFrameStudio.iss"
 Write-Host "[NoFrame Studio] Building installer v$AppVersion using $Iscc ..."
-& $Iscc "/DMyAppVersion=$AppVersion" $IssFile
-if ($LASTEXITCODE -ne 0) {
-    throw "ISCC.exe failed with exit code $LASTEXITCODE"
+try {
+    & $Iscc "/DMyAppVersion=$AppVersion" $IssFile
+    if ($LASTEXITCODE -ne 0) {
+        throw "ISCC.exe failed with exit code $LASTEXITCODE"
+    }
+} finally {
+    $StageRoot = Join-Path $ScriptDir "stage"
+    if (Test-Path $StageRoot) {
+        Remove-Item -Path $StageRoot -Recurse -Force -ErrorAction SilentlyContinue
+    }
 }
 
 $OutExe = Join-Path $RootDir "dist\NoFrameStudio-Setup-$AppVersion.exe"

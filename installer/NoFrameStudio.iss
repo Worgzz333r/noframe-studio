@@ -299,3 +299,156 @@ begin
     SaveStringToFile(CfgPath, UTF8Encode(JsonText), False);
   end;
 end;
+
+function InitializeUninstall(): Boolean;
+begin
+  Result := True;
+  while CheckForMutexes('NoFrameStudioTrayMutex') or CheckForMutexes('FilthyStudiosTrayMutex') do
+  begin
+    if MsgBox(
+      'NoFrame Studio is currently running in the background.' + #13#10 + #13#10 +
+      'Please right-click the NoFrame Studio tray icon and select Quit, then click Retry.',
+      mbError,
+      MB_RETRYCANCEL
+    ) = IDCANCEL then
+    begin
+      Result := False;
+      Exit;
+    end;
+  end;
+end;
+
+function HasAnyConfigFile(const AppDir: String): Boolean;
+begin
+  Result :=
+    FileExists(AppDir + '\app_config.json') or
+    FileExists(AppDir + '\ui_settings_v2.json') or
+    FileExists(AppDir + '\ui_settings.json') or
+    FileExists(AppDir + '\pills.json') or
+    FileExists(AppDir + '\sliders.json');
+end;
+
+procedure DeleteConfigFiles(const AppDir: String);
+begin
+  DeleteFile(AppDir + '\app_config.json');
+  DeleteFile(AppDir + '\ui_settings_v2.json');
+  DeleteFile(AppDir + '\ui_settings_v2.json.tmp');
+  DeleteFile(AppDir + '\ui_settings.json');
+  DeleteFile(AppDir + '\ui_settings.json.tmp');
+  DeleteFile(AppDir + '\pills.json');
+  DeleteFile(AppDir + '\pills.json.tmp');
+  DeleteFile(AppDir + '\pills.json.bak');
+  DeleteFile(AppDir + '\sliders.json');
+  DeleteFile(AppDir + '\sliders.json.tmp');
+  DeleteFile(AppDir + '\sliders.json.bak');
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  AppDir: String;
+  HasCfg, HasEngines, HasHistory: Boolean;
+  Form: TSetupForm;
+  InfoLbl: TNewStaticText;
+  ChkCfg, ChkEngines, ChkHistory: TNewCheckBox;
+  BtnOk, BtnCancel: TNewButton;
+begin
+  if (CurUninstallStep = usPostUninstall) and (not UninstallSilent) then
+  begin
+    AppDir := ExpandConstant('{app}');
+    if not DirExists(AppDir) then
+      Exit;
+
+    HasCfg := HasAnyConfigFile(AppDir);
+    HasEngines :=
+      DirExists(AppDir + '\ComfyUI') or
+      DirExists(AppDir + '\llm') or
+      DirExists(AppDir + '\models');
+    HasHistory := DirExists(AppDir + '\history');
+
+    if (not HasCfg) and (not HasEngines) and (not HasHistory) then
+    begin
+      RemoveDir(AppDir);
+      Exit;
+    end;
+
+    Form := CreateCustomForm(ScaleX(430), ScaleY(220), False, True);
+    try
+      Form.Caption := 'Remove NoFrame Studio Data';
+      Form.BorderStyle := bsDialog;
+      Form.Position := poScreenCenter;
+
+      InfoLbl := TNewStaticText.Create(Form);
+      InfoLbl.Parent := Form;
+      InfoLbl.Left := ScaleX(16);
+      InfoLbl.Top := ScaleY(14);
+      InfoLbl.Width := Form.ClientWidth - ScaleX(32);
+      InfoLbl.WordWrap := True;
+      InfoLbl.AutoSize := True;
+      InfoLbl.Caption := 'Select any optional data inside the installation folder to delete (external ComfyUI/LLM folders are never touched):';
+
+      ChkCfg := TNewCheckBox.Create(Form);
+      ChkCfg.Parent := Form;
+      ChkCfg.Left := ScaleX(16);
+      ChkCfg.Top := InfoLbl.Top + InfoLbl.Height + ScaleY(14);
+      ChkCfg.Width := Form.ClientWidth - ScaleX(32);
+      ChkCfg.Caption := 'Remove settings, pills && sliders (app_config.json, pills.json, sliders.json)';
+      ChkCfg.Enabled := HasCfg;
+      ChkCfg.Checked := False;
+
+      ChkEngines := TNewCheckBox.Create(Form);
+      ChkEngines.Parent := Form;
+      ChkEngines.Left := ScaleX(16);
+      ChkEngines.Top := ChkCfg.Top + ChkCfg.Height + ScaleY(8);
+      ChkEngines.Width := Form.ClientWidth - ScaleX(32);
+      ChkEngines.Caption := 'Remove local AI engines && models in this folder (ComfyUI, llm, SAM 2.1)';
+      ChkEngines.Enabled := HasEngines;
+      ChkEngines.Checked := False;
+
+      ChkHistory := TNewCheckBox.Create(Form);
+      ChkHistory.Parent := Form;
+      ChkHistory.Left := ScaleX(16);
+      ChkHistory.Top := ChkEngines.Top + ChkEngines.Height + ScaleY(8);
+      ChkHistory.Width := Form.ClientWidth - ScaleX(32);
+      ChkHistory.Caption := 'Remove generated images && history (history\)';
+      ChkHistory.Enabled := HasHistory;
+      ChkHistory.Checked := False;
+
+      BtnOk := TNewButton.Create(Form);
+      BtnOk.Parent := Form;
+      BtnOk.Width := ScaleX(120);
+      BtnOk.Height := ScaleY(26);
+      BtnOk.Left := Form.ClientWidth - BtnOk.Width - ScaleX(126);
+      BtnOk.Top := Form.ClientHeight - BtnOk.Height - ScaleY(14);
+      BtnOk.Caption := 'Remove Selected';
+      BtnOk.ModalResult := mrOk;
+
+      BtnCancel := TNewButton.Create(Form);
+      BtnCancel.Parent := Form;
+      BtnCancel.Width := ScaleX(102);
+      BtnCancel.Height := ScaleY(26);
+      BtnCancel.Left := Form.ClientWidth - BtnCancel.Width - ScaleX(16);
+      BtnCancel.Top := BtnOk.Top;
+      BtnCancel.Caption := 'Keep All Data';
+      BtnCancel.ModalResult := mrCancel;
+      BtnCancel.Default := True;
+      BtnCancel.Cancel := True;
+
+      if Form.ShowModal() = mrOk then
+      begin
+        if ChkCfg.Checked then
+          DeleteConfigFiles(AppDir);
+        if ChkEngines.Checked then
+        begin
+          DelTree(AppDir + '\ComfyUI', True, True, True);
+          DelTree(AppDir + '\llm', True, True, True);
+          DelTree(AppDir + '\models', True, True, True);
+        end;
+        if ChkHistory.Checked then
+          DelTree(AppDir + '\history', True, True, True);
+        RemoveDir(AppDir);
+      end;
+    finally
+      Form.Free;
+    end;
+  end;
+end;
