@@ -9,6 +9,9 @@ import json
 import os
 import sys
 
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from fs.core.enhancer import apply_pills, apply_sliders, slider_uc
 from fs.core.sliders import BSIZE_LOCK, BSIZE_SNIPPETS, BSIZE_UC, _key
