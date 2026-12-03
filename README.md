@@ -174,4 +174,4 @@ Get-ChildItem frontend/js/*.js, frontend/js/locales/*.js | ForEach-Object { node
 
 ## License
 
-NoFrame Studio source code is released under the [MIT License](LICENSE). Third-party engines (ComfyUI, `llama.cpp`) and downloaded model weights remain subject to their respective upstream licenses.
+Copyright (c) 2026 Worgzz333r. NoFrame Studio source code is released under the [GNU General Public License v3.0 (GPL-3.0)](LICENSE). Third-party engines (ComfyUI, `llama.cpp`) and downloaded model weights remain subject to their respective upstream licenses.
