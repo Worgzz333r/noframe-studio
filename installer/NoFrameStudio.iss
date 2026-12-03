@@ -7,7 +7,7 @@
 
 #define MyAppName "NoFrame Studio"
 #define MyAppPublisher "NoFrame Studio"
-#define MyAppURL "https://github.com/Worgzz333r/filthy-studios"
+#define MyAppURL "https://github.com/Worgzz333r/noframe-studio"
 
 [Setup]
 AppId={{8F3D9E4A-2B74-4C9E-A510-7D4C2F91B203}
