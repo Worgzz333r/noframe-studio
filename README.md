@@ -108,6 +108,8 @@ NoFrameStudio/
 | **12 GB** | `12 GB · Balanced` | `qwen3vl_8b_w4a8.safetensors` or `qwen3vl_8b_int8_convrot.safetensors` | `1024` – `1280` px | Passes `--reserve-vram 1.5`; LLM `-ngl 16`. |
 | **16+ GB** | `16+ GB · Full Speed` | `qwen3vl_8b_int8_convrot.safetensors` | `1280` – `1536` px / `Original` | No VRAM cap flags; LLM `-ngl 99`. |
 
+> **Note (`<8 GB` GPUs):** 4–6 GB GPUs (e.g., laptop RTX 3050 Ti) are experimental and rely heavily on RAM offload — disable the optional LLM Sidecar and keep resolution at `768` px or lower.
+
 ---
 
 ## Quick Start
@@ -115,12 +117,12 @@ NoFrameStudio/
 ### Option A — Windows Installer (Recommended)
 
 1. Run **`NoFrameStudio-Setup-<version>.exe`** (per-user install, no admin rights or system Python required; bundles `uv` for an isolated Python 3.12 runtime).
+   - *SmartScreen note:* the beta `.exe` is unsigned, so Windows may prompt *More info → Run anyway*. Verify the SHA256 checksum on the GitHub Release page.
 2. During setup, optionally point to existing **ComfyUI** / **`llama.cpp`** folders, or leave them blank to install directly inside the app.
 3. Launch **NoFrame Studio** from the Start Menu or Desktop shortcut (default UI port `7870`, silent tray launcher with no console window).
-4. Open **Settings → Models & Setup** to:
-   - Install **ComfyUI** (auto-detects GPU/driver and selects `cu130`, `cu128`, `cu124`, or `cpu`) and **`llama.cpp`** with 1 click if you left them blank.
-   - Download the required Qwen 2.1 models (and optional LLM Sidecar / SAM 2.1).
-5. Click **Re-check** (or **Start** right next to an engine), then open **Qwen Edit** and generate!
+4. Open **Settings → Engines & GPU** to install **ComfyUI** (auto-detects GPU/driver and selects `cu130`, `cu128`, `cu124`, or `cpu`) and **`llama.cpp`** with 1 click if you left them blank.
+5. Open **Settings → Models** to download the required Qwen 2.1 models (and optional LLM Sidecar / SAM 2.1).
+6. Click **Start** on the ComfyUI card (or **Re-check**), then open **Qwen Edit** and generate!
 
 > **Building the installer from source** (requires [Inno Setup 6](https://jrsoftware.org/isinfo.php) and [`uv`](https://docs.astral.sh/uv/)):
 > ```powershell
@@ -132,7 +134,7 @@ NoFrameStudio/
 
 1. Run **`setup.bat`** once to create `.venv` (uses bundled `tools\uv.exe` if present, otherwise system Python 3.10+), install UI dependencies, and initialize `app_config.json`.
 2. Launch with **`start_studio.bat`** or **`noframe_studio.vbs`** (default UI port is `7870`; set `FS_PORT` if `7870` is busy).
-3. If the onboarding banner appears, open **Settings → Models & Setup** or **Services & Paths** to configure or install **ComfyUI**, **`llama.cpp`**, and models.
+3. If the onboarding banner appears, open **Settings → Engines & GPU** or **Models** to configure or install **ComfyUI**, **`llama.cpp`**, and models.
 4. Click **Re-check** until ComfyUI is ready, then open **Qwen Edit** and generate!
 
 > **Dev / headless without tray:**

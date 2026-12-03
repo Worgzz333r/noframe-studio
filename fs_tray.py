@@ -1836,10 +1836,18 @@ class FSTray:
             if st != "off":
                 continue
             key = SERVICES[i][0]
-            if key == "comfy" and not auto_comfy:
-                continue
-            if key == "llm" and not auto_llm:
-                continue
+            if key == "comfy":
+                if not auto_comfy:
+                    continue
+                cdir = _get_comfy_dir()
+                if not cdir or not os.path.isfile(os.path.join(cdir, "main.py")):
+                    continue
+            if key == "llm":
+                if not auto_llm:
+                    continue
+                ldir = _get_llm_dir()
+                if not ldir or not os.path.isfile(os.path.join(ldir, "llama-server.exe")):
+                    continue
             if key == "ui":
                 ui_was_dead = True
             dead.append(i)

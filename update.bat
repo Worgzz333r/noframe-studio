@@ -25,7 +25,7 @@ if exist ".git" (
     echo [1/2] Git not found in PATH — skipping git pull.
   )
 ) else (
-  echo [1/2] Non-git installation detected — preserving local configs and history.
+  echo [1/2] Non-git installation detected - to upgrade app code, run the newer NoFrameStudio-Setup.exe or extract the newer ZIP over this folder.
 )
 
 if not exist ".venv\Scripts\python.exe" (

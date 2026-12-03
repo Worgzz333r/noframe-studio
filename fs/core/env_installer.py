@@ -32,10 +32,25 @@ _EMIT_INTERVAL_S = 0.25
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
 _ALLOWED_CUDA_TAGS = {"cu124", "cu128", "cu130", "cpu"}
 _ALLOWED_LLM_BACKENDS = {"cuda-12.4", "cpu"}
+_MIN_COMFY_FREE_BYTES = 6 * 1024 * 1024 * 1024  # 6 GB
 
 
 class InstallConflictError(RuntimeError):
     """Raised when an environment install job for the target is already running."""
+
+
+def _check_free_space(dest: Path, min_bytes: int) -> None:
+    """Verify sufficient free disk space on the nearest existing ancestor of `dest`."""
+    probe = dest
+    while not probe.exists() and probe.parent != probe:
+        probe = probe.parent
+    usage = shutil.disk_usage(probe)
+    if usage.free < min_bytes:
+        need_gb = min_bytes / (1024 ** 3)
+        have_gb = usage.free / (1024 ** 3)
+        raise ValueError(
+            f"Not enough free disk space on {probe} (need at least {need_gb:.1f} GB, have {have_gb:.1f} GB)"
+        )
 
 
 def find_uv() -> str | None:
@@ -56,6 +71,15 @@ def find_uv() -> str | None:
     return None
 
 
+def recommended_vram_profile(vram_mb: int) -> str:
+    """Choose the initial VRAM profile ('8gb', '12gb', or '16gb+') from GPU VRAM in MB."""
+    if vram_mb >= 15000:
+        return "16gb+"
+    if vram_mb >= 11000:
+        return "12gb"
+    return "8gb"
+
+
 def parse_nvidia_smi_output(raw: str) -> dict[str, Any]:
     """Parse `nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader,nounits`."""
     lines = [ln.strip() for ln in (raw or "").splitlines() if ln.strip()]
@@ -68,6 +92,7 @@ def parse_nvidia_smi_output(raw: str) -> dict[str, Any]:
             "driver_major": 0,
             "recommended_torch_cuda": "cpu",
             "recommended_llama_backend": "cpu",
+            "recommended_vram_profile": "8gb",
         }
 
     # Pick the primary / highest-VRAM GPU line if multiple GPUs exist
@@ -96,6 +121,7 @@ def parse_nvidia_smi_output(raw: str) -> dict[str, Any]:
             "driver_major": 0,
             "recommended_torch_cuda": "cpu",
             "recommended_llama_backend": "cpu",
+            "recommended_vram_profile": "8gb",
         }
 
     vram_mb, name, driver_ver, driver_major = best
@@ -115,6 +141,7 @@ def parse_nvidia_smi_output(raw: str) -> dict[str, Any]:
         "driver_major": driver_major,
         "recommended_torch_cuda": torch_cuda,
         "recommended_llama_backend": llama_backend,
+        "recommended_vram_profile": recommended_vram_profile(vram_mb),
     }
 
 
@@ -512,6 +539,8 @@ class EnvInstaller:
         if not resolved_dir:
             raise ValueError("Invalid comfy_dir")
 
+        _check_free_space(Path(resolved_dir), _MIN_COMFY_FREE_BYTES)
+
         if (Path(resolved_dir) / ".venv" / "Scripts" / "python.exe").is_file():
             try:
                 q_url = config.comfy_url().rstrip("/") + "/queue"
@@ -816,3 +845,29 @@ def get_installer() -> EnvInstaller:
         if _INSTALLER is None:
             _INSTALLER = EnvInstaller()
         return _INSTALLER
+
+
+def apply_recommended_vram_profile(config_path: Path | None = None) -> str:
+    """Detect GPU VRAM and write the recommended `vram_profile` into app_config.json."""
+    target = config_path or config.APP_CONFIG_PATH
+    if not target.is_file():
+        return "8gb"
+    try:
+        data = config._read_json(target)
+        gpu = get_installer().detect_gpu(force=True)
+        profile = str(gpu.get("recommended_vram_profile") or "8gb")
+        if profile not in config.VRAM_PROFILES:
+            profile = "8gb"
+        data["vram_profile"] = profile
+        try:
+            vram_mb = int(gpu.get("vram_mb") or 0)
+        except (TypeError, ValueError):
+            vram_mb = 0
+        if gpu.get("found") and 0 < vram_mb < 6500:
+            data["auto_start_llm"] = False
+        config._atomic_write_json(target, data)
+        if target == config.APP_CONFIG_PATH:
+            config.reload_config()
+        return profile
+    except Exception:
+        return "8gb"

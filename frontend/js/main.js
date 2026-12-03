@@ -9,6 +9,7 @@ import {
   showToast,
   isConfirmModalOpen,
   handleConfirmModalKey,
+  initTooltips,
 } from './dom.js';
 import { connectSSE } from './api.js';
 import {
@@ -162,9 +163,7 @@ function switchGuideTab(tabName) {
       }
     }
     if (btn) {
-      btn.className = active
-        ? 'flex-1 py-1.5 px-2.5 rounded-md text-xs font-medium transition-colors flex items-center justify-center gap-1.5 bg-[var(--fs-card-2)] text-[var(--fs-acc)] shadow-sm border border-[rgba(163,179,80,0.3)]'
-        : 'flex-1 py-1.5 px-2.5 rounded-md text-xs font-medium transition-colors flex items-center justify-center gap-1.5 text-[var(--fs-mut)] hover:text-[var(--fs-text)] border border-transparent';
+      btn.classList.toggle('active', active);
     }
   }
   setState({ guideTab: tabName });
@@ -230,6 +229,16 @@ function bindDelegatedActions() {
         switchTab('studio');
         switchStudioSubtab('pills');
         break;
+      case 'guide-goto-settings':
+        closeGuideModal();
+        switchTab('settings');
+        switchSettingsSection('services');
+        break;
+      case 'guide-goto-models':
+        closeGuideModal();
+        switchTab('settings');
+        switchSettingsSection('models');
+        break;
       case 'toggle-section':
         toggleSection(actionEl.dataset.target, actionEl);
         break;
@@ -256,6 +265,7 @@ function bindDelegatedActions() {
       // Qwen Edit tab
       case 'edit-clear-prompt':
       case 'edit-clear-final-prompt':
+      case 'edit-insert-ref':
       case 'edit-toggle-pill':
       case 'edit-reset-pills':
       case 'edit-goto-pills':
@@ -282,6 +292,8 @@ function bindDelegatedActions() {
 
       // Settings tab
       case 'settings-nav':
+      case 'settings-jump':
+      case 'models-filter':
       case 'svc-action':
       case 'svc-toggle':
       case 'free-vram':
@@ -297,6 +309,8 @@ function bindDelegatedActions() {
       case 'toggle-launch-adv':
       case 'preflight-toggle':
       case 'preflight-run':
+      case 'preflight-dismiss-item':
+      case 'preflight-restore-item':
       case 'copy-diagnostics':
       case 'reset-ui-defaults':
       case 'orphans-scan':
@@ -536,6 +550,7 @@ function init() {
     onSwitchTab: switchTab,
     onStudioSubtab: switchStudioSubtab,
   });
+  initTooltips();
   bindDelegatedActions();
   initSettings();
   initStudio();

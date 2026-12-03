@@ -196,6 +196,38 @@ def resolve_inputs(
     return image_paths, eff_mask
 
 
+_REF_TOKEN_RE = re.compile(r"(?i)(?<!\w)[#@](?:base|ref([123]))\b")
+
+
+def expand_ref_tokens(
+    text: str,
+    *,
+    image_path: str | None = None,
+    ref2_path: str | None = None,
+    ref3_path: str | None = None,
+) -> str:
+    """Map #base/#ref1/#ref2/#ref3 (and @-aliases) to Image 1/2/3 matching resolve_inputs() slot order."""
+    if not text:
+        return text
+    low = text.lower()
+    if "ref" not in low and "base" not in low:
+        return text
+    present_slots: list[int] = []
+    if image_path and os.path.isfile(image_path):
+        present_slots.append(1)
+    if ref2_path and os.path.isfile(ref2_path):
+        present_slots.append(2)
+    if ref3_path and os.path.isfile(ref3_path):
+        present_slots.append(3)
+    slot_to_img = {slot: idx for idx, slot in enumerate(present_slots, start=1)}
+
+    def _repl(match: re.Match[str]) -> str:
+        slot = int(match.group(1)) if match.group(1) else 1
+        return f"Image {slot_to_img.get(slot, slot)}"
+
+    return _REF_TOKEN_RE.sub(_repl, text)
+
+
 def resolve_max_side(resolution: Any, image_paths: list[str] | None = None) -> int:
     """Backwards-compatible helper returning the resolved target dimension for a resolution preset."""
     norm = normalize_resolution(resolution)
@@ -646,6 +678,12 @@ def enhance_edit_prompt(
     try:
         clean_final = enhancer.strip_addons((final_prompt or "").strip(), p_defs, s_defs)
         src_text = clean_final or enhancer.strip_addons((prompt or "").strip(), p_defs, s_defs)
+        src_text = expand_ref_tokens(
+            src_text,
+            image_path=image_path,
+            ref2_path=ref2_path,
+            ref3_path=ref3_path,
+        )
         if src_text:
             enh_kwargs: dict[str, Any] = {
                 "image_path": image_paths or None,
@@ -792,8 +830,18 @@ def prepare_and_submit(
     # 1. Final Prompt wins as base (skips 4B enhance) -> deterministically sync active pills & sliders.
     # 2. Else if Auto-enhance & non-empty raw Prompt -> 4B enhances ONLY raw Prompt -> assemble pills & sliders.
     # 3. Else -> assemble raw Prompt (or neutral preservation if image + modifiers) + pills & sliders.
-    prompt_raw = str(params.get("prompt") or "")
-    final_prompt_in = str(params.get("final_prompt") or "")
+    prompt_raw = expand_ref_tokens(
+        str(params.get("prompt") or ""),
+        image_path=files.get("image"),
+        ref2_path=files.get("ref2"),
+        ref3_path=files.get("ref3"),
+    )
+    final_prompt_in = expand_ref_tokens(
+        str(params.get("final_prompt") or ""),
+        image_path=files.get("image"),
+        ref2_path=files.get("ref2"),
+        ref3_path=files.get("ref3"),
+    )
     if final_prompt_in.strip():
         base_prompt = enhancer.strip_addons(final_prompt_in.strip(), p_defs, s_defs)
     elif auto_enhance and prompt_raw.strip():

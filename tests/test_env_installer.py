@@ -45,23 +45,64 @@ class TestEnvInstaller(unittest.TestCase):
         self.assertEqual(rtx3050["driver_major"], 560)
         self.assertEqual(rtx3050["recommended_torch_cuda"], "cu124")
         self.assertEqual(rtx3050["recommended_llama_backend"], "cuda-12.4")
+        self.assertEqual(rtx3050["recommended_vram_profile"], "8gb")
 
         rtx4070 = env_installer.parse_nvidia_smi_output("NVIDIA GeForce RTX 4070, 12288, 572.16\n")
         self.assertEqual(rtx4070["recommended_torch_cuda"], "cu128")
         self.assertEqual(rtx4070["recommended_llama_backend"], "cuda-12.4")
+        self.assertEqual(rtx4070["recommended_vram_profile"], "12gb")
+
+        rtx4080 = env_installer.parse_nvidia_smi_output("NVIDIA GeForce RTX 4080, 16384, 580.10\n")
+        self.assertEqual(rtx4080["recommended_torch_cuda"], "cu130")
+        self.assertEqual(rtx4080["recommended_vram_profile"], "16gb+")
 
         rtx5060 = env_installer.parse_nvidia_smi_output("NVIDIA GeForce RTX 5060, 8151, 621.40\n")
         self.assertEqual(rtx5060["recommended_torch_cuda"], "cu130")
         self.assertEqual(rtx5060["recommended_llama_backend"], "cuda-12.4")
+        self.assertEqual(rtx5060["recommended_vram_profile"], "8gb")
 
         old_drv = env_installer.parse_nvidia_smi_output("NVIDIA GeForce GTX 1070, 8192, 535.98\n")
         self.assertEqual(old_drv["recommended_torch_cuda"], "cu124")
         self.assertEqual(old_drv["recommended_llama_backend"], "cpu")
+        self.assertEqual(old_drv["recommended_vram_profile"], "8gb")
 
         none_gpu = env_installer.parse_nvidia_smi_output("")
         self.assertFalse(none_gpu["found"])
         self.assertEqual(none_gpu["recommended_torch_cuda"], "cpu")
         self.assertEqual(none_gpu["recommended_llama_backend"], "cpu")
+        self.assertEqual(none_gpu["recommended_vram_profile"], "8gb")
+
+    def test_apply_recommended_vram_profile(self) -> None:
+        config._atomic_write_json(self._cfg_file, {"vram_profile": "8gb", "auto_start_llm": True})
+        with mock.patch.object(
+            env_installer.EnvInstaller,
+            "detect_gpu",
+            return_value={"found": True, "vram_mb": 16384, "recommended_vram_profile": "16gb+"},
+        ):
+            chosen = env_installer.apply_recommended_vram_profile(self._cfg_file)
+        self.assertEqual(chosen, "16gb+")
+        saved = config._read_json(self._cfg_file)
+        self.assertEqual(saved.get("vram_profile"), "16gb+")
+        self.assertTrue(saved.get("auto_start_llm"))
+
+        # Low-VRAM GPU (<6.5 GB, e.g. 4 GB laptop RTX 3050 Ti) disables auto_start_llm on fresh init
+        config._atomic_write_json(self._cfg_file, {"vram_profile": "8gb", "auto_start_llm": True})
+        with mock.patch.object(
+            env_installer.EnvInstaller,
+            "detect_gpu",
+            return_value={"found": True, "vram_mb": 4096, "recommended_vram_profile": "8gb"},
+        ):
+            chosen_low = env_installer.apply_recommended_vram_profile(self._cfg_file)
+        self.assertEqual(chosen_low, "8gb")
+        saved_low = config._read_json(self._cfg_file)
+        self.assertEqual(saved_low.get("vram_profile"), "8gb")
+        self.assertFalse(saved_low.get("auto_start_llm"))
+
+    def test_check_free_space_rejects_low_disk(self) -> None:
+        low_usage = shutil._ntuple_diskusage(100 * 1024 ** 3, 98 * 1024 ** 3, 2 * 1024 ** 3)
+        with mock.patch("shutil.disk_usage", return_value=low_usage):
+            with self.assertRaises(ValueError):
+                env_installer._check_free_space(self._tmp / "ComfyUI", env_installer._MIN_COMFY_FREE_BYTES)
 
     def test_select_llama_release_assets(self) -> None:
         assets = [

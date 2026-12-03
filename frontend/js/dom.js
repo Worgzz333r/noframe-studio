@@ -269,3 +269,154 @@ export async function copyImageUrlToClipboard(url) {
   }
   await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
 }
+
+/* ---------------- Floating Viewport-Aware Tooltip Portal ---------------- */
+
+let tooltipsBound = false;
+let tooltipEl = null;
+let tooltipTitleEl = null;
+let tooltipBodyEl = null;
+let tooltipTarget = null;
+let tooltipTimer = null;
+
+function ensureTooltipEl() {
+  if (tooltipEl) return tooltipEl;
+  tooltipEl = document.getElementById('fs-tooltip');
+  if (!tooltipEl) {
+    tooltipEl = document.createElement('div');
+    tooltipEl.id = 'fs-tooltip';
+    tooltipEl.setAttribute('role', 'tooltip');
+    tooltipEl.setAttribute('aria-hidden', 'true');
+    tooltipEl.innerHTML = `<div class="fs-tip-title"></div><div class="fs-tip-body"></div><span class="fs-tip-arrow" aria-hidden="true"></span>`;
+  }
+  tooltipTitleEl = tooltipEl.querySelector('.fs-tip-title');
+  tooltipBodyEl = tooltipEl.querySelector('.fs-tip-body');
+  const host = document.fullscreenElement || document.body;
+  if (host && tooltipEl.parentElement !== host) {
+    host.appendChild(tooltipEl);
+  }
+  return tooltipEl;
+}
+
+export function hideTooltip() {
+  clearTimeout(tooltipTimer);
+  tooltipTimer = null;
+  tooltipTarget = null;
+  if (!tooltipEl) return;
+  tooltipEl.classList.remove('is-visible', 'is-bottom');
+  tooltipEl.setAttribute('aria-hidden', 'true');
+}
+
+function positionTooltip(target) {
+  if (!target || !document.contains(target)) {
+    hideTooltip();
+    return;
+  }
+  const bodyText = (target.getAttribute('data-tip') || '').trim();
+  if (!bodyText) {
+    hideTooltip();
+    return;
+  }
+  const titleText = (target.getAttribute('data-tip-title') || '').trim();
+  const tip = ensureTooltipEl();
+  const host = document.fullscreenElement || document.body;
+  if (host && tip.parentElement !== host) {
+    host.appendChild(tip);
+  }
+
+  if (tooltipTitleEl) tooltipTitleEl.textContent = titleText;
+  if (tooltipBodyEl) tooltipBodyEl.textContent = bodyText;
+
+  tip.classList.remove('is-visible', 'is-bottom');
+  tip.style.left = '0px';
+  tip.style.top = '0px';
+
+  const tipW = tip.offsetWidth || 240;
+  const tipH = tip.offsetHeight || 48;
+  const r = target.getBoundingClientRect();
+  const margin = 12;
+  const gap = 10;
+
+  let top = r.top - tipH - gap;
+  let isBottom = false;
+  if (top < margin && r.bottom + tipH + gap <= window.innerHeight - margin) {
+    top = r.bottom + gap;
+    isBottom = true;
+  }
+  top = Math.max(margin, Math.min(window.innerHeight - tipH - margin, top));
+
+  const targetCenterX = r.left + r.width / 2;
+  let left = targetCenterX - tipW / 2;
+  left = Math.max(margin, Math.min(window.innerWidth - tipW - margin, left));
+
+  const arrowX = Math.max(12, Math.min(tipW - 12, targetCenterX - left));
+  tip.style.left = `${Math.round(left)}px`;
+  tip.style.top = `${Math.round(top)}px`;
+  tip.style.setProperty('--tip-arrow-x', `${Math.round(arrowX)}px`);
+  tip.classList.toggle('is-bottom', isBottom);
+  tip.classList.add('is-visible');
+  tip.setAttribute('aria-hidden', 'false');
+}
+
+function scheduleTooltip(target, delayMs) {
+  clearTimeout(tooltipTimer);
+  tooltipTarget = target;
+  if (delayMs <= 0) {
+    positionTooltip(target);
+    return;
+  }
+  tooltipTimer = setTimeout(() => {
+    if (tooltipTarget === target) {
+      positionTooltip(target);
+    }
+  }, delayMs);
+}
+
+export function initTooltips() {
+  if (tooltipsBound) return;
+  tooltipsBound = true;
+
+  document.addEventListener('mouseover', (ev) => {
+    const target = ev.target?.closest?.('[data-tip]');
+    if (!target) {
+      if (tooltipTarget) hideTooltip();
+      return;
+    }
+    if (target === tooltipTarget) return;
+    const delay = target.classList?.contains('chip') ? 200 : 60;
+    scheduleTooltip(target, delay);
+  });
+
+  document.addEventListener('mouseout', (ev) => {
+    if (!tooltipTarget) return;
+    const rel = ev.relatedTarget;
+    if (rel && tooltipTarget.contains(rel)) return;
+    const nextTarget = rel?.closest?.('[data-tip]');
+    if (!nextTarget || nextTarget !== tooltipTarget) {
+      hideTooltip();
+    }
+  });
+
+  document.addEventListener('focusin', (ev) => {
+    const target = ev.target?.closest?.('[data-tip]');
+    if (target) {
+      scheduleTooltip(target, 0);
+    }
+  });
+
+  document.addEventListener('focusout', (ev) => {
+    if (!tooltipTarget) return;
+    const rel = ev.relatedTarget;
+    if (rel && tooltipTarget.contains(rel)) return;
+    hideTooltip();
+  });
+
+  document.addEventListener('pointerdown', hideTooltip, { capture: true, passive: true });
+  document.addEventListener('scroll', hideTooltip, { capture: true, passive: true });
+  window.addEventListener('resize', hideTooltip, { passive: true });
+  document.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Escape' && tooltipTarget) {
+      hideTooltip();
+    }
+  });
+}

@@ -45,7 +45,6 @@ Source: "..\fs_tray.py"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\start_studio.bat"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\noframe_studio.vbs"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\setup.bat"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\update.bat"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\startup.html"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\requirements.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\app_config.example.json"; DestDir: "{app}"; Flags: ignoreversion; AfterInstall: WriteAppConfig
@@ -59,18 +58,25 @@ Source: "stage\tools\uv.exe"; DestDir: "{app}\tools"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\{#MyAppName}\{#MyAppName}"; Filename: "{sys}\wscript.exe"; Parameters: """{app}\noframe_studio.vbs"" --splash"; WorkingDir: "{app}"; IconFilename: "{app}\noframe_studio.ico"
-Name: "{autoprograms}\{#MyAppName}\{#MyAppName} (Silent Tray)"; Filename: "{sys}\wscript.exe"; Parameters: """{app}\noframe_studio.vbs"""; WorkingDir: "{app}"; IconFilename: "{app}\noframe_studio.ico"
 Name: "{autoprograms}\{#MyAppName}\Uninstall {#MyAppName}"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{sys}\wscript.exe"; Parameters: """{app}\noframe_studio.vbs"" --splash"; WorkingDir: "{app}"; IconFilename: "{app}\noframe_studio.ico"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\setup.bat"; Parameters: "--no-pause"; WorkingDir: "{app}"; StatusMsg: "Setting up isolated Python 3.12 runtime and dependencies..."; Flags: runhidden waituntilterminated
-Filename: "{sys}\wscript.exe"; Parameters: """{app}\noframe_studio.vbs"" --splash"; WorkingDir: "{app}"; Description: "Launch {#MyAppName}"; Flags: postinstall nowait skipifsilent
+Filename: "{cmd}"; Parameters: "/C ""if not exist ""{app}\logs"" mkdir ""{app}\logs"" & ""{app}\setup.bat"" {code:GetSetupParams} > ""{app}\logs\setup_log.txt"" 2>&1"""; WorkingDir: "{app}"; StatusMsg: "Setting up isolated Python 3.12 runtime and dependencies..."; Flags: runhidden waituntilterminated
+Filename: "{sys}\wscript.exe"; Parameters: """{app}\noframe_studio.vbs"" --splash"; WorkingDir: "{app}"; Description: "Launch {#MyAppName}"; Flags: postinstall nowait skipifsilent; Check: HasVenvReady
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{app}\.venv"
 Type: filesandordirs; Name: "{app}\tools"
 Type: filesandordirs; Name: "{app}\logs"
+Type: filesandordirs; Name: "{app}\__pycache__"
+Type: filesandordirs; Name: "{app}\fs\__pycache__"
+Type: filesandordirs; Name: "{app}\fs\api\__pycache__"
+Type: filesandordirs; Name: "{app}\fs\core\__pycache__"
+Type: dirifempty; Name: "{app}\fs\api"
+Type: dirifempty; Name: "{app}\fs\core"
+Type: dirifempty; Name: "{app}\fs\prompts"
+Type: dirifempty; Name: "{app}\fs"
 Type: files; Name: "{app}\fs_jobs.json"
 Type: files; Name: "{app}\fs_pending.json"
 
@@ -79,6 +85,7 @@ var
   EnginesPage: TWizardPage;
   ComfyEdit, LlmEdit: TNewEdit;
   ComfyHintLbl, LlmHintLbl: TNewStaticText;
+  CreatedFreshConfig: Boolean;
 
 function JsonEscape(const S: String): String;
 var
@@ -164,8 +171,8 @@ begin
   DescLbl.Top := 0;
   DescLbl.Width := EnginesPage.SurfaceWidth;
   DescLbl.WordWrap := True;
+  DescLbl.Caption := 'Leave blank to install ComfyUI and llama.cpp inside NoFrame Studio (Settings -> Engines && GPU) after launch. Installing ComfyUI + Qwen 2.1 models locally requires ~25-30 GB of free disk space.';
   DescLbl.AutoSize := True;
-  DescLbl.Caption := 'Leave blank to install ComfyUI and llama.cpp inside NoFrame Studio (Settings -> Models && Setup) after launch.';
 
   BtnW := ScaleX(82);
   EditW := EnginesPage.SurfaceWidth - BtnW - ScaleX(8);
@@ -236,14 +243,34 @@ begin
   LlmHintLbl.Caption := '';
 end;
 
+function HasVenvReady: Boolean;
+begin
+  Result := FileExists(ExpandConstant('{app}\.venv\Scripts\pythonw.exe'));
+end;
+
 procedure CurPageChanged(CurPageID: Integer);
 begin
   if CurPageID = EnginesPage.ID then
     UpdateEngineHints;
+  if CurPageID = wpFinished then
+  begin
+    if not HasVenvReady then
+    begin
+      MsgBox(
+        'Python runtime setup did not complete (internet connection or antivirus may have blocked uv/PyPI).' + #13#10 + #13#10 +
+        'Check the setup log for details:' + #13#10 +
+        ExpandConstant('{app}\logs\setup_log.txt') + #13#10 + #13#10 +
+        'You can retry anytime by running setup.bat inside the installation folder.',
+        mbError,
+        MB_OK
+      );
+    end;
+  end;
 end;
 
 function InitializeSetup(): Boolean;
 begin
+  CreatedFreshConfig := False;
   Result := True;
   while CheckForMutexes('NoFrameStudioTrayMutex') or CheckForMutexes('FilthyStudiosTrayMutex') do
   begin
@@ -260,6 +287,14 @@ begin
   end;
 end;
 
+function GetSetupParams(Param: String): String;
+begin
+  if CreatedFreshConfig then
+    Result := '--no-pause --auto-vram'
+  else
+    Result := '--no-pause';
+end;
+
 procedure WriteAppConfig;
 var
   CfgPath, ComfyDir, LlmDir, OutDir, JsonText: String;
@@ -267,6 +302,7 @@ begin
   CfgPath := ExpandConstant('{app}\app_config.json');
   if not FileExists(CfgPath) then
   begin
+    CreatedFreshConfig := True;
     ComfyDir := Trim(ComfyEdit.Text);
     if ComfyDir = '' then
       ComfyDir := ExpandConstant('{app}\ComfyUI');
@@ -283,6 +319,9 @@ begin
       '  "comfy_python": "",' + #10 +
       '  "comfy_url": "http://127.0.0.1:8188",' + #10 +
       '  "comfy_unet": "qwen-image-2.1-UC-int8_convrot.safetensors",' + #10 +
+      '  "comfy_clip": "qwen3vl_8b_w4a8.safetensors",' + #10 +
+      '  "comfy_vae": "qwen_image_2.1_vae_bf16.safetensors",' + #10 +
+      '  "comfy_upscaler": "4x-UltraSharp.pth",' + #10 +
       '  "llm_dir": "' + JsonEscape(LlmDir) + '",' + #10 +
       '  "llm_url": "http://127.0.0.1:8081",' + #10 +
       '  "llm_model": "Huihui-Qwen3-VL-4B-Instruct-abliterated-Q4_K_M.gguf",' + #10 +
@@ -293,7 +332,8 @@ begin
       '  "auto_start_comfy": true,' + #10 +
       '  "auto_start_llm": true,' + #10 +
       '  "history_limit": 0,' + #10 +
-      '  "save_format": "png"' + #10 +
+      '  "save_format": "png",' + #10 +
+      '  "sam_variant": "auto"' + #10 +
       '}' + #10;
 
     SaveStringToFile(CfgPath, UTF8Encode(JsonText), False);
@@ -367,6 +407,10 @@ begin
 
     if (not HasCfg) and (not HasEngines) and (not HasHistory) then
     begin
+      RemoveDir(AppDir + '\fs\api');
+      RemoveDir(AppDir + '\fs\core');
+      RemoveDir(AppDir + '\fs\prompts');
+      RemoveDir(AppDir + '\fs');
       RemoveDir(AppDir);
       Exit;
     end;
@@ -445,6 +489,10 @@ begin
         end;
         if ChkHistory.Checked then
           DelTree(AppDir + '\history', True, True, True);
+        RemoveDir(AppDir + '\fs\api');
+        RemoveDir(AppDir + '\fs\core');
+        RemoveDir(AppDir + '\fs\prompts');
+        RemoveDir(AppDir + '\fs');
         RemoveDir(AppDir);
       end;
     finally

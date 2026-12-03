@@ -17,7 +17,7 @@ labels: bug
 - **Actual:**
 
 ## Diagnostics
-Open **Settings → Services & GPU**, click **Copy Diagnostics**, and paste the output below.
+Open **Settings → Diagnostics & Advanced**, click **Copy Diagnostics**, and paste the output below.
 *(Local Windows usernames in paths and prompt payloads in log tails are automatically masked.)*
 
 ```text

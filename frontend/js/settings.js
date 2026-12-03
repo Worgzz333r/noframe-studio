@@ -11,8 +11,31 @@ let trayIpcAvailable = false;
 let browseInFlight = false;
 let selectedVramProfile = '8gb';
 let activeSection = 'services'; // services | models | storage | paths
+let activeModelFilter = 'all'; // all | qwen | llm | tools | custom
+const PREFLIGHT_DISMISSED_KEY = 'fs_preflight_dismissed_v1';
 let preflightOpen = true;
 let preflightInFlight = null;
+let lastPreflightData = null;
+let dismissedPreflightIds = loadDismissedPreflightIds();
+
+function loadDismissedPreflightIds() {
+  try {
+    const raw = localStorage.getItem(PREFLIGHT_DISMISSED_KEY);
+    if (!raw) return new Set();
+    const arr = JSON.parse(raw);
+    return Array.isArray(arr) ? new Set(arr.filter((x) => typeof x === 'string')) : new Set();
+  } catch {
+    return new Set();
+  }
+}
+
+function saveDismissedPreflightIds() {
+  try {
+    localStorage.setItem(PREFLIGHT_DISMISSED_KEY, JSON.stringify([...dismissedPreflightIds]));
+  } catch {
+    // ignore storage errors
+  }
+}
 let inventoryInFlight = null;
 let lastInventory = null;
 let customDownloadSlot = 'llm_model';
@@ -312,6 +335,22 @@ export function renderSystemStats(stats) {
     setGpuName.textContent = stats.gpu_name;
   }
 
+  const verEl = document.getElementById('set-app-version');
+  if (verEl && stats.version) {
+    verEl.textContent = `v${stats.version}`;
+  }
+
+  const lowVramHint = document.getElementById('set-low-vram-hint');
+  if (lowVramHint) {
+    const vramTot = stats.vram_total_gb != null ? Number(stats.vram_total_gb) : null;
+    if (vramTot != null && vramTot > 0 && vramTot < 6.5) {
+      lowVramHint.textContent = `Detected ${vramTot.toFixed(1)} GB VRAM (<8 GB recommended) — keep LLM Sidecar disabled and resolution ≤768 px to avoid out-of-memory errors.`;
+      lowVramHint.classList.remove('hidden');
+    } else {
+      lowVramHint.classList.add('hidden');
+    }
+  }
+
   if (stats.vram_used_gb != null && stats.vram_total_gb != null) {
     const used = Number(stats.vram_used_gb).toFixed(1);
     const total = Number(stats.vram_total_gb).toFixed(1);
@@ -384,11 +423,39 @@ function setDropdownSelected(menuId, valAttr, labelElId, labelText) {
   if (lbl) lbl.textContent = labelText;
 }
 
+function setSegmentedSelected(containerId, valAttr) {
+  const wrap = document.getElementById(containerId);
+  if (!wrap) return;
+  wrap.querySelectorAll('[data-value]').forEach((btn) => {
+    btn.classList.toggle('active', String(btn.dataset.value) === String(valAttr));
+  });
+}
+
+function applyModelsFilter(filter) {
+  const valid = new Set(['all', 'qwen', 'llm', 'tools', 'custom']);
+  const target = valid.has(filter) ? filter : 'all';
+  activeModelFilter = target;
+  const tabs = document.getElementById('set-models-filter-tabs');
+  if (tabs) {
+    tabs.querySelectorAll('[data-filter]').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.filter === target);
+    });
+  }
+  const sec = document.getElementById('set-sec-models');
+  if (sec) {
+    sec.querySelectorAll('[data-model-group]').forEach((grp) => {
+      const g = grp.dataset.modelGroup;
+      const show = target === 'all' ? g !== 'custom' : g === target;
+      grp.classList.toggle('hidden', !show);
+    });
+  }
+}
+
 function updateVramProfileUI(profile) {
   const key = VRAM_PROFILE_META[profile] ? profile : '8gb';
   selectedVramProfile = key;
   const meta = VRAM_PROFILE_META[key];
-  setDropdownSelected('select-set-vram-profile', key, 'set-vram-profile-val', meta.label);
+  setSegmentedSelected('set-vram-profile-grid', key);
   const hint = document.getElementById('set-vram-profile-hint');
   if (hint) hint.textContent = meta.hint;
 }
@@ -415,11 +482,10 @@ function applyConfigToForm(cfg) {
   if (autoLlm) autoLlm.checked = Boolean(cfg.auto_start_llm);
 
   const lim = Number(cfg.history_limit || 0);
-  const limLabel = RETENTION_LABELS[lim] || `Keep last ${lim}`;
-  setDropdownSelected('select-set-retention', lim, 'set-retention-val', limLabel);
+  setSegmentedSelected('set-retention-seg', lim);
 
   const fmt = (cfg.save_format || 'png').toLowerCase();
-  setDropdownSelected('select-set-format', fmt, 'set-format-val', FORMAT_LABELS[fmt] || 'PNG (Lossless)');
+  setSegmentedSelected('set-format-seg', fmt);
   updateVramProfileUI(String(cfg.vram_profile || '8gb').toLowerCase());
 
   const hdrModelSub = document.getElementById('hdr-model-subtitle');
@@ -432,17 +498,21 @@ function applyConfigToForm(cfg) {
 }
 
 function readConfigFromForm() {
-  const getVal = (id) => (document.getElementById(id)?.value || '').trim();
+  const getVal = (id, fallbackKey = '') => {
+    const el = document.getElementById(id);
+    if (!el) return fallbackKey ? String(currentConfig?.[fallbackKey] || '').trim() : '';
+    return (el.value || '').trim();
+  };
   const autoComfy = document.getElementById('cfg-auto-comfy')?.checked ?? true;
   const autoLlm = document.getElementById('cfg-auto-llm')?.checked ?? true;
   return {
-    comfy_dir: getVal('cfg-comfy-dir'),
-    comfy_python: getVal('cfg-comfy-python'),
-    comfy_url: getVal('cfg-comfy-url'),
-    llm_dir: getVal('cfg-llm-dir'),
-    llm_url: getVal('cfg-llm-url'),
-    comfy_extra_args: getVal('cfg-comfy-extra-args'),
-    output_dir: getVal('cfg-output-dir'),
+    comfy_dir: getVal('cfg-comfy-dir', 'comfy_dir'),
+    comfy_python: getVal('cfg-comfy-python', 'comfy_python'),
+    comfy_url: getVal('cfg-comfy-url', 'comfy_url'),
+    llm_dir: getVal('cfg-llm-dir', 'llm_dir'),
+    llm_url: getVal('cfg-llm-url', 'llm_url'),
+    comfy_extra_args: getVal('cfg-comfy-extra-args', 'comfy_extra_args'),
+    output_dir: getVal('cfg-output-dir', 'output_dir'),
     auto_start_comfy: autoComfy,
     auto_start_llm: autoLlm,
   };
@@ -508,16 +578,20 @@ export function dismissOnboardingBanner() {
 
 function renderPreflight(data, { autoExpandOnIssue = true } = {}) {
   if (!data) return;
+  lastPreflightData = data;
   const svcErrs = data.service_errors || {};
   renderServiceErrorBox('svc-comfy-err', svcErrs.comfy || '');
   renderServiceErrorBox('svc-llm-err', svcErrs.llm || '');
 
   const summary = data.summary || {};
   const missingReq = Number(summary.missing_required || 0);
-  const warnings = Number(summary.warnings || 0);
   const okCount = Number(summary.ok_count || 0);
   const reqTotal = Number(summary.required_total || 0);
   const hasSvcErr = Boolean(svcErrs.comfy || svcErrs.llm);
+  const checks = Array.isArray(data.checks) ? data.checks : [];
+  const activeWarnings = checks.filter(
+    (c) => !c.required && (c.status === 'warn' || c.status === 'missing') && !dismissedPreflightIds.has(c.id)
+  ).length;
 
   const dotEl = document.getElementById('set-preflight-dot');
   const sumEl = document.getElementById('set-preflight-summary');
@@ -529,9 +603,9 @@ function renderPreflight(data, { autoExpandOnIssue = true } = {}) {
     stateClass = 'is-missing';
     const issueTotal = missingReq + (hasSvcErr ? 1 : 0);
     sumText = `${issueTotal} issue${issueTotal === 1 ? '' : 's'}`;
-  } else if (warnings > 0) {
+  } else if (activeWarnings > 0) {
     stateClass = 'is-warn';
-    sumText = `Ready · ${warnings} optional`;
+    sumText = `Ready · ${activeWarnings} optional`;
   }
 
   setNavDotState('set-nav-dot-paths', stateClass);
@@ -548,18 +622,44 @@ function renderPreflight(data, { autoExpandOnIssue = true } = {}) {
 
   if (listEl) {
     const badgeLabel = { ok: 'OK', missing: 'Missing', warn: 'Optional', skipped: 'Skipped' };
-    const checks = Array.isArray(data.checks) ? data.checks : [];
+    const jumpSpecFor = (id) => {
+      if (id === 'model_unet' || id === 'model_clip' || id === 'model_vae') {
+        return { section: 'models', filter: 'qwen', label: 'Fix in Models →' };
+      }
+      if (id === 'model_ultrasharp') {
+        return { section: 'models', filter: 'tools', label: 'Go to Models →' };
+      }
+      if (id === 'llm_model' || id === 'llm_mmproj') {
+        return { section: 'models', filter: 'llm', label: 'Go to Models →' };
+      }
+      if (id === 'comfy_dir' || id === 'comfy_python' || id === 'llm_exe') {
+        return { section: 'services', filter: '', label: 'Engines & GPU →' };
+      }
+      return null;
+    };
     const renderRows = (arr) =>
       arr
         .map((c) => {
           const st = ['ok', 'missing', 'warn', 'skipped'].includes(c.status) ? c.status : 'skipped';
+          const isOptionalWarn = !c.required && (st === 'warn' || st === 'missing');
+          const isDismissed = isOptionalWarn && dismissedPreflightIds.has(c.id);
+          const jump = st === 'warn' || st === 'missing' ? jumpSpecFor(c.id) : null;
+          const jumpHtml = jump
+            ? `<button type="button" class="fs-preflight-jump" data-action="settings-jump" data-section="${esc(jump.section)}"${jump.filter ? ` data-model-filter="${esc(jump.filter)}"` : ''}>${esc(jump.label)}</button>`
+            : '';
+          let rightHtml = `${jumpHtml}<span class="fs-preflight-badge is-${st}">${esc(badgeLabel[st] || st)}</span>`;
+          if (isDismissed) {
+            rightHtml = `${jumpHtml}<span class="fs-preflight-badge is-skipped">Dismissed</span><button type="button" class="fs-preflight-row-action" data-action="preflight-restore-item" data-check-id="${esc(c.id)}" title="Show warning again">Restore</button>`;
+          } else if (isOptionalWarn) {
+            rightHtml = `${jumpHtml}<span class="fs-preflight-badge is-${st}">${esc(badgeLabel[st] || st)}</span><button type="button" class="fs-preflight-row-action" data-action="preflight-dismiss-item" data-check-id="${esc(c.id)}" title="Dismiss optional warning">Dismiss</button>`;
+          }
           return `
             <div class="fs-preflight-row">
               <div class="fs-preflight-row-main">
                 <div class="fs-preflight-row-title">${esc(c.label)}</div>
                 <div class="fs-preflight-row-detail">${esc(c.detail)}</div>
               </div>
-              <span class="fs-preflight-badge is-${st}">${esc(badgeLabel[st] || st)}</span>
+              <div class="fs-preflight-row-right">${rightHtml}</div>
             </div>
           `;
         })
@@ -1133,10 +1233,17 @@ function renderModelsTab(inv) {
   const catalog = Array.isArray(inv.catalog) ? inv.catalog : [];
   const comfyBox = document.getElementById('set-models-comfy');
   if (comfyBox) {
-    comfyBox.innerHTML = ['unet', 'clip', 'vae', 'upscaler']
+    comfyBox.innerHTML = ['unet', 'clip', 'vae']
       .filter((sid) => slots[sid])
       .map((sid) => renderSlotCard(slots[sid], catalog.filter((c) => c.slot === sid)))
       .join('');
+  }
+
+  const upscalerBox = document.getElementById('set-models-upscaler');
+  if (upscalerBox) {
+    upscalerBox.innerHTML = slots.upscaler
+      ? renderSlotCard(slots.upscaler, catalog.filter((c) => c.slot === 'upscaler'))
+      : '';
   }
 
   const llmBox = document.getElementById('set-models-llm');
@@ -1151,6 +1258,7 @@ function renderModelsTab(inv) {
   renderDownloadsList();
   renderRestartBanner();
   syncDownloadPolling();
+  applyModelsFilter(activeModelFilter);
 }
 
 function renderSamCard(sam) {
@@ -1436,7 +1544,7 @@ function formatGpuSummary(gpu) {
   return `${gpu.name} · ${gb} · ${cuda}`;
 }
 
-function renderEnvEngineRow({ key, title, subtitle, dir, installed, badgeText, badgeClass, installAction, browseAction, installLabel, reinstallLabel }) {
+function renderEnvEngineStrip({ key, subtitle, dir, installed, badgeText, badgeClass, installAction, browseAction, openTarget, installLabel, reinstallLabel }) {
   const job = envJobsMap.get(key) || lastEnvStatus?.jobs?.[key] || null;
   const isRunning = job?.status === 'running';
   const isError = job?.status === 'error';
@@ -1456,19 +1564,11 @@ function renderEnvEngineRow({ key, title, subtitle, dir, installed, badgeText, b
   } else {
     const primaryLabel = isError ? 'Retry Install' : installed ? reinstallLabel : installLabel;
     const primaryCls = installed && !isError ? 'btn-secondary' : 'btn-primary';
-    const online = key === 'comfy' ? Boolean(state.system?.comfy_online) : Boolean(state.system?.llm_online);
-    let svcQuickHtml = '';
-    if (installed && !isError) {
-      if (online) {
-        svcQuickHtml = `<span class="text-[10.5px] font-mono text-emerald-400 px-1.5">Online</span>`;
-      } else if (trayIpcAvailable) {
-        svcQuickHtml = `<button type="button" data-action="svc-action" data-svc="${esc(key)}" data-svc-act="start" class="btn btn-sm btn-primary text-xs !h-7 btn-compact">Start</button>`;
-      }
-    }
+    const browseLabel = installed ? 'Change Folder' : 'Use Existing…';
     actionsHtml = `
-      ${svcQuickHtml}
+      <button type="button" data-action="${esc(browseAction)}" class="btn btn-sm btn-secondary text-xs !h-7 btn-compact">${browseLabel}</button>
+      <button type="button" data-action="open-folder" data-target="${esc(openTarget)}" class="btn btn-sm btn-secondary text-xs !h-7 btn-compact">Open</button>
       <button type="button" data-action="${esc(installAction)}" class="btn btn-sm ${primaryCls} text-xs !h-7 btn-compact">${esc(primaryLabel)}</button>
-      <button type="button" data-action="${esc(browseAction)}" class="btn btn-sm btn-secondary text-xs !h-7 btn-compact">Use Existing…</button>
     `;
   }
 
@@ -1477,7 +1577,7 @@ function renderEnvEngineRow({ key, title, subtitle, dir, installed, badgeText, b
     const fillClass = isError ? 'is-error' : '';
     const msg = isError ? (job?.error || job?.detail || 'Installation failed') : `${job?.phase || 'Working…'}${job?.detail ? ` — ${job.detail}` : ''}`;
     progressHtml = `
-      <div class="fs-cat-dl-progress mt-2">
+      <div class="fs-cat-dl-progress mt-1">
         <div class="flex items-center justify-between gap-2 text-[10.5px] font-mono">
           <span class="${isError ? 'text-rose-400' : 'text-[var(--fs-mut)]'} truncate">${esc(msg)}</span>
           <span class="text-[var(--fs-mut)] shrink-0">${Math.round(pct)}%</span>
@@ -1490,14 +1590,13 @@ function renderEnvEngineRow({ key, title, subtitle, dir, installed, badgeText, b
   }
 
   return `
-    <div class="fs-model-slot">
-      <div class="fs-model-slot-head">
-        <div class="fs-model-slot-title min-w-0">
+    <div class="fs-engine-strip">
+      <div class="fs-engine-strip-top">
+        <div class="fs-engine-strip-info">
           ${statusPill}
-          <span class="text-xs font-semibold text-[var(--fs-text-hi)]">${esc(title)}</span>
-          <span class="text-[10.5px] font-mono text-[var(--fs-mut)] truncate" title="${esc(dir || '')}">${esc(dir || 'Not configured')}</span>
+          <span class="text-[11px] font-mono text-[var(--fs-text)] truncate" title="${esc(dir || '')}">${esc(dir || 'Not configured')}</span>
         </div>
-        <div class="flex items-center gap-1.5 shrink-0">${actionsHtml}</div>
+        <div class="fs-engine-strip-actions">${actionsHtml}</div>
       </div>
       <p class="text-[11px] text-[var(--fs-mut)] m-0 leading-relaxed">${esc(subtitle)}</p>
       ${progressHtml}
@@ -1516,9 +1615,20 @@ export function renderEnvStatus(status = lastEnvStatus) {
       ? 'text-[10.5px] font-mono text-emerald-400'
       : 'text-[10.5px] font-mono text-amber-400';
   }
+  const lowVramHint = document.getElementById('set-low-vram-hint');
+  if (lowVramHint && status.gpu?.found) {
+    const mb = Number(status.gpu.vram_mb || 0);
+    if (mb > 0 && mb < 6500) {
+      lowVramHint.textContent = `Detected ${(mb / 1024).toFixed(1)} GB VRAM (<8 GB recommended) — keep LLM Sidecar disabled and resolution ≤768 px to avoid out-of-memory errors.`;
+      lowVramHint.classList.remove('hidden');
+    } else {
+      lowVramHint.classList.add('hidden');
+    }
+  }
 
-  const wrap = document.getElementById('set-env-engines');
-  if (!wrap) return;
+  const comfySlot = document.getElementById('set-env-comfy-slot');
+  const llmSlot = document.getElementById('set-env-llm-slot');
+  if (!comfySlot && !llmSlot) return;
 
   const comfy = status.comfy || {};
   const llm = status.llm || {};
@@ -1538,17 +1648,16 @@ export function renderEnvStatus(status = lastEnvStatus) {
   }
 
   const comfySub = uvOk
-    ? 'Image generation backend (ComfyUI + isolated Python 3.12 + PyTorch).'
-    : 'Image generation backend. Bundled uv.exe not found — install uv or point to existing ComfyUI.';
+    ? 'Isolated Python 3.12 + PyTorch backend for Qwen Image 2.1 generation.'
+    : 'Bundled uv.exe not found — install uv or Browse to an existing ComfyUI folder.';
 
   const llmBadge = llm.installed ? 'Ready ✓' : 'Optional';
   const llmCls = llm.installed ? 'is-ok' : 'is-warn';
   const llmSub = 'Optional llama.cpp sidecar for Auto-enhance, Enhance Prompt, and Studio AI.';
 
-  wrap.innerHTML = [
-    renderEnvEngineRow({
+  if (comfySlot) {
+    comfySlot.innerHTML = renderEnvEngineStrip({
       key: 'comfy',
-      title: 'ComfyUI Engine',
       subtitle: comfySub,
       dir: comfy.dir,
       installed: Boolean(comfy.installed && comfy.python_ok),
@@ -1556,12 +1665,15 @@ export function renderEnvStatus(status = lastEnvStatus) {
       badgeClass: comfyCls,
       installAction: 'env-install-comfy',
       browseAction: 'env-browse-comfy',
+      openTarget: 'comfy',
       installLabel: 'Install ComfyUI',
       reinstallLabel: 'Reinstall / Update',
-    }),
-    renderEnvEngineRow({
+    });
+  }
+
+  if (llmSlot) {
+    llmSlot.innerHTML = renderEnvEngineStrip({
       key: 'llm',
-      title: 'LLM Sidecar · llama.cpp',
       subtitle: llmSub,
       dir: llm.dir,
       installed: Boolean(llm.installed),
@@ -1569,10 +1681,11 @@ export function renderEnvStatus(status = lastEnvStatus) {
       badgeClass: llmCls,
       installAction: 'env-install-llm',
       browseAction: 'env-browse-llm',
+      openTarget: 'llm',
       installLabel: 'Install llama.cpp',
       reinstallLabel: 'Update Binaries',
-    }),
-  ].join('');
+    });
+  }
 
   syncEnvPolling();
 }
@@ -1687,9 +1800,9 @@ const TEXT_FORM_KEYS = new Set([
 function syncNonTextControlsFromConfig(cfg) {
   if (!cfg) return;
   const lim = Number(cfg.history_limit || 0);
-  setDropdownSelected('select-set-retention', lim, 'set-retention-val', RETENTION_LABELS[lim] || `Keep last ${lim}`);
+  setSegmentedSelected('set-retention-seg', lim);
   const fmt = (cfg.save_format || 'png').toLowerCase();
-  setDropdownSelected('select-set-format', fmt, 'set-format-val', FORMAT_LABELS[fmt] || 'PNG (Lossless)');
+  setSegmentedSelected('set-format-seg', fmt);
   updateVramProfileUI(String(cfg.vram_profile || '8gb').toLowerCase());
 }
 
@@ -1848,6 +1961,19 @@ export async function handleSettingsAction(action, el, ev) {
   switch (action) {
     case 'settings-nav':
       switchSettingsSection(el?.dataset?.section || 'services');
+      return;
+
+    case 'settings-jump': {
+      const sec = el?.dataset?.section || 'models';
+      switchSettingsSection(sec);
+      if (sec === 'models' && el?.dataset?.modelFilter) {
+        applyModelsFilter(el.dataset.modelFilter);
+      }
+      return;
+    }
+
+    case 'models-filter':
+      applyModelsFilter(el?.dataset?.filter || 'all');
       return;
 
     case 'svc-action':
@@ -2404,6 +2530,26 @@ export async function handleSettingsAction(action, el, ev) {
       return;
     }
 
+    case 'preflight-dismiss-item': {
+      const id = el?.dataset?.checkId;
+      if (id) {
+        dismissedPreflightIds.add(id);
+        saveDismissedPreflightIds();
+        if (lastPreflightData) renderPreflight(lastPreflightData, { autoExpandOnIssue: false });
+      }
+      return;
+    }
+
+    case 'preflight-restore-item': {
+      const id = el?.dataset?.checkId;
+      if (id) {
+        dismissedPreflightIds.delete(id);
+        saveDismissedPreflightIds();
+        if (lastPreflightData) renderPreflight(lastPreflightData, { autoExpandOnIssue: false });
+      }
+      return;
+    }
+
     case 'copy-diagnostics': {
       if (el) el.disabled = true;
       try {
@@ -2443,15 +2589,13 @@ export async function handleSettingsAction(action, el, ev) {
 
     case 'select-retention': {
       const val = Number(el.dataset.value || 0);
-      closeAllDropdowns();
-      setDropdownSelected('select-set-retention', val, 'set-retention-val', RETENTION_LABELS[val] || `Keep last ${val}`);
+      setSegmentedSelected('set-retention-seg', val);
       return saveConfigPatch({ history_limit: val });
     }
 
     case 'select-format': {
       const val = el.dataset.value === 'webp' ? 'webp' : 'png';
-      closeAllDropdowns();
-      setDropdownSelected('select-set-format', val, 'set-format-val', FORMAT_LABELS[val]);
+      setSegmentedSelected('set-format-seg', val);
       return saveConfigPatch({ save_format: val });
     }
 

@@ -8,7 +8,7 @@
  */
 import { state, setState, subscribe, getLlmDisplayName } from './state.js';
 import { apiFetch } from './api.js';
-import { esc, showToast, closeAllDropdowns, formatDuration, copyImageUrlToClipboard } from './dom.js';
+import { esc, showToast, showConfirmModal, closeAllDropdowns, formatDuration, copyImageUrlToClipboard } from './dom.js';
 import { renderHeaderBusyDots, ensureLlmSidecarOrPrompt } from './settings.js';
 import {
   exportCanvasBlobs,
@@ -282,16 +282,18 @@ function updateAccordionSummaries() {
     promoteHint.classList.toggle('hidden', Boolean(cv.hasImage || !refs.ref2.blob));
   }
 
-  const advBadge = document.getElementById('badge-adv-summary');
-  const unlockBtn = document.getElementById('btn-adv-unlock-seed');
-  const seedVal = Number(currentSettings.seed ?? -1);
-  const seedLocked = Number.isFinite(seedVal) && seedVal !== -1;
-  if (unlockBtn) {
-    unlockBtn.style.display = seedLocked ? 'inline-block' : 'none';
+  const refChipsBar = document.getElementById('prompt-ref-chips');
+  if (refChipsBar) {
+    const showBar = refCount > 0;
+    refChipsBar.classList.toggle('hidden', !showBar);
+    document.getElementById('btn-insert-ref1')?.classList.toggle('hidden', !cv.hasImage);
+    document.getElementById('btn-insert-ref2')?.classList.toggle('hidden', !Boolean(refs.ref2.blob));
+    document.getElementById('btn-insert-ref3')?.classList.toggle('hidden', !Boolean(refs.ref3.blob));
   }
+
+  const advBadge = document.getElementById('badge-adv-summary');
   if (advBadge) {
     const parts = [];
-    if (seedLocked) parts.push(`Seed ${seedVal}`);
     if (currentSettings.lora) {
       const shortLora = String(currentSettings.lora).replace(/\.safetensors$/i, '');
       parts.push(`LoRA: ${shortLora}`);
@@ -300,22 +302,60 @@ function updateAccordionSummaries() {
     const cfgVal = Number(currentSettings.cfg ?? 1.0);
     if (cfgVal > 1.0 + 1e-6) parts.push(`CFG ${formatNum(cfgVal, 1)}`);
     parts.push(`${formatNum(currentSettings.denoise ?? 0.9, 2)} den`);
-    advBadge.textContent = '';
-    if (seedLocked) {
-      advBadge.insertAdjacentHTML(
-        'beforeend',
-        '<svg class="w-2.5 h-2.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="11" width="14" height="10" rx="2"/><circle cx="12" cy="16" r="1.2" fill="currentColor" stroke="none"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>'
-      );
+    advBadge.textContent = parts.join(' · ');
+    advBadge.className = currentSettings.lora ? 'fs-acc-summary is-active' : 'fs-acc-summary';
+  }
+  syncSeedRowUI();
+}
+
+function syncSeedRowUI() {
+  const row = document.getElementById('used-seed-row');
+  const field = document.getElementById('used-seed-field');
+  const lockIco = document.getElementById('used-seed-lock-ico');
+  const lbl = document.getElementById('used-seed-label');
+  const seedIn = document.getElementById('input-seed');
+  const tag = document.getElementById('used-seed-state-tag');
+  const copyBtn = document.getElementById('copy-seed-btn');
+  const lockBtn = document.getElementById('reuse-seed-btn');
+  const unlockBtn = document.getElementById('unlock-seed-btn');
+  if (!row) return;
+
+  const seedVal = Number(currentSettings.seed ?? -1);
+  const seedLocked = Number.isFinite(seedVal) && seedVal >= 0;
+  const hasLastSeed = lastResult?.seed !== undefined && lastResult?.seed !== null;
+
+  row.classList.remove('is-locked');
+  if (field) field.classList.toggle('is-locked', seedLocked);
+  if (lockIco) lockIco.classList.toggle('hidden', !seedLocked);
+  if (lbl) lbl.textContent = 'Seed';
+
+  if (seedLocked) {
+    if (seedIn) {
+      if (document.activeElement !== seedIn) {
+        seedIn.value = String(Math.trunc(seedVal));
+      }
+      seedIn.placeholder = 'Random (or type #)';
+      seedIn.classList.remove('has-last-seed');
     }
-    const textSpan = document.createElement('span');
-    textSpan.className = 'truncate';
-    textSpan.textContent = parts.join(' · ');
-    advBadge.appendChild(textSpan);
-    advBadge.className = seedLocked
-      ? 'fs-acc-summary is-warn'
-      : currentSettings.lora
-        ? 'fs-acc-summary is-active'
-        : 'fs-acc-summary';
+    if (tag) tag.classList.remove('hidden');
+    if (copyBtn) copyBtn.disabled = false;
+    if (lockBtn) lockBtn.classList.add('hidden');
+    if (unlockBtn) unlockBtn.classList.remove('hidden');
+  } else {
+    if (seedIn) {
+      if (document.activeElement !== seedIn) {
+        seedIn.value = '';
+      }
+      seedIn.placeholder = hasLastSeed ? `Last: ${lastResult.seed}` : 'Random (or type #)';
+      seedIn.classList.toggle('has-last-seed', hasLastSeed);
+    }
+    if (tag) tag.classList.add('hidden');
+    if (copyBtn) copyBtn.disabled = !hasLastSeed;
+    if (lockBtn) {
+      lockBtn.disabled = !hasLastSeed;
+      lockBtn.classList.remove('hidden');
+    }
+    if (unlockBtn) unlockBtn.classList.add('hidden');
   }
 }
 
@@ -325,6 +365,27 @@ function getEffectiveEnhanceFinal(promptText, finalRaw) {
     return stripAddonsFromText(finalRaw || '').trim();
   }
   return '';
+}
+
+function insertRefTokenInPrompt(token) {
+  const inp = document.getElementById('prompt-input');
+  if (!inp || !token) return;
+  const val = inp.value || '';
+  const start = Number.isInteger(inp.selectionStart) ? inp.selectionStart : val.length;
+  const end = Number.isInteger(inp.selectionEnd) ? inp.selectionEnd : start;
+  const before = val.slice(0, start);
+  const after = val.slice(end);
+  const needLead = before.length > 0 && !/\s$/.test(before);
+  const needTrail = after.length === 0 || !/^\s/.test(after);
+  const insert = `${needLead ? ' ' : ''}${token}${needTrail ? ' ' : ''}`;
+  inp.value = before + insert + after;
+  const caret = before.length + insert.length;
+  inp.focus();
+  try {
+    inp.setSelectionRange(caret, caret);
+  } catch (_) {}
+  finalPromptManuallyEdited = false;
+  syncClearButtons();
 }
 
 function syncEnhanceButtonState() {
@@ -584,7 +645,7 @@ function renderSliders() {
       const valText = isNeutral ? `${key} (neutral)` : stepHint ? `${key} · ${stepHint}` : key;
       const borderCls = idx > 0 ? ' pt-1.5 border-t border-[var(--fs-line-0)]' : '';
       const tipHtml = sl.tip
-        ? `<span class="fs-info-tip" data-tip="${esc(sl.tip)}"><svg class="w-3.5 h-3.5 text-[var(--fs-mut)] hover:text-[var(--fs-acc)] transition-colors cursor-help" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg></span>`
+        ? `<span class="fs-info-tip" tabindex="0" data-tip-title="${esc(sl.label || '')}" data-tip="${esc(sl.tip)}"><svg class="w-3.5 h-3.5 text-[var(--fs-mut)] hover:text-[var(--fs-acc)] transition-colors cursor-help" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg></span>`
         : '';
 
       const ticksHtml = vals
@@ -780,10 +841,7 @@ function syncSettingsToDOM() {
     });
   }
 
-  // Seed & sliders
-  const seedIn = document.getElementById('input-seed');
-  if (seedIn) seedIn.value = String(currentSettings.seed ?? -1);
-
+  // Sliders (seed is synced in syncSeedRowUI via updateAccordionSummaries)
   const denEl = document.getElementById('slider-denoise');
   const denVal = document.getElementById('val-denoise');
   if (denEl) {
@@ -1024,9 +1082,6 @@ function renderResultPreview() {
   const btnCmp = document.getElementById('btn-result-compare');
   const btnCopyImg = document.getElementById('btn-result-copy-img');
   const btnReveal = document.getElementById('btn-result-reveal');
-  const seedDisp = document.getElementById('used-seed-display');
-  const copyBtn = document.getElementById('copy-seed-btn');
-  const reuseBtn = document.getElementById('reuse-seed-btn');
 
   if (!lastResult || !lastResult.outUrl) {
     if (img) {
@@ -1038,12 +1093,7 @@ function renderResultPreview() {
     if (btnCmp) btnCmp.disabled = true;
     if (btnCopyImg) btnCopyImg.disabled = true;
     if (btnReveal) btnReveal.disabled = true;
-    if (seedDisp) {
-      seedDisp.textContent = '—';
-      seedDisp.className = 'font-mono text-xs text-[var(--fs-mut)] font-semibold tracking-wider select-all';
-    }
-    if (copyBtn) copyBtn.disabled = true;
-    if (reuseBtn) reuseBtn.disabled = true;
+    syncSeedRowUI();
     return;
   }
 
@@ -1058,12 +1108,7 @@ function renderResultPreview() {
   if (btnCmp) btnCmp.disabled = false;
   if (btnCopyImg) btnCopyImg.disabled = false;
   if (btnReveal) btnReveal.disabled = !lastResult.genId;
-  if (seedDisp) {
-    seedDisp.textContent = String(lastResult.seed ?? '—');
-    seedDisp.className = 'font-mono text-xs text-[var(--fs-acc)] font-semibold tracking-wider select-all';
-  }
-  if (copyBtn) copyBtn.disabled = false;
-  if (reuseBtn) reuseBtn.disabled = false;
+  syncSeedRowUI();
 }
 
 let genTimerInterval = null;
@@ -1305,6 +1350,33 @@ export async function triggerEnhance() {
   if (enhBtn) enhBtn.disabled = true;
   let llmCheck;
   try {
+    const q = state.queue;
+    const comfyGenerating = Boolean(
+      q?.running && q?.current_job && q.phase !== 'Enhancing prompt'
+    );
+    const vramTotal = Number(state.system?.vram_total_gb);
+    const vramUsed = Number(state.system?.vram_used_gb);
+    const hasTotal = Number.isFinite(vramTotal) && vramTotal > 0;
+    const hasUsed = Number.isFinite(vramUsed) && vramUsed >= 0;
+    const vramPct = hasTotal && hasUsed ? (vramUsed / vramTotal) * 100 : null;
+    const lowOrBusyVram = (hasTotal && vramTotal <= 8.5) || (vramPct !== null && vramPct >= 80);
+    if (comfyGenerating && lowOrBusyVram) {
+      const vramNote = hasTotal && hasUsed
+        ? ` Current VRAM usage: ${vramUsed.toFixed(1)} / ${vramTotal.toFixed(1)} GB (${Math.round(vramPct)}%).`
+        : '';
+      const proceed = await showConfirmModal({
+        title: 'ComfyUI is currently rendering',
+        message: `Running the LLM prompt enhancer while ComfyUI is generating on ≤8 GB VRAM or under high VRAM load may slow down rendering or cause CUDA Out of Memory.${vramNote}`,
+        confirmLabel: 'Enhance Anyway',
+        cancelLabel: 'Wait',
+        kicker: 'VRAM Warning',
+        danger: false,
+      });
+      if (!proceed) {
+        syncEnhanceButtonState();
+        return;
+      }
+    }
     llmCheck = await ensureLlmSidecarOrPrompt({
       actionLabel: 'enhance the prompt',
       confirmLabel: 'Start Sidecar',
@@ -1441,8 +1513,9 @@ export async function triggerGenerate() {
   if (lbl) lbl.textContent = 'Submitting…';
 
   try {
-    const seedRaw = document.getElementById('input-seed')?.value ?? '-1';
-    const seedNum = Number.isFinite(Number(seedRaw)) && seedRaw.trim() !== '' ? Math.trunc(Number(seedRaw)) : -1;
+    const seedRaw = (document.getElementById('input-seed')?.value ?? '').trim();
+    const parsedSeed = seedRaw === '' ? -1 : Number(seedRaw);
+    const seedNum = Number.isFinite(parsedSeed) && parsedSeed >= 0 ? Math.trunc(parsedSeed) : -1;
 
     const params = {
       prompt: promptText,
@@ -1767,6 +1840,9 @@ export async function handleEditAction(action, el, ev) {
       syncClearButtons();
       return;
     }
+    case 'edit-insert-ref':
+      insertRefTokenInPrompt(el.dataset.refToken);
+      return;
     case 'edit-toggle-pill':
       togglePill(el.dataset.pillId);
       return;
@@ -1893,10 +1969,12 @@ export async function handleEditAction(action, el, ev) {
         );
       }
       return;
-    case 'edit-copy-seed':
-      if (lastResult?.seed !== undefined && lastResult?.seed !== null) {
+    case 'edit-copy-seed': {
+      const sVal = Number(currentSettings.seed ?? -1);
+      const seedToCopy = (Number.isFinite(sVal) && sVal >= 0) ? Math.trunc(sVal) : lastResult?.seed;
+      if (seedToCopy !== undefined && seedToCopy !== null) {
         try {
-          await navigator.clipboard.writeText(String(lastResult.seed));
+          await navigator.clipboard.writeText(String(seedToCopy));
           const st = document.getElementById('copy-seed-status');
           if (st) {
             st.textContent = 'Copied!';
@@ -1909,14 +1987,13 @@ export async function handleEditAction(action, el, ev) {
         }
       }
       return;
+    }
     case 'edit-reuse-seed':
       if (lastResult?.seed !== undefined && lastResult?.seed !== null) {
-        currentSettings.seed = Number(lastResult.seed);
-        const inp = document.getElementById('input-seed');
-        if (inp) inp.value = String(currentSettings.seed);
+        currentSettings.seed = Math.trunc(Number(lastResult.seed));
         updateAccordionSummaries();
         scheduleSettingsSave();
-        showToast(`Seed ${currentSettings.seed} locked in Advanced Settings`, 'ok', 2000);
+        showToast(`Seed ${currentSettings.seed} locked`, 'ok', 2000);
       }
       return;
     case 'edit-random-seed':
@@ -1924,11 +2001,11 @@ export async function handleEditAction(action, el, ev) {
       currentSettings.seed = -1;
       {
         const inp = document.getElementById('input-seed');
-        if (inp) inp.value = '-1';
+        if (inp) inp.value = '';
       }
       updateAccordionSummaries();
       scheduleSettingsSave();
-      showToast('Seed unlocked (Random -1)', 'info', 1800);
+      showToast('Seed unlocked (Random)', 'info', 1800);
       return;
     case 'edit-copy-last-prompt':
       if (lastUsedPrompt && lastUsedPrompt.trim()) {
@@ -2000,12 +2077,25 @@ function bindStaticInputs() {
     scheduleSettingsSave();
   });
 
-  document.getElementById('input-seed')?.addEventListener('change', (e) => {
-    const v = Number(e.target.value);
-    currentSettings.seed = Number.isFinite(v) && e.target.value.trim() !== '' ? Math.trunc(v) : -1;
-    e.target.value = String(currentSettings.seed);
+  const seedEl = document.getElementById('input-seed');
+  seedEl?.addEventListener('change', (e) => {
+    const raw = (e.target.value ?? '').trim();
+    const v = raw === '' ? -1 : Number(raw);
+    if (Number.isFinite(v) && v >= 0) {
+      currentSettings.seed = Math.trunc(v);
+      e.target.value = String(currentSettings.seed);
+    } else {
+      currentSettings.seed = -1;
+      e.target.value = '';
+    }
     updateAccordionSummaries();
     scheduleSettingsSave();
+  });
+  seedEl?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey) {
+      e.preventDefault();
+      e.target.blur();
+    }
   });
 
   // Advanced sliders

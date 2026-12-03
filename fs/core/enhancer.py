@@ -624,13 +624,15 @@ def build_enhancer_system_prompt(
 
     if has_mask:
         sections.append(
-            "Mask boundary: The second image has a translucent red overlay marking the ONLY editable zone. "
+            "Mask boundary: A preview of Image 1 with a translucent red overlay marks the ONLY editable zone (not a separate numbered reference image). "
             "Scope the edit strictly inside that red region (do not describe removing or changing items outside the mask) and NEVER mention the red overlay in the prompt."
         )
 
     if has_refs:
         sections.append(
-            "Visual references: Extra reference images follow the base image. Transfer ONLY the specific attributes the user requests from them; do not copy a reference person's identity, pose, or background unless asked."
+            "Visual references: Image 1 is the base image to edit; Image 2 (and Image 3, if provided) are extra visual reference images. "
+            "Transfer ONLY the specific attributes the user requests from them; do not copy a reference person's identity, pose, or background unless asked. "
+            "If the user refers to Image 1, Image 2, or Image 3 explicitly, preserve those exact Image N references accurately."
         )
 
     if is_nudity:
@@ -900,7 +902,7 @@ def enhance_prompt(
         content.append({"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64}"}})
 
     if image_paths:
-        add_image(image_paths[0], "This is image 1, the base image to edit.")
+        add_image(image_paths[0], "This is Image 1, the base image to edit.")
     if mask_path and image_paths:
         from PIL import Image as _PILImage
 
@@ -916,17 +918,16 @@ def enhance_prompt(
         content.append(
             {
                 "type": "text",
-                "text": "This next image is a preview of the editable area. The translucent red region is the mask; keep the edit strictly inside it.",
+                "text": "Mask preview overlay for Image 1 (not a separate reference image): the translucent red region is the ONLY editable area; keep the edit strictly inside it.",
             }
         )
         content.append(
             {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64_preview}"}}
         )
 
-    ref_start = 3 if mask_path and image_paths else 2
-    for index, p in enumerate(image_paths[1:], start=ref_start):
+    for index, p in enumerate(image_paths[1:], start=2):
         lbl = (
-            f"This is image {index}, a visual reference for the requested edit. "
+            f"This is Image {index}, a visual reference for the requested edit. "
             "Use only the requested attributes from it; do not copy its person or scene."
         )
         add_image(p, lbl)

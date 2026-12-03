@@ -109,6 +109,7 @@ def get_system_status():
     port, token = _tray_ipc_config()
     return {
         **stats,
+        "version": APP_VERSION,
         "history_dir": config.history_dir(),
         "history_count": h_count,
         "history_size_mb": h_mb,
@@ -377,6 +378,22 @@ def collect_preflight() -> dict[str, Any]:
             "detail": upscaler_name if us_ok else f"Optional ({upscaler_name}) — only needed for 4x-UltraSharp upscale",
         }
     )
+
+    if sys.platform == "win32":
+        vc_dll = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "vcruntime140.dll")
+        vc_ok = os.path.isfile(vc_dll)
+        checks.append(
+            {
+                "id": "vc_redist",
+                "group": "comfy",
+                "label": "Visual C++ Redistributable (x64)",
+                "status": "ok" if vc_ok else "warn",
+                "required": False,
+                "detail": "vcruntime140.dll OK"
+                if vc_ok
+                else "Missing vcruntime140.dll — install Microsoft VC++ 2015–2022 Redistributable (x64) for llama.cpp / SAM 2.1 / PyTorch",
+            }
+        )
 
     # 8-10. Optional LLM Sidecar
     llm_exe = os.path.join(ldir, "llama-server.exe") if ldir else ""

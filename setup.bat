@@ -3,7 +3,11 @@ setlocal EnableExtensions
 cd /d "%~dp0"
 
 set "NO_PAUSE="
-if /i "%~1"=="--no-pause" set "NO_PAUSE=1"
+set "AUTO_VRAM="
+for %%A in (%*) do (
+  if /i "%%~A"=="--no-pause" set "NO_PAUSE=1"
+  if /i "%%~A"=="--auto-vram" set "AUTO_VRAM=1"
+)
 if "%FS_NO_PAUSE%"=="1" set "NO_PAUSE=1"
 
 echo ==================================================
@@ -83,8 +87,12 @@ echo [3/3] Checking configuration ...
 if not exist "app_config.json" (
   copy /y "app_config.example.json" "app_config.json" >nul
   echo Created app_config.json from app_config.example.json.
+  set "AUTO_VRAM=1"
 ) else (
   echo Existing app_config.json found - keeping your settings.
+)
+if defined AUTO_VRAM (
+  "%~dp0.venv\Scripts\python.exe" -c "from fs.core.env_installer import apply_recommended_vram_profile; print('[NoFrame Studio] Auto-selected VRAM profile:', apply_recommended_vram_profile())" 2>nul
 )
 
 echo.

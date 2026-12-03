@@ -28,6 +28,7 @@
       --btn-sec-hover-border: #a3b350;
       --fs-btn-ghost: rgba(255, 255, 255, 0.04);
       --fs-font: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', monospace;
+      --fs-mono: var(--fs-font);
     }
 
     html {

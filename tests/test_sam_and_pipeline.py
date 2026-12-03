@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import io
 import math
+import os
+import tempfile
 import unittest
 from unittest import mock
 
@@ -13,7 +15,7 @@ from fastapi.testclient import TestClient
 from PIL import Image
 
 from fs.api import app as app_mod
-from fs.core import pipeline, sam_wand
+from fs.core import enhancer, pipeline, sam_wand
 
 HEADERS = {
     "Host": "127.0.0.1:7870",
@@ -176,6 +178,83 @@ class TestOpenCVPipelineCompositing(unittest.TestCase):
         self.assertEqual(tuple(out_arr[4, 4]), (30, 50, 70))
         # Center of mask gets rendered color
         self.assertEqual(tuple(out_arr[65, 82]), (220, 120, 40))
+
+
+class TestRefTokenExpansionAndEnhancerIndexing(unittest.TestCase):
+    def _write_png(self, path: str, color: tuple[int, int, int] = (100, 120, 140), mode: str = "RGB") -> str:
+        Image.new(mode, (32, 32), color).save(path, format="PNG")
+        return path
+
+    def test_expand_ref_tokens_all_slots(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = self._write_png(os.path.join(tmp, "base.png"))
+            ref2 = self._write_png(os.path.join(tmp, "ref2.png"))
+            ref3 = self._write_png(os.path.join(tmp, "ref3.png"))
+            out = pipeline.expand_ref_tokens(
+                "Put jacket from #ref2 onto person in #base and @Base (#ref1) with lighting from @Ref3; keep #ref4, word#ref1, and my#base intact",
+                image_path=base,
+                ref2_path=ref2,
+                ref3_path=ref3,
+            )
+            self.assertEqual(
+                out,
+                "Put jacket from Image 2 onto person in Image 1 and Image 1 (Image 1) with lighting from Image 3; keep #ref4, word#ref1, and my#base intact",
+            )
+
+    def test_expand_ref_tokens_base_and_ref3_only(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = self._write_png(os.path.join(tmp, "base.png"))
+            ref3 = self._write_png(os.path.join(tmp, "ref3.png"))
+            out = pipeline.expand_ref_tokens(
+                "Match dress in #ref3 on subject in #ref1",
+                image_path=base,
+                ref2_path=None,
+                ref3_path=ref3,
+            )
+            self.assertEqual(out, "Match dress in Image 2 on subject in Image 1")
+
+    def test_expand_ref_tokens_promotion_when_base_empty(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            ref2 = self._write_png(os.path.join(tmp, "ref2.png"))
+            ref3 = self._write_png(os.path.join(tmp, "ref3.png"))
+            out = pipeline.expand_ref_tokens(
+                "Take subject #ref2 and style #ref3",
+                image_path=None,
+                ref2_path=ref2,
+                ref3_path=ref3,
+            )
+            self.assertEqual(out, "Take subject Image 1 and style Image 2")
+
+    def test_enhancer_mask_does_not_shift_ref_index(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = self._write_png(os.path.join(tmp, "base.png"))
+            ref2 = self._write_png(os.path.join(tmp, "ref2.png"))
+            mask = os.path.join(tmp, "mask.png")
+            Image.new("L", (32, 32), 255).save(mask, format="PNG")
+
+            captured: dict[str, object] = {}
+
+            def _fake_post_llm(url, body, timeout=None, cancel_event=None):
+                captured["body"] = body
+                return {"choices": [{"message": {"content": '{"observed": "ok", "prompt": "edited"}'}}]}
+
+            with (
+                mock.patch.object(enhancer, "ensure_sidecar", return_value=None),
+                mock.patch.object(enhancer, "_post_llm_json", side_effect=_fake_post_llm),
+            ):
+                res = enhancer.enhance_prompt(
+                    "copy jacket from Image 2",
+                    image_path=[base, ref2],
+                    mask_path=mask,
+                )
+
+            self.assertEqual(res, "edited")
+            user_content = captured["body"]["messages"][1]["content"]
+            text_parts = [item["text"] for item in user_content if item.get("type") == "text"]
+            joined = "\n".join(text_parts)
+            self.assertIn("This is Image 1, the base image to edit.", joined)
+            self.assertIn("This is Image 2, a visual reference", joined)
+            self.assertNotIn("image 3", joined.lower())
 
 
 if __name__ == "__main__":
