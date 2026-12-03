@@ -169,3 +169,9 @@ $env:FS_NO_POPUP="1"
 # JS syntax check
 Get-ChildItem frontend/js/*.js, frontend/js/locales/*.js | ForEach-Object { node --check $_.FullName }
 ```
+
+---
+
+## License
+
+NoFrame Studio source code is released under the [MIT License](LICENSE). Third-party engines (ComfyUI, `llama.cpp`) and downloaded model weights remain subject to their respective upstream licenses.
