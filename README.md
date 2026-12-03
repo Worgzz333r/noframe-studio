@@ -7,11 +7,26 @@ Local image generator and masked editor built for **Qwen Image 2.1**:
 >
 > For step-by-step beta setup on a fresh Windows machine, see **[INSTALL.md](INSTALL.md)**.
 
+![NoFrame Studio — Qwen Edit workspace with Mask Editor, Smart Wand, and Live Preview](docs/screenshots/qwen-edit.png)
+
 ---
 
 ## Content & Responsible Use
 
 - **18+ Notice:** NoFrame Studio supports local uncensored / abliterated models (`qwen-image-2.1-UC` and `Huihui-Qwen3-VL-4B-Instruct-abliterated`). All generation runs 100% locally on your hardware; you are solely responsible for the prompts you write, the models you download, and complying with local laws.
+
+---
+
+## Screenshots
+
+### Library & Inspector
+![NoFrame Studio — Library gallery, bookmarks, comparison, and generation metadata inspector](docs/screenshots/library.png)
+
+### Prompt Studio (Pills & Sliders)
+![NoFrame Studio — Prompt Pills & Sliders editor with Qwen3-VL AI autocomplete](docs/screenshots/studio.png)
+
+### Settings (Engines, VRAM Profiles & Models)
+![NoFrame Studio — Settings: GPU VRAM profiles, 1-click ComfyUI/llama.cpp management, and Models](docs/screenshots/settings.png)
 
 ---
 
