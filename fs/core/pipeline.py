@@ -16,7 +16,7 @@ from typing import Any, Callable
 
 import cv2
 import numpy as np
-from PIL import Image, ImageFile, ImageFilter
+from PIL import Image, ImageFile, ImageOps
 
 from fs.core import comfy, config, enhancer, history as history_core, pills as pills_mod, sliders as sliders_mod
 
@@ -140,13 +140,25 @@ def _norm_lora(val: Any) -> str | None:
     return s
 
 
+def _open_oriented(path: str | Path) -> Image.Image:
+    """Open an image file and normalize any EXIF orientation tag into pixel space."""
+    with Image.open(path) as im:
+        im.load()
+        return ImageOps.exif_transpose(im).copy()
+
+
 def validate_mask_dimensions(image_path: str, mask_path: str) -> None:
     """Ensure uploaded mask matches base image pixel dimensions."""
-    with Image.open(image_path) as im, Image.open(mask_path) as mk:
+    im = _open_oriented(image_path)
+    mk = _open_oriented(mask_path)
+    try:
         if im.size != mk.size:
             raise ValueError(
                 f"mask_size_mismatch: mask {mk.size[0]}x{mk.size[1]} != image {im.size[0]}x{im.size[1]}"
             )
+    finally:
+        im.close()
+        mk.close()
 
 
 def mask_to_binary(mask_source: str | Path | Image.Image, out_path: str | Path) -> str | None:
@@ -161,8 +173,11 @@ def mask_to_binary(mask_source: str | Path | Image.Image, out_path: str | Path) 
     if isinstance(mask_source, Image.Image):
         rgba = np.array(mask_source.convert("RGBA"))
     else:
-        with Image.open(mask_source) as m:
+        m = _open_oriented(mask_source)
+        try:
             rgba = np.array(m.convert("RGBA"))
+        finally:
+            m.close()
 
     rgb_max = rgba[..., :3].max(axis=-1)
     active = (rgba[..., 3] > MASK_ALPHA_THRESHOLD) & (rgb_max > MASK_ALPHA_THRESHOLD)
@@ -233,8 +248,11 @@ def resolve_max_side(resolution: Any, image_paths: list[str] | None = None) -> i
     norm = normalize_resolution(resolution)
     if norm == "original":
         if image_paths and os.path.isfile(image_paths[0]):
-            with Image.open(image_paths[0]) as im:
+            im = _open_oriented(image_paths[0])
+            try:
                 return max(256, min(2048, int(round(min(max(im.size), 2048) / 32) * 32)))
+            finally:
+                im.close()
         return 1024
     return int(norm)
 
@@ -286,15 +304,21 @@ def prepare_masked_qwen_crop(
     generation, the crop is pasted back onto work_image via apply_crop_stitch().
     """
     eff_res = max_side if max_side is not None else resolution
-    with Image.open(image_path) as src:
+    src = _open_oriented(image_path)
+    try:
         original = src.convert("RGB")
+    finally:
+        src.close()
 
     work_size = original.size if upscale else comfy.fit_size(image_path, resolution=eff_res)
     if original.size != work_size:
         original = original.resize(work_size, Image.Resampling.LANCZOS)
 
-    with Image.open(mask_path) as m:
+    m = _open_oriented(mask_path)
+    try:
         mask = m.convert("L")
+    finally:
+        m.close()
     if mask.size != work_size:
         mask = mask.resize(work_size, Image.Resampling.NEAREST)
 
@@ -313,12 +337,15 @@ def prepare_masked_qwen_crop(
     min_crop = min(256, width, height)
     for axis in (0, 1):
         lo, hi, limit = (x0, x1, width) if axis == 0 else (y0, y1, height)
+        b_lo, b_hi = (left, right) if axis == 0 else (top, bottom)
         if hi - lo < min_crop:
             center = (lo + hi) // 2
             lo = max(0, ((center - min_crop // 2) // 32) * 32)
-            hi = min(limit, ((lo + min_crop + 31) // 32) * 32)
+            hi = min(limit, max(hi, ((lo + min_crop + 31) // 32) * 32))
             if hi == limit and hi - lo < min_crop:
                 lo = max(0, hi - min_crop)
+            lo = min(lo, b_lo)
+            hi = max(hi, b_hi)
             if axis == 0:
                 x0, x1 = lo, hi
             else:
@@ -326,21 +353,27 @@ def prepare_masked_qwen_crop(
 
     for axis in (0, 1):
         lo, hi, limit = (x0, x1, width) if axis == 0 else (y0, y1, height)
+        b_lo, b_hi = (left, right) if axis == 0 else (top, bottom)
         span = hi - lo
         if limit >= 256 and span >= 256 and (span % 32) != 0:
             target_span = ((span + 31) // 32) * 32
             if target_span <= limit:
-                if lo + target_span <= limit:
+                if lo + target_span <= limit and (lo + target_span) >= b_hi and lo <= b_lo:
                     hi = lo + target_span
-                elif hi - target_span >= 0:
+                elif hi - target_span >= 0 and (hi - target_span) <= b_lo and hi >= b_hi:
                     lo = hi - target_span
                 else:
-                    lo = max(0, (limit - target_span) // 2)
-                    hi = lo + target_span
+                    cand_lo = max(0, min(b_lo, limit - target_span))
+                    cand_hi = cand_lo + target_span
+                    if cand_hi >= b_hi:
+                        lo, hi = cand_lo, cand_hi
             else:
-                target_span = (limit // 32) * 32
-                lo = max(0, min(lo, limit - target_span))
-                hi = lo + target_span
+                shrunk = (limit // 32) * 32
+                if shrunk >= (b_hi - b_lo):
+                    cand_lo = max(0, min(b_lo, limit - shrunk))
+                    cand_hi = cand_lo + shrunk
+                    if cand_hi >= b_hi:
+                        lo, hi = cand_lo, cand_hi
             if axis == 0:
                 x0, x1 = lo, hi
             else:
@@ -569,19 +602,24 @@ def apply_crop_stitch(
         print("[STITCH] work_image missing — returning rendered crop unstitched", flush=True)
         return rendered_path
 
-    with Image.open(wip) as base_im:
+    base_im = _open_oriented(wip)
+    try:
         work_image = base_im.convert("RGB").copy()
+    finally:
+        base_im.close()
 
     x0, y0, x1, y1 = crop_box
     target_size = (x1 - x0, y1 - y0)
-    with Image.open(rendered_path) as rendered:
-        rendered = rendered.convert("RGB")
+    rendered_src = _open_oriented(rendered_path)
+    try:
+        rendered = rendered_src.convert("RGB")
         if rendered.size != target_size:
             rendered = rendered.resize(target_size, Image.Resampling.LANCZOS)
 
         cmp_mask_path = crop_ctx.get("crop_mask_path")
         if cmp_mask_path and os.path.isfile(cmp_mask_path):
-            with Image.open(cmp_mask_path) as cm:
+            cm = _open_oriented(cmp_mask_path)
+            try:
                 orig_crop = work_image.crop((x0, y0, x1, y1))
                 blended = _composite_masked_seamless(
                     orig_crop,
@@ -589,9 +627,13 @@ def apply_crop_stitch(
                     cm,
                     feathering=crop_ctx.get("feathering", 4.0),
                 )
+            finally:
+                cm.close()
             work_image.paste(blended, (x0, y0))
         else:
             work_image.paste(rendered, (x0, y0))
+    finally:
+        rendered_src.close()
 
     target_dir = Path(out_dir) if out_dir else Path(tempfile.gettempdir())
     target_dir.mkdir(parents=True, exist_ok=True)
@@ -611,17 +653,25 @@ def apply_masked_composite(
     if not orig_path or not mask_path or not os.path.isfile(orig_path) or not os.path.isfile(mask_path):
         return rendered_path
 
-    with Image.open(orig_path) as orig_im, Image.open(rendered_path) as rend_im, Image.open(mask_path) as mask_im:
+    orig_im = _open_oriented(orig_path)
+    rend_im = _open_oriented(rendered_path)
+    mask_im = _open_oriented(mask_path)
+    try:
         orig_rgb = orig_im.convert("RGB")
         rend_rgb = rend_im.convert("RGB")
+        mask_l = mask_im.convert("L")
         if not composite_ctx.get("up_size") and orig_rgb.size != rend_rgb.size:
             orig_rgb = orig_rgb.resize(rend_rgb.size, Image.Resampling.LANCZOS)
         blended = _composite_masked_seamless(
             orig_rgb,
             rend_rgb,
-            mask_im,
+            mask_l,
             feathering=composite_ctx.get("feathering", 4.0),
         )
+    finally:
+        orig_im.close()
+        rend_im.close()
+        mask_im.close()
 
     target_dir = Path(out_dir) if out_dir else Path(tempfile.gettempdir())
     target_dir.mkdir(parents=True, exist_ok=True)
@@ -814,8 +864,11 @@ def prepare_and_submit(
             comfy.fit_size(p, resolution=res_preset) for p in work_paths[1:]
         ]
         if upscale_flag:
-            with Image.open(work_paths[0]) as ref_im:
+            ref_im = _open_oriented(work_paths[0])
+            try:
                 up_size = ref_im.size
+            finally:
+                ref_im.close()
     else:
         width, height = comfy.fit_dimensions(0, 0, res_preset)
 
@@ -956,7 +1009,7 @@ def prepare_and_submit(
             "steps": steps,
             "cfg": cfg_scale,
             "seed": seed,
-            "denoise": denoise,
+            "denoise": 1.0 if not uploaded_names else denoise,
             "lora": lora_name,
             "lora_strength": lora_strength,
             "enhance": auto_enhance,
@@ -1006,10 +1059,14 @@ def check_and_finish(
         raise RuntimeError(format_comfy_error(messages) if messages else "ComfyUI execution error")
 
     if not entry.get("outputs"):
+        if st.get("completed") is True or st.get("status_str") == "success":
+            raise RuntimeError("ComfyUI finished without producing any outputs")
         return None
 
     out_dl = comfy.grab_image(entry, "23")
     if not out_dl:
+        if st.get("completed") is True or st.get("status_str") == "success":
+            raise RuntimeError("ComfyUI finished without producing an output image (node 23 missing)")
         return None
 
     raw_dl = None
@@ -1038,6 +1095,14 @@ def check_and_finish(
         elif composite_ctx:
             stitched_path = apply_masked_composite(out_dl, composite_ctx)
             final_out_path = stitched_path
+            if raw_dl:
+                try:
+                    raw_ctx = dict(composite_ctx)
+                    raw_ctx["up_size"] = None
+                    stitched_raw_path = apply_masked_composite(raw_dl, raw_ctx)
+                    final_raw_path = stitched_raw_path
+                except Exception as exc:
+                    print(f"[PIPELINE] raw composite warning: {exc}", flush=True)
 
         log_params = dict(ctx.get("log") or {})
         out_imgs = ((entry.get("outputs") or {}).get("23") or {}).get("images") or []

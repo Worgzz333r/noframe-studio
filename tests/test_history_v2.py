@@ -225,6 +225,47 @@ class TestHistoryV2(unittest.TestCase):
                     r = c.get(f"/media/history/{rec_b['id']}/out")
                     self.assertEqual(r.status_code, 404)
 
+    def test_commit_before_delete_and_import_orphans_does_not_evict_existing(self):
+        import os
+        import time
+
+        with tempfile.TemporaryDirectory() as tmp:
+            hdir = Path(tmp) / "history"
+            comfy_out = Path(tmp) / "comfy_out"
+            img1 = Path(tmp) / "u1.png"
+            img2 = Path(tmp) / "u2.png"
+            _make_png(img1)
+            _make_png(img2)
+
+            with mock.patch.object(config, "history_dir", return_value=str(hdir)), mock.patch.object(
+                config, "comfy_output", return_value=str(comfy_out)
+            ), mock.patch.object(config, "history_limit", return_value=0), mock.patch.object(
+                config, "save_format", return_value="png"
+            ):
+                r1 = history.log_generation("qwen", "user 1", {"seed": 1}, out_path=str(img1))
+                r2 = history.log_generation("qwen", "user 2", {"seed": 2}, out_path=str(img2))
+
+                # 1. If _rewrite_unlocked fails, delete_records and apply_retention must NOT delete files
+                with mock.patch.object(history, "_rewrite_unlocked", side_effect=PermissionError("locked")):
+                    with self.assertRaises(PermissionError):
+                        history.delete_records([r1["id"]])
+                    self.assertTrue(Path(r1["out"]).is_file())
+
+                    with self.assertRaises(PermissionError):
+                        history.apply_retention(1)
+                    self.assertTrue(Path(r1["out"]).is_file())
+                    self.assertTrue(Path(r2["out"]).is_file())
+
+                # 2. import_orphans under history_limit=2 must NOT evict existing user generations r1, r2
+                orphan = comfy_out / "qwen_00099_.png"
+                _make_png(orphan)
+                old_ts = time.time() - 3600
+                os.utime(orphan, (old_ts, old_ts))
+                with mock.patch.object(config, "history_limit", return_value=2):
+                    imported = history.import_orphans()
+                self.assertEqual(imported, 0)
+                self.assertEqual([r["id"] for r in history.read_all()], [r1["id"], r2["id"]])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -11,7 +11,10 @@ from fastapi import APIRouter, Query
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel
 
+from fs.api import routes_system
 from fs.core import history, pills as pills_mod, pipeline, queue as queue_core, sliders as sliders_mod
+
+_SAFE_IMAGE_MIMES = {"image/png", "image/webp", "image/jpeg"}
 
 router = APIRouter(tags=["library"])
 
@@ -105,6 +108,7 @@ def post_library_reveal(gen_id: str, kind: str = Query("out")):
 @router.post("/api/library/delete")
 def post_library_delete(body: LibraryDeleteBody):
     deleted = history.delete_records(body.ids)
+    routes_system._invalidate_history_stats_cache()
     return {"ok": True, "deleted": deleted}
 
 
@@ -115,15 +119,21 @@ def get_history_media(gen_id: str, kind: str):
     path = history.resolve_media_path(gen_id, kind)
     if not path:
         return JSONResponse({"error": "not_found"}, status_code=404)
-    mime = mimetypes.guess_type(path)[0] or "application/octet-stream"
+    raw_mime = mimetypes.guess_type(path)[0] or "application/octet-stream"
+    if raw_mime in _SAFE_IMAGE_MIMES:
+        media_type = raw_mime
+        headers = {"Cache-Control": "public, max-age=3600"}
+    else:
+        media_type = "application/octet-stream"
+        headers = {"Cache-Control": "public, max-age=3600", "Content-Disposition": "attachment"}
     try:
         raw = Path(path).read_bytes()
     except OSError:
         return JSONResponse({"error": "not_found"}, status_code=404)
     return Response(
         content=raw,
-        media_type=mime,
-        headers={"Cache-Control": "public, max-age=3600"},
+        media_type=media_type,
+        headers=headers,
     )
 
 
@@ -136,4 +146,5 @@ def get_orphans_scan():
 @router.post("/api/system/orphans/import")
 def post_orphans_import():
     imported = history.import_orphans()
+    routes_system._invalidate_history_stats_cache()
     return {"ok": True, "imported_count": imported}

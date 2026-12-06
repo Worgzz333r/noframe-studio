@@ -1045,6 +1045,107 @@ class TestJobQueue(_SandboxMixin, unittest.TestCase):
             self.assertEqual(q.snapshot()["items"], [])
             self.assertIsNone(q.snapshot()["current_job"])
 
+    def test_worker_survives_transient_save_permission_error(self) -> None:
+        q = self._make_queue(poll_interval=0.05)
+        real_save = q._save_unlocked
+        worker_saves = {"n": 0}
+
+        def _flaky_save() -> None:
+            if threading.current_thread() is getattr(q, "_thread", None):
+                worker_saves["n"] += 1
+                if worker_saves["n"] == 1:
+                    raise PermissionError("locked by antivirus")
+            real_save()
+
+        out_img = _make_png_file(self._tmp / "worker_ok.png", (32, 32), (10, 20, 30))
+
+        with (
+            mock.patch.object(q, "_save_unlocked", side_effect=_flaky_save),
+            mock.patch.object(
+                pipeline,
+                "prepare_and_submit",
+                return_value={"prompt_id": "pid_flaky", "seed": 1, "gen_t0": time.time(), "final_prompt": "ok"},
+            ),
+            mock.patch.object(
+                pipeline,
+                "check_and_finish",
+                return_value={
+                    "gen_id": "gen_flaky",
+                    "out_path": str(out_img),
+                    "raw_path": None,
+                    "seed": 1,
+                    "prompt": "ok",
+                    "prompt_raw": "ok",
+                    "params": {},
+                    "elapsed_s": 0.1,
+                },
+            ),
+            mock.patch.object(comfy, "get_history", return_value={"pid_flaky": {"outputs": {"23": {}}}}),
+        ):
+            q.start(recover_async=False)
+            q.enqueue({"final_prompt": "flaky save test", "auto_enhance": False})
+            done = self._wait_until(lambda: any(ev == "job_done" for ev, _ in self._events), timeout=4.0)
+            self.assertTrue(done)
+            self.assertIsNotNone(q._thread)
+            self.assertTrue(q._thread.is_alive())
+            self.assertIsNone(q.snapshot()["current_job"])
+
+    def test_recover_on_start_rechecks_history_before_requeue(self) -> None:
+        out_img = _make_png_file(self._tmp / "rec_done.png", (32, 32), (10, 20, 30))
+        self._jobs_file.parent.mkdir(parents=True, exist_ok=True)
+        self._jobs_file.write_text(
+            json.dumps(
+                {
+                    "version": 1,
+                    "paused": False,
+                    "current_job": {
+                        "job_id": "job_rec_race",
+                        "status": "running",
+                        "created_at": time.time(),
+                        "started_at": time.time(),
+                        "params": {"final_prompt": "race"},
+                        "files": {},
+                        "ctx": {"prompt_id": "pid_race", "seed": 7, "final_prompt": "race"},
+                    },
+                    "items": [],
+                }
+            ),
+            encoding="utf-8",
+        )
+        q = self._make_queue(poll_interval=0.05)
+        hist_calls = {"n": 0}
+
+        def _race_history(pid=None, timeout=5.0):
+            hist_calls["n"] += 1
+            if hist_calls["n"] == 1:
+                return {}  # still finishing on first check
+            return {pid: {"outputs": {"23": {}}}}  # completed right before queue check
+
+        with (
+            mock.patch.object(comfy, "get_history", side_effect=_race_history),
+            mock.patch.object(comfy, "get_comfy_queue", return_value={"queue_running": [], "queue_pending": []}),
+            mock.patch.object(
+                pipeline,
+                "check_and_finish",
+                return_value={
+                    "gen_id": "gen_race",
+                    "out_path": str(out_img),
+                    "raw_path": None,
+                    "seed": 7,
+                    "prompt": "race",
+                    "prompt_raw": "race",
+                    "params": {},
+                    "elapsed_s": 0.2,
+                },
+            ),
+        ):
+            summary = q.recover_on_start()
+
+        self.assertEqual(summary["recovered_done"], 1)
+        self.assertEqual(summary["requeued"], 0)
+        self.assertEqual(q.snapshot()["items"], [])
+        self.assertIsNone(q.snapshot()["current_job"])
+
 
 if __name__ == "__main__":
     unittest.main()

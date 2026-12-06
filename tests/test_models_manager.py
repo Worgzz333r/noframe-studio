@@ -749,3 +749,76 @@ class TestModelsManager(unittest.TestCase):
                 "http://127.0.0.1:8000/model.gguf"
             )
             self.assertNotIn("Authorization", other_headers)
+
+    def test_http_416_verifies_redirect_linked_sha256_and_blocks_http_downgrade_redirect(self) -> None:
+        import hashlib
+        import io
+        import urllib.error
+        import urllib.request
+
+        # 1. _HFRedirectHandler strips Authorization on non-HF host and refuses http:// downgrade
+        handler = models_manager._HFRedirectHandler(allow_localhost=False)
+        req = urllib.request.Request(
+            "https://huggingface.co/owner/repo/resolve/main/m.gguf",
+            headers={"Authorization": "Bearer hf_secret"},
+        )
+        with self.assertRaises(urllib.error.URLError):
+            handler.redirect_request(req, io.BytesIO(), 302, "Found", {}, "http://huggingface.co/downgraded.gguf")
+
+        cdn_req = handler.redirect_request(
+            req,
+            io.BytesIO(),
+            302,
+            "Found",
+            {"X-Linked-Etag": '"' + ("a" * 64) + '"'},
+            "https://cdn-lfs.huggingface.co/blob/abc",
+        )
+        self.assertEqual(handler.linked_sha256, "a" * 64)
+        self.assertNotIn("Authorization", cdn_req.headers)
+
+        # 2. HTTP 416 resume with X-Linked-Etag only on 302 redirect still catches corrupted .part
+        good_payload = b"valid_model_bytes_" * 100
+        expected_sha = hashlib.sha256(good_payload).hexdigest()
+
+        class _Redirect416Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, _fmt: str, *_args) -> None:
+                return
+
+            def do_GET(self) -> None:
+                if self.path == "/start":
+                    self.send_response(302)
+                    self.send_header("Location", "/cdn")
+                    self.send_header("X-Linked-Etag", f'"{expected_sha}"')
+                    self.end_headers()
+                    return
+                self.send_response(416)
+                self.send_header("Content-Range", f"bytes */{len(good_payload)}")
+                self.end_headers()
+
+        srv = _ThreadingHTTPServer(("127.0.0.1", 0), _Redirect416Handler)
+        port = srv.server_address[1]
+        st = threading.Thread(target=srv.serve_forever, daemon=True)
+        st.start()
+        try:
+            dest_dir = self._tmp / "dl_416"
+            dest_dir.mkdir(parents=True, exist_ok=True)
+            dest_file = dest_dir / "model.gguf"
+            part_file = dest_dir / "model.gguf.part"
+            part_file.write_bytes(b"X" * len(good_payload))  # same size, corrupted content
+
+            mgr = models_manager.ModelDownloadManager(allow_localhost_for_tests=True)
+            with self.assertRaises(RuntimeError) as ctx:
+                mgr._stream_http_to_part(
+                    "dl_416_test",
+                    f"http://127.0.0.1:{port}/start",
+                    str(dest_dir),
+                    str(dest_file),
+                    str(part_file),
+                    threading.Event(),
+                )
+            self.assertIn("SHA256", str(ctx.exception))
+            self.assertFalse(dest_file.exists())
+            self.assertFalse(part_file.exists())
+        finally:
+            srv.shutdown()
+            srv.server_close()

@@ -194,6 +194,30 @@ class SlidersTest(unittest.TestCase):
         sl_hidden = {**sl, "hidden": True}
         self.assertEqual(sliders.active_sliders([sl_hidden], {sl["id"]: 1.0}), [])
 
+    def test_p2_non_divisible_bool_nan_and_step_normalization(self):
+        # Non-divisible step span must not overshoot max
+        self.assertEqual(sliders.scale_vals({"min": 0, "max": 1, "step": 0.6}), [])
+        # _key rejects non-finite numbers
+        with self.assertRaises(ValueError):
+            sliders._key(float("nan"))
+        with self.assertRaises(ValueError):
+            sliders._key(float("inf"))
+
+        sl = sliders.add(
+            [],
+            "Сл",
+            min=0,
+            max=2,
+            step=1,
+            default=0,
+            steps={"1.0": "one", "2.0": "two", "99": "off_scale", "nan": "bad", "abc": "bad2"},
+        )[0]
+        self.assertEqual(sl["steps"], {"1": "one", "2": "two"})
+        # active_sliders ignores bool and NaN/Inf without crashing
+        self.assertEqual(sliders.active_sliders([sl], {sl["id"]: True}), [])
+        self.assertEqual(sliders.active_sliders([sl], {sl["id"]: float("nan")}), [])
+        self.assertEqual(sliders.active_sliders([sl], {sl["id"]: float("inf")}), [])
+
 
 if __name__ == "__main__":
     unittest.main()

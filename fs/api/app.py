@@ -22,12 +22,10 @@ FRONTEND_DIR = ROOT_DIR / "frontend"
 BUILD_ID = f"{int(time.time())}-{secrets.token_hex(4)}"
 
 _DEFAULT_PORT = os.environ.get("FS_PORT", "7870").strip() or "7870"
-ALLOWED_HOSTS = {f"127.0.0.1:{_DEFAULT_PORT}", f"localhost:{_DEFAULT_PORT}", "127.0.0.1:7870", "localhost:7870"}
+ALLOWED_HOSTS = {f"127.0.0.1:{_DEFAULT_PORT}", f"localhost:{_DEFAULT_PORT}"}
 ALLOWED_ORIGINS = {
     f"http://127.0.0.1:{_DEFAULT_PORT}",
     f"http://localhost:{_DEFAULT_PORT}",
-    "http://127.0.0.1:7870",
-    "http://localhost:7870",
 }
 MUTATING_METHODS = {"POST", "PUT", "DELETE", "PATCH"}
 
@@ -124,6 +122,8 @@ async def lifespan(_app: FastAPI):
         yield
     finally:
         ev.set()
+        ei.cancel_install("comfy")
+        ei.cancel_install("llm")
         await asyncio.to_thread(dm.stop, 2.0)
         await asyncio.to_thread(jq.stop, 2.0)
         for t in (_stats_task, _cleanup_task):
@@ -160,6 +160,9 @@ async def host_and_csrf_guard(request: Request, call_next):
             return JSONResponse({"error": "invalid_origin"}, status_code=403)
 
     response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Content-Security-Policy", "frame-ancestors 'none'")
     if request.url.path == "/" or request.url.path.startswith(("/js/", "/css/")):
         response.headers.setdefault("Cache-Control", "no-cache")
     return response
@@ -184,13 +187,13 @@ def api_health():
 async def api_events(request: Request):
     """Server-Sent Events stream with hello(build_id), queue_state, and 15s heartbeat."""
     q: asyncio.Queue[tuple[str, dict[str, Any]] | None] = asyncio.Queue(maxsize=64)
-    _sse_subscribers.add(q)
     shutdown_ev = get_shutdown_event()
 
     def _fmt(event: str, data: dict[str, Any]) -> str:
         return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
 
     async def event_stream():
+        _sse_subscribers.add(q)
         try:
             yield _fmt("hello", {"build_id": BUILD_ID})
             snap = await asyncio.to_thread(queue_core.get_queue().snapshot)
@@ -200,17 +203,20 @@ async def api_events(request: Request):
                     break
                 get_task = asyncio.create_task(q.get())
                 stop_task = asyncio.create_task(shutdown_ev.wait())
-                done, pending = await asyncio.wait(
-                    {get_task, stop_task},
-                    timeout=15.0,
-                    return_when=asyncio.FIRST_COMPLETED,
-                )
-                for p in pending:
-                    p.cancel()
-                    try:
-                        await p
-                    except asyncio.CancelledError:
-                        pass
+                try:
+                    done, pending = await asyncio.wait(
+                        {get_task, stop_task},
+                        timeout=15.0,
+                        return_when=asyncio.FIRST_COMPLETED,
+                    )
+                finally:
+                    for t in (get_task, stop_task):
+                        if not t.done():
+                            t.cancel()
+                            try:
+                                await t
+                            except BaseException:
+                                pass
                 if stop_task in done or shutdown_ev.is_set():
                     break
                 if get_task in done:

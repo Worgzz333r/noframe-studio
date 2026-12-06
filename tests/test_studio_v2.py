@@ -62,7 +62,7 @@ class TestStudioV2(unittest.TestCase):
             with mock.patch.object(pills, "PILLS_FILE", p_file), mock.patch.object(
                 sliders, "SLIDERS_FILE", s_file
             ):
-                c = TestClient(app, base_url="http://127.0.0.1:7870")
+                c = TestClient(app, base_url="http://127.0.0.1:7870", raise_server_exceptions=False)
                 hdr = {"Origin": "http://127.0.0.1:7870"}
 
                 # Create pill
@@ -124,7 +124,7 @@ class TestStudioV2(unittest.TestCase):
             with mock.patch.object(pills, "PILLS_FILE", p_file), mock.patch.object(
                 sliders, "SLIDERS_FILE", s_file
             ):
-                c = TestClient(app, base_url="http://127.0.0.1:7870")
+                c = TestClient(app, base_url="http://127.0.0.1:7870", raise_server_exceptions=False)
                 hdr = {"Origin": "http://127.0.0.1:7870"}
 
                 # Clean start -> both empty
@@ -167,7 +167,7 @@ class TestStudioV2(unittest.TestCase):
             with mock.patch.object(pills, "PILLS_FILE", p_file), mock.patch.object(
                 sliders, "SLIDERS_FILE", s_file
             ):
-                c = TestClient(app, base_url="http://127.0.0.1:7870")
+                c = TestClient(app, base_url="http://127.0.0.1:7870", raise_server_exceptions=False)
                 hdr = {"Origin": "http://127.0.0.1:7870"}
 
                 # Reject overflowing / invalid slider create & autocomplete with 400/422 instead of 500/502
@@ -234,6 +234,48 @@ class TestStudioV2(unittest.TestCase):
                     headers=hdr,
                 )
                 self.assertEqual(r_meta.status_code, 200)
+
+    def test_p2_pack_import_cap_and_rollback_on_slider_save_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p_file = str(Path(tmp) / "pills.json")
+            s_file = str(Path(tmp) / "sliders.json")
+            with mock.patch.object(pills, "PILLS_FILE", p_file), mock.patch.object(
+                sliders, "SLIDERS_FILE", s_file
+            ):
+                c = TestClient(app, base_url="http://127.0.0.1:7870", raise_server_exceptions=False)
+                hdr = {"Origin": "http://127.0.0.1:7870"}
+
+                # Reject packs > 500 items with 400
+                big_pills = [{"label": f"P{i}", "text": f"text_{i}"} for i in range(501)]
+                r_big = c.post(
+                    "/api/pack/import",
+                    json={"mode": "replace", "data": {"pills": big_pills}},
+                    headers=hdr,
+                )
+                self.assertEqual(r_big.status_code, 400)
+                self.assertEqual(r_big.json().get("error"), "pack_too_large")
+
+                # Seed existing pill & slider
+                pills.save(pills.add([], "OrigPill", "orig_text"))
+                sliders.save(sliders.add([], "OrigSlider", min=-1, max=1, step=1))
+
+                # Fail sliders.save during dual pack import -> pills.json must roll back
+                with mock.patch.object(sliders, "save", side_effect=OSError("disk full")):
+                    r_fail = c.post(
+                        "/api/pack/import",
+                        json={
+                            "mode": "replace",
+                            "data": {
+                                "pills": [{"label": "NewPill", "text": "new_text"}],
+                                "sliders": [{"label": "NewSlider", "min": 0, "max": 2, "step": 1}],
+                            },
+                        },
+                        headers=hdr,
+                    )
+                    self.assertEqual(r_fail.status_code, 500)
+
+                cur_pills = pills.load()
+                self.assertEqual([p["label"] for p in cur_pills], ["OrigPill"])
 
 
 if __name__ == "__main__":

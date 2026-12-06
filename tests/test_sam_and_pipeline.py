@@ -256,6 +256,75 @@ class TestRefTokenExpansionAndEnhancerIndexing(unittest.TestCase):
             self.assertIn("This is Image 2, a visual reference", joined)
             self.assertNotIn("image 3", joined.lower())
 
+    def test_p1_exif_orientation_crop_edge_guard_and_sam_concurrency(self) -> None:
+        from PIL import ImageDraw
+        from fs.api import routes_edit
+        from fs.core import comfy
+
+        with tempfile.TemporaryDirectory() as tmp:
+            # 1. EXIF Orientation=6 JPEG (1600x900 stored -> 900x1600 portrait oriented)
+            jpg_p = os.path.join(tmp, "rotated.jpg")
+            im = Image.new("RGB", (1600, 900), (40, 80, 120))
+            exif = im.getexif()
+            exif[274] = 6  # Rotate 90 CW
+            im.save(jpg_p, format="JPEG", exif=exif.tobytes())
+
+            with open(jpg_p, "rb") as jf:
+                raw_jpg = jf.read()
+            norm_png = routes_edit._validate_and_normalize_image_bytes(raw_jpg, "image")
+            with Image.open(io.BytesIO(norm_png)) as norm_im:
+                self.assertEqual(norm_im.size, (900, 1600))
+            rw, rh = comfy.fit_size(jpg_p, "1024")
+            self.assertLess(rw, rh)
+
+            # 2. prepare_masked_qwen_crop on non-32-aligned width=1000 with mask touching right edge
+            edge_img = os.path.join(tmp, "edge_1000.png")
+            edge_msk = os.path.join(tmp, "edge_mask.png")
+            Image.new("RGB", (1000, 800), (100, 100, 100)).save(edge_img, "PNG")
+            msk = Image.new("L", (1000, 800), 0)
+            ImageDraw.Draw(msk).rectangle((960, 350, 999, 450), fill=255)
+            msk.save(edge_msk, "PNG")
+
+            crop_ctx = pipeline.prepare_masked_qwen_crop(
+                edge_img,
+                edge_msk,
+                resolution="1024",
+                upscale=True,
+                work_dir=tmp,
+            )
+            self.assertIsNotNone(crop_ctx)
+            x0, _y0, x1, _y1 = crop_ctx["crop_box"]
+            self.assertLessEqual(x0, 960)
+            self.assertGreaterEqual(x1, 1000)
+
+            # 3. check_and_finish raises when ComfyUI reports completed without node 23 output
+            with self.assertRaises(RuntimeError):
+                pipeline.check_and_finish(
+                    {"prompt_id": "pid_empty"},
+                    history_entry={"status": {"completed": True, "status_str": "success"}, "outputs": {}},
+                )
+
+            # 4. sam_wand.encode_image rejects oversized source before convert() & avoids cross-gen cache poison
+            sam_wand.reset_sessions()
+            big_png = io.BytesIO()
+            Image.new("L", (9000, 10), 0).save(big_png, format="PNG")
+            with self.assertRaises(ValueError):
+                sam_wand.encode_image(big_png.getvalue(), "too_big", orig_w=100, orig_h=100)
+
+            small_png = io.BytesIO()
+            Image.new("RGB", (64, 64), (10, 20, 30)).save(small_png, format="PNG")
+
+            class _FakeEnc:
+                def run(self, _out, _feed):
+                    # Simulate variant switch mid-encode
+                    sam_wand.reset_sessions()
+                    return [np.zeros((1, 1), dtype=np.float32)] * 3
+
+            with mock.patch.object(sam_wand, "_ensure_sessions", return_value=(_FakeEnc(), None, sam_wand._session_gen)):
+                with self.assertRaises(RuntimeError):
+                    sam_wand.encode_image(small_png.getvalue(), "race_key")
+            self.assertNotIn("race_key", sam_wand._emb_cache)
+
 
 if __name__ == "__main__":
     unittest.main()

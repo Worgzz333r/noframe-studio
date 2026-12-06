@@ -194,17 +194,13 @@ class JobQueue:
     # ---------------- Persistence ----------------
 
     def _save_unlocked(self) -> None:
-        self._jobs_file.parent.mkdir(parents=True, exist_ok=True)
         payload = {
             "version": 1,
             "paused": self._paused,
             "current_job": self._current,
             "items": self._items,
         }
-        tmp = self._jobs_file.with_suffix(".json.tmp")
-        with open(tmp, "w", encoding="utf-8", newline="\n") as f:
-            json.dump(payload, f, ensure_ascii=False, indent=2)
-        os.replace(tmp, self._jobs_file)
+        config.atomic_write_text(self._jobs_file, json.dumps(payload, ensure_ascii=False, indent=2))
 
     def _load_unlocked(self) -> None:
         if not self._jobs_file.is_file():
@@ -377,12 +373,39 @@ class JobQueue:
                         in_comfy = _is_prompt_in_comfy_queue(cq, pid)
                     except Exception:
                         in_comfy = True
-                    outcome = "resumed" if in_comfy else "requeued"
+                    if in_comfy:
+                        outcome = "resumed"
+                    else:
+                        # Re-check history once: job may have completed right between get_history and get_comfy_queue
+                        try:
+                            hist2 = comfy.get_history(pid, timeout=5.0)
+                            entry2 = hist2.get(pid)
+                        except Exception:
+                            entry2 = None
+                        if entry2:
+                            try:
+                                finish_res = pipeline.check_and_finish(probe_ctx, history_entry=entry2)
+                                outcome = "done" if finish_res is not None else "resumed"
+                            except (pipeline.JobInterruptedError, RuntimeError) as exc:
+                                err_msg = str(exc)
+                                outcome = "dropped"
+                            except Exception as exc:
+                                print(f"[QUEUE RECOVER] transient finish error for {probe_job_id}: {exc}", flush=True)
+                                outcome = "resumed"
+                        else:
+                            outcome = "requeued"
             except Exception:
                 outcome = "waiting_offline"
 
             to_cleanup: dict[str, Any] | None = None
             with self._lock:
+                if self._stop_event.is_set():
+                    return {
+                        "recovered_done": recovered_done,
+                        "resumed_active": resumed_active,
+                        "requeued": requeued,
+                        "dropped": dropped,
+                    }
                 cur = self._current
                 if cur is not None and str(cur.get("job_id")) == probe_job_id:
                     if outcome == "done" and finish_res is not None:
@@ -392,10 +415,16 @@ class JobQueue:
                         done_events.append(payload)
                         to_cleanup = cur
                         self._current = None
+                        self._progress_pct = 0
+                        self._phase = ""
+                        self._stop_requested = False
                     elif outcome == "dropped":
                         print(f"[QUEUE RECOVER] job {cur['job_id']} ended with error: {err_msg}", flush=True)
                         to_cleanup = cur
                         self._current = None
+                        self._progress_pct = 0
+                        self._phase = ""
+                        self._stop_requested = False
                         dropped += 1
                     elif outcome == "requeued":
                         cur["status"] = "queued"
@@ -403,13 +432,18 @@ class JobQueue:
                         cur["ctx"] = None
                         self._items.insert(0, cur)
                         self._current = None
+                        self._progress_pct = 0
+                        self._phase = ""
+                        self._stop_requested = False
                         requeued += 1
                     elif outcome == "resumed":
                         resumed_active += 1
-                        self._phase = "Resuming in ComfyUI"
+                        if not self._stop_requested:
+                            self._phase = "Resuming in ComfyUI"
                     else:
                         resumed_active += 1
-                        self._phase = "Waiting for ComfyUI"
+                        if not self._stop_requested:
+                            self._phase = "Waiting for ComfyUI"
 
                 self._cleanup_orphan_staging_unlocked()
                 self._save_unlocked()
@@ -679,33 +713,37 @@ class JobQueue:
 
     def _worker_loop(self) -> None:
         while not self._stop_event.is_set():
-            with self._cond:
-                while (
-                    not self._stop_event.is_set()
-                    and self._current is None
-                    and (self._paused or not self._items)
-                ):
-                    self._cond.wait(timeout=0.5)
+            try:
+                with self._cond:
+                    while (
+                        not self._stop_event.is_set()
+                        and self._current is None
+                        and (self._paused or not self._items)
+                    ):
+                        self._cond.wait(timeout=0.5)
 
-                if self._stop_event.is_set():
-                    return
+                    if self._stop_event.is_set():
+                        return
 
-                if self._current is None:
-                    job = self._items.pop(0)
-                    job["status"] = "running"
-                    job["started_at"] = time.time()
-                    self._current = job
-                    self._progress_pct = 0
-                    self._phase = "Preparing"
-                    self._stop_requested = False
-                    self._save_unlocked()
-                else:
-                    job = self._current
-                    if not job.get("started_at"):
+                    if self._current is None:
+                        job = self._items.pop(0)
+                        job["status"] = "running"
                         job["started_at"] = time.time()
+                        self._current = job
+                        self._progress_pct = 0
+                        self._phase = "Preparing"
+                        self._stop_requested = False
+                        self._save_unlocked()
+                    else:
+                        job = self._current
+                        if not job.get("started_at"):
+                            job["started_at"] = time.time()
 
-            self._emit("queue_state", self.snapshot())
-            self._execute_current_job(job)
+                self._emit("queue_state", self.snapshot())
+                self._execute_current_job(job)
+            except Exception as exc:
+                print(f"[QUEUE worker error] {exc}", flush=True)
+                time.sleep(0.5)
 
     def _open_ws(self) -> Any:
         try:
@@ -759,16 +797,18 @@ class JobQueue:
                 was_recovered = True
                 # Reset the timer at recovery so the downtime between restarts is not counted into the render time
                 now_ts = time.time()
-                ctx["generation_started_at"] = now_ts
                 with self._lock:
+                    ctx["generation_started_at"] = now_ts
                     job["started_at"] = now_ts
                 self._emit("queue_state", self.snapshot())
                 ws = self._open_ws()
 
             result = self._monitor_until_done(ctx, ws, was_recovered=was_recovered)
-            if result is None and self._stop_event.is_set():
-                # Graceful server shutdown while ComfyUI keeps running: preserve fs_jobs.json for recovery!
-                return
+            if result is None:
+                if self._stop_event.is_set():
+                    # Graceful server shutdown while ComfyUI keeps running: preserve fs_jobs.json for recovery!
+                    return
+                raise RuntimeError("Generation finished without output")
 
             done_payload = self._make_job_done_payload(job, result)
             with self._lock:
@@ -790,7 +830,10 @@ class JobQueue:
                 self._progress_pct = 0
                 self._phase = ""
                 self._stop_requested = False
-                self._save_unlocked()
+                try:
+                    self._save_unlocked()
+                except Exception as save_exc:
+                    print(f"[QUEUE] failed to persist interrupt state: {save_exc}", flush=True)
             self._cleanup_staging(job)
             self._emit(
                 "job_error",
@@ -806,7 +849,10 @@ class JobQueue:
                 self._progress_pct = 0
                 self._phase = ""
                 self._stop_requested = False
-                self._save_unlocked()
+                try:
+                    self._save_unlocked()
+                except Exception as save_exc:
+                    print(f"[QUEUE] failed to persist error state: {save_exc}", flush=True)
             self._cleanup_staging(job)
             self._emit(
                 "job_error",

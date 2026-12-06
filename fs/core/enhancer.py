@@ -37,15 +37,26 @@ PILL_COMPLETE_SYS_PROMPT = str(_PROMPTS_DIR / "qwen_pill_complete_prompt.txt")
 SLIDER_COMPLETE_SYS_PROMPT = str(_PROMPTS_DIR / "qwen_slider_complete_prompt.txt")
 
 
+def _addon_present(prompt_low: str, addon_norm: str) -> bool:
+    if not addon_norm:
+        return False
+    return bool(
+        re.search(
+            r"(?:^|[\s,;.(])" + re.escape(addon_norm) + r"(?=$|[\s,;.)])",
+            prompt_low,
+        )
+    )
+
+
 def apply_pills(prompt: str, texts: list[str] | None) -> str:
-    """Append active pill snippets idempotently (case-insensitive substring dedup)."""
+    """Append active pill snippets idempotently (case-insensitive boundary dedup)."""
     parts: list[str] = []
     seen: set[str] = set()
     prompt_low = prompt.lower()
     for text in texts or []:
-        s = str(text).strip()
+        s = str(text).strip().strip(" ,.")
         s_low = s.lower()
-        if not s or s_low in seen or s_low in prompt_low:
+        if not s or s_low in seen or _addon_present(prompt_low, s_low):
             continue
         seen.add(s_low)
         parts.append(s)
@@ -67,13 +78,15 @@ def apply_sliders(
     seen: set[str] = set()
     prompt_low = prompt.lower()
     for sl, v in sl_mod.active_sliders(defs, vals):
-        text = str((sl.get("steps") or {}).get(sl_mod._key(v)) or "").strip()
-        if text and text.lower() not in seen and text.lower() not in prompt_low:
-            seen.add(text.lower())
+        text = str((sl.get("steps") or {}).get(sl_mod._key(v)) or "").strip().strip(" ,.")
+        t_low = text.lower()
+        if text and t_low not in seen and not _addon_present(prompt_low, t_low):
+            seen.add(t_low)
             parts.append(text)
-        lock = str(sl.get("lock") or "").strip()
-        if lock and lock.lower() not in prompt_low and lock.lower() not in seen:
-            seen.add(lock.lower())
+        lock = str(sl.get("lock") or "").strip().strip(" ,.")
+        l_low = lock.lower()
+        if lock and l_low not in seen and not _addon_present(prompt_low, l_low):
+            seen.add(l_low)
             parts.append(lock)
     if not parts:
         return prompt
@@ -104,15 +117,15 @@ def strip_addons(
         return ""
     addons: list[str] = []
     for p in pill_defs or []:
-        t = str(p.get("text") or "").strip()
+        t = str(p.get("text") or "").strip().strip(" ,.")
         if t and t not in addons:
             addons.append(t)
     for sl in slider_defs or []:
         for st in (sl.get("steps") or {}).values():
-            t = str(st or "").strip()
+            t = str(st or "").strip().strip(" ,.")
             if t and t not in addons:
                 addons.append(t)
-        lk = str(sl.get("lock") or "").strip()
+        lk = str(sl.get("lock") or "").strip().strip(" ,.")
         if lk and lk not in addons:
             addons.append(lk)
     addons.sort(key=len, reverse=True)
@@ -121,7 +134,7 @@ def strip_addons(
 
     for ad in addons:
         pat = re.compile(
-            r"(?:^|[,;.]\s*)" + re.escape(ad) + r"(?=$|[,;.])",
+            r"(?:^|[,;]\s*|(?<=\.)\s+)" + re.escape(ad) + r"(?=$|[,;.])",
             re.IGNORECASE,
         )
         while True:
@@ -142,7 +155,7 @@ def assemble_prompt(
     has_image: bool = True,
 ) -> str:
     """Deterministically assemble [Base/Enhanced Prompt] + [Active Pills] + [Active Sliders]."""
-    clean_base = strip_addons((base_prompt or "").strip(), None, None)
+    clean_base = (base_prompt or "").strip()
     has_pills = any(str(t or "").strip() for t in (pill_texts or []))
     has_sliders = bool(sl_mod.active_sliders(slider_defs, slider_vals))
     if not clean_base and (has_pills or has_sliders) and has_image:
@@ -182,6 +195,9 @@ def ensure_sidecar(auto_start: bool = False) -> None:
             raise RuntimeError(f"LLM mmproj file not found: {mmproj}")
 
         parsed = urlparse(base)
+        host = (parsed.hostname or "").lower()
+        if host not in ("127.0.0.1", "localhost", "::1"):
+            raise SidecarOfflineError(f"Remote LLM sidecar at {base} is offline")
         port = str(parsed.port or 8081)
 
         logs_dir = config.ROOT_DIR / "logs"
@@ -224,6 +240,15 @@ def ensure_sidecar(auto_start: bool = False) -> None:
                 return
             if proc.poll() is not None:
                 raise RuntimeError(f"llama-server exited during startup (code {proc.returncode})")
+        try:
+            proc.terminate()
+            proc.wait(timeout=3.0)
+        except Exception:
+            try:
+                proc.kill()
+                proc.wait(timeout=2.0)
+            except Exception:
+                pass
         raise RuntimeError("llama-server did not start within 2 minutes")
 
 
@@ -242,7 +267,9 @@ def _extract_choice_content(out: Any) -> str:
 
 
 def _strip_think(text: str) -> str:
-    return re.sub(r"<think>.*?</think>", "", text, flags=re.S).strip()
+    cleaned = re.sub(r"<think>.*?</think>", "", text, flags=re.S)
+    cleaned = re.sub(r"<think>.*$", "", cleaned, flags=re.S)
+    return cleaned.strip()
 
 
 _REFUSAL_RE = re.compile(
@@ -464,9 +491,13 @@ def complete_slider(
             [str(candidate.get("lock") or ""), str(candidate.get("uc") or "")]
             + [str(v) for v in steps_vals]
         )
-        parsed = candidate
         if not re.search(r"[\u4e00-\u9fff]", eng_blob):
+            parsed = candidate
             break
+    if parsed is None:
+        if refused:
+            raise RuntimeError("LLM refused this request — edit manually or switch to an uncensored GGUF.")
+        raise RuntimeError("LLM returned non-English (CJK) slider descriptors — please retry.")
 
     merged_steps = dict(existing_steps)
     gen_steps = parsed.get("steps") if isinstance(parsed.get("steps"), dict) else {}
@@ -752,6 +783,10 @@ def _parse_enhancer_json(raw_text: str) -> tuple[str, str]:
     text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text, flags=re.S).strip()
     if not text:
         return "", ""
+    if not text.startswith("{"):
+        brace_idx = text.find("{")
+        if brace_idx > 0 and re.search(r'"(?:prompt|rewritten_prompt|observed)"\s*:', text[brace_idx:]):
+            text = text[brace_idx:]
     if text.startswith("{"):
         try:
             parsed = json.loads(text)
@@ -888,11 +923,13 @@ def enhance_prompt(
         return base64.b64encode(buf.getvalue()).decode("ascii")
 
     def add_image(p: str, lbl: str) -> None:
-        from PIL import Image as _PILImage
+        from PIL import Image as _PILImage, ImageOps as _ImageOps
 
         try:
             with _PILImage.open(p) as im:
-                b64 = _encode_pil_png_b64(im)
+                im.load()
+                oriented = _ImageOps.exif_transpose(im)
+                b64 = _encode_pil_png_b64(oriented)
             mime = "image/png"
         except Exception:
             with open(p, "rb") as f:
@@ -904,11 +941,13 @@ def enhance_prompt(
     if image_paths:
         add_image(image_paths[0], "This is Image 1, the base image to edit.")
     if mask_path and image_paths:
-        from PIL import Image as _PILImage
+        from PIL import Image as _PILImage, ImageOps as _ImageOps
 
         with _PILImage.open(image_paths[0]) as source, _PILImage.open(mask_path) as mask:
-            source = source.convert("RGBA")
-            mask = mask.convert("L")
+            source.load()
+            mask.load()
+            source = _ImageOps.exif_transpose(source).convert("RGBA")
+            mask = _ImageOps.exif_transpose(mask).convert("L")
             if mask.size != source.size:
                 mask = mask.resize(source.size, _PILImage.Resampling.NEAREST)
             overlay = _PILImage.new("RGBA", source.size, (255, 45, 45, 0))
@@ -962,6 +1001,7 @@ def enhance_prompt(
 
     text = ""
     refused = False
+    saw_cjk = False
     for attempt in range(2):
         if cancel_event and cancel_event.is_set():
             raise EnhanceCancelledError("Prompt enhance cancelled")
@@ -976,13 +1016,18 @@ def enhance_prompt(
         if is_llm_refusal(candidate):
             refused = True
             continue
-        text = candidate
-        if text and not re.search(r"[\u4e00-\u9fff]", text):
+        if candidate and re.search(r"[\u4e00-\u9fff]", candidate):
+            saw_cjk = True
+            continue
+        if candidate:
+            text = candidate
             if meta_out is not None and observed:
                 meta_out["observed"] = observed
             break
     if not text and refused:
         raise RuntimeError("LLM refused this prompt — edit manually or switch to an uncensored GGUF.")
+    if not text and saw_cjk:
+        raise RuntimeError("LLM enhancer returned non-English (CJK) output — please retry.")
     if not text:
         raise RuntimeError("LLM enhancer returned an empty prompt.")
     return text

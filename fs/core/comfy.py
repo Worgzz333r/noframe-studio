@@ -311,7 +311,11 @@ def fit_dimensions(
         except (TypeError, ValueError):
             target = 1024
     target = max(min_side, min(original_max_side, target))
-    scale = min(1.0, math.sqrt((target * target) / (src_w * src_h)))
+    scale = min(
+        1.0,
+        math.sqrt((target * target) / (src_w * src_h)),
+        original_max_side / max(src_w, src_h),
+    )
     rw = max(min_side, round(src_w * scale / multiple) * multiple)
     rh = max(min_side, round(src_h * scale / multiple) * multiple)
     return rw, rh
@@ -326,11 +330,12 @@ def fit_size(
     max_side: int | None = None,
 ) -> tuple[int, int]:
     """Compute target render dimensions for an image file using fit_dimensions()."""
-    from PIL import Image
+    from PIL import Image, ImageOps
 
     eff_res = max_side if max_side is not None else resolution
     with Image.open(image_path) as im:
-        w, h = im.size
+        oriented = ImageOps.exif_transpose(im)
+        w, h = oriented.size
     return fit_dimensions(w, h, eff_res, multiple=multiple, min_side=min_side)
 
 
@@ -442,6 +447,7 @@ def build_qwen_workflow(
         }
         latent, positive, negative = ["20", 2], ["20", 0], ["20", 1]
 
+    eff_denoise = 1.0 if not imgs else float(denoise)
     wf["21"] = {
         "class_type": "KSampler",
         "inputs": {
@@ -450,7 +456,7 @@ def build_qwen_workflow(
             "cfg": float(cfg_scale),
             "sampler_name": "euler",
             "scheduler": "simple",
-            "denoise": float(denoise),
+            "denoise": eff_denoise,
             "model": ["4", 0],
             "positive": positive,
             "negative": negative,
@@ -565,21 +571,25 @@ def grab_image(entry: dict[str, Any], node_id: str, timeout: float = 60.0) -> st
             }
         )
         url = f"{cfg.comfy_url()}/view?{q}"
-        ext = os.path.splitext(str(img.get("filename") or ""))[1] or ".png"
-        fd, tmp_path = tempfile.mkstemp(prefix="fs_comfy_", suffix=ext)
+        raw_ext = os.path.splitext(str(img.get("filename") or ""))[1] or ".png"
+        ext = raw_ext if re.fullmatch(r"\.[A-Za-z0-9]{1,8}", raw_ext) else ".png"
+        tmp_path: str | None = None
         try:
-            with urllib.request.urlopen(url, timeout=timeout) as r, os.fdopen(fd, "wb") as out_f:
-                while True:
-                    chunk = r.read(65536)
-                    if not chunk:
-                        break
-                    out_f.write(chunk)
+            with urllib.request.urlopen(url, timeout=timeout) as r:
+                fd, tmp_path = tempfile.mkstemp(prefix="fs_comfy_", suffix=ext)
+                with os.fdopen(fd, "wb") as out_f:
+                    while True:
+                        chunk = r.read(65536)
+                        if not chunk:
+                            break
+                        out_f.write(chunk)
             return tmp_path
         except Exception:
-            try:
-                os.remove(tmp_path)
-            except OSError:
-                pass
+            if tmp_path:
+                try:
+                    os.remove(tmp_path)
+                except OSError:
+                    pass
             raise
     return None
 

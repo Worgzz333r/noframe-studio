@@ -5,10 +5,12 @@ from __future__ import annotations
 import json
 import os
 import threading
+import time
 import uuid
 from pathlib import Path
 from typing import Any
 
+from fs.core import config
 from fs.core.config import ROOT_DIR
 
 PILLS_FILE = str(ROOT_DIR / "pills.json")
@@ -30,29 +32,32 @@ def load() -> list[dict[str, Any]]:
     with _LOCK:
         if not os.path.isfile(PILLS_FILE):
             return []
-        try:
-            with open(PILLS_FILE, "r", encoding="utf-8-sig") as f:
-                data = json.load(f)
-        except (json.JSONDecodeError, OSError) as e:
-            print(f"[PILLS] pills.json unreadable ({e}) — backing up to .bak", flush=True)
+        for attempt in range(5):
             try:
-                os.replace(PILLS_FILE, PILLS_FILE + ".bak")
-            except OSError:
-                pass
-            return []
+                with open(PILLS_FILE, "r", encoding="utf-8-sig") as f:
+                    data = json.load(f)
+                break
+            except PermissionError:
+                if attempt < 4:
+                    time.sleep(0.03 * (attempt + 1))
+                    continue
+                raise
+            except (json.JSONDecodeError, UnicodeDecodeError) as e:
+                print(f"[PILLS] pills.json unreadable ({e}) — backing up to .bak", flush=True)
+                try:
+                    os.replace(PILLS_FILE, PILLS_FILE + ".bak")
+                except OSError:
+                    pass
+                return []
         if not isinstance(data, list):
             return []
         return sanitize(data)
 
 
 def save(pills_list: list[dict[str, Any]]) -> None:
-    """Atomic write (tmp + os.replace) protected by RLock."""
+    """Atomic write (unique tmp + fsync + os.replace retries) protected by RLock."""
     with _LOCK:
-        Path(PILLS_FILE).parent.mkdir(parents=True, exist_ok=True)
-        tmp = PILLS_FILE + ".tmp"
-        with open(tmp, "w", encoding="utf-8", newline="\n") as f:
-            json.dump(pills_list, f, ensure_ascii=False, indent=1)
-        os.replace(tmp, PILLS_FILE)
+        config.atomic_write_text(Path(PILLS_FILE), json.dumps(pills_list, ensure_ascii=False, indent=1))
 
 
 def sanitize(raw: Any) -> list[dict[str, Any]]:

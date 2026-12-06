@@ -163,6 +163,25 @@ class PillsTest(unittest.TestCase):
         self.assertEqual(pills.groups(with_hidden),
                          {"стиль": [base[0]["id"]]})  # схована випала з групи
 
+    def test_load_permission_error_does_not_backup_to_bak(self):
+        import builtins
+        import tempfile
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pfile = os.path.join(tmp, "pills.json")
+            bak_path = pfile + ".bak"
+            with mock.patch.object(pills, "PILLS_FILE", pfile):
+                p = pills.add([], "Demo", "demo text")
+                pills.save(p)
+                with mock.patch.object(builtins, "open", side_effect=PermissionError("locked")), mock.patch(
+                    "fs.core.pills.time.sleep"
+                ):
+                    with self.assertRaises(PermissionError):
+                        pills.load()
+                self.assertTrue(os.path.isfile(pfile))
+                self.assertFalse(os.path.exists(bak_path))
+
 
 if __name__ == "__main__":
     unittest.main()

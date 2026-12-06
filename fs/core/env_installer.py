@@ -33,6 +33,20 @@ _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win3
 _ALLOWED_CUDA_TAGS = {"cu124", "cu128", "cu130", "cpu"}
 _ALLOWED_LLM_BACKENDS = {"cuda-12.4", "cpu"}
 _MIN_COMFY_FREE_BYTES = 6 * 1024 * 1024 * 1024  # 6 GB
+_MAX_ZIP_FILES = 25000
+_MAX_ZIP_TOTAL_BYTES = 8 * 1024 * 1024 * 1024  # 8 GiB
+_MAX_ZIP_SINGLE_FILE = 4 * 1024 * 1024 * 1024  # 4 GiB
+_WIN_RESERVED_NAMES = {
+    "CON",
+    "PRN",
+    "AUX",
+    "NUL",
+    *(f"COM{i}" for i in range(1, 10)),
+    *(f"LPT{i}" for i in range(1, 10)),
+}
+_TAG_NAME_RX = re.compile(r"^[A-Za-z0-9._-]{1,80}$")
+_ACTIVE_RESPS_LOCK = threading.Lock()
+_ACTIVE_RESPS_BY_EVENT: dict[int, Any] = {}
 
 
 class InstallConflictError(RuntimeError):
@@ -69,6 +83,47 @@ def find_uv() -> str | None:
         except OSError:
             continue
     return None
+
+
+def is_python_home_valid(python_path: str | Path) -> bool:
+    """Fast filesystem check that a Python executable (and its pyvenv.cfg home, if any) exists."""
+    if not python_path:
+        return False
+    try:
+        py = Path(python_path)
+        if not py.is_file():
+            return False
+        cfg = py.parent.parent / "pyvenv.cfg"
+        if cfg.is_file():
+            for raw in cfg.read_text(encoding="utf-8", errors="replace").splitlines():
+                key, sep, val = raw.partition("=")
+                if sep and key.strip().lower() == "home":
+                    home_dir = Path(val.strip().strip('"'))
+                    if not home_dir.is_absolute():
+                        home_dir = (cfg.parent / home_dir).resolve()
+                    if sys.platform == "win32":
+                        return (home_dir / "python.exe").is_file()
+                    return home_dir.is_dir()
+        return True
+    except OSError:
+        return False
+
+
+def _is_venv_python_healthy(venv_py: Path) -> bool:
+    """Verify venv python exists, has a valid pyvenv.cfg home, and can execute."""
+    if not is_python_home_valid(venv_py):
+        return False
+    try:
+        res = subprocess.run(
+            [str(venv_py), "-c", "import sys"],
+            timeout=10.0,
+            creationflags=_NO_WINDOW,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        return res.returncode == 0
+    except Exception:
+        return False
 
 
 def recommended_vram_profile(vram_mb: int) -> str:
@@ -202,42 +257,65 @@ def _download_file_resumable(
             headers["Range"] = f"bytes={offset}-"
 
         req = urllib.request.Request(url, headers=headers)
+        ev_key = id(cancel_ev)
         try:
             with _OPENER.open(req, timeout=30.0) as resp:
-                status = getattr(resp, "status", 200)
-                if status == 200 and offset > 0:
-                    # Server ignored Range header; restart cleanly
-                    offset = 0
-                    mode = "wb"
-                elif status == 206:
-                    mode = "ab"
-                else:
-                    mode = "wb"
+                with _ACTIVE_RESPS_LOCK:
+                    _ACTIVE_RESPS_BY_EVENT[ev_key] = resp
+                try:
+                    status = getattr(resp, "status", 200)
+                    if status == 200 and offset > 0:
+                        # Server ignored Range header; restart cleanly
+                        offset = 0
+                        mode = "wb"
+                    elif status == 206:
+                        if offset > 0:
+                            cr = str(resp.headers.get("Content-Range") or "").strip().lower()
+                            if cr and not cr.startswith(f"bytes {offset}-"):
+                                part_path.unlink(missing_ok=True)
+                                raise OSError(f"Unexpected Content-Range for offset {offset}: {cr}")
+                        mode = "ab"
+                    else:
+                        mode = "wb"
 
-                cl = resp.headers.get("Content-Length")
-                rem = int(cl) if cl and cl.isdigit() else 0
-                total = (offset + rem) if rem > 0 else 0
+                    cl = resp.headers.get("Content-Length")
+                    rem = int(cl) if cl and cl.isdigit() else 0
+                    total = (offset + rem) if rem > 0 else 0
 
-                downloaded = offset
-                on_progress(downloaded, total)
+                    downloaded = offset
+                    on_progress(downloaded, total)
 
-                with open(part_path, mode) as f:
-                    while True:
-                        if cancel_ev.is_set():
-                            raise InterruptedError("Cancelled")
-                        chunk = resp.read(_CHUNK_BYTES)
-                        if not chunk:
-                            break
-                        f.write(chunk)
-                        downloaded += len(chunk)
-                        on_progress(downloaded, total)
+                    with open(part_path, mode) as f:
+                        while True:
+                            if cancel_ev.is_set():
+                                raise InterruptedError("Cancelled")
+                            chunk = resp.read(_CHUNK_BYTES)
+                            if not chunk:
+                                break
+                            f.write(chunk)
+                            downloaded += len(chunk)
+                            on_progress(downloaded, total)
+                finally:
+                    with _ACTIVE_RESPS_LOCK:
+                        if _ACTIVE_RESPS_BY_EVENT.get(ev_key) is resp:
+                            _ACTIVE_RESPS_BY_EVENT.pop(ev_key, None)
+
+            if cancel_ev.is_set():
+                raise InterruptedError("Cancelled")
+            if total > 0 and downloaded < total:
+                raise OSError(f"Incomplete download ({downloaded}/{total} bytes)")
 
             os.replace(part_path, dest_path)
             return
         except InterruptedError:
             raise
         except urllib.error.HTTPError as exc:
-            if exc.code == 416 and part_path.is_file():
+            code = exc.code
+            try:
+                exc.close()
+            except Exception:
+                pass
+            if code == 416 and part_path.is_file():
                 # Existing .part matches or exceeds size; restart clean
                 part_path.unlink(missing_ok=True)
                 last_err = exc
@@ -252,13 +330,21 @@ def _download_file_resumable(
     raise RuntimeError(f"Download failed after retries: {last_err}")
 
 
-def safe_extract_zip(zip_path: Path, dest_dir: Path, strip_top_dir: bool = False) -> None:
-    """Safely extract zip into dest_dir, rejecting path traversal or absolute entries."""
+def safe_extract_zip(
+    zip_path: Path,
+    dest_dir: Path,
+    strip_top_dir: bool = False,
+    cancel_ev: threading.Event | None = None,
+) -> None:
+    """Safely extract zip into dest_dir, rejecting traversal, symlinks, reserved names, and zip bombs."""
     dest_root = dest_dir.resolve()
     dest_root.mkdir(parents=True, exist_ok=True)
 
     with zipfile.ZipFile(zip_path, "r") as zf:
         infos = zf.infolist()
+        if len(infos) > _MAX_ZIP_FILES:
+            raise ValueError(f"Zip archive contains too many entries ({len(infos)} > {_MAX_ZIP_FILES})")
+
         top_prefix = ""
         if strip_top_dir:
             roots = set()
@@ -272,14 +358,27 @@ def safe_extract_zip(zip_path: Path, dest_dir: Path, strip_top_dir: bool = False
             if len(roots) == 1:
                 top_prefix = next(iter(roots)) + "/"
 
+        total_written = 0
         for info in infos:
+            if cancel_ev is not None and cancel_ev.is_set():
+                raise InterruptedError("Cancelled")
+
+            # Reject symlinks stored in zip
+            if ((info.external_attr >> 16) & 0o170000) == 0o120000:
+                raise ValueError(f"Zip symlink entry rejected: {info.filename}")
+
             raw_name = info.filename.replace("\\", "/")
             if not raw_name or raw_name.startswith("/") or (len(raw_name) >= 2 and raw_name[1] == ":"):
                 raise ValueError(f"Unsafe zip member path: {info.filename}")
+            if any(ord(ch) < 32 for ch in raw_name):
+                raise ValueError(f"Unsafe control character in zip member path: {info.filename}")
 
             parts = [p for p in raw_name.split("/") if p]
             if any(p == ".." for p in parts):
                 raise ValueError(f"Zip path traversal detected: {info.filename}")
+            for seg in parts:
+                if seg.endswith((".", " ")) or seg.split(".", 1)[0].upper() in _WIN_RESERVED_NAMES:
+                    raise ValueError(f"Unsafe Windows zip member name: {info.filename}")
 
             rel = raw_name
             if top_prefix and rel.startswith(top_prefix):
@@ -298,19 +397,59 @@ def safe_extract_zip(zip_path: Path, dest_dir: Path, strip_top_dir: bool = False
                 target.mkdir(parents=True, exist_ok=True)
                 continue
 
+            if info.file_size > _MAX_ZIP_SINGLE_FILE:
+                raise ValueError(f"Zip member exceeds max file size: {info.filename}")
+
             target.parent.mkdir(parents=True, exist_ok=True)
+            file_written = 0
             with zf.open(info, "r") as src, open(target, "wb") as dst:
-                shutil.copyfileobj(src, dst, length=256 * 1024)
+                while True:
+                    if cancel_ev is not None and cancel_ev.is_set():
+                        raise InterruptedError("Cancelled")
+                    chunk = src.read(256 * 1024)
+                    if not chunk:
+                        break
+                    file_written += len(chunk)
+                    total_written += len(chunk)
+                    if file_written > _MAX_ZIP_SINGLE_FILE:
+                        raise ValueError(f"Zip member exceeds max uncompressed size: {info.filename}")
+                    if total_written > _MAX_ZIP_TOTAL_BYTES:
+                        raise ValueError("Zip archive exceeds total uncompressed size limit")
+                    dst.write(chunk)
+
+
+def _safe_asset_filename(name: str) -> str:
+    cleaned = str(name or "").strip()
+    if (
+        not cleaned
+        or "/" in cleaned
+        or "\\" in cleaned
+        or ":" in cleaned
+        or ".." in cleaned
+        or any(ord(ch) < 32 for ch in cleaned)
+        or cleaned.endswith((".", " "))
+        or cleaned.split(".", 1)[0].upper() in _WIN_RESERVED_NAMES
+        or not cleaned.lower().endswith(".zip")
+    ):
+        raise ValueError(f"Unsafe release asset filename: {name!r}")
+    return cleaned
 
 
 def select_llama_release_assets(assets: list[dict[str, Any]], backend: str) -> list[dict[str, Any]]:
     """Select llama.cpp Windows x64 archive(s) from GitHub release assets."""
-    valid = [
-        a for a in (assets or [])
-        if isinstance(a, dict)
-        and str(a.get("name") or "").lower().endswith(".zip")
-        and str(a.get("browser_download_url") or "").startswith("https://")
-    ]
+    valid = []
+    for a in assets or []:
+        if not isinstance(a, dict):
+            continue
+        raw_name = str(a.get("name") or "")
+        url = str(a.get("browser_download_url") or "")
+        if not url.startswith("https://"):
+            continue
+        try:
+            _safe_asset_filename(raw_name)
+        except ValueError:
+            continue
+        valid.append(a)
     if not valid:
         return []
 
@@ -341,9 +480,9 @@ def select_llama_release_assets(assets: list[dict[str, Any]], backend: str) -> l
 def select_llama_release_from_list(
     releases: list[dict[str, Any]], backend: str
 ) -> tuple[str, list[dict[str, Any]]]:
-    """Find the first release (including prereleases) with matching Windows x64 llama.cpp assets."""
+    """Find the first non-draft release (including prereleases) with matching Windows x64 llama.cpp assets."""
     for rel in releases or []:
-        if not isinstance(rel, dict):
+        if not isinstance(rel, dict) or rel.get("draft"):
             continue
         assets = select_llama_release_assets(rel.get("assets") or [], backend)
         if assets:
@@ -379,6 +518,8 @@ class EnvInstaller:
         self._jobs: dict[str, dict[str, Any]] = {}
         self._cancels: dict[str, threading.Event] = {}
         self._procs: dict[str, subprocess.Popen[str] | None] = {}
+        self._threads: dict[str, threading.Thread | None] = {}
+        self._job_gens: dict[str, int] = {}
         self._last_emit: dict[str, float] = {}
 
     def set_emitter(self, fn: Callable[[str, dict[str, Any]], None] | None) -> None:
@@ -432,7 +573,7 @@ class EnvInstaller:
 
         comfy_installed = bool(c_path and (c_path / "main.py").is_file())
         comfy_py = config.resolve_comfy_python(cdir) if cdir else ""
-        comfy_py_ok = bool(comfy_py and Path(comfy_py).is_file())
+        comfy_py_ok = is_python_home_valid(comfy_py)
         qwen_nodes_file = (c_path / "comfy_extras" / "nodes_qwen.py") if c_path else None
         has_qwen21 = False
         if qwen_nodes_file and qwen_nodes_file.is_file():
@@ -466,8 +607,17 @@ class EnvInstaller:
             "jobs": jobs,
         }
 
-    def _update_job(self, target: str, *, force_emit: bool = False, **fields: Any) -> None:
+    def _update_job(
+        self,
+        target: str,
+        *,
+        force_emit: bool = False,
+        job_gen: int = 0,
+        **fields: Any,
+    ) -> None:
         with self._lock:
+            if job_gen and self._job_gens.get(target, 0) != job_gen:
+                return
             job = self._jobs.get(target)
             if not job:
                 return
@@ -520,8 +670,24 @@ class EnvInstaller:
                     self._update_job(target, pct=round(pct, 1), detail=last_line)
             rc = proc.wait()
         finally:
+            if proc.stdout is not None:
+                try:
+                    proc.stdout.close()
+                except Exception:
+                    pass
+            if proc.poll() is None:
+                try:
+                    proc.terminate()
+                    proc.wait(timeout=3.0)
+                except Exception:
+                    try:
+                        proc.kill()
+                        proc.wait(timeout=2.0)
+                    except Exception:
+                        pass
             with self._lock:
-                self._procs[target] = None
+                if self._procs.get(target) is proc:
+                    self._procs[target] = None
 
         if cancel_ev.is_set():
             raise InterruptedError("Cancelled")
@@ -541,7 +707,7 @@ class EnvInstaller:
 
         _check_free_space(Path(resolved_dir), _MIN_COMFY_FREE_BYTES)
 
-        if (Path(resolved_dir) / ".venv" / "Scripts" / "python.exe").is_file():
+        if (Path(resolved_dir) / "main.py").is_file():
             try:
                 q_url = config.comfy_url().rstrip("/") + "/queue"
                 with urllib.request.urlopen(q_url, timeout=1.0) as resp:
@@ -561,10 +727,13 @@ class EnvInstaller:
 
         with self._lock:
             cur = self._jobs.get("comfy")
-            if cur and cur.get("status") == "running":
+            prev_t = self._threads.get("comfy")
+            if (cur and cur.get("status") == "running") or (prev_t is not None and prev_t.is_alive()):
                 raise InstallConflictError("ComfyUI installation is already running")
             cancel_ev = threading.Event()
             self._cancels["comfy"] = cancel_ev
+            gen = self._job_gens.get("comfy", 0) + 1
+            self._job_gens["comfy"] = gen
             job = {
                 "target": "comfy",
                 "status": "running",
@@ -582,54 +751,72 @@ class EnvInstaller:
         self._emit("comfy", force=True)
         t = threading.Thread(
             target=self._run_comfy_install,
-            args=(uv_path, Path(resolved_dir), tag, cancel_ev),
+            args=(uv_path, Path(resolved_dir), tag, cancel_ev, gen),
             daemon=True,
             name="fs-install-comfy",
         )
+        with self._lock:
+            self._threads["comfy"] = t
         t.start()
         return dict(job)
 
-    def _run_comfy_install(self, uv_path: str, dest: Path, cuda_tag: str, cancel_ev: threading.Event) -> None:
+    def _run_comfy_install(
+        self,
+        uv_path: str,
+        dest: Path,
+        cuda_tag: str,
+        cancel_ev: threading.Event,
+        job_gen: int = 0,
+    ) -> None:
         cache_dir = dest / "_install_cache"
-        zip_path = cache_dir / "comfyui.zip"
         try:
-            self._update_job("comfy", force_emit=True, phase="Fetching latest ComfyUI release", pct=2.0, detail="Querying GitHub…")
+            self._update_job("comfy", force_emit=True, job_gen=job_gen, phase="Fetching latest ComfyUI release", pct=2.0, detail="Querying GitHub…")
             zip_url = "https://github.com/Comfy-Org/ComfyUI/archive/refs/heads/master.zip"
             tag_label = "master"
             try:
                 rel = _http_get_json("https://api.github.com/repos/Comfy-Org/ComfyUI/releases/latest", timeout=15.0)
                 tag_name = str(rel.get("tag_name") or "").strip()
-                if tag_name:
+                if tag_name and _TAG_NAME_RX.fullmatch(tag_name):
                     zip_url = f"https://github.com/Comfy-Org/ComfyUI/archive/refs/tags/{tag_name}.zip"
                     tag_label = tag_name
             except Exception:
                 pass
 
-            self._update_job("comfy", force_emit=True, phase=f"Downloading ComfyUI ({tag_label})", pct=5.0, detail=zip_url)
+            zip_path = cache_dir / f"comfyui-{tag_label}.zip"
+            self._update_job("comfy", force_emit=True, job_gen=job_gen, phase=f"Downloading ComfyUI ({tag_label})", pct=5.0, detail=zip_url)
             _download_file_resumable(
                 zip_url,
                 zip_path,
                 lambda dl, tot: self._update_job(
                     "comfy",
+                    job_gen=job_gen,
                     pct=round(5.0 + (15.0 * dl / tot) if tot > 0 else 12.0, 1),
                     detail=f"{dl / (1024 * 1024):.1f} MB" + (f" / {tot / (1024 * 1024):.1f} MB" if tot > 0 else ""),
                 ),
                 cancel_ev,
             )
 
-            self._update_job("comfy", force_emit=True, phase="Extracting ComfyUI", pct=22.0, detail=str(dest))
-            safe_extract_zip(zip_path, dest, strip_top_dir=True)
+            self._update_job("comfy", force_emit=True, job_gen=job_gen, phase="Extracting ComfyUI", pct=22.0, detail=str(dest))
+            safe_extract_zip(zip_path, dest, strip_top_dir=True, cancel_ev=cancel_ev)
 
             venv_dir = dest / ".venv"
             venv_py = venv_dir / "Scripts" / "python.exe"
             env = dict(os.environ)
-            env["UV_PYTHON_INSTALL_DIR"] = str(config.ROOT_DIR / "tools" / "python")
+            env["UV_PYTHON_INSTALL_DIR"] = str(dest / ".python")
+            env["UV_PYTHON_PREFERENCE"] = "only-managed"
 
-            self._update_job("comfy", force_emit=True, phase="Creating Python 3.12 venv", pct=30.0, detail=str(venv_dir))
-            if not venv_py.is_file():
+            self._update_job("comfy", force_emit=True, job_gen=job_gen, phase="Creating Python 3.12 venv", pct=30.0, detail=str(venv_dir))
+            if not _is_venv_python_healthy(venv_py):
+                if venv_dir.exists():
+                    try:
+                        shutil.rmtree(venv_dir)
+                    except PermissionError as exc:
+                        raise RuntimeError(
+                            f"Cannot remove broken venv {venv_dir} (stop ComfyUI or close processes using it): {exc}"
+                        ) from exc
                 self._run_uv_command(
                     "comfy",
-                    [uv_path, "venv", str(venv_dir), "--python", "3.12", "--seed"],
+                    [uv_path, "venv", str(venv_dir), "--python", "3.12", "--seed", "--python-preference", "only-managed"],
                     dest,
                     env,
                     cancel_ev,
@@ -710,14 +897,14 @@ class EnvInstaller:
                     95.0,
                 )
 
-            self._update_job("comfy", force_emit=True, phase="Finalizing configuration", pct=96.0, detail="Saving app_config.json")
+            self._update_job("comfy", force_emit=True, job_gen=job_gen, phase="Finalizing configuration", pct=96.0, detail="Saving app_config.json")
             config.save_app_config({"comfy_dir": str(dest), "comfy_python": ""})
             shutil.rmtree(cache_dir, ignore_errors=True)
-            self._update_job("comfy", force_emit=True, status="done", phase="ComfyUI installed", pct=100.0, detail=str(dest))
+            self._update_job("comfy", force_emit=True, job_gen=job_gen, status="done", phase="ComfyUI installed", pct=100.0, detail=str(dest))
         except InterruptedError:
-            self._update_job("comfy", force_emit=True, status="cancelled", phase="Cancelled", detail="Installation cancelled")
+            self._update_job("comfy", force_emit=True, job_gen=job_gen, status="cancelled", phase="Cancelled", detail="Installation cancelled")
         except Exception as exc:
-            self._update_job("comfy", force_emit=True, status="error", phase="Failed", error=str(exc), detail=str(exc))
+            self._update_job("comfy", force_emit=True, job_gen=job_gen, status="error", phase="Failed", error=str(exc), detail=str(exc))
 
     def start_llm_install(self, target_dir: str | None = None, backend: str | None = None) -> dict[str, Any]:
         resolved_dir = config.resolve_path(
@@ -726,6 +913,18 @@ class EnvInstaller:
         if not resolved_dir:
             raise ValueError("Invalid llm_dir")
 
+        if (Path(resolved_dir) / "llama-server.exe").is_file():
+            try:
+                m_url = config.llm_url().rstrip("/") + "/v1/models"
+                with urllib.request.urlopen(m_url, timeout=1.5) as resp:
+                    if 200 <= getattr(resp, "status", 0) < 400:
+                        raise RuntimeError("LLM server is currently running; stop it before updating")
+            except RuntimeError:
+                raise
+            except Exception:
+                pass
+        _check_free_space(Path(resolved_dir), 512 * 1024 * 1024)
+
         gpu = self.detect_gpu()
         be = (backend or gpu.get("recommended_llama_backend") or "cpu").strip().lower()
         if be not in _ALLOWED_LLM_BACKENDS:
@@ -733,10 +932,13 @@ class EnvInstaller:
 
         with self._lock:
             cur = self._jobs.get("llm")
-            if cur and cur.get("status") == "running":
+            prev_t = self._threads.get("llm")
+            if (cur and cur.get("status") == "running") or (prev_t is not None and prev_t.is_alive()):
                 raise InstallConflictError("llama.cpp installation is already running")
             cancel_ev = threading.Event()
             self._cancels["llm"] = cancel_ev
+            gen = self._job_gens.get("llm", 0) + 1
+            self._job_gens["llm"] = gen
             job = {
                 "target": "llm",
                 "status": "running",
@@ -754,17 +956,25 @@ class EnvInstaller:
         self._emit("llm", force=True)
         t = threading.Thread(
             target=self._run_llm_install,
-            args=(Path(resolved_dir), be, cancel_ev),
+            args=(Path(resolved_dir), be, cancel_ev, gen),
             daemon=True,
             name="fs-install-llm",
         )
+        with self._lock:
+            self._threads["llm"] = t
         t.start()
         return dict(job)
 
-    def _run_llm_install(self, dest: Path, backend: str, cancel_ev: threading.Event) -> None:
+    def _run_llm_install(
+        self,
+        dest: Path,
+        backend: str,
+        cancel_ev: threading.Event,
+        job_gen: int = 0,
+    ) -> None:
         cache_dir = dest / "_install_cache"
         try:
-            self._update_job("llm", force_emit=True, phase="Fetching latest llama.cpp release", pct=3.0, detail="Querying GitHub…")
+            self._update_job("llm", force_emit=True, job_gen=job_gen, phase="Fetching latest llama.cpp release", pct=3.0, detail="Querying GitHub…")
             rels = _http_get_json_any("https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=10", timeout=20.0)
             if not isinstance(rels, list):
                 rels = [rels] if isinstance(rels, dict) else []
@@ -775,18 +985,20 @@ class EnvInstaller:
             total_assets = len(selected)
             downloaded_zips: list[Path] = []
             for idx, asset in enumerate(selected):
-                name = str(asset.get("name") or f"llama_{idx}.zip")
+                raw_name = str(asset.get("name") or f"llama_{idx}.zip")
+                name = _safe_asset_filename(raw_name)
                 url = str(asset.get("browser_download_url") or "")
                 zip_path = cache_dir / name
                 base_pct = 10.0 + (70.0 * idx / total_assets)
                 span_pct = 70.0 / total_assets
                 phase_lbl = f"Downloading {tag_name or 'llama.cpp'} ({name})"
-                self._update_job("llm", force_emit=True, phase=phase_lbl, pct=round(base_pct, 1), detail=name)
+                self._update_job("llm", force_emit=True, job_gen=job_gen, phase=phase_lbl, pct=round(base_pct, 1), detail=name)
                 _download_file_resumable(
                     url,
                     zip_path,
                     lambda dl, tot, b=base_pct, s=span_pct, n=name: self._update_job(
                         "llm",
+                        job_gen=job_gen,
                         pct=round(b + (s * dl / tot) if tot > 0 else b + s * 0.5, 1),
                         detail=f"{n}: {dl / (1024 * 1024):.1f} MB" + (f" / {tot / (1024 * 1024):.1f} MB" if tot > 0 else ""),
                     ),
@@ -796,23 +1008,24 @@ class EnvInstaller:
 
             for idx, zip_path in enumerate(downloaded_zips):
                 pct = 80.0 + (14.0 * idx / max(1, len(downloaded_zips)))
-                self._update_job("llm", force_emit=True, phase=f"Extracting {zip_path.name}", pct=round(pct, 1), detail=str(dest))
-                safe_extract_zip(zip_path, dest, strip_top_dir=False)
+                self._update_job("llm", force_emit=True, job_gen=job_gen, phase=f"Extracting {zip_path.name}", pct=round(pct, 1), detail=str(dest))
+                safe_extract_zip(zip_path, dest, strip_top_dir=False, cancel_ev=cancel_ev)
 
             if not (dest / "llama-server.exe").is_file():
                 raise RuntimeError("llama-server.exe was not found after extracting llama.cpp archive")
 
-            self._update_job("llm", force_emit=True, phase="Finalizing configuration", pct=96.0, detail="Saving app_config.json")
+            self._update_job("llm", force_emit=True, job_gen=job_gen, phase="Finalizing configuration", pct=96.0, detail="Saving app_config.json")
             config.save_app_config({"llm_dir": str(dest)})
             shutil.rmtree(cache_dir, ignore_errors=True)
-            self._update_job("llm", force_emit=True, status="done", phase="llama.cpp installed", pct=100.0, detail=str(dest))
+            self._update_job("llm", force_emit=True, job_gen=job_gen, status="done", phase="llama.cpp installed", pct=100.0, detail=str(dest))
         except InterruptedError:
-            self._update_job("llm", force_emit=True, status="cancelled", phase="Cancelled", detail="Installation cancelled")
+            self._update_job("llm", force_emit=True, job_gen=job_gen, status="cancelled", phase="Cancelled", detail="Installation cancelled")
         except Exception as exc:
-            self._update_job("llm", force_emit=True, status="error", phase="Failed", error=str(exc), detail=str(exc))
+            self._update_job("llm", force_emit=True, job_gen=job_gen, status="error", phase="Failed", error=str(exc), detail=str(exc))
 
     def cancel_install(self, target: str) -> dict[str, Any] | None:
         key = str(target or "").strip().lower()
+        resp_to_close = None
         with self._lock:
             job = self._jobs.get(key)
             if not job:
@@ -820,6 +1033,8 @@ class EnvInstaller:
             ev = self._cancels.get(key)
             if ev:
                 ev.set()
+                with _ACTIVE_RESPS_LOCK:
+                    resp_to_close = _ACTIVE_RESPS_BY_EVENT.pop(id(ev), None)
             proc = self._procs.get(key)
             if proc and proc.poll() is None:
                 try:
@@ -827,10 +1042,19 @@ class EnvInstaller:
                 except Exception:
                     pass
             if job.get("status") == "running":
-                job["status"] = "cancelled"
-                job["phase"] = "Cancelling…"
+                t = self._threads.get(key)
+                if t is not None and t.is_alive():
+                    job["phase"] = "Cancelling…"
+                else:
+                    job["status"] = "cancelled"
+                    job["phase"] = "Cancelled"
                 job["updated_at"] = time.time()
             snap = dict(job)
+        if resp_to_close is not None:
+            try:
+                resp_to_close.close()
+            except Exception:
+                pass
         self._emit(key, force=True)
         return snap
 
@@ -853,21 +1077,24 @@ def apply_recommended_vram_profile(config_path: Path | None = None) -> str:
     if not target.is_file():
         return "8gb"
     try:
-        data = config._read_json(target)
         gpu = get_installer().detect_gpu(force=True)
         profile = str(gpu.get("recommended_vram_profile") or "8gb")
         if profile not in config.VRAM_PROFILES:
             profile = "8gb"
-        data["vram_profile"] = profile
+        patch: dict[str, Any] = {"vram_profile": profile}
         try:
             vram_mb = int(gpu.get("vram_mb") or 0)
         except (TypeError, ValueError):
             vram_mb = 0
         if gpu.get("found") and 0 < vram_mb < 6500:
-            data["auto_start_llm"] = False
-        config._atomic_write_json(target, data)
+            patch["auto_start_llm"] = False
         if target == config.APP_CONFIG_PATH:
+            config.save_app_config(patch)
             config.reload_config()
+        else:
+            data = config._read_json(target)
+            data.update(patch)
+            config._atomic_write_json(target, data)
         return profile
     except Exception:
         return "8gb"

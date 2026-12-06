@@ -514,6 +514,10 @@ def import_pack(body: PackImportBody):
 
     if raw_pills is None and raw_sliders is None:
         return JSONResponse({"ok": False, "error": "empty_pack"}, status_code=400)
+    if (isinstance(raw_pills, list) and len(raw_pills) > 500) or (
+        isinstance(raw_sliders, list) and len(raw_sliders) > 500
+    ):
+        return JSONResponse({"ok": False, "error": "pack_too_large"}, status_code=400)
 
     inc_p = pills_mod.sanitize(raw_pills) if raw_pills is not None else None
     inc_s = sliders_mod.sanitize(raw_sliders) if raw_sliders is not None else None
@@ -525,6 +529,7 @@ def import_pack(body: PackImportBody):
 
     with pills_mod.locked():
         with sliders_mod.locked():
+            prev_pills = pills_mod.load() if (inc_p is not None and inc_s is not None) else None
             if inc_p is not None:
                 if mode == "replace":
                     pills_mod.save(inc_p)
@@ -537,15 +542,23 @@ def import_pack(body: PackImportBody):
                     summary["pills_updated"] = u
 
             if inc_s is not None:
-                if mode == "replace":
-                    sliders_mod.save(inc_s)
-                    summary["sliders_added"] = len(inc_s)
-                else:
-                    cur_s = sliders_mod.load()
-                    merged_s, a, u = _merge_collection(cur_s, inc_s)
-                    sliders_mod.save(merged_s)
-                    summary["sliders_added"] = a
-                    summary["sliders_updated"] = u
+                try:
+                    if mode == "replace":
+                        sliders_mod.save(inc_s)
+                        summary["sliders_added"] = len(inc_s)
+                    else:
+                        cur_s = sliders_mod.load()
+                        merged_s, a, u = _merge_collection(cur_s, inc_s)
+                        sliders_mod.save(merged_s)
+                        summary["sliders_added"] = a
+                        summary["sliders_updated"] = u
+                except Exception:
+                    if prev_pills is not None:
+                        try:
+                            pills_mod.save(prev_pills)
+                        except Exception:
+                            pass
+                    raise
 
             return {
                 "ok": True,

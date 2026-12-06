@@ -812,6 +812,143 @@ class TestAuditRegressions(unittest.TestCase):
         self.assertIsNotNone(d2_after)
         self.assertIsNone(d2_after["source_gen_seq"])
 
+    def test_p0_config_validation_security_headers_and_combined_retention(self) -> None:
+        # 1. Root-relative output_dir rejected with 400
+        r_root = self.client.put("/api/config", headers=HEADERS, json={"output_dir": "/my_history"})
+        self.assertEqual(r_root.status_code, 400)
+
+        # 2. Non-python comfy_python rejected with 400
+        r_cmd = self.client.put("/api/config", headers=HEADERS, json={"comfy_python": r"C:\Windows\System32\cmd.exe"})
+        self.assertEqual(r_cmd.status_code, 400)
+
+        # 3. URL path/query/userinfo/link-local rejected with 400; extra_args --port/--listen rejected
+        for bad_url in (
+            "http://127.0.0.1:8188/extra?x=1",
+            "http://user:pass@127.0.0.1:8188",
+            "http://169.254.169.254:80",
+        ):
+            r_u = self.client.put("/api/config", headers=HEADERS, json={"comfy_url": bad_url})
+            self.assertEqual(r_u.status_code, 400, bad_url)
+
+        for bad_args in ("--port 9999", "--listen 0.0.0.0", "--enable-cors-header=*"):
+            r_a = self.client.put("/api/config", headers=HEADERS, json={"comfy_extra_args": bad_args})
+            self.assertEqual(r_a.status_code, 400, bad_args)
+
+        # 4. Security headers present on responses
+        r_health = self.client.get("/api/health", headers=HEADERS)
+        self.assertEqual(r_health.status_code, 200)
+        self.assertEqual(r_health.headers.get("x-frame-options"), "DENY")
+        self.assertEqual(r_health.headers.get("x-content-type-options"), "nosniff")
+        self.assertEqual(r_health.headers.get("content-security-policy"), "frame-ancestors 'none'")
+
+        # 5. Combined output_dir + history_limit checks confirmation against target directory
+        new_hist = self._tmp / "new_hist_target"
+        new_hist.mkdir(parents=True, exist_ok=True)
+        (new_hist / "history.jsonl").write_text(
+            "".join(json.dumps({"id": f"g_{i}", "bookmarked": False, "out": ""}) + "\n" for i in range(4)),
+            encoding="utf-8",
+        )
+        r_comb = self.client.put(
+            "/api/config",
+            headers=HEADERS,
+            json={"output_dir": str(new_hist), "history_limit": 2},
+        )
+        self.assertEqual(r_comb.status_code, 200)
+        body = r_comb.json()
+        self.assertTrue(body.get("requires_confirm"))
+        self.assertEqual(body.get("current_count"), 4)
+        self.assertEqual(body.get("will_delete_count"), 2)
+
+    def test_comfy_grab_image_does_not_leak_temp_file_on_network_error(self) -> None:
+        from fs.core import comfy
+        import tempfile
+
+        fake_entry = {"outputs": {"23": {"images": [{"filename": "out.png", "subfolder": "", "type": "output"}]}}}
+        with (
+            mock.patch.object(comfy.urllib.request, "urlopen", side_effect=OSError("connection refused")),
+            mock.patch.object(tempfile, "mkstemp") as m_mkstemp,
+        ):
+            with self.assertRaises(OSError):
+                comfy.grab_image(fake_entry, "23")
+            m_mkstemp.assert_not_called()
+
+    def test_p2_enhancer_think_json_and_addon_boundaries(self) -> None:
+        # Unclosed <think> truncated at max_tokens is still stripped
+        self.assertEqual(
+            enhancer._strip_think("clean output text\n<think>unclosed reasoning chain"),
+            "clean output text",
+        )
+        # Prose-prefixed JSON object with "prompt" is extracted cleanly
+        parsed = enhancer._parse_enhancer_json('Sure, here is the result:\n{"prompt": "soft rim lighting"}')
+        self.assertIsNotNone(parsed)
+        self.assertEqual(parsed[0], "soft rim lighting")
+        # Boundary regex: "withdrawn" must NOT suppress "raw", and trailing '.' must not duplicate
+        self.assertIn("raw", enhancer.apply_pills("withdrawn expression", ["raw"]))
+        once = enhancer.apply_pills("portrait", ["35mm film grain."])
+        twice = enhancer.apply_pills(once, ["35mm film grain."])
+        self.assertEqual(once, twice)
+
+    def test_p2_wand_segment_limit_and_model_delete_in_use_409(self) -> None:
+        from fs.core import models_manager, sam_wand
+
+        pts = [{"x": float(i), "y": 10.0, "label": 1} for i in range(257)]
+        with mock.patch.object(sam_wand, "is_sam_available", return_value=True):
+            r_seg = self.client.post(
+                "/api/wand/segment",
+                headers=HEADERS,
+                json={"image_key": "k1", "points": pts},
+            )
+        self.assertEqual(r_seg.status_code, 400)
+        self.assertEqual(r_seg.json().get("error"), "too_many_points")
+
+        with mock.patch.object(models_manager, "delete_local_model", side_effect=PermissionError("in use")):
+            r_del = self.client.post(
+                "/api/models/delete",
+                headers=HEADERS,
+                json={"slot": "unet", "name": "model.safetensors"},
+            )
+        self.assertEqual(r_del.status_code, 409)
+        self.assertEqual(r_del.json().get("error"), "file_in_use")
+
+    def test_p2_app_config_example_schema_parity(self) -> None:
+        example_path = Path(__file__).resolve().parents[1] / "app_config.example.json"
+        data = json.loads(example_path.read_text(encoding="utf-8"))
+        self.assertEqual(set(data.keys()), set(config.DEFAULT_APP_CONFIG.keys()))
+
+    def test_reset_session_ui_settings_clears_session_fields_and_preserves_prefs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            ui_file = Path(tmp) / "ui_settings_v2.json"
+            with mock.patch.object(config, "UI_SETTINGS_V2_PATH", ui_file):
+                res_missing = config.reset_session_ui_settings()
+                self.assertFalse(ui_file.exists())
+                self.assertEqual(res_missing["seed"], -1)
+
+                config.save_ui_settings(
+                    {
+                        "model": "custom.safetensors",
+                        "steps": 16,
+                        "denoise": 0.85,
+                        "upscale": True,
+                        "lora": "my_lora.safetensors",
+                        "seed": 987654,
+                        "pills": ["p1"],
+                        "sliders": {"s1": 2.0},
+                    }
+                )
+                res = config.reset_session_ui_settings()
+                reloaded = config.load_ui_settings()
+                self.assertEqual(res["seed"], -1)
+                self.assertEqual(res["pills"], [])
+                self.assertEqual(res["sliders"], {})
+                self.assertEqual(reloaded["seed"], -1)
+                self.assertEqual(reloaded["pills"], [])
+                self.assertEqual(reloaded["sliders"], {})
+                self.assertEqual(reloaded["model"], "custom.safetensors")
+                self.assertEqual(reloaded["steps"], 16)
+                self.assertEqual(reloaded["denoise"], 0.85)
+                self.assertTrue(reloaded["upscale"])
+                self.assertEqual(reloaded["lora"], "my_lora.safetensors")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -6,10 +6,12 @@ import json
 import math
 import os
 import threading
+import time
 import uuid
 from pathlib import Path
 from typing import Any
 
+from fs.core import config
 from fs.core.config import ROOT_DIR
 
 SLIDERS_FILE = str(ROOT_DIR / "sliders.json")
@@ -27,7 +29,10 @@ BSIZE_UC = "different face, altered body proportions, changed skin tone"
 
 
 def _key(v: float | int | str) -> str:
-    fv = round(float(v), 6)
+    fv = float(v)
+    if not math.isfinite(fv):
+        raise ValueError(f"Non-finite slider key: {v!r}")
+    fv = round(fv, 6)
     return str(int(fv)) if fv == int(fv) else str(fv)
 
 
@@ -53,6 +58,8 @@ def scale_vals(sl: dict[str, Any]) -> list[float]:
     ratio = span / st
     if not math.isfinite(ratio) or ratio > MAX_STEPS:
         return []
+    if abs(ratio - round(ratio)) > 1e-6:
+        return []
     n = int(round(ratio)) + 1
     if n < 1 or n > MAX_STEPS:
         return []
@@ -64,16 +71,23 @@ def load() -> list[dict[str, Any]]:
     with _LOCK:
         if not os.path.isfile(SLIDERS_FILE):
             return []
-        try:
-            with open(SLIDERS_FILE, "r", encoding="utf-8-sig") as f:
-                data = json.load(f)
-        except (json.JSONDecodeError, OSError) as e:
-            print(f"[SLIDERS] sliders.json unreadable ({e}) — backing up to .bak", flush=True)
+        for attempt in range(5):
             try:
-                os.replace(SLIDERS_FILE, SLIDERS_FILE + ".bak")
-            except OSError:
-                pass
-            return []
+                with open(SLIDERS_FILE, "r", encoding="utf-8-sig") as f:
+                    data = json.load(f)
+                break
+            except PermissionError:
+                if attempt < 4:
+                    time.sleep(0.03 * (attempt + 1))
+                    continue
+                raise
+            except (json.JSONDecodeError, UnicodeDecodeError) as e:
+                print(f"[SLIDERS] sliders.json unreadable ({e}) — backing up to .bak", flush=True)
+                try:
+                    os.replace(SLIDERS_FILE, SLIDERS_FILE + ".bak")
+                except OSError:
+                    pass
+                return []
         if not isinstance(data, list):
             return []
         return sanitize(data)
@@ -81,11 +95,7 @@ def load() -> list[dict[str, Any]]:
 
 def save(sliders_list: list[dict[str, Any]]) -> None:
     with _LOCK:
-        Path(SLIDERS_FILE).parent.mkdir(parents=True, exist_ok=True)
-        tmp = SLIDERS_FILE + ".tmp"
-        with open(tmp, "w", encoding="utf-8", newline="\n") as f:
-            json.dump(sliders_list, f, ensure_ascii=False, indent=1)
-        os.replace(tmp, SLIDERS_FILE)
+        config.atomic_write_text(Path(SLIDERS_FILE), json.dumps(sliders_list, ensure_ascii=False, indent=1))
 
 
 def sanitize(raw: Any) -> list[dict[str, Any]]:
@@ -173,6 +183,7 @@ def _validated(**fields: Any) -> dict[str, Any]:
         if not math.isfinite(fv):
             raise ValueError(f"'{key}' must be a finite number")
         nums[key] = fv
+    scale_keys: set[str] | None = None
     if nums:
         lo = nums.get("min")
         hi = nums.get("max")
@@ -182,6 +193,7 @@ def _validated(**fields: Any) -> dict[str, Any]:
         vals = scale_vals({"min": lo, "max": hi, "step": st})
         if not vals:
             raise ValueError(f"Invalid scale: min < max, step > 0, at most {MAX_STEPS} steps")
+        scale_keys = {_key(v) for v in vals}
         if "default" in nums:
             out["default"] = min(vals, key=lambda v: abs(v - nums["default"]))
         else:
@@ -189,7 +201,19 @@ def _validated(**fields: Any) -> dict[str, Any]:
         out.update({"min": lo, "max": hi, "step": st})
     if "steps" in fields:
         raw = fields["steps"] if isinstance(fields["steps"], dict) else {}
-        out["steps"] = {str(k): str(v).strip() for k, v in raw.items() if str(v or "").strip()}
+        norm_steps: dict[str, str] = {}
+        for k, v in raw.items():
+            sv = str(v or "").strip()
+            if not sv:
+                continue
+            try:
+                nk = _key(float(k))
+            except (TypeError, ValueError, OverflowError):
+                continue
+            if scale_keys is not None and nk not in scale_keys:
+                continue
+            norm_steps[nk] = sv
+        out["steps"] = norm_steps
     return out
 
 
@@ -289,9 +313,13 @@ def active_sliders(
             if i >= len(vals):
                 break
             raw_v = vals[i]
+        if isinstance(raw_v, bool):
+            continue
         try:
             v = float(raw_v)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
+            continue
+        if not math.isfinite(v):
             continue
         if abs(v - float(sl.get("default") or 0)) < 1e-9:
             continue

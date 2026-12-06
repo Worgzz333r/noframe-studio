@@ -42,12 +42,8 @@ def _invalidate_cache() -> None:
 
 def _rewrite_unlocked(recs: list[dict[str, Any]]) -> None:
     hfile = _history_file()
-    hfile.parent.mkdir(parents=True, exist_ok=True)
-    tmp = hfile.with_suffix(".jsonl.tmp")
-    with open(tmp, "w", encoding="utf-8", newline="\n") as f:
-        for rec in recs:
-            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
-    os.replace(tmp, hfile)
+    text = "".join(json.dumps(rec, ensure_ascii=False) + "\n" for rec in recs)
+    config.atomic_write_text(hfile, text)
     _invalidate_cache()
 
 
@@ -65,7 +61,7 @@ def ensure_migrated() -> list[dict[str, Any]]:
         recs: list[dict[str, Any]] = []
         changed = False
         seen_ids: set[str] = set()
-        with open(hfile, "r", encoding="utf-8") as f:
+        with open(hfile, "r", encoding="utf-8-sig") as f:
             for idx, line in enumerate(f):
                 line = line.strip()
                 if not line:
@@ -117,7 +113,7 @@ def read_all() -> list[dict[str, Any]]:
         if _CACHE["path"] != hfile_str or _CACHE["mtime"] != m:
             recs: list[dict[str, Any]] = []
             if hfile.is_file():
-                with open(hfile, "r", encoding="utf-8") as f:
+                with open(hfile, "r", encoding="utf-8-sig") as f:
                     for line in f:
                         line = line.strip()
                         if not line:
@@ -157,19 +153,11 @@ def cleanup_temp_and_logs() -> int:
                     except OSError:
                         pass
 
-    logs_root = config.ROOT_DIR / "logs"
-    for ln in ("comfy_log.txt", "ui_log.txt", "llm_log.txt"):
-        lp = logs_root / ln
-        try:
-            if not lp.is_file():
-                continue
-            if lp.stat().st_size > 10 * 1024 * 1024 or _old(str(lp), FS_TMP_DAYS):
-                with open(lp, "w", encoding="utf-8"):
-                    pass
-                removed += 1
-        except OSError:
-            pass
     return removed
+
+
+def _norm_path(path_str: str) -> str:
+    return os.path.normcase(os.path.normpath(os.path.abspath(str(path_str))))
 
 
 def _referenced_files(recs: list[dict[str, Any]], skip_ids: set[str]) -> set[str]:
@@ -180,10 +168,20 @@ def _referenced_files(recs: list[dict[str, Any]], skip_ids: set[str]) -> set[str
         for k in ("ref", "out", "raw", "mask_file", "refs_files"):
             v = r.get(k)
             if isinstance(v, list):
-                out.update(os.path.normcase(p) for p in v if p)
+                out.update(_norm_path(p) for p in v if p)
             elif v:
-                out.add(os.path.normcase(str(v)))
+                out.add(_norm_path(str(v)))
     return out
+
+
+def _is_inside_history_dir(path_str: str) -> bool:
+    """Return True only if path_str resolves inside _history_dir()."""
+    try:
+        hdir_root = _history_dir().resolve()
+        target = Path(path_str).resolve()
+        return hdir_root in target.parents
+    except OSError:
+        return False
 
 
 def _is_managed_history_ref(path_str: str) -> bool:
@@ -204,9 +202,12 @@ def _remove_record_files(rec: dict[str, Any], keep_norm: set[str]) -> None:
         doomed.append(ref_p)
     doomed += list(rec.get("refs_files") or [])
     for p in doomed:
-        if p and os.path.normcase(str(p)) not in keep_norm and os.path.isfile(str(p)):
+        if not p:
+            continue
+        p_str = str(p)
+        if _norm_path(p_str) not in keep_norm and _is_inside_history_dir(p_str) and os.path.isfile(p_str):
             try:
-                os.remove(str(p))
+                os.remove(p_str)
             except OSError:
                 pass
     # Also remove cached thumb for this record id
@@ -227,6 +228,29 @@ def count_non_bookmarked() -> int:
         return sum(1 for r in recs if not r.get("bookmarked"))
 
 
+def count_non_bookmarked_in_dir(dir_path: str | Path) -> int:
+    """Count non-bookmarked records in an arbitrary target history directory without mutating cache."""
+    hfile = Path(dir_path) / "history.jsonl"
+    if not hfile.is_file():
+        return 0
+    cnt = 0
+    try:
+        with open(hfile, "r", encoding="utf-8-sig") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    obj = json.loads(line)
+                except Exception:
+                    continue
+                if isinstance(obj, dict) and not obj.get("bookmarked"):
+                    cnt += 1
+    except OSError:
+        return 0
+    return cnt
+
+
 def delete_records(ids: list[str]) -> int:
     """Delete records by id safely (preserving shared files and original ref)."""
     id_set = set(ids or [])
@@ -238,10 +262,10 @@ def delete_records(ids: list[str]) -> int:
         if not to_del:
             return 0
         keep_norm = _referenced_files(recs, id_set)
-        for rec in to_del:
-            _remove_record_files(rec, keep_norm)
         kept = [r for r in recs if r.get("id") not in id_set]
         _rewrite_unlocked(kept)
+        for rec in to_del:
+            _remove_record_files(rec, keep_norm)
         return len(to_del)
 
 
@@ -257,11 +281,11 @@ def apply_retention(limit: int) -> int:
         excess = len(regular) - limit
         doomed_ids = {r["id"] for r in regular[:excess]}
         keep_norm = _referenced_files(recs, doomed_ids)
-        for rec in recs:
-            if rec.get("id") in doomed_ids:
-                _remove_record_files(rec, keep_norm)
+        to_del = [r for r in recs if r.get("id") in doomed_ids]
         kept = [r for r in recs if r.get("id") not in doomed_ids]
         _rewrite_unlocked(kept)
+        for rec in to_del:
+            _remove_record_files(rec, keep_norm)
         return len(doomed_ids)
 
 
@@ -564,8 +588,11 @@ def get_record_detail(gen_id: str) -> dict[str, Any] | None:
     }
 
 
+_SAFE_REF_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
+
+
 def resolve_media_path(gen_id: str, kind: str) -> str | None:
-    """Resolve an allowed media path for a history record (no path traversal)."""
+    """Resolve an allowed media path for a history record (with containment and raster checks)."""
     rec = get_record(gen_id)
     if not rec:
         return None
@@ -585,7 +612,17 @@ def resolve_media_path(gen_id: str, kind: str) -> str | None:
         p = rfs[idx] if idx < len(rfs) else None
     else:
         return None
-    return str(p) if p and os.path.isfile(str(p)) else None
+    if not p:
+        return None
+    p_str = str(p)
+    if not os.path.isfile(p_str):
+        return None
+    if kind == "ref":
+        if not (_is_inside_history_dir(p_str) or os.path.splitext(p_str)[1].lower() in _SAFE_REF_EXTS):
+            return None
+    elif not _is_inside_history_dir(p_str):
+        return None
+    return p_str
 
 
 def get_or_create_thumb(rec: dict[str, Any]) -> str | None:
@@ -680,8 +717,13 @@ def import_orphans() -> int:
     with _IMPORT_LOCK:
         orphans = scan_orphans()
         lim = config.history_limit()
-        if lim > 0 and len(orphans) > lim:
-            orphans = orphans[:lim]
+        if lim > 0:
+            existing_non_bm = count_non_bookmarked()
+            room = max(0, lim - existing_non_bm)
+            if room <= 0:
+                return 0
+            if len(orphans) > room:
+                orphans = orphans[:room]
         count = 0
         for item in reversed(orphans):
             try:

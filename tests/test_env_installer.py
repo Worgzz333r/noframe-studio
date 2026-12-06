@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import shutil
 import tempfile
+import threading
 import unittest
 import zipfile
 from pathlib import Path
@@ -187,3 +188,220 @@ class TestEnvInstaller(unittest.TestCase):
         csrf = self.client.post("/api/env/install/comfy", headers={"Host": "127.0.0.1:7870"}, json={})
         self.assertEqual(csrf.status_code, 403)
         self.assertEqual(csrf.json().get("error"), "invalid_origin")
+
+    def test_is_python_home_valid(self) -> None:
+        self.assertFalse(env_installer.is_python_home_valid(""))
+        self.assertFalse(env_installer.is_python_home_valid(self._tmp / "missing" / "python.exe"))
+
+        standalone_dir = self._tmp / "standalone"
+        standalone_dir.mkdir()
+        standalone_py = standalone_dir / "python.exe"
+        standalone_py.write_bytes(b"")
+        self.assertTrue(env_installer.is_python_home_valid(standalone_py))
+
+        base_home = self._tmp / "base_py"
+        base_home.mkdir()
+        (base_home / "python.exe").write_bytes(b"")
+
+        good_venv = self._tmp / "good_venv"
+        (good_venv / "Scripts").mkdir(parents=True)
+        good_py = good_venv / "Scripts" / "python.exe"
+        good_py.write_bytes(b"")
+        (good_venv / "pyvenv.cfg").write_text(f"home = {base_home}\n", encoding="utf-8")
+        self.assertTrue(env_installer.is_python_home_valid(good_py))
+
+        bad_venv = self._tmp / "bad_venv"
+        (bad_venv / "Scripts").mkdir(parents=True)
+        bad_py = bad_venv / "Scripts" / "python.exe"
+        bad_py.write_bytes(b"")
+        (bad_venv / "pyvenv.cfg").write_text(
+            f"home = {self._tmp / 'deleted_tools_python'}\n", encoding="utf-8"
+        )
+        self.assertFalse(env_installer.is_python_home_valid(bad_py))
+
+    def test_comfy_install_uses_self_contained_python_and_repairs_broken_venv(self) -> None:
+        dest = self._tmp / "ComfyUI"
+        (dest / ".venv" / "Scripts").mkdir(parents=True)
+        (dest / ".venv" / "Scripts" / "python.exe").write_bytes(b"")
+        (dest / ".venv" / "pyvenv.cfg").write_text(
+            f"home = {self._tmp / 'deleted_tools_python'}\n", encoding="utf-8"
+        )
+
+        mock_zip_bytes = io.BytesIO()
+        with zipfile.ZipFile(mock_zip_bytes, "w") as zf:
+            zf.writestr("ComfyUI-0.43/main.py", "print('ok')\n")
+            zf.writestr("ComfyUI-0.43/requirements.txt", "safetensors>=0.4.2\n")
+        zip_payload = mock_zip_bytes.getvalue()
+
+        def fake_download(_url, dest_path, _on_progress, _cancel_ev):
+            dest_path.parent.mkdir(parents=True, exist_ok=True)
+            dest_path.write_bytes(zip_payload)
+
+        uv_calls: list[tuple[list[str], dict[str, str]]] = []
+
+        def fake_run_uv(_self_inst, _target, cmd, _cwd, env, _cancel_ev, _s, _e):
+            uv_calls.append((list(cmd), dict(env)))
+
+        inst = env_installer.EnvInstaller()
+        with (
+            mock.patch.object(env_installer, "_http_get_json", return_value={"tag_name": "v0.43.0"}),
+            mock.patch.object(env_installer, "_download_file_resumable", side_effect=fake_download),
+            mock.patch.object(config, "save_app_config"),
+            mock.patch.object(env_installer.EnvInstaller, "_run_uv_command", autospec=True, side_effect=fake_run_uv),
+        ):
+            inst._jobs["comfy"] = {"target": "comfy", "status": "running"}
+            inst._run_comfy_install("uv.exe", dest, "cu130", threading.Event())
+
+        self.assertEqual(inst._jobs["comfy"]["status"], "done")
+        venv_calls = [c for c in uv_calls if len(c[0]) >= 2 and c[0][1] == "venv"]
+        self.assertEqual(len(venv_calls), 1)
+        cmd, env = venv_calls[0]
+        self.assertIn("--python-preference", cmd)
+        self.assertIn("only-managed", cmd)
+        self.assertEqual(env.get("UV_PYTHON_INSTALL_DIR"), str(dest / ".python"))
+        self.assertEqual(env.get("UV_PYTHON_PREFERENCE"), "only-managed")
+
+    def test_broken_venv_is_removed_before_uv_venv_runs(self) -> None:
+        dest = self._tmp / "ComfyUI_rm"
+        broken_marker = dest / ".venv" / "stale_marker.txt"
+        (dest / ".venv" / "Scripts").mkdir(parents=True)
+        (dest / ".venv" / "Scripts" / "python.exe").write_bytes(b"")
+        (dest / ".venv" / "pyvenv.cfg").write_text(f"home = {self._tmp / 'missing_py'}\n", encoding="utf-8")
+        broken_marker.write_text("stale", encoding="utf-8")
+
+        mock_zip_bytes = io.BytesIO()
+        with zipfile.ZipFile(mock_zip_bytes, "w") as zf:
+            zf.writestr("ComfyUI-0.43/main.py", "print('ok')\n")
+        zip_payload = mock_zip_bytes.getvalue()
+
+        def fake_download(_url, dest_path, _on_progress, _cancel_ev):
+            dest_path.parent.mkdir(parents=True, exist_ok=True)
+            dest_path.write_bytes(zip_payload)
+
+        marker_existed_at_uv_call: list[bool] = []
+
+        def fake_run_uv(_self_inst, _target, cmd, _cwd, _env, _cancel_ev, _s, _e):
+            if len(cmd) >= 2 and cmd[1] == "venv":
+                marker_existed_at_uv_call.append(broken_marker.exists())
+
+        inst = env_installer.EnvInstaller()
+        with (
+            mock.patch.object(env_installer, "_http_get_json", return_value={"tag_name": "v0.43.0"}),
+            mock.patch.object(env_installer, "_download_file_resumable", side_effect=fake_download),
+            mock.patch.object(config, "save_app_config"),
+            mock.patch.object(env_installer.EnvInstaller, "_run_uv_command", autospec=True, side_effect=fake_run_uv),
+        ):
+            inst._jobs["comfy"] = {"target": "comfy", "status": "running"}
+            inst._run_comfy_install("uv.exe", dest, "cu130", threading.Event())
+
+        self.assertEqual(marker_existed_at_uv_call, [False])
+
+    def test_download_rejects_truncated_stream_and_zip_rejects_reserved_and_limits(self) -> None:
+        # 1. _download_file_resumable refuses to promote truncated stream (downloaded < total)
+        class _TruncResp:
+            status = 200
+            headers = {"Content-Length": "100"}
+
+            def __init__(self) -> None:
+                self._sent = False
+
+            def read(self, _n: int) -> bytes:
+                if not self._sent:
+                    self._sent = True
+                    return b"abc"
+                return b""
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+        dest_zip = self._tmp / "trunc.zip"
+        with (
+            mock.patch.object(env_installer, "_validate_https_url", side_effect=lambda u: u),
+            mock.patch.object(env_installer._OPENER, "open", return_value=_TruncResp()),
+            mock.patch.object(env_installer.time, "sleep"),
+        ):
+            with self.assertRaises(RuntimeError):
+                env_installer._download_file_resumable(
+                    "https://github.com/a/b.zip",
+                    dest_zip,
+                    lambda _d, _t: None,
+                    threading.Event(),
+                )
+        self.assertFalse(dest_zip.exists())
+
+        # 2. safe_extract_zip rejects Windows reserved device names, file count cap, and cancel_ev
+        reserved_zip = self._tmp / "reserved.zip"
+        with zipfile.ZipFile(reserved_zip, "w") as zf:
+            zf.writestr("sub/CON.txt", "bad")
+        with self.assertRaises(ValueError):
+            env_installer.safe_extract_zip(reserved_zip, self._tmp / "out1")
+
+        good_zip = self._tmp / "good.zip"
+        with zipfile.ZipFile(good_zip, "w") as zf:
+            zf.writestr("a.txt", "hello")
+        cancel_ev = threading.Event()
+        cancel_ev.set()
+        with self.assertRaises(InterruptedError):
+            env_installer.safe_extract_zip(good_zip, self._tmp / "out2", cancel_ev=cancel_ev)
+
+        with mock.patch.object(env_installer, "_MAX_ZIP_FILES", 1):
+            many_zip = self._tmp / "many.zip"
+            with zipfile.ZipFile(many_zip, "w") as zf:
+                zf.writestr("a.txt", "1")
+                zf.writestr("b.txt", "2")
+            with self.assertRaises(ValueError):
+                env_installer.safe_extract_zip(many_zip, self._tmp / "out3")
+
+    def test_select_llama_skips_draft_and_unsafe_names_and_relative_pyvenv_home(self) -> None:
+        rels = [
+            {
+                "tag_name": "b9999",
+                "draft": True,
+                "assets": [
+                    {"name": "llama-b9999-bin-win-cpu-x64.zip", "browser_download_url": "https://github.com/d.zip"}
+                ],
+            },
+            {
+                "tag_name": "b1000",
+                "draft": False,
+                "assets": [
+                    {"name": "../evil-llama-bin-win-cpu-x64.zip", "browser_download_url": "https://github.com/bad.zip"},
+                    {"name": "llama-b1000-bin-win-cpu-x64.zip", "browser_download_url": "https://github.com/ok.zip"},
+                ],
+            },
+        ]
+        tag, assets = env_installer.select_llama_release_from_list(rels, "cpu")
+        self.assertEqual(tag, "b1000")
+        self.assertEqual([a["name"] for a in assets], ["llama-b1000-bin-win-cpu-x64.zip"])
+
+        # Relative home in pyvenv.cfg resolves relative to cfg.parent
+        rel_root = self._tmp / "rel_py"
+        (rel_root / "base").mkdir(parents=True)
+        (rel_root / "base" / "python.exe").write_bytes(b"")
+        (rel_root / "venv" / "Scripts").mkdir(parents=True)
+        rel_py = rel_root / "venv" / "Scripts" / "python.exe"
+        rel_py.write_bytes(b"")
+        (rel_root / "venv" / "pyvenv.cfg").write_text("home = ..\\base\n", encoding="utf-8")
+        self.assertTrue(env_installer.is_python_home_valid(rel_py))
+
+    def test_cancel_install_keeps_running_while_thread_alive_and_blocks_overlap(self) -> None:
+        inst = env_installer.EnvInstaller()
+        gate = threading.Event()
+        inst._jobs["llm"] = {"target": "llm", "status": "running", "phase": "Downloading", "pct": 10.0}
+        inst._cancels["llm"] = threading.Event()
+        t = threading.Thread(target=gate.wait, daemon=True)
+        t.start()
+        inst._threads["llm"] = t
+        try:
+            snap = inst.cancel_install("llm")
+            self.assertIsNotNone(snap)
+            self.assertEqual(snap["status"], "running")
+            self.assertEqual(snap["phase"], "Cancelling…")
+            with self.assertRaises(env_installer.InstallConflictError):
+                inst.start_llm_install(target_dir=str(self._tmp / "llm_dir"), backend="cpu")
+        finally:
+            gate.set()
+            t.join(timeout=2.0)

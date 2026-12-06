@@ -31,6 +31,7 @@ class TestWorkflowGolden(unittest.TestCase):
             steps=20,
             width=1024,
             height=768,
+            denoise=0.75,
             negative_prompt="blurry",
         )
         self._assert_all_nodes_mapped(wf)
@@ -43,6 +44,7 @@ class TestWorkflowGolden(unittest.TestCase):
         self.assertEqual(wf["20"]["inputs"]["negative_prompt"], "blurry")
         self.assertEqual(wf["21"]["inputs"]["seed"], 42)
         self.assertEqual(wf["21"]["inputs"]["steps"], 20)
+        self.assertEqual(wf["21"]["inputs"]["denoise"], 1.0)
         self.assertEqual(wf["21"]["inputs"]["latent_image"], ["20", 2])
         self.assertEqual(wf["23"]["inputs"]["images"], ["22", 0])
 
@@ -175,6 +177,9 @@ class TestWorkflowGolden(unittest.TestCase):
             w, h = fit_dimensions(2560, 1429, res)
             self.assertEqual(w % 32, 0)
             self.assertEqual(h % 32, 0)
+        # Extreme aspect ratio must still cap max side to <= 2048
+        w_pan, h_pan = fit_dimensions(4000, 300, "1024")
+        self.assertLessEqual(max(w_pan, h_pan), 2048)
 
 
 if __name__ == "__main__":

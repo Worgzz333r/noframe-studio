@@ -36,6 +36,8 @@ def _enforce_tray_guard() -> None:
     _k32.AssignProcessToJobObject.restype = _ct.c_int
     _k32.AssignProcessToJobObject.argtypes = (_ct.c_void_p, _ct.c_void_p)
     _k32.GetCurrentProcess.restype = _ct.c_void_p
+    _k32.CloseHandle.restype = _ct.c_int
+    _k32.CloseHandle.argtypes = (_ct.c_void_p,)
 
     _mutex = _k32.OpenMutexW(0x00100000, False, "NoFrameStudioTrayMutex")
     if not _mutex and os.environ.get("FS_ALLOW_NO_TRAY") != "1":
@@ -47,9 +49,15 @@ def _enforce_tray_guard() -> None:
         )
         sys.exit(1)
 
-    _hjob = _k32.OpenJobObjectW(0x0008, False, "NoFrameStudioJob")
+    JOB_OBJECT_ASSIGN_PROCESS = 0x0001
+    _hjob = _k32.OpenJobObjectW(JOB_OBJECT_ASSIGN_PROCESS, False, "NoFrameStudioJob")
     if _hjob:
-        _k32.AssignProcessToJobObject(_hjob, _k32.GetCurrentProcess())
+        ok = _k32.AssignProcessToJobObject(_hjob, _k32.GetCurrentProcess())
+        if not ok:
+            err = _ct.get_last_error()
+            # ERROR_ACCESS_DENIED (5) is expected if already assigned to a parent Job Object on older Windows
+            if err != 5:
+                print(f"[FS] Warning: AssignProcessToJobObject failed (winerr={err})", flush=True)
         _k32.CloseHandle(_hjob)
     if _mutex:
         _k32.CloseHandle(_mutex)
@@ -89,7 +97,7 @@ def main() -> None:
     import uvicorn
 
     host = "127.0.0.1"
-    port = int(os.environ.get("FS_PORT", "7870"))
+    port = int((os.environ.get("FS_PORT") or "7870").strip() or "7870")
     if not _check_port_available(host, port):
         print(
             f"[FS] Port {port} is already in use by another application. "
@@ -98,6 +106,13 @@ def main() -> None:
         )
         sys.exit(1)
     _maybe_open_browser(f"http://{host}:{port}/")
+
+    try:
+        from fs.core import config as _cfg
+
+        _cfg.reset_session_ui_settings()
+    except Exception as exc:
+        print(f"[FS] Warning: could not reset session UI settings: {exc}", flush=True)
 
     uvicorn.run(
         "fs.api.app:app",

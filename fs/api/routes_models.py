@@ -57,6 +57,8 @@ async def post_models_download(body: ModelDownloadBody):
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=409)
     except ValueError as exc:
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+    except OSError as exc:
+        return JSONResponse({"ok": False, "error": "file_in_use", "message": str(exc)}, status_code=409)
 
 
 @router.post("/models/download/{dl_id}/pause")
@@ -81,6 +83,8 @@ async def post_models_catalog_discard_partial(catalog_id: str):
         return await asyncio.to_thread(models_manager.get_downloader().discard_partial, catalog_id)
     except ValueError as exc:
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+    except OSError as exc:
+        return JSONResponse({"ok": False, "error": "file_in_use", "message": str(exc)}, status_code=409)
 
 
 @router.post("/models/downloads/clear")
@@ -109,6 +113,8 @@ async def post_models_delete(body: ModelDeleteBody):
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=409)
     except ValueError as exc:
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+    except OSError as exc:
+        return JSONResponse({"ok": False, "error": "file_in_use", "message": str(exc)}, status_code=409)
 
 
 @router.post("/models/sam/download")
@@ -121,6 +127,8 @@ async def post_models_sam_download(body: SamVariantBody | None = Body(default=No
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=409)
     except ValueError as exc:
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+    except OSError as exc:
+        return JSONResponse({"ok": False, "error": "file_in_use", "message": str(exc)}, status_code=409)
 
 
 @router.post("/models/sam/delete")
@@ -133,3 +141,5 @@ async def post_models_sam_delete(body: SamVariantBody):
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=409)
     except ValueError as exc:
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+    except OSError as exc:
+        return JSONResponse({"ok": False, "error": "file_in_use", "message": str(exc)}, status_code=409)

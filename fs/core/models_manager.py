@@ -285,21 +285,27 @@ def _extract_expected_sha256(headers: Any) -> str | None:
 
 
 class _HFRedirectHandler(urllib.request.HTTPRedirectHandler):
-    """Capture X-Linked-Etag from HF 302 redirects and strip Bearer token off-HF."""
+    """Capture X-Linked-Etag from HF 302 redirects, reject HTTP downgrade redirects, and strip Bearer token off-HF."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, allow_localhost: bool = False) -> None:
         super().__init__()
         self.linked_sha256: str | None = None
+        self._allow_localhost = allow_localhost
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         if self.linked_sha256 is None:
             sha = _extract_expected_sha256(headers)
             if sha:
                 self.linked_sha256 = sha
+        parsed = urlparse(str(newurl or ""))
+        scheme = (parsed.scheme or "").lower()
+        host = (parsed.hostname or "").lower()
+        is_allowed_local = self._allow_localhost and scheme == "http" and host in ("127.0.0.1", "localhost")
+        if scheme != "https" and not is_allowed_local:
+            raise urllib.error.URLError(f"Refusing non-HTTPS redirect to {scheme}://{host}")
         new_req = super().redirect_request(req, fp, code, msg, headers, newurl)
         if new_req is not None:
-            host = (urlparse(newurl).hostname or "").lower()
-            if host not in _ALLOWED_HF_HOSTS:
+            if scheme != "https" or host not in _ALLOWED_HF_HOSTS:
                 new_req.remove_header("Authorization")
         return new_req
 
@@ -896,13 +902,15 @@ class ModelDownloadManager:
             self._remove_part_file_safe(part_path)
         if dest_dir:
             self._cleanup_sam2_parts(dest_dir)
+        sam2_dest = ""
+        cancelled: dict[str, Any] | None = None
         with self._lock:
             self._discard_ids.discard(dl_id)
             self._cancel_events.pop(dl_id, None)
             rec = self._items.pop(dl_id, None)
             if rec:
                 if rec.get("sam2_files") and rec.get("dest_dir"):
-                    self._cleanup_sam2_parts(str(rec["dest_dir"]))
+                    sam2_dest = str(rec["dest_dir"])
                 cancelled = {
                     **rec,
                     "status": "cancelled",
@@ -913,7 +921,10 @@ class ModelDownloadManager:
                     "error": "",
                     "updated_at": time.time(),
                 }
-                self._emit(cancelled)
+        if sam2_dest and sam2_dest != dest_dir:
+            self._cleanup_sam2_parts(sam2_dest)
+        if cancelled is not None:
+            self._emit(cancelled)
 
     def _finish_cancelled_or_paused(self, dl_id: str, part_path: str, cur_bytes: int, total_bytes: int) -> None:
         with self._lock:
@@ -993,7 +1004,7 @@ class ModelDownloadManager:
                 headers["Range"] = f"bytes={offset}-"
             req = urllib.request.Request(url, headers=headers)
             try:
-                redir_handler = _HFRedirectHandler()
+                redir_handler = _HFRedirectHandler(allow_localhost=self._allow_localhost_for_tests)
                 opener = urllib.request.build_opener(redir_handler)
                 resp = opener.open(req, timeout=12.0)
                 status_code = getattr(resp, "status", 200) or 200
@@ -1011,9 +1022,15 @@ class ModelDownloadManager:
                     total_bytes = c_len if c_len > 0 else 0
                 break
             except urllib.error.HTTPError as exc:
-                if exc.code == 416 and offset > 0 and attempt == 0:
-                    cr_total = _parse_content_range_total(exc.headers.get("Content-Range") if exc.headers else None)
-                    expected_416_sha = _extract_expected_sha256(exc.headers)
+                code = exc.code
+                hdrs = exc.headers
+                try:
+                    exc.close()
+                except Exception:
+                    pass
+                if code == 416 and offset > 0 and attempt == 0:
+                    cr_total = _parse_content_range_total(hdrs.get("Content-Range") if hdrs else None)
+                    expected_416_sha = redir_handler.linked_sha256 or _extract_expected_sha256(hdrs)
                     if cr_total > 0 and offset == cr_total:
                         if expected_416_sha and _hash_file_sha256(part_path) != expected_416_sha:
                             self._remove_part_file_safe(part_path)
@@ -1092,6 +1109,9 @@ class ModelDownloadManager:
                     raise RuntimeError(
                         "Integrity check failed (SHA256 mismatch) — corrupted partial file removed. Please retry."
                     )
+
+            if cancel_ev.is_set() or self._stop_event.is_set():
+                return ("aborted", cur_bytes, total_bytes)
 
             os.replace(part_path, dest_path)
             final_total = total_bytes if total_bytes > 0 else cur_bytes
@@ -1264,9 +1284,11 @@ class ModelDownloadManager:
                 return
             rec["status"] = "paused"
             rec["downloaded_bytes"] = cur_bytes
+            eff_total = total_bytes if total_bytes > 0 else int(rec.get("total_bytes") or 0)
             if total_bytes > 0:
                 rec["total_bytes"] = total_bytes
-                rec["pct"] = round(min(99.9, (cur_bytes / total_bytes) * 100.0), 1)
+            if eff_total > 0:
+                rec["pct"] = round(min(99.9, (cur_bytes / eff_total) * 100.0), 1)
             rec["speed_mbps"] = 0.0
             rec["eta_s"] = None
             rec["updated_at"] = time.time()
@@ -1376,7 +1398,8 @@ def delete_sam2_variant(variant: str) -> dict[str, Any]:
     if not vdef:
         raise ValueError(f"Unknown SAM 2.1 variant: {variant}")
     dl_mgr = get_downloader()
-    with dl_mgr._lock:
+    target_dir = config.ROOT_DIR / "models" / vdef["dir_name"]
+    with dl_mgr._lock, sam_wand._session_lock:
         for rec in dl_mgr._items.values():
             if rec.get("catalog_id") == vdef["catalog_id"] and rec.get("status") in (
                 "queued",
@@ -1386,12 +1409,11 @@ def delete_sam2_variant(variant: str) -> dict[str, Any]:
             ):
                 raise DownloadConflictError(f"{vdef['name']} is currently downloading")
 
-    target_dir = config.ROOT_DIR / "models" / vdef["dir_name"]
-    if not target_dir.is_dir():
-        raise FileNotFoundError(f"SAM 2.1 variant directory not found: {key}")
+        if not target_dir.is_dir():
+            raise FileNotFoundError(f"SAM 2.1 variant directory not found: {key}")
 
-    sam_wand.reset_sessions()
-    shutil.rmtree(target_dir)
+        sam_wand.reset_sessions()
+        shutil.rmtree(target_dir)
 
     if config.sam_variant() == key:
         config.save_app_config({"sam_variant": "auto"})

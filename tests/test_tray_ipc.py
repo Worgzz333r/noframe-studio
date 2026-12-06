@@ -153,7 +153,7 @@ class TestTrayIPC(unittest.TestCase):
         ), mock.patch("psutil.wait_procs", return_value=([], [])):
             fs_tray._kill_service("comfy", 8188)
 
-        m_kill_port.assert_called_once_with(8188)
+        m_kill_port.assert_called_once_with(8188, service_key="comfy")
         fake_proc.terminate.assert_called_once_with()
 
     def test_restart_full_kills_services_releases_handles_and_spawns_new_tray(self):
@@ -397,6 +397,53 @@ class TestTrayIPC(unittest.TestCase):
             m_alert.assert_called_once_with(fs_tray._get_service_port("ui", fs_tray.UI_PORT))
         finally:
             fs_tray._SERVICE_ERRORS.clear()
+
+    def test_kill_port_skips_unrelated_foreign_process(self):
+        import psutil
+
+        foreign_proc = mock.MagicMock()
+        foreign_proc.name.return_value = "notepad.exe"
+        foreign_proc.cmdline.return_value = [r"C:\Windows\System32\notepad.exe"]
+        foreign_proc.children.return_value = []
+
+        conn = mock.MagicMock()
+        conn.status = psutil.CONN_LISTEN
+        conn.laddr = mock.MagicMock(port=7870)
+        conn.pid = 42424
+
+        with mock.patch("psutil.net_connections", return_value=[conn]), mock.patch(
+            "psutil.Process", return_value=foreign_proc
+        ):
+            fs_tray._kill_port(7870, service_key="ui")
+
+        foreign_proc.terminate.assert_not_called()
+        foreign_proc.kill.assert_not_called()
+
+    def test_double_quit_is_reentrancy_guarded(self):
+        tray = fs_tray.FSTray.__new__(fs_tray.FSTray)
+        tray._popup = mock.MagicMock()
+        tray._icon = mock.MagicMock()
+        tray._ipc_server = mock.MagicMock()
+        tray.root = mock.MagicMock()
+        tray._running = True
+        tray._quitting = False
+        tray._enqueue_tk = mock.MagicMock()
+
+        class _NoopThread:
+            def __init__(self, target=None, daemon=None):
+                self._target = target
+
+            def start(self):
+                return
+
+        with mock.patch.object(fs_tray, "_cleanup_ipc_file") as m_clean, mock.patch.object(
+            fs_tray.threading, "Thread", side_effect=_NoopThread
+        ):
+            tray._quit()
+            tray._quit()
+
+        m_clean.assert_called_once_with()
+        tray._icon.stop.assert_called_once_with()
 
 
 if __name__ == "__main__":

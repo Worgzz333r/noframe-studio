@@ -17,14 +17,47 @@ from typing import Any, Literal
 
 from fastapi import APIRouter, File, Form, Request, UploadFile
 from fastapi.responses import JSONResponse, Response
-from PIL import Image, UnidentifiedImageError
+from PIL import Image, ImageOps, UnidentifiedImageError
 from pydantic import BaseModel
 
 from fs.core import comfy, config, enhancer, models_manager, pipeline, queue as queue_core, sam_wand
 
 router = APIRouter(tags=["edit"])
+from PIL import Image as _PILImage
+
 log = logging.getLogger(__name__)
 MAX_UPLOAD_BYTES = 40 * 1024 * 1024  # 40 MB per image slot
+_SAFE_IMAGE_MIMES = {
+    "image/png",
+    "image/jpeg",
+    "image/webp",
+}
+
+
+def _safe_media_headers(mime: str, filename: str = "media") -> dict[str, str]:
+    headers = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
+    if mime not in _SAFE_IMAGE_MIMES:
+        safe_name = os.path.basename(filename or "media").replace('"', "_")
+        headers["Content-Disposition"] = f'attachment; filename="{safe_name}"'
+    return headers
+
+
+class _UploadTooLargeError(ValueError):
+    pass
+
+
+async def _read_upload_bytes_limited(upload: UploadFile, limit: int = MAX_UPLOAD_BYTES) -> bytes:
+    chunks: list[bytes] = []
+    total = 0
+    while True:
+        chunk = await upload.read(1024 * 1024)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > limit:
+            raise _UploadTooLargeError("image_too_large")
+        chunks.append(chunk)
+    return b"".join(chunks)
 
 
 def _list_available_models() -> tuple[list[dict[str, Any]], str]:
@@ -125,11 +158,13 @@ def _validate_and_normalize_image_bytes(raw: bytes, slot: str) -> bytes:
     try:
         with Image.open(io.BytesIO(raw)) as im:
             fmt = (im.format or "").upper()
+            orientation = im.getexif().get(274, 1)
             im.load()
-            if fmt == "PNG":
+            if fmt == "PNG" and orientation in (None, 1):
                 return raw
+            oriented = ImageOps.exif_transpose(im)
             buf = io.BytesIO()
-            im.save(buf, format="PNG")
+            oriented.save(buf, format="PNG")
             return buf.getvalue()
     except (UnidentifiedImageError, Image.DecompressionBombError, OSError, ValueError) as exc:
         raise ValueError(f"Invalid image file for '{slot}': {exc}")
@@ -244,7 +279,11 @@ async def post_enhance(
                 cancel_event.set()
                 break
             await asyncio.sleep(0.12)
-        res = await task
+        try:
+            res = await task
+        except asyncio.CancelledError:
+            cancel_event.set()
+            raise
         if isinstance(res, tuple):
             final_prompt, observed = res
         else:
@@ -321,12 +360,13 @@ def get_queue_media(job_id: str, slot: str):
     path = (detail.get("files") or {}).get(slot)
     if not path or not os.path.isfile(path):
         return JSONResponse({"error": "not_found"}, status_code=404)
-    mime = mimetypes.guess_type(path)[0] or "image/png"
+    raw_mime = mimetypes.guess_type(path)[0] or "application/octet-stream"
+    media_type = raw_mime if raw_mime in _SAFE_IMAGE_MIMES else "application/octet-stream"
     try:
         raw = Path(path).read_bytes()
     except OSError:
         return JSONResponse({"error": "not_found"}, status_code=404)
-    return Response(content=raw, media_type=mime, headers={"Cache-Control": "no-store"})
+    return Response(content=raw, media_type=media_type, headers=_safe_media_headers(raw_mime, os.path.basename(path)))
 
 
 @router.post("/api/queue/pause")
@@ -400,13 +440,14 @@ async def post_wand_encode(
         return JSONResponse({"error": "sam_unavailable"}, status_code=503)
     if not image_key or len(image_key) > 128 or orig_w < 0 or orig_h < 0 or orig_w > 8192 or orig_h > 8192:
         return JSONResponse({"error": "invalid_params"}, status_code=400)
-    data = await image.read()
-    if len(data) > MAX_UPLOAD_BYTES:
+    try:
+        data = await _read_upload_bytes_limited(image, MAX_UPLOAD_BYTES)
+    except _UploadTooLargeError:
         return JSONResponse({"error": "image_too_large"}, status_code=413)
     try:
         res = await asyncio.to_thread(sam_wand.encode_image, data, image_key, orig_w, orig_h)
         return res
-    except (ValueError, UnidentifiedImageError):
+    except (ValueError, UnidentifiedImageError, _PILImage.DecompressionBombError):
         return JSONResponse({"error": "invalid_image"}, status_code=400)
     except Exception as exc:
         log.warning("SAM encode failed: %s", exc)
@@ -417,6 +458,8 @@ async def post_wand_encode(
 async def post_wand_segment(body: WandSegmentBody):
     if not sam_wand.is_sam_available():
         return JSONResponse({"error": "sam_unavailable"}, status_code=503)
+    if len(body.points) > 256:
+        return JSONResponse({"error": "too_many_points"}, status_code=400)
 
     pts: list[tuple[float, float, int]] = []
     for p in body.points:

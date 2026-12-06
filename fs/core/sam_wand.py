@@ -12,7 +12,7 @@ from typing import Any
 
 import cv2
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageOps
 
 from fs.core import config
 
@@ -29,14 +29,14 @@ _MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32).reshape(1, 3, 1, 1)
 _STD = np.array([0.229, 0.224, 0.225], dtype=np.float32).reshape(1, 3, 1, 1)
 _MAX_CACHED_IMAGES = 3
 
-_session_lock = threading.Lock()
+_session_lock = threading.RLock()
 _encoder_sess: Any = None
 _decoder_sess: Any = None
 _active_model_name: str | None = None
-_load_failed = False
+_session_gen: int = 0
 
 _cache_lock = threading.Lock()
-_emb_cache: OrderedDict[str, tuple[int, int, tuple[np.ndarray, np.ndarray, np.ndarray]]] = OrderedDict()
+_emb_cache: OrderedDict[str, tuple[int, int, int, tuple[np.ndarray, np.ndarray, np.ndarray]]] = OrderedDict()
 
 
 def _has_model_files(model_dir: Path) -> bool:
@@ -87,20 +87,21 @@ def list_installed_variants() -> dict[str, dict[str, Any]]:
 
 def reset_sessions() -> None:
     """Unload cached ONNX Runtime sessions and image embeddings so variant switches take effect."""
-    global _encoder_sess, _decoder_sess, _active_model_name, _load_failed
+    global _encoder_sess, _decoder_sess, _active_model_name, _session_gen
     with _session_lock:
         _encoder_sess = None
         _decoder_sess = None
         _active_model_name = None
-        _load_failed = False
+        _session_gen += 1
     with _cache_lock:
         _emb_cache.clear()
 
 
 def active_model_name() -> str | None:
     """Return the active (loaded or preferred available) SAM 2.1 variant name."""
-    if _active_model_name is not None:
-        return _active_model_name
+    with _session_lock:
+        if _active_model_name is not None:
+            return _active_model_name
     resolved = _resolve_model_dir()
     return resolved[0] if resolved else None
 
@@ -112,36 +113,31 @@ def is_sam_available() -> bool:
 
 def is_sam_loaded() -> bool:
     """Return True if ONNX Runtime sessions are initialized in memory."""
-    return _encoder_sess is not None and _decoder_sess is not None
+    with _session_lock:
+        return _encoder_sess is not None and _decoder_sess is not None
 
 
-def _ensure_sessions() -> tuple[Any, Any]:
-    global _encoder_sess, _decoder_sess, _active_model_name, _load_failed
-    if _encoder_sess is not None and _decoder_sess is not None:
-        return _encoder_sess, _decoder_sess
+def _ensure_sessions() -> tuple[Any, Any, int]:
+    global _encoder_sess, _decoder_sess, _active_model_name
     with _session_lock:
         if _encoder_sess is not None and _decoder_sess is not None:
-            return _encoder_sess, _decoder_sess
+            return _encoder_sess, _decoder_sess, _session_gen
         resolved = _resolve_model_dir()
-        if _load_failed or resolved is None:
+        if resolved is None:
             raise RuntimeError("SAM 2.1 ONNX model files are not available")
         name, model_dir = resolved
         onnx_dir = model_dir / "onnx"
-        try:
-            import onnxruntime as ort
+        import onnxruntime as ort
 
-            opts = ort.SessionOptions()
-            opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
-            providers = ["CPUExecutionProvider"]
-            enc = ort.InferenceSession(str(onnx_dir / "vision_encoder.onnx"), sess_options=opts, providers=providers)
-            dec = ort.InferenceSession(str(onnx_dir / "prompt_encoder_mask_decoder.onnx"), sess_options=opts, providers=providers)
-            _encoder_sess = enc
-            _decoder_sess = dec
-            _active_model_name = name
-            return enc, dec
-        except Exception:
-            _load_failed = True
-            raise
+        opts = ort.SessionOptions()
+        opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+        providers = ["CPUExecutionProvider"]
+        enc = ort.InferenceSession(str(onnx_dir / "vision_encoder.onnx"), sess_options=opts, providers=providers)
+        dec = ort.InferenceSession(str(onnx_dir / "prompt_encoder_mask_decoder.onnx"), sess_options=opts, providers=providers)
+        _encoder_sess = enc
+        _decoder_sess = dec
+        _active_model_name = name
+        return enc, dec, _session_gen
 
 
 def preload_async() -> None:
@@ -167,14 +163,23 @@ def encode_image(image_bytes: bytes, image_key: str, orig_w: int = 0, orig_h: in
     if orig_w < 0 or orig_h < 0 or orig_w > 8192 or orig_h > 8192:
         raise ValueError("orig_w and orig_h must be within 0..8192")
 
+    with _session_lock:
+        cur_gen = _session_gen
     with _cache_lock:
         if image_key in _emb_cache:
-            w, h, _ = _emb_cache[image_key]
-            _emb_cache.move_to_end(image_key)
-            return {"ok": True, "image_key": image_key, "w": w, "h": h, "cached": True}
+            w, h, emb_gen, _ = _emb_cache[image_key]
+            if emb_gen == cur_gen:
+                _emb_cache.move_to_end(image_key)
+                return {"ok": True, "image_key": image_key, "w": w, "h": h, "cached": True}
+            _emb_cache.pop(image_key, None)
 
     with Image.open(io.BytesIO(image_bytes)) as im:
-        rgb = im.convert("RGB")
+        raw_w, raw_h = im.size
+        if raw_w <= 0 or raw_h <= 0 or raw_w > 8192 or raw_h > 8192:
+            raise ValueError("Image dimensions must be within 1..8192")
+        im.load()
+        oriented = ImageOps.exif_transpose(im)
+        rgb = oriented.convert("RGB")
         src_w, src_h = rgb.size
         target_w = orig_w if orig_w > 0 else src_w
         target_h = orig_h if orig_h > 0 else src_h
@@ -188,12 +193,15 @@ def encode_image(image_bytes: bytes, image_key: str, orig_w: int = 0, orig_h: in
     nchw = np.transpose(arr, (2, 0, 1))[None, ...]
     pixel_values = np.ascontiguousarray((nchw - _MEAN) / _STD, dtype=np.float32)
 
-    enc, _ = _ensure_sessions()
+    enc, _, gen = _ensure_sessions()
     embs = enc.run(None, {"pixel_values": pixel_values})
     emb_tuple = (embs[0], embs[1], embs[2])
 
+    with _session_lock:
+        if _session_gen != gen:
+            raise RuntimeError("SAM model changed during encoding — please retry")
     with _cache_lock:
-        _emb_cache[image_key] = (target_w, target_h, emb_tuple)
+        _emb_cache[image_key] = (target_w, target_h, gen, emb_tuple)
         _emb_cache.move_to_end(image_key)
         while len(_emb_cache) > _MAX_CACHED_IMAGES:
             _emb_cache.popitem(last=False)
@@ -298,7 +306,7 @@ def segment_prompt(
         if entry is None:
             raise KeyError(image_key)
         _emb_cache.move_to_end(image_key)
-        orig_w, orig_h, embs = entry
+        orig_w, orig_h, emb_gen, embs = entry
 
     sx = _INPUT_SIZE / max(1, orig_w)
     sy = _INPUT_SIZE / max(1, orig_h)
@@ -327,7 +335,11 @@ def segment_prompt(
     else:
         boxes = np.zeros((1, 0, 4), dtype=np.float32)
 
-    _, dec = _ensure_sessions()
+    _, dec, cur_gen = _ensure_sessions()
+    if emb_gen != cur_gen:
+        with _cache_lock:
+            _emb_cache.pop(image_key, None)
+        raise KeyError(image_key)
     iou_scores, pred_masks, _ = dec.run(
         None,
         {

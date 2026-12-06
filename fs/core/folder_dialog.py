@@ -71,7 +71,10 @@ def pick_directory(initial_dir: str = "") -> str:
         r.lift()
         r.update()
         if sys.platform == "win32":
-            hwnd = ctypes.windll.user32.GetParent(r.winfo_id()) or r.winfo_id()
+            u32 = ctypes.WinDLL("user32")
+            u32.GetParent.argtypes = (ctypes.c_void_p,)
+            u32.GetParent.restype = ctypes.c_void_p
+            hwnd = u32.GetParent(r.winfo_id()) or r.winfo_id()
             _force_foreground(hwnd)
         picked = filedialog.askdirectory(
             parent=r,

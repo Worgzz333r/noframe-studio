@@ -6,13 +6,16 @@ Does NOT touch legacy ui_settings.json so legacy/gradio branch stays 100% compat
 """
 from __future__ import annotations
 
+import ipaddress
 import json
 import math
 import os
+import re
 import shlex
 import sys
 import threading
 import time
+import uuid
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -74,19 +77,33 @@ DEFAULT_UI_SETTINGS: dict[str, Any] = {
 }
 
 
-def _atomic_write_json(path: Path, data: dict[str, Any]) -> None:
+def atomic_write_text(path: Path, text: str) -> None:
+    """Atomically write UTF-8 text to `path` with fsync and Windows PermissionError retries."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    with open(tmp, "w", encoding="utf-8", newline="\n") as f:
-        json.dump(data, f, ensure_ascii=False, indent=2)
-    for attempt in range(5):
-        try:
-            os.replace(tmp, path)
-            return
-        except PermissionError:
-            if attempt >= 4:
-                raise
-            time.sleep(0.03)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.{uuid.uuid4().hex[:6]}.tmp")
+    try:
+        with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        for attempt in range(8):
+            try:
+                os.replace(tmp, path)
+                return
+            except PermissionError:
+                if attempt >= 7:
+                    raise
+                time.sleep(0.03 * (attempt + 1))
+    finally:
+        if tmp.exists():
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+
+
+def _atomic_write_json(path: Path, data: dict[str, Any]) -> None:
+    atomic_write_text(path, json.dumps(data, ensure_ascii=False, indent=2))
 
 
 def _read_json(path: Path) -> dict[str, Any]:
@@ -124,6 +141,8 @@ def _coerce_value(val: Any, default: Any) -> Any:
             return val.strip().lower() in ("1", "true", "yes", "on")
         return bool(val)
     if isinstance(default, int):
+        if isinstance(val, bool):
+            return default
         try:
             return int(val)
         except (TypeError, ValueError):
@@ -139,9 +158,28 @@ def _coerce_value(val: Any, default: Any) -> Any:
 def _validate_http_url(raw: str, field: str) -> str:
     url = raw.strip().rstrip("/")
     parsed = urlparse(url)
-    if parsed.scheme not in ("http", "https") or not parsed.netloc:
-        raise ValueError(f"{field} must be a valid http:// or https:// URL")
-    return url
+    scheme = (parsed.scheme or "").lower()
+    host = (parsed.hostname or "").strip()
+    if (
+        scheme not in ("http", "https")
+        or not host
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.path
+        or parsed.params
+        or parsed.query
+        or parsed.fragment
+    ):
+        raise ValueError(f"{field} must be a valid http:// or https:// base URL without path, query, or credentials")
+    _ = parsed.port  # raises ValueError if port is invalid/out of range
+    try:
+        ip = ipaddress.ip_address(host)
+        if ip.is_link_local or ip.is_unspecified:
+            raise ValueError(f"{field} cannot target link-local or unspecified IP addresses")
+    except ValueError as exc:
+        if "link-local" in str(exc):
+            raise
+    return f"{scheme}://{parsed.netloc}"
 
 
 _WIN_FORBIDDEN_CHARS = set(':<>"|?*')
@@ -167,12 +205,20 @@ def _is_root_relative(raw: str) -> bool:
     return bool(raw) and raw[0] in ("\\", "/") and not _is_unc_path(raw)
 
 
+_PYTHON_EXE_RX = re.compile(r"^python(?:3(?:\.\d+)?)?(?:\.exe)?$", re.IGNORECASE)
+
+
 def _validate_local_dir(raw: str, field: str) -> str:
     cleaned = raw.strip()
     if not cleaned:
         raise ValueError(f"{field} cannot be empty")
-    if "\x00" in cleaned or _is_unc_path(cleaned) or _is_drive_relative(cleaned):
-        raise ValueError(f"{field} cannot be a network UNC or drive-relative path")
+    if (
+        any(ord(ch) < 32 for ch in cleaned)
+        or _is_unc_path(cleaned)
+        or _is_drive_relative(cleaned)
+        or _is_root_relative(cleaned)
+    ):
+        raise ValueError(f"{field} cannot be a network UNC, root-relative, or drive-relative path")
     return cleaned
 
 
@@ -180,8 +226,23 @@ def _validate_optional_local_path(raw: str, field: str) -> str:
     cleaned = raw.strip()
     if not cleaned:
         return ""
-    if "\x00" in cleaned or _is_unc_path(cleaned) or _is_drive_relative(cleaned):
-        raise ValueError(f"{field} cannot be a network UNC or drive-relative path")
+    if (
+        any(ord(ch) < 32 for ch in cleaned)
+        or _is_unc_path(cleaned)
+        or _is_drive_relative(cleaned)
+        or _is_root_relative(cleaned)
+    ):
+        raise ValueError(f"{field} cannot be a network UNC, root-relative, or drive-relative path")
+    return cleaned
+
+
+def _validate_comfy_python(raw: str) -> str:
+    cleaned = _validate_optional_local_path(raw, "comfy_python")
+    if not cleaned:
+        return ""
+    base = os.path.basename(cleaned.replace("\\", "/"))
+    if not _PYTHON_EXE_RX.fullmatch(base):
+        raise ValueError("comfy_python must point to a python executable (e.g. python.exe)")
     return cleaned
 
 
@@ -247,9 +308,16 @@ def _validate_extra_args(raw: str) -> str:
         raise ValueError("comfy_extra_args cannot exceed 500 characters")
     if cleaned:
         try:
-            shlex.split(cleaned, posix=False)
+            tokens = shlex.split(cleaned, posix=False)
         except ValueError as exc:
             raise ValueError(f"Invalid comfy_extra_args: {exc}") from exc
+        for tok in tokens:
+            flag = tok.strip("\"'").lower()
+            if (
+                flag in ("--port", "--listen", "--enable-cors-header")
+                or flag.startswith(("--port=", "--listen=", "--enable-cors-header="))
+            ):
+                raise ValueError(f"Flag {tok!r} is managed by NoFrame Studio and not allowed in comfy_extra_args")
     return cleaned
 
 
@@ -285,20 +353,22 @@ def get_app_config() -> dict[str, Any]:
 def _read_existing_app_config() -> dict[str, Any]:
     if not APP_CONFIG_PATH.is_file():
         return {}
-    for attempt in range(3):
+    for attempt in range(5):
         try:
             with open(APP_CONFIG_PATH, "r", encoding="utf-8-sig") as f:
                 data = json.load(f)
                 return data if isinstance(data, dict) else {}
         except PermissionError:
-            if attempt < 2:
-                time.sleep(0.03)
+            if attempt < 4:
+                time.sleep(0.03 * (attempt + 1))
                 continue
             if _CONFIG_CACHE is not None:
                 return dict(_CONFIG_CACHE)
             raise
-        except Exception:
-            return {}
+        except Exception as exc:
+            if _CONFIG_CACHE is not None:
+                return dict(_CONFIG_CACHE)
+            raise ValueError(f"Existing {APP_CONFIG_PATH.name} could not be parsed: {exc}") from exc
     return {}
 
 
@@ -322,7 +392,7 @@ def save_app_config(patch: dict[str, Any]) -> dict[str, Any]:
             elif k == "comfy_python":
                 if not isinstance(v, str):
                     raise ValueError("comfy_python must be a string")
-                cur[k] = _validate_optional_local_path(v, k)
+                cur[k] = _validate_comfy_python(v)
             elif k == "vram_profile":
                 if not isinstance(v, str):
                     raise ValueError("vram_profile must be a string")
@@ -345,9 +415,12 @@ def save_app_config(patch: dict[str, Any]) -> dict[str, Any]:
                 if isinstance(v, bool):
                     raise ValueError("history_limit must be a non-negative integer")
                 try:
-                    cur[k] = max(0, int(v))
+                    iv = int(v)
                 except (TypeError, ValueError):
                     raise ValueError("history_limit must be a non-negative integer")
+                if iv < 0:
+                    raise ValueError("history_limit must be a non-negative integer")
+                cur[k] = iv
             elif k == "save_format":
                 cur[k] = "webp" if str(v).lower() == "webp" else "png"
             elif k == "sam_variant":
@@ -362,7 +435,7 @@ def save_app_config(patch: dict[str, Any]) -> dict[str, Any]:
 # ── Dynamic path & URL getters ───────────────────────────────────────────────
 
 def comfy_dir() -> str:
-    return resolve_path(str(cfg("comfy_dir", DEFAULT_APP_CONFIG["comfy_dir"])))
+    return resolve_path(str(cfg("comfy_dir", DEFAULT_APP_CONFIG["comfy_dir"]))) or resolve_path(DEFAULT_APP_CONFIG["comfy_dir"])
 
 
 def comfy_python() -> str:
@@ -403,7 +476,7 @@ def comfy_input() -> str:
 
 
 def llm_dir() -> str:
-    return resolve_path(str(cfg("llm_dir", DEFAULT_APP_CONFIG["llm_dir"])))
+    return resolve_path(str(cfg("llm_dir", DEFAULT_APP_CONFIG["llm_dir"]))) or resolve_path(DEFAULT_APP_CONFIG["llm_dir"])
 
 
 def llm_url() -> str:
@@ -467,7 +540,7 @@ def resolve_comfy_python(cdir: str | None = None) -> str:
 
 
 def history_dir() -> str:
-    return resolve_path(str(cfg("output_dir", DEFAULT_APP_CONFIG["output_dir"])))
+    return resolve_path(str(cfg("output_dir", DEFAULT_APP_CONFIG["output_dir"]))) or resolve_path(DEFAULT_APP_CONFIG["output_dir"])
 
 
 def auto_start_comfy() -> bool:
@@ -596,3 +669,14 @@ def reset_ui_settings() -> dict[str, Any]:
         cur = dict(DEFAULT_UI_SETTINGS)
         _atomic_write_json(UI_SETTINGS_V2_PATH, cur)
         return cur
+
+
+def reset_session_ui_settings() -> dict[str, Any]:
+    """Reset per-session fields (seed, pills, sliders) on server restart, preserving user preferences."""
+    with _LOCK:
+        if not UI_SETTINGS_V2_PATH.is_file():
+            return load_ui_settings()
+        cur = load_ui_settings()
+        if cur.get("seed", -1) == -1 and not cur.get("pills") and not cur.get("sliders"):
+            return cur
+        return save_ui_settings({"seed": -1, "pills": [], "sliders": {}})

@@ -8,6 +8,7 @@ import platform
 import re
 import subprocess
 import sys
+import threading
 import time
 import urllib.request
 from collections import deque
@@ -19,16 +20,18 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from fs import APP_VERSION
-from fs.core import comfy, config, history, queue as queue_core, sam_wand
+from fs.core import comfy, config, env_installer, history, queue as queue_core, sam_wand
 
 router = APIRouter(prefix="/api", tags=["system"])
 
 _HIST_STATS_CACHE: dict[str, Any] = {"dir": "", "ts": 0.0, "val": (0, 0.0)}
 _HIST_STATS_TTL = 10.0
+_HIST_STATS_LOCK = threading.Lock()
 
 
 def _invalidate_history_stats_cache() -> None:
-    _HIST_STATS_CACHE["ts"] = 0.0
+    with _HIST_STATS_LOCK:
+        _HIST_STATS_CACHE["ts"] = 0.0
 
 
 def _tray_ipc_config() -> tuple[str | None, str | None]:
@@ -53,21 +56,18 @@ def _call_tray_ipc(path: str, payload: dict[str, Any] | None = None, timeout: fl
 
 
 def _count_history_records() -> tuple[int, float]:
-    """Count lines in history.jsonl and compute total history folder size in MB (10s TTL cache)."""
+    """Count records in history.jsonl and compute total history folder size in MB (10s TTL cache)."""
     hdir_str = config.history_dir()
     now = time.monotonic()
-    if _HIST_STATS_CACHE["dir"] == hdir_str and (now - _HIST_STATS_CACHE["ts"]) < _HIST_STATS_TTL:
-        return _HIST_STATS_CACHE["val"]
+    with _HIST_STATS_LOCK:
+        if _HIST_STATS_CACHE["dir"] == hdir_str and (now - _HIST_STATS_CACHE["ts"]) < _HIST_STATS_TTL:
+            return _HIST_STATS_CACHE["val"]
 
     hdir = Path(hdir_str)
-    jsonl = hdir / "history.jsonl"
-    count = 0
-    if jsonl.is_file():
-        try:
-            with open(jsonl, "r", encoding="utf-8") as f:
-                count = sum(1 for line in f if line.strip())
-        except Exception:
-            count = 0
+    try:
+        count = len(history.read_all())
+    except Exception:
+        count = 0
     total_bytes = 0
     if hdir.is_dir():
         try:
@@ -80,9 +80,10 @@ def _count_history_records() -> tuple[int, float]:
         except Exception:
             pass
     val = (count, round(total_bytes / (1024 * 1024), 1))
-    _HIST_STATS_CACHE["dir"] = hdir_str
-    _HIST_STATS_CACHE["ts"] = now
-    _HIST_STATS_CACHE["val"] = val
+    with _HIST_STATS_LOCK:
+        _HIST_STATS_CACHE["dir"] = hdir_str
+        _HIST_STATS_CACHE["ts"] = now
+        _HIST_STATS_CACHE["val"] = val
     return val
 
 
@@ -162,6 +163,8 @@ def _python_has_torch(py_path: str) -> bool | None:
     if not py_path or not os.path.isfile(py_path):
         return False
     p = Path(py_path)
+    if not config._PYTHON_EXE_RX.fullmatch(p.name):
+        return False
     for sp_root in (p.parent.parent, p.parent):
         if (sp_root / "Lib" / "site-packages" / "torch").is_dir():
             return True
@@ -249,6 +252,9 @@ def collect_preflight() -> dict[str, Any]:
     if not py_ok:
         py_status = "missing"
         py_detail = f"Not found: {resolved_py or '(empty)'}"
+    elif not env_installer.is_python_home_valid(resolved_py):
+        py_status = "missing"
+        py_detail = f"{resolved_py} ({py_source}) — venv base Python is missing; click Install / Update ComfyUI to repair"
     else:
         has_torch = _python_has_torch(resolved_py)
         if has_torch is False and not comfy_on:
@@ -573,11 +579,16 @@ def post_open_folder(body: OpenFolderBody):
     else:
         return JSONResponse({"error": "invalid_target"}, status_code=400)
 
-    if not folder or folder.startswith("\\\\") or folder.startswith("//"):
+    if not folder or folder.startswith("\\\\") or folder.startswith("//") or os.path.isfile(folder):
         return JSONResponse({"error": "invalid_folder"}, status_code=400)
-    os.makedirs(folder, exist_ok=True)
-    if sys.platform == "win32":
-        os.startfile(folder)  # type: ignore[attr-defined]
+    try:
+        os.makedirs(folder, exist_ok=True)
+        if not os.path.isdir(folder):
+            return JSONResponse({"error": "invalid_folder"}, status_code=400)
+        if sys.platform == "win32":
+            os.startfile(folder)  # type: ignore[attr-defined]
+    except OSError as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
     return {"ok": True, "path": folder}
 
 
@@ -598,14 +609,19 @@ def _resolve_existing_browse_dir(raw: str | None) -> str:
     return str(config.ROOT_DIR)
 
 
+_BROWSE_LOCK = threading.Lock()
+
+
 class BrowseDirBody(BaseModel):
     initial_dir: str | None = None
 
 
 @router.post("/system/browse-dir")
 def post_browse_dir(body: BrowseDirBody):
-    initial = _resolve_existing_browse_dir(body.initial_dir)
+    if not _BROWSE_LOCK.acquire(blocking=False):
+        return JSONResponse({"ok": False, "error": "dialog_already_open"}, status_code=409)
     try:
+        initial = _resolve_existing_browse_dir(body.initial_dir)
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
         out = subprocess.check_output(
             [sys.executable, "-X", "utf8", "-m", "fs.core.folder_dialog", initial],
@@ -618,6 +634,8 @@ def post_browse_dir(body: BrowseDirBody):
         return {"ok": True, "path": out.strip()}
     except Exception as exc:
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
+    finally:
+        _BROWSE_LOCK.release()
 
 
 @router.post("/system/service/{svc}/{action}")
@@ -671,10 +689,20 @@ class ConfigUpdateBody(BaseModel):
 @router.put("/config")
 def put_config(body: ConfigUpdateBody):
     patch = body.model_dump(exclude_none=True, exclude={"confirm"})
+    output_dir_changing = False
+    target_out_resolved = ""
     if "output_dir" in patch:
-        new_out = str(patch["output_dir"]).strip()
+        new_out_raw = str(patch["output_dir"]).strip()
+        try:
+            config._validate_local_dir(new_out_raw, "output_dir")
+        except ValueError as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+        target_out_resolved = config.resolve_path(new_out_raw)
         cur_out = str(config.history_dir()).strip()
-        if new_out and os.path.normcase(os.path.abspath(new_out)) != os.path.normcase(os.path.abspath(cur_out)):
+        if target_out_resolved and os.path.normcase(os.path.abspath(target_out_resolved)) != os.path.normcase(
+            os.path.abspath(cur_out)
+        ):
+            output_dir_changing = True
             snap = queue_core.get_queue().snapshot()
             if snap.get("running") or snap.get("current_job") or (snap.get("items") or []):
                 return JSONResponse(
@@ -687,7 +715,13 @@ def put_config(body: ConfigUpdateBody):
                 )
     if "history_limit" in patch:
         new_lim = int(patch["history_limit"])
-        non_bm_count = history.count_non_bookmarked()
+        if new_lim < 0:
+            return JSONResponse({"ok": False, "error": "history_limit must be >= 0"}, status_code=400)
+        non_bm_count = (
+            history.count_non_bookmarked_in_dir(target_out_resolved)
+            if output_dir_changing and target_out_resolved
+            else history.count_non_bookmarked()
+        )
         if new_lim > 0 and non_bm_count > new_lim and not body.confirm:
             return {
                 "requires_confirm": True,
@@ -719,21 +753,23 @@ class ConfigTestBody(BaseModel):
 
 @router.post("/config/test")
 def post_config_test(body: ConfigTestBody):
-    from urllib.parse import urlparse
-
-    c_url = (body.comfy_url or config.comfy_url()).strip()
-    l_url = (body.llm_url or config.llm_url()).strip()
+    c_url_raw = (body.comfy_url or config.comfy_url()).strip()
+    l_url_raw = (body.llm_url or config.llm_url()).strip()
     c_dir = config.resolve_path(body.comfy_dir) if body.comfy_dir else config.comfy_dir()
     l_dir = config.resolve_path(body.llm_dir) if body.llm_dir else config.llm_dir()
     o_dir = config.resolve_path(body.output_dir) if body.output_dir else config.history_dir()
 
-    def _safe_http(u: str) -> bool:
-        p = urlparse(u)
-        return p.scheme in ("http", "https") and bool(p.netloc)
+    def _safe_http(u: str, field: str) -> str | None:
+        try:
+            return config._validate_http_url(u, field)
+        except ValueError:
+            return None
 
+    c_url = _safe_http(c_url_raw, "comfy_url")
+    l_url = _safe_http(l_url_raw, "llm_url")
     return {
-        "comfy_online": comfy.check_comfy_online(c_url, timeout=2.0) if _safe_http(c_url) else False,
-        "llm_online": comfy.check_llm_online(l_url, timeout=2.0) if _safe_http(l_url) else False,
+        "comfy_online": comfy.check_comfy_online(c_url, timeout=2.0) if c_url else False,
+        "llm_online": comfy.check_llm_online(l_url, timeout=2.0) if l_url else False,
         "comfy_dir_exists": bool(c_dir) and not c_dir.startswith(("\\\\", "//")) and os.path.isdir(c_dir),
         "llm_dir_exists": bool(l_dir) and not l_dir.startswith(("\\\\", "//")) and os.path.isdir(l_dir),
         "output_dir_exists": bool(o_dir) and not o_dir.startswith(("\\\\", "//")) and os.path.isdir(o_dir),
