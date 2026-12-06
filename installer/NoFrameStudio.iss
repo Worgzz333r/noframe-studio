@@ -274,6 +274,65 @@ begin
             FileExists(ExpandConstant('{app}\.venv\.setup_ok'));
 end;
 
+function GetInstalledVersion(): String;
+var
+  Ver: String;
+begin
+  Result := '';
+  if RegQueryStringValue(
+    HKCU,
+    'Software\Microsoft\Windows\CurrentVersion\Uninstall\{8F3D9E4A-2B74-4C9E-A510-7D4C2F91B203}_is1',
+    'DisplayVersion',
+    Ver
+  ) then
+    Result := Trim(Ver);
+end;
+
+function IsUpdatingExistingDir(): Boolean;
+begin
+  Result := FileExists(AddBackslash(WizardDirValue) + 'app_config.json');
+end;
+
+function ShouldSkipPage(PageID: Integer): Boolean;
+begin
+  Result := False;
+  if (PageID = EnginesPage.ID) and IsUpdatingExistingDir() then
+    Result := True;
+end;
+
+function UpdateReadyMemo(
+  Space, NewLine, MemoUserInfoInfo, MemoDirInfo, MemoTypeInfo,
+  MemoComponentsInfo, MemoGroupInfo, MemoTasksInfo: String
+): String;
+var
+  S, OldVer: String;
+begin
+  S := '';
+  if IsUpdatingExistingDir() then
+  begin
+    OldVer := GetInstalledVersion();
+    S := S + 'Update Mode:' + NewLine;
+    if OldVer <> '' then
+      S := S + Space + 'Updating existing installation (v' + OldVer + ' -> v{#MyAppVersion})' + NewLine
+    else
+      S := S + Space + 'Updating existing installation to v{#MyAppVersion}' + NewLine;
+    S := S + Space + 'Your settings, models, pills, sliders, and history will be preserved.' + NewLine + NewLine;
+  end;
+  if MemoUserInfoInfo <> '' then
+    S := S + MemoUserInfoInfo + NewLine + NewLine;
+  if MemoDirInfo <> '' then
+    S := S + MemoDirInfo + NewLine + NewLine;
+  if MemoTypeInfo <> '' then
+    S := S + MemoTypeInfo + NewLine + NewLine;
+  if MemoComponentsInfo <> '' then
+    S := S + MemoComponentsInfo + NewLine + NewLine;
+  if MemoGroupInfo <> '' then
+    S := S + MemoGroupInfo + NewLine + NewLine;
+  if MemoTasksInfo <> '' then
+    S := S + MemoTasksInfo;
+  Result := S;
+end;
+
 procedure CurPageChanged(CurPageID: Integer);
 begin
   if CurPageID = EnginesPage.ID then

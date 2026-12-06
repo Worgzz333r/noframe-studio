@@ -19,7 +19,7 @@ from typing import Any, Callable
 from urllib.parse import urlparse
 
 from fs.core import config
-from fs.core.models_manager import _AutoSpeedGovernor, _set_current_thread_below_normal
+from fs.core.models_manager import _AutoSpeedGovernor, _TokenBucket, _set_current_thread_below_normal
 
 _ALLOWED_HOSTS = {
     "github.com",
@@ -29,9 +29,9 @@ _ALLOWED_HOSTS = {
     "codeload.github.com",
 }
 _USER_AGENT = "NoFrameStudio/0.1.0-beta.1"
-_CHUNK_BYTES = 1024 * 1024
+_CHUNK_BYTES = 256 * 1024
 _WRITE_BUFFER_BYTES = 4 * 1024 * 1024
-_DOWNLOAD_RETRY_DELAYS: tuple[float, ...] = (2.0, 4.0, 8.0, 12.0, 15.0)
+_DOWNLOAD_RETRY_DELAYS: tuple[float, ...] = (3.0, 5.0, 10.0, 15.0, 20.0, 30.0, 30.0, 45.0)
 _EMIT_INTERVAL_S = 0.25
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
 _BELOW_NORMAL_PRIORITY = getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0x00004000) if sys.platform == "win32" else 0
@@ -254,6 +254,7 @@ def _download_file_resumable(
     last_err: Exception | None = None
     total_attempts = len(_DOWNLOAD_RETRY_DELAYS) + 1
     governor = _AutoSpeedGovernor()
+    bucket = _TokenBucket()
     for attempt in range(total_attempts):
         if cancel_ev.is_set():
             raise InterruptedError("Cancelled")
@@ -266,7 +267,7 @@ def _download_file_resumable(
         req = urllib.request.Request(url, headers=headers)
         ev_key = id(cancel_ev)
         try:
-            with _OPENER.open(req, timeout=30.0) as resp:
+            with _OPENER.open(req, timeout=20.0) as resp:
                 with _ACTIVE_RESPS_LOCK:
                     _ACTIVE_RESPS_BY_EVENT[ev_key] = resp
                 try:
@@ -292,33 +293,29 @@ def _download_file_resumable(
                     downloaded = offset
                     on_progress(downloaded, total)
 
-                    last_limit = governor.effective_limit_mbps(config.download_speed_limit_mbps())
-                    throttle_start = time.monotonic()
-                    throttle_bytes = 0
+                    bucket.reset(time.monotonic())
 
                     read_fn = getattr(resp, "read1", None) or resp.read
                     with open(part_path, mode, buffering=_WRITE_BUFFER_BYTES) as f:
                         while True:
                             if cancel_ev.is_set():
                                 raise InterruptedError("Cancelled")
-                            loop_now = time.monotonic()
-                            limit_mbps = governor.effective_limit_mbps(config.download_speed_limit_mbps(), loop_now)
-                            if limit_mbps != last_limit:
-                                throttle_start = loop_now
-                                throttle_bytes = 0
-                                last_limit = limit_mbps
-                            chunk_sz = (128 * 1024) if (0 < limit_mbps < 4) else _CHUNK_BYTES
+                            cfg_limit = config.download_speed_limit_mbps()
+                            limit_mbps = governor.effective_limit_mbps(cfg_limit, time.monotonic())
+                            chunk_sz = (64 * 1024) if (0.0 < limit_mbps < 5.0) else _CHUNK_BYTES
+                            t_read = time.monotonic()
                             chunk = read_fn(chunk_sz)
+                            read_dt = time.monotonic() - t_read
                             if not chunk:
                                 break
+                            if cfg_limit == 0 and read_dt >= governor.SLOW_READ_S:
+                                governor.on_read_stall(read_dt, time.monotonic())
                             f.write(chunk)
                             downloaded += len(chunk)
-                            throttle_bytes += len(chunk)
-                            if limit_mbps > 0:
-                                target_elapsed = throttle_bytes / (limit_mbps * 1024 * 1024)
-                                sleep_s = target_elapsed - (time.monotonic() - throttle_start)
-                                if sleep_s > 0.005 and cancel_ev.wait(sleep_s):
-                                    raise InterruptedError("Cancelled")
+                            limit_mbps = governor.effective_limit_mbps(cfg_limit, time.monotonic())
+                            sleep_s = bucket.consume(len(chunk), limit_mbps, time.monotonic())
+                            if sleep_s > 0.005 and cancel_ev.wait(sleep_s):
+                                raise InterruptedError("Cancelled")
                             on_progress(downloaded, total)
                 finally:
                     with _ACTIVE_RESPS_LOCK:

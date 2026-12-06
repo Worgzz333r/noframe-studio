@@ -463,13 +463,46 @@ function updateVramProfileUI(profile) {
 
 function updateDownloadSpeedUI(mbps) {
   const n = Math.max(0, Math.min(500, Number(mbps || 0) || 0));
-  const lbl = document.getElementById('set-dl-speed-label');
-  if (lbl) lbl.textContent = n === 0 ? 'Speed: Auto' : n >= 500 ? 'Speed: Max' : `Speed: ${n} MB/s`;
-  const menu = document.getElementById('select-dl-speed');
-  if (menu) {
-    menu.querySelectorAll('.select-opt').forEach((opt) => {
-      opt.classList.toggle('selected', Number(opt.dataset.value || 0) === n);
-    });
+  const inp = document.getElementById('set-dl-speed-input');
+  if (inp) inp.value = n > 0 ? String(n) : '';
+}
+
+let speedCommitInFlight = false;
+async function commitDownloadSpeedInput() {
+  const inp = document.getElementById('set-dl-speed-input');
+  if (!inp || speedCommitInFlight) return;
+  const raw = (inp.value || '').trim();
+  let val = 0;
+  if (raw === '' || raw.toLowerCase() === 'auto' || raw === '0') {
+    val = 0;
+  } else if (/^\d+$/.test(raw)) {
+    val = Math.max(1, Math.min(500, parseInt(raw, 10)));
+  } else {
+    updateDownloadSpeedUI(currentConfig?.download_speed_limit_mbps);
+    showToast('Enter 1–500 MB/s or leave empty for Auto', 'err', 2500);
+    return;
+  }
+  const prev = Math.max(0, Math.min(500, Number(currentConfig?.download_speed_limit_mbps || 0) || 0));
+  updateDownloadSpeedUI(val);
+  if (val === prev) return;
+
+  speedCommitInFlight = true;
+  try {
+    const res = await apiFetch('/api/config', { method: 'PUT', json: { download_speed_limit_mbps: val } });
+    if (res?.config) {
+      currentConfig = { ...res.config };
+      updateDownloadSpeedUI(res.config.download_speed_limit_mbps);
+    }
+    showToast(
+      val === 0 ? 'Download speed: Auto (adaptive)' : `Download speed capped at ${val} MB/s`,
+      'ok',
+      2200,
+    );
+  } catch (err) {
+    updateDownloadSpeedUI(prev);
+    showToast(`Failed to update speed limit: ${err.message}`, 'err', 3500);
+  } finally {
+    speedCommitInFlight = false;
   }
 }
 
@@ -2447,32 +2480,6 @@ export async function handleSettingsAction(action, el, ev) {
       return;
     }
 
-    case 'model-speed-limit': {
-      const val = Math.max(0, Math.min(500, Number(el?.dataset?.value || 0) || 0));
-      closeAllDropdowns();
-      try {
-        const res = await apiFetch('/api/config', { method: 'PUT', json: { download_speed_limit_mbps: val } });
-        if (res?.config) {
-          currentConfig = { ...res.config };
-          updateDownloadSpeedUI(res.config.download_speed_limit_mbps);
-        } else {
-          updateDownloadSpeedUI(val);
-        }
-        showToast(
-          val === 0
-            ? 'Download speed: Auto (adaptive)'
-            : val >= 500
-              ? 'Download speed: Max (no auto-throttle)'
-              : `Download speed capped at ${val} MB/s`,
-          'ok',
-          2200,
-        );
-      } catch (err) {
-        showToast(`Failed to update speed limit: ${err.message}`, 'err', 3500);
-      }
-      return;
-    }
-
     case 'model-select-sam': {
       const val = el?.dataset?.value || 'auto';
       closeAllDropdowns();
@@ -2757,6 +2764,18 @@ export function initSettings() {
   const autoLlm = document.getElementById('cfg-auto-llm');
   autoComfy?.addEventListener('change', () => saveConfigPatch({ auto_start_comfy: autoComfy.checked }));
   autoLlm?.addEventListener('change', () => saveConfigPatch({ auto_start_llm: autoLlm.checked }));
+
+  const speedInp = document.getElementById('set-dl-speed-input');
+  if (speedInp) {
+    speedInp.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        speedInp.blur();
+      }
+    });
+    speedInp.addEventListener('change', () => commitDownloadSpeedInput());
+    speedInp.addEventListener('blur', () => commitDownloadSpeedInput());
+  }
 
   for (const id of [
     'cfg-comfy-dir',

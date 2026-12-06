@@ -29,10 +29,10 @@ except Exception:  # pragma: no cover
 
 _ALLOWED_HF_HOSTS = {"huggingface.co", "www.huggingface.co", "hf.co"}
 _MIN_FREE_BUFFER_BYTES = 100 * 1024 * 1024  # 100 MB safety buffer
-_CHUNK_BYTES = 1024 * 1024
+_CHUNK_BYTES = 256 * 1024
 _WRITE_BUFFER_BYTES = 4 * 1024 * 1024
-_HTTP_TIMEOUT_S = 30.0
-_RETRY_DELAYS_S: tuple[float, ...] = (2.0, 4.0, 8.0, 12.0, 15.0)
+_HTTP_TIMEOUT_S = 20.0
+_RETRY_DELAYS_S: tuple[float, ...] = (3.0, 5.0, 10.0, 15.0, 20.0, 30.0, 30.0, 45.0)
 _RETRYABLE_HTTP_CODES = {408, 425, 429, 500, 502, 503, 504}
 _EMIT_INTERVAL_S = 0.35
 _WIN_FORBIDDEN_CHARS = set(':<>"|?*')
@@ -524,6 +524,18 @@ def _parse_content_range_total(header_val: str | None) -> int:
     return 0
 
 
+def _log_dl(msg: str) -> None:
+    try:
+        print(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] [MODELS] {msg}", flush=True)
+    except Exception:
+        pass
+
+
+def _is_dns_or_offline_error(exc: BaseException) -> bool:
+    low = str(exc or "").lower()
+    return any(tok in low for tok in ("11001", "getaddrinfo", "name or service not known", "10051", "10065"))
+
+
 def _is_retryable_download_error(exc: BaseException) -> bool:
     """Return True for transient network/HTTP errors that can safely resume from .part."""
     if isinstance(exc, urllib.error.HTTPError):
@@ -585,29 +597,105 @@ def _read_system_cpu_percent() -> float | None:
         return None
 
 
+class _TokenBucket:
+    """Token-bucket rate limiter with a 0.25s max burst cap (no post-stall catchup flood)."""
+
+    MAX_BURST_S = 0.25
+
+    def __init__(self) -> None:
+        self._tokens = 0.0
+        self._last_ts: float | None = None
+        self._last_rate_bps = 0.0
+
+    def reset(self, now: float | None = None) -> None:
+        self._tokens = 0.0
+        self._last_ts = now
+        self._last_rate_bps = 0.0
+
+    def consume(self, n_bytes: int, limit_mbps: float, now: float | None = None) -> float:
+        t = time.monotonic() if now is None else now
+        if limit_mbps <= 0.0:
+            self.reset(t)
+            return 0.0
+        rate_bps = float(limit_mbps) * 1024.0 * 1024.0
+        max_burst = max(float(64 * 1024), rate_bps * self.MAX_BURST_S)
+        if self._last_ts is None or abs(rate_bps - self._last_rate_bps) > 1.0:
+            self._tokens = 0.0
+            self._last_ts = t
+            self._last_rate_bps = rate_bps
+        else:
+            dt = max(0.0, t - self._last_ts)
+            self._tokens = min(max_burst, self._tokens + dt * rate_bps)
+            self._last_ts = t
+        self._tokens -= float(n_bytes)
+        if self._tokens < 0.0:
+            return (-self._tokens) / rate_bps
+        return 0.0
+
+
 class _AutoSpeedGovernor:
-    """Adaptive download speed governor: throttles on high CPU/Defender load or network drops."""
+    """Slow-start AIMD download speed governor: avoids initial gigabit spikes and remembers drops."""
 
-    CPU_STEPS_MBPS = (0.0, 40.0, 25.0, 15.0)
-    DROP_STEPS_MBPS = (0.0, 25.0, 15.0)
-    HIGH_CPU_PCT = 85.0
-    LOW_CPU_PCT = 70.0
-    SAMPLE_INTERVAL_S = 1.0
+    AUTO_STEPS_MBPS = (5.0, 8.0, 12.0, 15.0, 20.0, 25.0, 35.0, 50.0)
+    START_STEP_IDX = 3  # 15 MB/s safe slow-start
+    DROP_CEILINGS_MBPS = (0.0, 20.0, 12.0, 8.0, 5.0)
+    HIGH_CPU_PCT = 80.0
+    LOW_CPU_PCT = 65.0
+    SAMPLE_INTERVAL_S = 0.5
+    RAMP_UP_S = 5.0
+    COOLDOWN_AFTER_CUT_S = 20.0
+    SLOW_READ_S = 2.0
 
-    def __init__(self, cpu_reader: Callable[[], float | None] | None = None) -> None:
+    def __init__(
+        self,
+        cpu_reader: Callable[[], float | None] | None = None,
+        initial_drop_step: int = 0,
+    ) -> None:
         self._cpu_reader = cpu_reader or _read_system_cpu_percent
+        self._drop_step = max(0, min(len(self.DROP_CEILINGS_MBPS) - 1, int(initial_drop_step)))
+        self._step_idx = self.START_STEP_IDX
+        ceiling = self.DROP_CEILINGS_MBPS[self._drop_step]
+        if ceiling > 0.0:
+            while self._step_idx > 0 and self.AUTO_STEPS_MBPS[self._step_idx] > ceiling:
+                self._step_idx -= 1
         self._last_sample_at: float | None = None
-        self._cpu_step = 0
-        self._calm_ticks = 0
-        self._drop_step = 0
+        self._cooldown_until = 0.0
+        self._calm_since: float | None = None
         try:
             self._cpu_reader()  # prime psutil non-blocking counter
         except Exception:
             pass
 
-    def on_network_drop(self) -> float:
-        self._drop_step = min(len(self.DROP_STEPS_MBPS) - 1, self._drop_step + 1)
-        return self.DROP_STEPS_MBPS[self._drop_step]
+    @property
+    def drop_step(self) -> int:
+        return self._drop_step
+
+    def _current_auto_cap(self) -> float:
+        auto_cap = self.AUTO_STEPS_MBPS[self._step_idx]
+        drop_ceiling = self.DROP_CEILINGS_MBPS[self._drop_step]
+        if drop_ceiling > 0.0:
+            return min(auto_cap, drop_ceiling)
+        return auto_cap
+
+    def on_read_stall(self, read_dt: float, now: float | None = None) -> float | None:
+        if read_dt < self.SLOW_READ_S:
+            return None
+        t = time.monotonic() if now is None else now
+        self._step_idx = max(0, self._step_idx - 2)
+        self._cooldown_until = t + self.COOLDOWN_AFTER_CUT_S
+        self._calm_since = None
+        return self._current_auto_cap()
+
+    def on_network_drop(self, now: float | None = None) -> float:
+        t = time.monotonic() if now is None else now
+        self._drop_step = min(len(self.DROP_CEILINGS_MBPS) - 1, self._drop_step + 1)
+        ceiling = self.DROP_CEILINGS_MBPS[self._drop_step]
+        if ceiling > 0.0:
+            while self._step_idx > 0 and self.AUTO_STEPS_MBPS[self._step_idx] > ceiling:
+                self._step_idx -= 1
+        self._cooldown_until = t + self.COOLDOWN_AFTER_CUT_S
+        self._calm_since = None
+        return ceiling
 
     def effective_limit_mbps(self, configured_mbps: int, now: float | None = None) -> float:
         if configured_mbps > 0:
@@ -624,18 +712,19 @@ class _AutoSpeedGovernor:
                 cpu = None
             if cpu is not None:
                 if cpu >= self.HIGH_CPU_PCT:
-                    self._calm_ticks = 0
-                    self._cpu_step = min(len(self.CPU_STEPS_MBPS) - 1, self._cpu_step + 1)
-                elif cpu <= self.LOW_CPU_PCT and self._cpu_step > 0:
-                    self._calm_ticks += 1
-                    if self._calm_ticks >= 2:
-                        self._cpu_step -= 1
-                        self._calm_ticks = 0
+                    self._step_idx = max(0, self._step_idx - 2)
+                    self._cooldown_until = t + self.COOLDOWN_AFTER_CUT_S
+                    self._calm_since = None
+                elif cpu <= self.LOW_CPU_PCT and t >= self._cooldown_until:
+                    if self._calm_since is None:
+                        self._calm_since = t
+                    elif (t - self._calm_since) >= self.RAMP_UP_S:
+                        self._step_idx = min(len(self.AUTO_STEPS_MBPS) - 1, self._step_idx + 1)
+                        self._calm_since = t
                 else:
-                    self._calm_ticks = 0
+                    self._calm_since = None
 
-        caps = [c for c in (self.CPU_STEPS_MBPS[self._cpu_step], self.DROP_STEPS_MBPS[self._drop_step]) if c > 0.0]
-        return min(caps) if caps else 0.0
+        return self._current_auto_cap()
 
 
 def _wait_cancelable(cancel_ev: threading.Event, stop_ev: threading.Event | None, delay_s: float) -> bool:
@@ -687,6 +776,7 @@ class ModelDownloadManager:
         self._wake_event = threading.Event()
         self._worker: threading.Thread | None = None
         self._allow_localhost_for_tests = allow_localhost_for_tests
+        self._session_drop_step = 0
 
     def set_emitter(self, fn: Callable[[str, dict[str, Any]], None] | None) -> None:
         with self._lock:
@@ -1137,7 +1227,13 @@ class ModelDownloadManager:
         os.makedirs(os.path.dirname(dest_path), exist_ok=True)
         cur_bytes = os.path.getsize(part_path) if os.path.isfile(part_path) else 0
         total_bytes = 0
-        governor = _AutoSpeedGovernor()
+        with self._lock:
+            init_drop = self._session_drop_step
+        governor = _AutoSpeedGovernor(initial_drop_step=init_drop)
+        bucket = _TokenBucket()
+        _log_dl(
+            f"Start {os.path.basename(dest_path)} (offset={cur_bytes}, mode_cfg={config.download_speed_limit_mbps()} MB/s, drop_step={init_drop})"
+        )
 
         for retry_idx in range(len(_RETRY_DELAYS_S) + 1):
             if cancel_ev.is_set() or self._stop_event.is_set():
@@ -1222,8 +1318,7 @@ class ModelDownloadManager:
                 last_emit_bytes = cur_bytes
                 ewma_bps = 0.0
                 last_limit = governor.effective_limit_mbps(config.download_speed_limit_mbps(), started_at)
-                throttle_start = started_at
-                throttle_bytes = 0
+                bucket.reset(started_at)
                 incremental_hash = hashlib.sha256() if (expected_sha256 and start_offset == 0) else None
 
                 if on_progress:
@@ -1237,30 +1332,34 @@ class ModelDownloadManager:
                             out_f.flush()
                             aborted_loop = True
                             break
+                        cfg_limit = config.download_speed_limit_mbps()
                         loop_now = time.monotonic()
-                        limit_mbps = governor.effective_limit_mbps(config.download_speed_limit_mbps(), loop_now)
+                        limit_mbps = governor.effective_limit_mbps(cfg_limit, loop_now)
                         if limit_mbps != last_limit:
-                            throttle_start = loop_now
-                            throttle_bytes = 0
+                            _log_dl(f"{os.path.basename(dest_path)}: limit {last_limit:.0f} -> {limit_mbps:.0f} MB/s")
                             last_limit = limit_mbps
-                        chunk_sz = (128 * 1024) if (0 < limit_mbps < 4) else _CHUNK_BYTES
+                        chunk_sz = (64 * 1024) if (0.0 < limit_mbps < 5.0) else _CHUNK_BYTES
+                        t_read = time.monotonic()
                         chunk = read_fn(chunk_sz)
+                        read_dt = time.monotonic() - t_read
                         if not chunk:
                             break
+                        if cfg_limit == 0 and read_dt >= governor.SLOW_READ_S:
+                            new_cap = governor.on_read_stall(read_dt, time.monotonic())
+                            if new_cap is not None:
+                                _log_dl(f"{os.path.basename(dest_path)}: slow read {read_dt:.1f}s -> cut to {new_cap:.0f} MB/s")
                         out_f.write(chunk)
                         if incremental_hash is not None:
                             incremental_hash.update(chunk)
                         cur_bytes += len(chunk)
-                        throttle_bytes += len(chunk)
 
-                        if limit_mbps > 0:
-                            target_elapsed = throttle_bytes / (limit_mbps * 1024 * 1024)
-                            sleep_s = target_elapsed - (time.monotonic() - throttle_start)
-                            if sleep_s > 0.005:
-                                if _wait_cancelable(cancel_ev, self._stop_event, sleep_s):
-                                    out_f.flush()
-                                    aborted_loop = True
-                                    break
+                        limit_mbps = governor.effective_limit_mbps(cfg_limit, time.monotonic())
+                        sleep_s = bucket.consume(len(chunk), limit_mbps, time.monotonic())
+                        if sleep_s > 0.005:
+                            if _wait_cancelable(cancel_ev, self._stop_event, sleep_s):
+                                out_f.flush()
+                                aborted_loop = True
+                                break
 
                         now = time.monotonic()
                         if (now - last_emit_at) >= _EMIT_INTERVAL_S:
@@ -1296,6 +1395,7 @@ class ModelDownloadManager:
 
                 os.replace(part_path, dest_path)
                 final_total = total_bytes if total_bytes > 0 else cur_bytes
+                _log_dl(f"Done {os.path.basename(dest_path)} ({final_total} bytes)")
                 return ("ok", final_total, final_total)
             except Exception as exc:
                 if cancel_ev.is_set() or self._stop_event.is_set():
@@ -1303,20 +1403,29 @@ class ModelDownloadManager:
                 if _is_retryable_download_error(exc) and retry_idx < len(_RETRY_DELAYS_S):
                     delay = _RETRY_DELAYS_S[retry_idx]
                     drop_cap = governor.on_network_drop()
+                    with self._lock:
+                        self._session_drop_step = max(self._session_drop_step, governor.drop_step)
+                    _log_dl(
+                        f"Retry {retry_idx + 1}/{len(_RETRY_DELAYS_S)} {os.path.basename(dest_path)} "
+                        f"at {cur_bytes} B in {int(round(delay))}s (drop_cap={drop_cap:.0f} MB/s): "
+                        f"{type(exc).__name__} errno={getattr(exc, 'errno', None)} {exc}"
+                    )
                     cap_note = (
                         f" · auto-cap {int(drop_cap)} MB/s"
                         if (config.download_speed_limit_mbps() == 0 and drop_cap > 0)
                         else ""
                     )
+                    prefix = "Waiting for network / DNS" if _is_dns_or_offline_error(exc) else "Network dropped"
                     if on_retry:
                         on_retry(
                             cur_bytes,
                             total_bytes,
-                            f"Network dropped — retrying ({retry_idx + 1}/{len(_RETRY_DELAYS_S)}) in {int(round(delay))}s{cap_note}…",
+                            f"{prefix} — retrying ({retry_idx + 1}/{len(_RETRY_DELAYS_S)}) in {int(round(delay))}s{cap_note}…",
                         )
                     if _wait_cancelable(cancel_ev, self._stop_event, delay):
                         return ("aborted", cur_bytes, total_bytes)
                     continue
+                _log_dl(f"Failed {os.path.basename(dest_path)} at {cur_bytes} B: {type(exc).__name__}: {exc}")
                 raise
             finally:
                 with self._lock:

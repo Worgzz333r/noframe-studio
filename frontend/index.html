@@ -1744,21 +1744,15 @@
               </div>
               <div class="flex items-center gap-2 shrink-0 flex-wrap">
                 <span id="set-models-summary-pill" class="fs-preflight-summary">Scanning…</span>
-                <div class="custom-select" id="set-dl-speed-wrap" title="Auto adapts speed if CPU/Defender spikes or Wi-Fi drops; choose a fixed cap to override">
-                  <button type="button" class="select-btn text-xs !h-7 !py-0 !px-2.5 gap-1.5" data-action="toggle-dropdown" data-menu="select-dl-speed">
-                    <span id="set-dl-speed-label" class="truncate font-mono">Speed: Auto</span>
-                    <svg class="w-3 h-3 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6"/></svg>
-                  </button>
-                  <div class="select-menu" id="select-dl-speed">
-                    <div class="select-opt selected" data-action="model-speed-limit" data-value="0">Auto (Adaptive · Recommended)</div>
-                    <div class="select-opt" data-action="model-speed-limit" data-value="500">Max (No auto-throttle)</div>
-                    <div class="select-opt" data-action="model-speed-limit" data-value="50">50 MB/s</div>
-                    <div class="select-opt" data-action="model-speed-limit" data-value="25">25 MB/s (Wi-Fi safe)</div>
-                    <div class="select-opt" data-action="model-speed-limit" data-value="15">15 MB/s (Gentle)</div>
-                    <div class="select-opt" data-action="model-speed-limit" data-value="10">10 MB/s</div>
-                    <div class="select-opt" data-action="model-speed-limit" data-value="5">5 MB/s</div>
-                  </div>
-                </div>
+                <label id="set-dl-speed-wrap"
+                       class="flex items-center gap-1.5 h-7 px-2.5 rounded-lg border border-[var(--fs-line)] bg-[var(--fs-field)] focus-within:border-[var(--fs-acc)] text-xs font-mono transition-colors"
+                       title="Leave empty for Auto (slow-start adaptive 15–50 MB/s); enter 1–500 MB/s for a fixed limit">
+                  <span class="text-[var(--fs-mut)] select-none">Speed</span>
+                  <input id="set-dl-speed-input" type="text" inputmode="numeric" placeholder="Auto"
+                         autocomplete="off" spellcheck="false" maxlength="3"
+                         class="w-10 bg-transparent text-center text-xs font-mono text-[var(--fs-text-hi)] placeholder:text-[var(--fs-acc)] focus:outline-none" />
+                  <span class="text-[var(--fs-mut)] select-none">MB/s</span>
+                </label>
                 <button type="button" data-action="models-refresh" class="btn btn-sm btn-secondary text-xs !h-7 btn-compact flex items-center gap-1.5">
                   <svg class="w-3.5 h-3.5 text-[var(--fs-acc)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4.067 13.041a8 8 0 1 0 9.925 -8.788c-3.899 -1 -7.935 1.007 -9.425 4.747"/><path d="M4 4v5h5"/></svg>
                   <span>Re-check</span>

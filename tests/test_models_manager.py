@@ -927,10 +927,10 @@ class TestModelsManager(unittest.TestCase):
             mgr.stop(timeout=2.0)
 
     def test_download_speed_limit_config_and_throttling(self) -> None:
-        for good in (0, 25, 500):
+        for good, expected in ((0, 0), (25, 25), (500, 500), ("", 0), ("auto", 0)):
             r = self.client.put("/api/config", headers=HEADERS, json={"download_speed_limit_mbps": good})
-            self.assertEqual(r.status_code, 200, good)
-            self.assertEqual(r.json()["config"]["download_speed_limit_mbps"], good)
+            self.assertEqual(r.status_code, 200, repr(good))
+            self.assertEqual(r.json()["config"]["download_speed_limit_mbps"], expected)
 
         for bad in (-1, 501, True, "fast"):
             r = self.client.put("/api/config", headers=HEADERS, json={"download_speed_limit_mbps": bad})
@@ -973,27 +973,53 @@ class TestModelsManager(unittest.TestCase):
             srv.server_close()
 
     def test_auto_speed_governor_cpu_and_network_drop_adaptation(self) -> None:
-        readings = iter([0.0, 90.0, 92.0, 95.0, 50.0, 45.0, 50.0, 40.0])
-        gov = models_manager._AutoSpeedGovernor(cpu_reader=lambda: next(readings, 40.0))
+        cpu_val = {"v": 40.0}
+        gov = models_manager._AutoSpeedGovernor(cpu_reader=lambda: cpu_val["v"])
 
-        # Initial call initializes sample baseline without throttling
-        self.assertEqual(gov.effective_limit_mbps(0, now=0.0), 0.0)
-        # Step down under sustained >=85% CPU: 0 -> 40 -> 25 -> 15
-        self.assertEqual(gov.effective_limit_mbps(0, now=1.0), 40.0)
-        self.assertEqual(gov.effective_limit_mbps(0, now=2.0), 25.0)
-        self.assertEqual(gov.effective_limit_mbps(0, now=3.0), 15.0)
-        # Calm CPU requires 2 consecutive <=70% ticks per step up: 15 -> 25 -> 40
-        self.assertEqual(gov.effective_limit_mbps(0, now=4.0), 15.0)
-        self.assertEqual(gov.effective_limit_mbps(0, now=5.0), 25.0)
-        self.assertEqual(gov.effective_limit_mbps(0, now=6.0), 25.0)
-        self.assertEqual(gov.effective_limit_mbps(0, now=7.0), 40.0)
+        # Slow-start begins safely at 15 MB/s (never unlimited in Auto)
+        self.assertEqual(gov.effective_limit_mbps(0, now=0.0), 15.0)
 
-        # Network drop imposes persistent session ceiling 25 -> 15 even when CPU is calm
-        self.assertEqual(gov.on_network_drop(), 25.0)
-        self.assertEqual(gov.effective_limit_mbps(0, now=8.0), 25.0)
-        self.assertEqual(gov.on_network_drop(), 15.0)
-        self.assertEqual(gov.effective_limit_mbps(0, now=9.0), 15.0)
+        # Ramp up under sustained <=65% CPU (5s intervals): 15 -> 20 -> 25 -> 35 -> 50 (max Auto cap)
+        self.assertEqual(gov.effective_limit_mbps(0, now=0.5), 15.0)
+        self.assertEqual(gov.effective_limit_mbps(0, now=5.5), 20.0)
+        self.assertEqual(gov.effective_limit_mbps(0, now=10.5), 25.0)
+        self.assertEqual(gov.effective_limit_mbps(0, now=15.5), 35.0)
+        self.assertEqual(gov.effective_limit_mbps(0, now=20.5), 50.0)
+        self.assertEqual(gov.effective_limit_mbps(0, now=25.5), 50.0)
+
+        # High CPU (>=80%) cuts by 2 steps (50 -> 25) and enforces 20s cooldown
+        cpu_val["v"] = 85.0
+        self.assertEqual(gov.effective_limit_mbps(0, now=26.0), 25.0)
+        cpu_val["v"] = 40.0
+        self.assertEqual(gov.effective_limit_mbps(0, now=35.0), 25.0)
+        self.assertEqual(gov.effective_limit_mbps(0, now=45.0), 25.0)
+        self.assertEqual(gov.effective_limit_mbps(0, now=46.0), 25.0)
+        self.assertEqual(gov.effective_limit_mbps(0, now=51.0), 35.0)
+
+        # Slow socket/disk read stall (>=2.0s) cuts speed immediately (35 -> 20)
+        self.assertEqual(gov.on_read_stall(2.5, now=52.0), 20.0)
+
+        # Network drops enforce persistent session ceiling 20 -> 12 -> 8 -> 5
+        self.assertEqual(gov.on_network_drop(now=53.0), 20.0)
+        self.assertEqual(gov.effective_limit_mbps(0, now=53.0), 20.0)
+        self.assertEqual(gov.on_network_drop(now=54.0), 12.0)
+        self.assertEqual(gov.on_network_drop(now=55.0), 8.0)
+        self.assertEqual(gov.on_network_drop(now=56.0), 5.0)
+        self.assertEqual(gov.effective_limit_mbps(0, now=57.0), 5.0)
+
+        # Session drop step persists across a new governor instance (Resume / next model)
+        gov_resumed = models_manager._AutoSpeedGovernor(
+            cpu_reader=lambda: 20.0, initial_drop_step=gov.drop_step
+        )
+        self.assertEqual(gov_resumed.effective_limit_mbps(0, now=0.0), 5.0)
 
         # Explicit user overrides bypass Auto logic
-        self.assertEqual(gov.effective_limit_mbps(50, now=10.0), 50.0)
-        self.assertEqual(gov.effective_limit_mbps(500, now=11.0), 500.0)
+        self.assertEqual(gov.effective_limit_mbps(50, now=60.0), 50.0)
+        self.assertEqual(gov.effective_limit_mbps(500, now=61.0), 500.0)
+
+        # TokenBucket caps post-stall burst credit to 0.25s (no catchup flood)
+        bucket = models_manager._TokenBucket()
+        self.assertGreater(bucket.consume(256 * 1024, 10.0, now=0.0), 0.0)
+        # Even after a 5.0s stall at 10 MB/s, max burst credit is 2.5 MB, so 3 MB must pace
+        sleep_after_stall = bucket.consume(3 * 1024 * 1024, 10.0, now=5.0)
+        self.assertGreater(sleep_after_stall, 0.04)

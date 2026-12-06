@@ -987,6 +987,9 @@ class TestAuditRegressions(unittest.TestCase):
         index_html = (root / "frontend" / "index.html").read_text(encoding="utf-8")
         self.assertIn("Queue Pill</span> at bottom-right", index_html)
         self.assertNotIn("Queue Pill</span> at bottom-left", index_html)
+        self.assertIn('id="set-dl-speed-input"', index_html)
+        self.assertNotIn("--fs-line-1", index_html)
+        self.assertNotIn("--fs-surf-1", index_html)
 
         for doc_name in ("CHANGELOG.md", "README.md"):
             doc_text = (root / doc_name).read_text(encoding="utf-8")
@@ -1001,6 +1004,8 @@ class TestAuditRegressions(unittest.TestCase):
         iss_text = raw.decode("utf-8")
 
         self.assertIn('Type: dirifempty; Name: "{autoprograms}\\{#MyAppName}"', iss_text)
+        self.assertIn("function ShouldSkipPage(", iss_text)
+        self.assertIn("function UpdateReadyMemo(", iss_text)
 
         m = re.search(r"procedure WriteAppConfig;.*?SaveStringToFile", iss_text, flags=re.S)
         self.assertIsNotNone(m, "WriteAppConfig block not found")

@@ -1,7 +1,6 @@
 @echo off
 setlocal EnableExtensions
 cd /d "%~dp0"
-if exist ".venv\.setup_ok" del /f /q ".venv\.setup_ok" >nul 2>&1
 
 set "NO_PAUSE="
 set "AUTO_VRAM="
@@ -12,9 +11,31 @@ for %%A in (%*) do (
 if "%FS_NO_PAUSE%"=="1" set "NO_PAUSE=1"
 
 echo ==================================================
-echo   NoFrame Studio - Setup
+echo   [%DATE% %TIME%] NoFrame Studio - Setup
 echo ==================================================
 echo.
+
+if exist ".venv\Scripts\python.exe" (
+  if exist ".venv\.setup_ok" (
+    if exist ".venv\.req_hash" (
+      ".venv\Scripts\python.exe" -c "import sys" >nul 2>&1
+      if not errorlevel 1 (
+        set "CUR_REQ_HASH="
+        for /f "delims=" %%H in ('".venv\Scripts\python.exe" -c "import hashlib, pathlib; print(hashlib.sha256(pathlib.Path('requirements.txt').read_bytes()).hexdigest())" 2^>nul') do set "CUR_REQ_HASH=%%H"
+        set "OLD_REQ_HASH="
+        set /p OLD_REQ_HASH=<".venv\.req_hash"
+        if defined CUR_REQ_HASH (
+          if /i "%CUR_REQ_HASH%"=="%OLD_REQ_HASH%" (
+            echo [1-2/3] Dependencies unchanged - keeping existing .venv.
+            goto check_config
+          )
+        )
+      )
+    )
+  )
+)
+
+if exist ".venv\.setup_ok" del /f /q ".venv\.setup_ok" >nul 2>&1
 
 if exist "%~dp0tools\uv.exe" (
   set "UV_PYTHON_INSTALL_DIR=%~dp0tools\python"
@@ -103,6 +124,7 @@ if defined AUTO_VRAM (
   "%~dp0.venv\Scripts\python.exe" -c "from fs.core.env_installer import apply_recommended_vram_profile; print('[NoFrame Studio] Auto-selected VRAM profile:', apply_recommended_vram_profile())" 2>nul
 )
 
+"%~dp0.venv\Scripts\python.exe" -c "import hashlib, pathlib; pathlib.Path('.venv/.req_hash').write_text(hashlib.sha256(pathlib.Path('requirements.txt').read_bytes()).hexdigest(), encoding='utf-8')" 2>nul
 echo ok > ".venv\.setup_ok"
 echo.
 echo Setup complete!

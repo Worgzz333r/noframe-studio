@@ -431,10 +431,13 @@ def save_app_config(patch: dict[str, Any]) -> dict[str, Any]:
             elif k == "download_speed_limit_mbps":
                 if isinstance(v, bool):
                     raise ValueError("download_speed_limit_mbps must be an integer between 0 and 500")
-                try:
-                    iv = int(v)
-                except (TypeError, ValueError):
-                    raise ValueError("download_speed_limit_mbps must be an integer between 0 and 500")
+                if isinstance(v, str) and v.strip().lower() in ("", "auto"):
+                    iv = 0
+                else:
+                    try:
+                        iv = int(v)
+                    except (TypeError, ValueError):
+                        raise ValueError("download_speed_limit_mbps must be an integer between 0 and 500")
                 if iv < 0 or iv > 500:
                     raise ValueError("download_speed_limit_mbps must be an integer between 0 and 500")
                 cur[k] = iv
