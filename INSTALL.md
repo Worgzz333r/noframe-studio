@@ -18,7 +18,7 @@ NoFrame Studio is a local **Windows** image generation and masked editing studio
 
 ### Option A — Windows Installer (Recommended)
 
-1. Run **`NoFrameStudio-Setup-<version>.exe`** (per-user install, no administrator rights required).
+1. Download **`NoFrameStudio-Setup-<version>.exe`** from **[GitHub Releases](https://github.com/Worgzz333r/noframe-studio/releases)** and run it (per-user install, no administrator rights required).
    - *Note:* Because the beta installer is unsigned, Windows SmartScreen may show a warning — click **More info → Run anyway** (verify the SHA256 checksum on the GitHub Release page).
 2. Choose an installation folder (default: `%LOCALAPPDATA%\NoFrameStudio`).
 3. Optionally point to existing **ComfyUI** / **`llama.cpp`** folders, or leave them blank to install both inside NoFrame Studio after launch.

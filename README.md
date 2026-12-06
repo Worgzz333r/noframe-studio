@@ -131,7 +131,7 @@ NoFrameStudio/
 
 ### Option A — Windows Installer (Recommended)
 
-1. Run **`NoFrameStudio-Setup-<version>.exe`** (per-user install, no admin rights or system Python required; bundles `uv` for an isolated Python 3.12 runtime).
+1. Download **`NoFrameStudio-Setup-<version>.exe`** from **[GitHub Releases](https://github.com/Worgzz333r/noframe-studio/releases)** and run it (per-user install, no admin rights or system Python required; bundles `uv` for an isolated Python 3.12 runtime).
    - *SmartScreen note:* the beta `.exe` is unsigned, so Windows may prompt *More info → Run anyway*. Verify the SHA256 checksum on the GitHub Release page.
 2. During setup, optionally point to existing **ComfyUI** / **`llama.cpp`** folders, or leave them blank to install directly inside the app.
 3. Launch **NoFrame Studio** from the Start Menu or Desktop shortcut (default UI port `7870`, silent tray launcher with no console window).
