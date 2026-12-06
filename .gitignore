@@ -41,8 +41,11 @@ sliders.json
 sliders.json.tmp
 sliders.json.bak
 
-# локальні ONNX-моделі (SAM 2.1 тощо)
+# локальні ONNX-моделі та runtime-папки
+ComfyUI/
+llm/
 models/
+tools/
 
 # installer build outputs & staging
 dist/

@@ -5,7 +5,7 @@ Launch: .venv/Scripts/pythonw.exe fs_tray.py   (no console window)
 """
 
 from __future__ import annotations
-import os, sys, time, json, queue, secrets, shlex, socket, threading, webbrowser, subprocess, ctypes, ctypes.wintypes, atexit
+import os, sys, time, json, queue, re, secrets, shlex, socket, threading, webbrowser, subprocess, ctypes, ctypes.wintypes, atexit
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import tkinter as tk
 from tkinter import filedialog
@@ -465,7 +465,27 @@ def _is_noframe_ui_alive(port: int, timeout: float = 1.2) -> bool:
 
 
 # ── Завершення процесу на порту ──────────────────────────────────────────────
-def _kill_port(port: int) -> None:
+_PYTHON_EXE_RX = re.compile(r"^python(?:3(?:\.\d+)?)?(?:\.exe)?$", re.IGNORECASE)
+
+
+def _is_expected_service_proc(proc, key: str) -> bool:
+    """Verify a process listening on a port actually belongs to the expected NoFrame Studio service."""
+    try:
+        name = (proc.name() or "").lower()
+        args = proc.cmdline() or []
+    except Exception:
+        return False
+    if key == "ui":
+        ui_target = os.path.normcase(os.path.join(APP_DIR, "app_comfy.py"))
+        return any(os.path.normcase(a) == ui_target for a in args)
+    if key == "comfy":
+        return name.startswith("python") and any(os.path.basename(a).lower() == "main.py" for a in args)
+    if key == "llm":
+        return name == "llama-server.exe"
+    return True
+
+
+def _kill_port(port: int, service_key: str | None = None) -> None:
     try:
         import psutil
         targets = []
@@ -477,6 +497,13 @@ def _kill_port(port: int) -> None:
                 seen_pids.add(conn.pid)
                 try:
                     p = psutil.Process(conn.pid)
+                    if service_key and not _is_expected_service_proc(p, service_key):
+                        print(
+                            f"[FS] Refusing to kill unrelated process on port {port} "
+                            f"(pid={conn.pid}, expected={service_key}).",
+                            flush=True,
+                        )
+                        continue
                     targets.extend(p.children(recursive=True))
                     targets.append(p)
                 except Exception:
@@ -494,6 +521,8 @@ def _kill_port(port: int) -> None:
                 except Exception:
                     pass
     except ImportError:
+        if service_key:
+            return
         subprocess.run(
             ["powershell", "-Command",
              f"Stop-Process -Id (Get-NetTCPConnection -LocalPort {port} -State Listen"
@@ -503,7 +532,7 @@ def _kill_port(port: int) -> None:
 
 def _kill_service(key: str, port: int) -> None:
     """Зупинити сервіс за портом, а якщо залишились завислі процеси без порту — добити їх."""
-    _kill_port(port)
+    _kill_port(port, service_key=key)
     leftovers = _service_procs(key)
     if not leftovers:
         return
@@ -702,6 +731,7 @@ _SERVICE_ERRORS: dict[str, str] = {}
 _SERVICE_ERR_LOCK = threading.Lock()
 _ICON_LOCK = threading.Lock()
 _SERVICE_LOCKS = {k: threading.Lock() for k in ("ui", "comfy", "llm")}
+_QUIT_LOCK = threading.Lock()
 _PORT_ALERT_OPEN = False
 _PORT_ALERT_LOCK = threading.Lock()
 
@@ -738,6 +768,18 @@ def _show_port_conflict_alert(port: int) -> None:
 def _clear_service_error(key: str) -> None:
     with _SERVICE_ERR_LOCK:
         _SERVICE_ERRORS.pop(key, None)
+
+
+def _rotate_log_if_needed(log_path: str, max_bytes: int = 10 * 1024 * 1024, max_days: int = 7) -> None:
+    """Rotate log_path -> log_path.1 when size > max_bytes or mtime > max_days before spawning."""
+    try:
+        if not os.path.isfile(log_path):
+            return
+        st = os.stat(log_path)
+        if st.st_size > max_bytes or max(0.0, time.time() - st.st_mtime) > max_days * 86400:
+            os.replace(log_path, log_path + ".1")
+    except OSError:
+        pass
 
 
 def _log_service_error(key: str, log_filename: str, msg: str) -> None:
@@ -777,6 +819,14 @@ def _build_comfy_cmd(cdir: str) -> tuple[list[str] | None, str | None]:
 
     if not py_exe or not os.path.isfile(py_exe):
         return None, f"ComfyUI Python executable not found: {py_exe}"
+    if not _PYTHON_EXE_RX.fullmatch(os.path.basename(py_exe)):
+        return None, f"Invalid ComfyUI Python executable name: {py_exe}"
+    try:
+        from fs.core import env_installer as _ei
+        if not _ei.is_python_home_valid(py_exe):
+            return None, f"ComfyUI Python venv base Python is missing ({py_exe}) — repair via Settings → Install / Update ComfyUI"
+    except Exception:
+        pass
 
     extra_args: list[str] = []
     if extra_raw:
@@ -804,11 +854,11 @@ def _build_llm_cmd(ldir: str) -> tuple[list[str] | None, str | None]:
             mmproj_path = _cfg.resolve_llm_file(ldir, _cfg.llm_mmproj())
             _, ngl = _cfg.vram_profile_args()
         except Exception:
-            model_path = os.path.join(ldir, "models", "Qwen3-VL-4B-Q4_K_M.gguf")
+            model_path = os.path.join(ldir, "models", "Huihui-Qwen3-VL-4B-Instruct-abliterated-Q4_K_M.gguf")
             mmproj_path = os.path.join(ldir, "models", "mmproj-F16.gguf")
             ngl = 6
     else:
-        model_path = os.path.join(ldir, "models", "Qwen3-VL-4B-Q4_K_M.gguf")
+        model_path = os.path.join(ldir, "models", "Huihui-Qwen3-VL-4B-Instruct-abliterated-Q4_K_M.gguf")
         mmproj_path = os.path.join(ldir, "models", "mmproj-F16.gguf")
         ngl = 6
 
@@ -847,7 +897,9 @@ def _start_comfy() -> bool:
         _log_service_error("comfy", "comfy_log.txt", err or "Failed to build ComfyUI command")
         return False
     try:
-        with open(os.path.join(_logs(), "comfy_log.txt"), "a", encoding="utf-8") as lf:
+        comfy_log = os.path.join(_logs(), "comfy_log.txt")
+        _rotate_log_if_needed(comfy_log)
+        with open(comfy_log, "a", encoding="utf-8") as lf:
             proc = subprocess.Popen(
                 cmd,
                 cwd=cdir,
@@ -874,7 +926,9 @@ def _start_llm() -> bool:
         _log_service_error("llm", "llm_log.txt", err or "Failed to build LLM command")
         return False
     try:
-        with open(os.path.join(_logs(), "llm_log.txt"), "a", encoding="utf-8") as lf:
+        llm_log = os.path.join(_logs(), "llm_log.txt")
+        _rotate_log_if_needed(llm_log)
+        with open(llm_log, "a", encoding="utf-8") as lf:
             proc = subprocess.Popen(
                 cmd,
                 cwd=ldir,
@@ -936,8 +990,20 @@ def _open_ui_in_browser() -> None:
     немає взагалі → ОДНА нова вкладка. os.startfile тут заборонений —
     він клепає нову вкладку на кожен клік."""
     ui_port = _get_service_port("ui", UI_PORT)
-    if not _port_alive(ui_port):
-        _start_ui()
+    if not _is_noframe_ui_alive(ui_port):
+        svc_lock = _SERVICE_LOCKS.get("ui")
+        if svc_lock:
+            if not svc_lock.acquire(blocking=False):
+                return
+            try:
+                if not _is_noframe_ui_alive(ui_port):
+                    _start_ui()
+                elif not _focus_ui_window():
+                    webbrowser.open(f"http://127.0.0.1:{ui_port}")
+            finally:
+                svc_lock.release()
+        else:
+            _start_ui()
         return
     if _focus_ui_window():
         return
@@ -991,7 +1057,9 @@ def _start_ui() -> bool:
         env["FS_TRAY_PORT"] = str(_IPC_PORT)
         env["FS_TRAY_TOKEN"] = _IPC_TOKEN
     try:
-        with open(os.path.join(_logs(), "ui_log.txt"), "a", encoding="utf-8") as lf:
+        ui_log = os.path.join(_logs(), "ui_log.txt")
+        _rotate_log_if_needed(ui_log)
+        with open(ui_log, "a", encoding="utf-8") as lf:
             proc = subprocess.Popen(UI_CMD, cwd=APP_DIR, env=env,
                 stdout=lf, stderr=subprocess.STDOUT, creationflags=NO_WINDOW)
         _job_assign_handle(int(proc._handle))     # смерть трею = смерть UI
@@ -1546,31 +1614,35 @@ class FSTray:
         self._refresh_ui_now()
         threading.Thread(target=self._spawn_clean, args=(i, False), daemon=True).start()
 
-    def _spawn_clean(self, i, expect_stopped: bool = False):
+    def _spawn_clean_locked(self, i, expect_stopped: bool = False):
         key, _, port, path, fn = SERVICES[i]
         eff_port = _get_service_port(key, port)
+        if expect_stopped:
+            for _ in range(40):                    # до 10с на звільнення порту й процесу
+                alive = _port_alive(eff_port, path) if path else _port_alive(eff_port)
+                if not alive and not _service_procs(key):
+                    break
+                time.sleep(0.25)
+        with self._state_lock:
+            self._last_start[key] = time.time()
+        try:
+            ok = fn()
+        except Exception as exc:
+            _log_service_error(key, f"{key}_log.txt", f"Unhandled error starting {key}: {exc}")
+            ok = False
+        if ok is False:
+            with self._state_lock:
+                self._last_start[key] = 0.0
+                self.states[i] = "off"
+            self._refresh_ui_now()
+
+    def _spawn_clean(self, i, expect_stopped: bool = False):
+        key = SERVICES[i][0]
         svc_lock = _SERVICE_LOCKS.get(key)
         if svc_lock:
             svc_lock.acquire()
         try:
-            if expect_stopped:
-                for _ in range(40):                    # до 10с на звільнення порту й процесу
-                    alive = _port_alive(eff_port, path) if path else _port_alive(eff_port)
-                    if not alive and not _service_procs(key):
-                        break
-                    time.sleep(0.25)
-            with self._state_lock:
-                self._last_start[key] = time.time()
-            try:
-                ok = fn()
-            except Exception as exc:
-                _log_service_error(key, f"{key}_log.txt", f"Unhandled error starting {key}: {exc}")
-                ok = False
-            if ok is False:
-                with self._state_lock:
-                    self._last_start[key] = 0.0
-                    self.states[i] = "off"
-                self._refresh_ui_now()
+            self._spawn_clean_locked(i, expect_stopped=expect_stopped)
         finally:
             if svc_lock:
                 svc_lock.release()
@@ -1611,13 +1683,15 @@ class FSTray:
                 svc_lock.acquire()
             try:
                 _kill_service(key, eff_port)
-            finally:
-                if svc_lock:
-                    svc_lock.release()
                 with self._state_lock:
                     self._last_stop[key] = 0.0
                     self._last_start[key] = time.time()
-            self._spawn_clean(i, expect_stopped=True)
+                self._spawn_clean_locked(i, expect_stopped=True)
+            finally:
+                with self._state_lock:
+                    self._last_stop[key] = 0.0
+                if svc_lock:
+                    svc_lock.release()
         threading.Thread(target=_do, daemon=True).start()
 
     def _cb_start_all(self):
@@ -1657,27 +1731,48 @@ class FSTray:
             threading.Thread(target=_do, daemon=True).start()
 
     def _quit(self) -> None:
+        with _QUIT_LOCK:
+            if getattr(self, "_quitting", False):
+                return
+            self._quitting = True
         self._popup.hide()
         self._running = False
-        self._quitting = True
         _cleanup_ipc_file()
         if self._icon:
             try: self._icon.stop()
             except Exception: pass
         def _shutdown():
-            for key, _, port, _, _ in SERVICES:
-                try: _kill_service(key, _get_service_port(key, port))
+            srv = getattr(self, "_ipc_server", None)
+            if srv is not None:
+                try: srv.shutdown()
                 except Exception: pass
+                try: srv.server_close()
+                except Exception: pass
+            kill_threads = []
+            for key, _, port, _, _ in SERVICES:
+                eff_port = _get_service_port(key, port)
+                def _k(k=key, p=eff_port):
+                    try: _kill_service(k, p)
+                    except Exception: pass
+                kt = threading.Thread(target=_k, daemon=True)
+                kt.start()
+                kill_threads.append(kt)
+            for kt in kill_threads:
+                if hasattr(kt, "join"):
+                    kt.join(timeout=10.0)
+            _release_os_handles()
             self._enqueue_tk(self.root.quit)
-            self._quitting = False
-            time.sleep(1.5)
+            time.sleep(0.5)
             os._exit(0)
         threading.Thread(target=_shutdown, daemon=True).start()
 
     def _restart_full(self) -> None:
+        with _QUIT_LOCK:
+            if getattr(self, "_quitting", False):
+                return
+            self._quitting = True
         self._popup.hide()
         self._running = False
-        self._quitting = True
         _cleanup_ipc_file()
         if self._icon:
             try: self._icon.stop()
@@ -1705,7 +1800,6 @@ class FSTray:
             except Exception as exc:
                 print(f"[FS] Failed to restart tray: {exc}", flush=True)
             self._enqueue_tk(self.root.quit)
-            self._quitting = False
             time.sleep(0.5)
             os._exit(0)
         threading.Thread(target=_do_restart, daemon=True).start()

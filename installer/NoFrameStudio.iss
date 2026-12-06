@@ -52,6 +52,7 @@ Source: "..\noframe_studio.ico"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\INSTALL.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\CHANGELOG.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\fs\*"; DestDir: "{app}\fs"; Excludes: "__pycache__,*.pyc"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\frontend\*"; DestDir: "{app}\frontend"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "stage\tools\uv.exe"; DestDir: "{app}\tools"; Flags: ignoreversion
@@ -87,6 +88,23 @@ var
   ComfyHintLbl, LlmHintLbl: TNewStaticText;
   CreatedFreshConfig: Boolean;
 
+function GetFileAttributesW(const lpFileName: String): Cardinal;
+  external 'GetFileAttributesW@kernel32.dll stdcall';
+
+procedure SafeDelTree(const DirPath: String);
+var
+  Attrs: Cardinal;
+begin
+  if not DirExists(DirPath) then
+    Exit;
+  Attrs := GetFileAttributesW(DirPath);
+  { FILE_ATTRIBUTE_REPARSE_POINT = $0400: remove only the junction/symlink, never recurse into target }
+  if (Attrs <> $FFFFFFFF) and ((Attrs and $0400) <> 0) then
+    RemoveDir(DirPath)
+  else
+    DelTree(DirPath, True, True, True);
+end;
+
 function JsonEscape(const S: String): String;
 var
   I: Integer;
@@ -100,7 +118,13 @@ begin
       Result := Result + '\\'
     else if Ch = '"' then
       Result := Result + '\"'
-    else
+    else if Ch = #9 then
+      Result := Result + '\t'
+    else if Ch = #10 then
+      Result := Result + '\n'
+    else if Ch = #13 then
+      Result := Result + '\r'
+    else if Ord(Ch) >= 32 then
       Result := Result + Ch;
   end;
 end;
@@ -245,7 +269,8 @@ end;
 
 function HasVenvReady: Boolean;
 begin
-  Result := FileExists(ExpandConstant('{app}\.venv\Scripts\pythonw.exe'));
+  Result := FileExists(ExpandConstant('{app}\.venv\Scripts\pythonw.exe')) and
+            FileExists(ExpandConstant('{app}\.venv\.setup_ok'));
 end;
 
 procedure CurPageChanged(CurPageID: Integer);
@@ -483,12 +508,12 @@ begin
           DeleteConfigFiles(AppDir);
         if ChkEngines.Checked then
         begin
-          DelTree(AppDir + '\ComfyUI', True, True, True);
-          DelTree(AppDir + '\llm', True, True, True);
-          DelTree(AppDir + '\models', True, True, True);
+          SafeDelTree(AppDir + '\ComfyUI');
+          SafeDelTree(AppDir + '\llm');
+          SafeDelTree(AppDir + '\models');
         end;
         if ChkHistory.Checked then
-          DelTree(AppDir + '\history', True, True, True);
+          SafeDelTree(AppDir + '\history');
         RemoveDir(AppDir + '\fs\api');
         RemoveDir(AppDir + '\fs\core');
         RemoveDir(AppDir + '\fs\prompts');

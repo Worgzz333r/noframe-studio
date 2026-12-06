@@ -3,14 +3,19 @@
   "comfy_python": "",
   "comfy_url": "http://127.0.0.1:8188",
   "comfy_unet": "qwen-image-2.1-UC-int8_convrot.safetensors",
+  "comfy_clip": "qwen3vl_8b_w4a8.safetensors",
+  "comfy_vae": "qwen_image_2.1_vae_bf16.safetensors",
+  "comfy_upscaler": "4x-UltraSharp.pth",
   "llm_dir": "..\\llm",
   "llm_url": "http://127.0.0.1:8081",
   "llm_model": "Huihui-Qwen3-VL-4B-Instruct-abliterated-Q4_K_M.gguf",
   "llm_mmproj": "mmproj-F16.gguf",
   "vram_profile": "8gb",
   "comfy_extra_args": "",
+  "output_dir": "history",
   "auto_start_comfy": true,
   "auto_start_llm": true,
   "history_limit": 0,
-  "save_format": "png"
+  "save_format": "png",
+  "sam_variant": "auto"
 }

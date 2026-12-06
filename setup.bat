@@ -1,6 +1,7 @@
 @echo off
 setlocal EnableExtensions
 cd /d "%~dp0"
+if exist ".venv\.setup_ok" del /f /q ".venv\.setup_ok" >nul 2>&1
 
 set "NO_PAUSE="
 set "AUTO_VRAM="
@@ -17,9 +18,16 @@ echo.
 
 if exist "%~dp0tools\uv.exe" (
   set "UV_PYTHON_INSTALL_DIR=%~dp0tools\python"
+  if exist ".venv\Scripts\python.exe" (
+    ".venv\Scripts\python.exe" -c "import sys" >nul 2>&1
+    if errorlevel 1 (
+      echo [1/3] Existing .venv is broken - recreating via uv ...
+      rmdir /s /q ".venv"
+    )
+  )
   if not exist ".venv\Scripts\python.exe" (
     echo [1/3] Creating isolated Python 3.12 runtime via uv ...
-    "%~dp0tools\uv.exe" venv "%~dp0.venv" --python 3.12 --seed
+    "%~dp0tools\uv.exe" venv "%~dp0.venv" --python 3.12 --seed --python-preference only-managed
     if errorlevel 1 (
       echo [ERROR] Failed to create .venv via uv.
       goto fail
@@ -95,6 +103,7 @@ if defined AUTO_VRAM (
   "%~dp0.venv\Scripts\python.exe" -c "from fs.core.env_installer import apply_recommended_vram_profile; print('[NoFrame Studio] Auto-selected VRAM profile:', apply_recommended_vram_profile())" 2>nul
 )
 
+echo ok > ".venv\.setup_ok"
 echo.
 echo Setup complete!
 echo   1. Launch NoFrame Studio with start_studio.bat or noframe_studio.vbs

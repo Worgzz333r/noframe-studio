@@ -6,6 +6,13 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   test:
     runs-on: windows-latest
@@ -17,10 +24,10 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Python 3.11
+      - name: Set up Python 3.12
         uses: actions/setup-python@v5
         with:
-          python-version: "3.11"
+          python-version: "3.12"
 
       - name: Set up Node.js 20
         uses: actions/setup-node@v4
@@ -35,7 +42,7 @@ jobs:
       - name: Compile Python modules
         shell: pwsh
         run: |
-          $pyFiles = @("app_comfy.py", "fs_tray.py") + (Get-ChildItem fs/api/*.py, fs/core/*.py, tests/*.py | ForEach-Object { $_.FullName })
+          $pyFiles = @("app_comfy.py", "fs_tray.py", "fs/__init__.py") + (Get-ChildItem fs/api/*.py, fs/core/*.py, tests/*.py | ForEach-Object { $_.FullName })
           python -m py_compile $pyFiles
 
       - name: Run unit and integration tests
@@ -51,3 +58,17 @@ jobs:
             node --check $_.FullName
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
+          @'
+          import fs from 'fs';
+          import path from 'path';
+          import vm from 'vm';
+          const files = [
+            ...fs.readdirSync('frontend/js').filter(f => f.endsWith('.js')).map(f => path.join('frontend/js', f)),
+            ...fs.readdirSync('frontend/js/locales').filter(f => f.endsWith('.js')).map(f => path.join('frontend/js/locales', f)),
+          ];
+          for (const f of files) {
+            new vm.SourceTextModule(fs.readFileSync(f, 'utf8'), { identifier: f });
+          }
+          console.log('ES module parse OK:', files.length, 'files');
+          '@ | node --experimental-vm-modules --input-type=module -
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

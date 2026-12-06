@@ -276,7 +276,7 @@
       <div class="svc-row" id="uirow">
         <div class="svc-left">
           <span class="svc-name">NoFrame UI</span>
-          <span class="svc-port">:7870</span>
+          <span class="svc-port" id="ui-port-badge">:7870</span>
         </div>
         <span class="svc-pill"><i class="dot"></i><span id="ui">Starting…</span></span>
       </div>
@@ -284,7 +284,7 @@
       <div class="svc-row" id="comfyrow">
         <div class="svc-left">
           <span class="svc-name">ComfyUI</span>
-          <span class="svc-port">:8188</span>
+          <span class="svc-port" id="comfy-port-badge">:8188</span>
         </div>
         <span class="svc-pill"><i class="dot"></i><span id="comfy">Checking…</span></span>
       </div>
@@ -297,31 +297,63 @@
   </main>
 
 <script>
-const appUrl = 'http://127.0.0.1:7870';
-const appHealthUrl = 'http://127.0.0.1:7870/api/health';
-const comfyUrl = 'http://127.0.0.1:8188/queue';
+function parsePort(raw, fallback) {
+  const n = Number(raw);
+  return Number.isInteger(n) && n >= 1 && n <= 65535 ? n : fallback;
+}
+const params = new URLSearchParams(location.search);
+const uiPort = parsePort(params.get('port'), 7870);
+const comfyPort = parsePort(params.get('comfy_port'), 8188);
+const appUrl = `http://127.0.0.1:${uiPort}`;
+const appHealthUrl = `${appUrl}/api/health`;
+const comfyUrl = `http://127.0.0.1:${comfyPort}/queue`;
+document.getElementById('ui-port-badge').textContent = `:${uiPort}`;
+document.getElementById('comfy-port-badge').textContent = `:${comfyPort}`;
+document.getElementById('open-now').href = appUrl;
+
 const began = Date.now();
-let probing = false;
+let uiProbing = false;
+let comfyProbing = false;
+let redirecting = false;
 let timerId = null;
 
-async function probe(url) {
+async function probe(url, timeoutMs = 1500) {
+  const ctrl = new AbortController();
+  const tid = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
-    await fetch(url + '?_=' + Date.now(), { mode: 'no-cors', cache: 'no-store' });
+    await fetch(url + '?_=' + Date.now(), {
+      mode: 'no-cors',
+      cache: 'no-store',
+      signal: ctrl.signal,
+    });
     return true;
   } catch (_) {
     return false;
+  } finally {
+    clearTimeout(tid);
   }
 }
 
-async function tick() {
-  if (probing) return;
-  probing = true;
+async function pollComfy() {
+  if (comfyProbing || redirecting) return;
+  comfyProbing = true;
   try {
-    const [uiUp, comfyUp] = await Promise.all([probe(appHealthUrl), probe(comfyUrl)]);
+    const comfyUp = await probe(comfyUrl, 1500);
+    if (redirecting) return;
     document.getElementById('comfy').textContent = comfyUp ? 'Online' : 'Waiting…';
     document.getElementById('comfyrow').className = 'svc-row ' + (comfyUp ? 'ready' : '');
+  } finally {
+    comfyProbing = false;
+  }
+}
 
+async function pollUi() {
+  if (uiProbing || redirecting) return;
+  uiProbing = true;
+  try {
+    const uiUp = await probe(appHealthUrl, 1500);
     if (uiUp) {
+      redirecting = true;
       if (timerId) clearInterval(timerId);
       document.getElementById('ui').textContent = 'Ready';
       document.getElementById('uirow').className = 'svc-row ready';
@@ -343,8 +375,13 @@ async function tick() {
       document.getElementById('hint').textContent = 'Check startup logs in logs/ui_log.txt.';
     }
   } finally {
-    probing = false;
+    uiProbing = false;
   }
+}
+
+function tick() {
+  pollUi();
+  pollComfy();
 }
 
 tick();
