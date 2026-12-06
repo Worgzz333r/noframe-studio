@@ -949,6 +949,49 @@ class TestAuditRegressions(unittest.TestCase):
                 self.assertTrue(reloaded["upscale"])
                 self.assertEqual(reloaded["lora"], "my_lora.safetensors")
 
+    def test_launchers_guide_and_docs_beta_checks(self) -> None:
+        import subprocess
+
+        root = Path(__file__).resolve().parents[1]
+        for rel in ("start_studio.bat", "noframe_studio.vbs", "frontend/index.html", "CHANGELOG.md", "README.md"):
+            raw = (root / rel).read_bytes()
+            self.assertFalse(raw.startswith(b"\xef\xbb\xbf"), f"BOM found in {rel}")
+            raw.decode("utf-8")
+
+        bat_text = (root / "start_studio.bat").read_text(encoding="utf-8")
+        vbs_text = (root / "noframe_studio.vbs").read_text(encoding="utf-8")
+        for text, name in ((bat_text, "start_studio.bat"), (vbs_text, "noframe_studio.vbs")):
+            for token in (".setup_ok", "pystray", "fastapi", "uvicorn", "PIL"):
+                self.assertIn(token, text, f"Missing {token} check in {name}")
+
+        # Run start_studio.bat in an isolated temp dir with dummy pythonw.exe & missing deps
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            bat_copy = tmp_dir / "start_studio.bat"
+            bat_copy.write_text(bat_text, encoding="utf-8")
+            pyw = tmp_dir / ".venv" / "Scripts" / "pythonw.exe"
+            pyw.parent.mkdir(parents=True, exist_ok=True)
+            pyw.write_text("", encoding="utf-8")
+
+            proc = subprocess.run(
+                ["cmd", "/c", str(bat_copy)],
+                input="\r\n",
+                text=True,
+                capture_output=True,
+                timeout=10,
+            )
+            self.assertEqual(proc.returncode, 1)
+            combined = proc.stdout + "\n" + proc.stderr
+            self.assertIn("setup.bat", combined)
+
+        index_html = (root / "frontend" / "index.html").read_text(encoding="utf-8")
+        self.assertIn("Queue Pill</span> at bottom-right", index_html)
+        self.assertNotIn("Queue Pill</span> at bottom-left", index_html)
+
+        for doc_name in ("CHANGELOG.md", "README.md"):
+            doc_text = (root / doc_name).read_text(encoding="utf-8")
+            self.assertNotIn("Models & Setup", doc_text)
+
 
 if __name__ == "__main__":
     unittest.main()

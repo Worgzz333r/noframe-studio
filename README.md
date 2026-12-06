@@ -108,7 +108,7 @@ NoFrameStudio/
   - Persistent `fs_jobs.json` + `history/queue_staging/{job_id}/`, depth=1 in ComfyUI, live WebSocket progress (`NODE_PHASES` + `Sampling step/total`) with HTTP fallback, honest pause, reorder, and crash recovery.
 - **Library & Unified Viewer:** filters (`All`, `Bookmarked`, `Model`, `LoRA`), text/seed search, `8x/6x/4x` grid, infinite scroll, lazy WebP thumbs, `Keep last N` protecting bookmarks and shared files, Lightbox Zoom/Pan + Split Compare (`Pick 2` and `Ref vs Result`), `Load in Editor`, `Regenerate (new seed)`.
 - **Studio:** unlimited Prompt Pills and Modifier Sliders (clean start with 1-click **Load Starter Demo Pack**), AI autocomplete with field locks, Export/Import packs (`Merge`/`Replace`).
-- **Models & Setup Manager (`fs/core/models_manager.py`):**
+- **Models Manager (`fs/core/models_manager.py`, `Settings → Models`):**
   - Built-in resumable HuggingFace downloads (`.part`), `X-Linked-Etag` SHA256 integrity verification, optional `HF_TOKEN` / `HUGGINGFACE_HUB_TOKEN` support, 1-click deletion of local models, SAM 2.1 Base+/Tiny management, and live sync between active UNET and **Qwen Edit → Diffusion Model**.
 - **First-Run Onboarding, Diagnostics & Settings:**
   - Startup onboarding banner when required paths/models are missing, live header status pills, VRAM telemetry without `torch`, tray-backed service controls and native `Browse` dialogs, **VRAM Profiles**, **Environment Check**, **Open Logs**, and **Sanitized Copy Diagnostics** (automatically masks local Windows usernames and log prompt payloads).
