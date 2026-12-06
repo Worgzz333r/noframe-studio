@@ -1744,13 +1744,14 @@
               </div>
               <div class="flex items-center gap-2 shrink-0 flex-wrap">
                 <span id="set-models-summary-pill" class="fs-preflight-summary">Scanning…</span>
-                <div class="custom-select" id="set-dl-speed-wrap" title="Cap download bandwidth to prevent Wi-Fi drops or Defender CPU spikes">
+                <div class="custom-select" id="set-dl-speed-wrap" title="Auto adapts speed if CPU/Defender spikes or Wi-Fi drops; choose a fixed cap to override">
                   <button type="button" class="select-btn text-xs !h-7 !py-0 !px-2.5 gap-1.5" data-action="toggle-dropdown" data-menu="select-dl-speed">
-                    <span id="set-dl-speed-label" class="truncate font-mono">Speed: Unlimited</span>
+                    <span id="set-dl-speed-label" class="truncate font-mono">Speed: Auto</span>
                     <svg class="w-3 h-3 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6"/></svg>
                   </button>
                   <div class="select-menu" id="select-dl-speed">
-                    <div class="select-opt selected" data-action="model-speed-limit" data-value="0">Unlimited</div>
+                    <div class="select-opt selected" data-action="model-speed-limit" data-value="0">Auto (Adaptive · Recommended)</div>
+                    <div class="select-opt" data-action="model-speed-limit" data-value="500">Max (No auto-throttle)</div>
                     <div class="select-opt" data-action="model-speed-limit" data-value="50">50 MB/s</div>
                     <div class="select-opt" data-action="model-speed-limit" data-value="25">25 MB/s (Wi-Fi safe)</div>
                     <div class="select-opt" data-action="model-speed-limit" data-value="15">15 MB/s (Gentle)</div>

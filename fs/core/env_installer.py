@@ -19,6 +19,7 @@ from typing import Any, Callable
 from urllib.parse import urlparse
 
 from fs.core import config
+from fs.core.models_manager import _AutoSpeedGovernor, _set_current_thread_below_normal
 
 _ALLOWED_HOSTS = {
     "github.com",
@@ -33,6 +34,7 @@ _WRITE_BUFFER_BYTES = 4 * 1024 * 1024
 _DOWNLOAD_RETRY_DELAYS: tuple[float, ...] = (2.0, 4.0, 8.0, 12.0, 15.0)
 _EMIT_INTERVAL_S = 0.25
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
+_BELOW_NORMAL_PRIORITY = getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0x00004000) if sys.platform == "win32" else 0
 _ALLOWED_CUDA_TAGS = {"cu124", "cu128", "cu130", "cpu"}
 _ALLOWED_LLM_BACKENDS = {"cuda-12.4", "cpu"}
 _MIN_COMFY_FREE_BYTES = 6 * 1024 * 1024 * 1024  # 6 GB
@@ -251,6 +253,7 @@ def _download_file_resumable(
 
     last_err: Exception | None = None
     total_attempts = len(_DOWNLOAD_RETRY_DELAYS) + 1
+    governor = _AutoSpeedGovernor()
     for attempt in range(total_attempts):
         if cancel_ev.is_set():
             raise InterruptedError("Cancelled")
@@ -289,7 +292,7 @@ def _download_file_resumable(
                     downloaded = offset
                     on_progress(downloaded, total)
 
-                    last_limit = config.download_speed_limit_mbps()
+                    last_limit = governor.effective_limit_mbps(config.download_speed_limit_mbps())
                     throttle_start = time.monotonic()
                     throttle_bytes = 0
 
@@ -298,9 +301,10 @@ def _download_file_resumable(
                         while True:
                             if cancel_ev.is_set():
                                 raise InterruptedError("Cancelled")
-                            limit_mbps = config.download_speed_limit_mbps()
+                            loop_now = time.monotonic()
+                            limit_mbps = governor.effective_limit_mbps(config.download_speed_limit_mbps(), loop_now)
                             if limit_mbps != last_limit:
-                                throttle_start = time.monotonic()
+                                throttle_start = loop_now
                                 throttle_bytes = 0
                                 last_limit = limit_mbps
                             chunk_sz = (128 * 1024) if (0 < limit_mbps < 4) else _CHUNK_BYTES
@@ -346,6 +350,7 @@ def _download_file_resumable(
             last_err = exc
 
         if attempt < len(_DOWNLOAD_RETRY_DELAYS):
+            governor.on_network_drop()
             if cancel_ev.wait(_DOWNLOAD_RETRY_DELAYS[attempt]):
                 raise InterruptedError("Cancelled")
 
@@ -669,7 +674,7 @@ class EnvInstaller:
             text=True,
             encoding="utf-8",
             errors="replace",
-            creationflags=_NO_WINDOW,
+            creationflags=_NO_WINDOW | _BELOW_NORMAL_PRIORITY,
         )
         with self._lock:
             self._procs[target] = proc
@@ -790,6 +795,7 @@ class EnvInstaller:
         cancel_ev: threading.Event,
         job_gen: int = 0,
     ) -> None:
+        _set_current_thread_below_normal()
         cache_dir = dest / "_install_cache"
         try:
             self._update_job("comfy", force_emit=True, job_gen=job_gen, phase="Fetching latest ComfyUI release", pct=2.0, detail="Querying GitHub…")
@@ -994,6 +1000,7 @@ class EnvInstaller:
         cancel_ev: threading.Event,
         job_gen: int = 0,
     ) -> None:
+        _set_current_thread_below_normal()
         cache_dir = dest / "_install_cache"
         try:
             self._update_job("llm", force_emit=True, job_gen=job_gen, phase="Fetching latest llama.cpp release", pct=3.0, detail="Querying GitHub…")

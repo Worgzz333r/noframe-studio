@@ -971,3 +971,29 @@ class TestModelsManager(unittest.TestCase):
         finally:
             srv.shutdown()
             srv.server_close()
+
+    def test_auto_speed_governor_cpu_and_network_drop_adaptation(self) -> None:
+        readings = iter([0.0, 90.0, 92.0, 95.0, 50.0, 45.0, 50.0, 40.0])
+        gov = models_manager._AutoSpeedGovernor(cpu_reader=lambda: next(readings, 40.0))
+
+        # Initial call initializes sample baseline without throttling
+        self.assertEqual(gov.effective_limit_mbps(0, now=0.0), 0.0)
+        # Step down under sustained >=85% CPU: 0 -> 40 -> 25 -> 15
+        self.assertEqual(gov.effective_limit_mbps(0, now=1.0), 40.0)
+        self.assertEqual(gov.effective_limit_mbps(0, now=2.0), 25.0)
+        self.assertEqual(gov.effective_limit_mbps(0, now=3.0), 15.0)
+        # Calm CPU requires 2 consecutive <=70% ticks per step up: 15 -> 25 -> 40
+        self.assertEqual(gov.effective_limit_mbps(0, now=4.0), 15.0)
+        self.assertEqual(gov.effective_limit_mbps(0, now=5.0), 25.0)
+        self.assertEqual(gov.effective_limit_mbps(0, now=6.0), 25.0)
+        self.assertEqual(gov.effective_limit_mbps(0, now=7.0), 40.0)
+
+        # Network drop imposes persistent session ceiling 25 -> 15 even when CPU is calm
+        self.assertEqual(gov.on_network_drop(), 25.0)
+        self.assertEqual(gov.effective_limit_mbps(0, now=8.0), 25.0)
+        self.assertEqual(gov.on_network_drop(), 15.0)
+        self.assertEqual(gov.effective_limit_mbps(0, now=9.0), 15.0)
+
+        # Explicit user overrides bypass Auto logic
+        self.assertEqual(gov.effective_limit_mbps(50, now=10.0), 50.0)
+        self.assertEqual(gov.effective_limit_mbps(500, now=11.0), 500.0)

@@ -2,6 +2,7 @@
 """NoFrame Studio — Model registry, local inventory scanner, and resumable HF downloader."""
 from __future__ import annotations
 
+import ctypes
 import errno
 import hashlib
 import http.client
@@ -9,6 +10,7 @@ import os
 import re
 import shutil
 import socket
+import sys
 import threading
 import time
 import urllib.error
@@ -19,6 +21,11 @@ from typing import Any, Callable
 from urllib.parse import urlparse, urlunparse
 
 from fs.core import config, sam_wand
+
+try:
+    import psutil
+except Exception:  # pragma: no cover
+    psutil = None  # type: ignore[assignment]
 
 _ALLOWED_HF_HOSTS = {"huggingface.co", "www.huggingface.co", "hf.co"}
 _MIN_FREE_BUFFER_BYTES = 100 * 1024 * 1024  # 100 MB safety buffer
@@ -558,6 +565,79 @@ def _format_download_error(exc: BaseException) -> str:
     return msg or "Download failed"
 
 
+def _set_current_thread_below_normal() -> None:
+    """Lower current thread scheduling priority on Windows so UI and drivers stay responsive."""
+    if sys.platform != "win32":
+        return
+    try:
+        kernel32 = ctypes.windll.kernel32
+        kernel32.SetThreadPriority(kernel32.GetCurrentThread(), -1)  # THREAD_PRIORITY_BELOW_NORMAL
+    except Exception:
+        pass
+
+
+def _read_system_cpu_percent() -> float | None:
+    if psutil is None:
+        return None
+    try:
+        return float(psutil.cpu_percent(interval=None))
+    except Exception:
+        return None
+
+
+class _AutoSpeedGovernor:
+    """Adaptive download speed governor: throttles on high CPU/Defender load or network drops."""
+
+    CPU_STEPS_MBPS = (0.0, 40.0, 25.0, 15.0)
+    DROP_STEPS_MBPS = (0.0, 25.0, 15.0)
+    HIGH_CPU_PCT = 85.0
+    LOW_CPU_PCT = 70.0
+    SAMPLE_INTERVAL_S = 1.0
+
+    def __init__(self, cpu_reader: Callable[[], float | None] | None = None) -> None:
+        self._cpu_reader = cpu_reader or _read_system_cpu_percent
+        self._last_sample_at: float | None = None
+        self._cpu_step = 0
+        self._calm_ticks = 0
+        self._drop_step = 0
+        try:
+            self._cpu_reader()  # prime psutil non-blocking counter
+        except Exception:
+            pass
+
+    def on_network_drop(self) -> float:
+        self._drop_step = min(len(self.DROP_STEPS_MBPS) - 1, self._drop_step + 1)
+        return self.DROP_STEPS_MBPS[self._drop_step]
+
+    def effective_limit_mbps(self, configured_mbps: int, now: float | None = None) -> float:
+        if configured_mbps > 0:
+            return float(configured_mbps)
+
+        t = time.monotonic() if now is None else now
+        if self._last_sample_at is None:
+            self._last_sample_at = t
+        elif (t - self._last_sample_at) >= self.SAMPLE_INTERVAL_S:
+            self._last_sample_at = t
+            try:
+                cpu = self._cpu_reader()
+            except Exception:
+                cpu = None
+            if cpu is not None:
+                if cpu >= self.HIGH_CPU_PCT:
+                    self._calm_ticks = 0
+                    self._cpu_step = min(len(self.CPU_STEPS_MBPS) - 1, self._cpu_step + 1)
+                elif cpu <= self.LOW_CPU_PCT and self._cpu_step > 0:
+                    self._calm_ticks += 1
+                    if self._calm_ticks >= 2:
+                        self._cpu_step -= 1
+                        self._calm_ticks = 0
+                else:
+                    self._calm_ticks = 0
+
+        caps = [c for c in (self.CPU_STEPS_MBPS[self._cpu_step], self.DROP_STEPS_MBPS[self._drop_step]) if c > 0.0]
+        return min(caps) if caps else 0.0
+
+
 def _wait_cancelable(cancel_ev: threading.Event, stop_ev: threading.Event | None, delay_s: float) -> bool:
     """Sleep up to delay_s in <=0.2s slices; return True if cancelled or stopped."""
     deadline = time.monotonic() + max(0.0, delay_s)
@@ -1024,6 +1104,7 @@ class ModelDownloadManager:
             worker.join(timeout=timeout)
 
     def _worker_loop(self) -> None:
+        _set_current_thread_below_normal()
         while not self._stop_event.is_set():
             dl_id: str | None = None
             with self._lock:
@@ -1056,6 +1137,7 @@ class ModelDownloadManager:
         os.makedirs(os.path.dirname(dest_path), exist_ok=True)
         cur_bytes = os.path.getsize(part_path) if os.path.isfile(part_path) else 0
         total_bytes = 0
+        governor = _AutoSpeedGovernor()
 
         for retry_idx in range(len(_RETRY_DELAYS_S) + 1):
             if cancel_ev.is_set() or self._stop_event.is_set():
@@ -1139,7 +1221,7 @@ class ModelDownloadManager:
                 last_emit_at = started_at
                 last_emit_bytes = cur_bytes
                 ewma_bps = 0.0
-                last_limit = config.download_speed_limit_mbps()
+                last_limit = governor.effective_limit_mbps(config.download_speed_limit_mbps(), started_at)
                 throttle_start = started_at
                 throttle_bytes = 0
                 incremental_hash = hashlib.sha256() if (expected_sha256 and start_offset == 0) else None
@@ -1155,9 +1237,10 @@ class ModelDownloadManager:
                             out_f.flush()
                             aborted_loop = True
                             break
-                        limit_mbps = config.download_speed_limit_mbps()
+                        loop_now = time.monotonic()
+                        limit_mbps = governor.effective_limit_mbps(config.download_speed_limit_mbps(), loop_now)
                         if limit_mbps != last_limit:
-                            throttle_start = time.monotonic()
+                            throttle_start = loop_now
                             throttle_bytes = 0
                             last_limit = limit_mbps
                         chunk_sz = (128 * 1024) if (0 < limit_mbps < 4) else _CHUNK_BYTES
@@ -1219,11 +1302,17 @@ class ModelDownloadManager:
                     return ("aborted", cur_bytes, total_bytes)
                 if _is_retryable_download_error(exc) and retry_idx < len(_RETRY_DELAYS_S):
                     delay = _RETRY_DELAYS_S[retry_idx]
+                    drop_cap = governor.on_network_drop()
+                    cap_note = (
+                        f" · auto-cap {int(drop_cap)} MB/s"
+                        if (config.download_speed_limit_mbps() == 0 and drop_cap > 0)
+                        else ""
+                    )
                     if on_retry:
                         on_retry(
                             cur_bytes,
                             total_bytes,
-                            f"Network dropped — retrying ({retry_idx + 1}/{len(_RETRY_DELAYS_S)}) in {int(round(delay))}s…",
+                            f"Network dropped — retrying ({retry_idx + 1}/{len(_RETRY_DELAYS_S)}) in {int(round(delay))}s{cap_note}…",
                         )
                     if _wait_cancelable(cancel_ev, self._stop_event, delay):
                         return ("aborted", cur_bytes, total_bytes)

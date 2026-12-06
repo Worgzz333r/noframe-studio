@@ -464,7 +464,7 @@ function updateVramProfileUI(profile) {
 function updateDownloadSpeedUI(mbps) {
   const n = Math.max(0, Math.min(500, Number(mbps || 0) || 0));
   const lbl = document.getElementById('set-dl-speed-label');
-  if (lbl) lbl.textContent = n > 0 ? `Speed: ${n} MB/s` : 'Speed: Unlimited';
+  if (lbl) lbl.textContent = n === 0 ? 'Speed: Auto' : n >= 500 ? 'Speed: Max' : `Speed: ${n} MB/s`;
   const menu = document.getElementById('select-dl-speed');
   if (menu) {
     menu.querySelectorAll('.select-opt').forEach((opt) => {
@@ -2458,7 +2458,15 @@ export async function handleSettingsAction(action, el, ev) {
         } else {
           updateDownloadSpeedUI(val);
         }
-        showToast(val > 0 ? `Download speed capped at ${val} MB/s` : 'Download speed limit removed (Unlimited)', 'ok', 2200);
+        showToast(
+          val === 0
+            ? 'Download speed: Auto (adaptive)'
+            : val >= 500
+              ? 'Download speed: Max (no auto-throttle)'
+              : `Download speed capped at ${val} MB/s`,
+          'ok',
+          2200,
+        );
       } catch (err) {
         showToast(`Failed to update speed limit: ${err.message}`, 'err', 3500);
       }
