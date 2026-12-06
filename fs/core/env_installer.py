@@ -293,6 +293,7 @@ def _download_file_resumable(
                     throttle_start = time.monotonic()
                     throttle_bytes = 0
 
+                    read_fn = getattr(resp, "read1", None) or resp.read
                     with open(part_path, mode, buffering=_WRITE_BUFFER_BYTES) as f:
                         while True:
                             if cancel_ev.is_set():
@@ -303,7 +304,7 @@ def _download_file_resumable(
                                 throttle_bytes = 0
                                 last_limit = limit_mbps
                             chunk_sz = (128 * 1024) if (0 < limit_mbps < 4) else _CHUNK_BYTES
-                            chunk = resp.read(chunk_sz)
+                            chunk = read_fn(chunk_sz)
                             if not chunk:
                                 break
                             f.write(chunk)

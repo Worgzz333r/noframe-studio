@@ -390,7 +390,11 @@ class TestModelsManager(unittest.TestCase):
                 slot="llm_model",
                 activate=False,
             )
-            time.sleep(0.15)
+            part3 = self._llm_dir / "models/paused_model.gguf.part"
+            part_deadline = time.monotonic() + 3.0
+            while time.monotonic() < part_deadline and not part3.is_file():
+                time.sleep(0.05)
+            time.sleep(0.1)
             mgr.pause_download(dl3["id"])
             deadline = time.monotonic() + 5.0
             while time.monotonic() < deadline:

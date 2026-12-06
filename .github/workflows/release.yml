@@ -136,19 +136,19 @@ jobs:
             $repo = "${{ github.repository }}"
             $sumsText = (Get-Content "dist\SHA256SUMS.txt" -Raw).Trim()
             $sizeMb = [Math]::Round($exe.Length / 1MB, 1)
-            $notes = @"
-### Download
-- **[$($exe.Name)](https://github.com/$repo/releases/download/$tag/$($exe.Name))** — Windows 10 / 11 (64-bit) Installer ($sizeMb MB)
-- **[SHA256SUMS.txt](https://github.com/$repo/releases/download/$tag/SHA256SUMS.txt)**
-
-> *Note:* While this release is a **Draft**, download directly from **Assets** below. Because the beta installer is unsigned, Windows SmartScreen may show *More info -> Run anyway*.
-
-### Checksum (`SHA256`)
-``````text
-$sumsText
-``````
-"@
-            $notes | gh release create "$tag" $exe.FullName "dist\SHA256SUMS.txt" --draft @preFlag --title "NoFrame Studio $tag" --notes-file - --generate-notes
+            $notesLines = @(
+              "### Download",
+              "- **[$($exe.Name)](https://github.com/$repo/releases/download/$tag/$($exe.Name))** — Windows 10 / 11 (64-bit) Installer ($sizeMb MB)",
+              "- **[SHA256SUMS.txt](https://github.com/$repo/releases/download/$tag/SHA256SUMS.txt)**",
+              "",
+              "> *Note:* While this release is a **Draft**, download directly from **Assets** below. Because the beta installer is unsigned, Windows SmartScreen may show *More info -> Run anyway*.",
+              "",
+              '### Checksum (`SHA256`)',
+              '```text',
+              $sumsText,
+              '```'
+            )
+            ($notesLines -join "`n") | gh release create "$tag" $exe.FullName "dist\SHA256SUMS.txt" --draft @preFlag --title "NoFrame Studio $tag" --notes-file - --generate-notes
           } else {
             gh release upload "$tag" $exe.FullName "dist\SHA256SUMS.txt" --clobber
           }

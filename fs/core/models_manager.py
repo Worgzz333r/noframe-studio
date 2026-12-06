@@ -1148,6 +1148,7 @@ class ModelDownloadManager:
                     on_progress(cur_bytes, total_bytes, 0.0)
 
                 aborted_loop = False
+                read_fn = getattr(resp, "read1", None) or resp.read
                 with open(part_path, mode, buffering=_WRITE_BUFFER_BYTES) as out_f:
                     while True:
                         if cancel_ev.is_set() or self._stop_event.is_set():
@@ -1160,7 +1161,7 @@ class ModelDownloadManager:
                             throttle_bytes = 0
                             last_limit = limit_mbps
                         chunk_sz = (128 * 1024) if (0 < limit_mbps < 4) else _CHUNK_BYTES
-                        chunk = resp.read(chunk_sz)
+                        chunk = read_fn(chunk_sz)
                         if not chunk:
                             break
                         out_f.write(chunk)
