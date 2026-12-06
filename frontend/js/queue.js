@@ -78,8 +78,6 @@ export function renderQueue(q) {
   wrap.classList.toggle('is-idle', !active);
   const pillBtn = wrap.querySelector('.queue-pill-btn');
   if (pillBtn) pillBtn.classList.toggle('is-paused', paused && active);
-  const card1 = wrap.querySelector('.film-card.card-1');
-  if (card1) card1.classList.toggle('is-paused', paused || finishing);
 
   // Collapsed pill: toggle idle vs active view
   const idlePill = document.getElementById('qv3-card-idle-content');

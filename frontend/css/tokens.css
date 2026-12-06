@@ -45,6 +45,22 @@
       -webkit-font-smoothing: antialiased;
     }
 
+    html.fs-scroll-lock {
+      overflow: hidden !important;
+      overflow-y: hidden !important;
+      overscroll-behavior: none;
+    }
+
+    body.fs-scroll-lock {
+      position: fixed !important;
+      left: 0;
+      right: 0;
+      top: var(--fs-lock-top, 0px);
+      width: 100%;
+      overflow: hidden !important;
+      overscroll-behavior: none;
+    }
+
     /* ========================================================================= */
     /* GHOST / AUTO-FADE MINIMALIST SCROLLBARS (Active on area hover & scroll)   */
     /* ========================================================================= */

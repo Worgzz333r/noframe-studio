@@ -52,6 +52,7 @@ let envPollTimer = null;
 const envJobsMap = new Map();
 let initialHydrated = false;
 let downloadsExpanded = false;
+let lastBarActionsSig = '';
 let onboardingDismissed = false;
 try {
   onboardingDismissed = sessionStorage.getItem('fs_onboarding_dismissed') === '1';
@@ -307,13 +308,13 @@ export function renderSystemStats(stats) {
   if (hdrComfyLbl) hdrComfyLbl.textContent = `ComfyUI ${comfyPort}`;
   if (hdrLlmLbl) hdrLlmLbl.textContent = `${llmName} ${llmPort}`;
 
-  // Sync active LLM model name across overlays, Studio buttons, and Settings row
+  // Sync active LLM model name across overlays, Studio tooltips, and Settings row
   const fpLbl = document.getElementById('final-prompt-loader-label');
   if (fpLbl) fpLbl.textContent = `Enhancing prompt with ${llmName}…`;
-  const pillCompLbl = document.getElementById('btn-pill-complete-label');
-  if (pillCompLbl) pillCompLbl.textContent = `Complete with ${llmName}`;
-  const slCompLbl = document.getElementById('btn-slider-complete-label');
-  if (slCompLbl) slCompLbl.textContent = `Complete with ${llmName}`;
+  const pillCompBtn = document.getElementById('btn-pill-complete');
+  if (pillCompBtn) pillCompBtn.title = `Auto-fill unlocked pill fields with ${llmName}`;
+  const slCompBtn = document.getElementById('btn-slider-complete');
+  if (slCompBtn) slCompBtn.title = `Auto-fill unlocked slider fields with ${llmName}`;
   const svcComfyDesc = document.getElementById('svc-comfy-model-desc');
   if (svcComfyDesc) svcComfyDesc.textContent = activeUnet;
   const svcDesc = document.getElementById('svc-llm-model-desc');
@@ -942,14 +943,23 @@ function updateDownloadsSummaryBar(items) {
   }
 
   if (barActions) {
-    const btns = [];
-    if (primary && (primary.status === 'downloading' || primary.status === 'queued')) {
-      btns.push(`<button type="button" data-action="model-download-pause" data-dl-id="${esc(primary.id)}" class="btn btn-sm btn-secondary text-[11px] !h-6 !px-2">Pause</button>`);
-      btns.push(`<button type="button" data-action="model-download-cancel" data-dl-id="${esc(primary.id)}" class="btn btn-sm btn-secondary fs-dl-cancel-btn text-[11px] !h-6 !px-2" title="Cancel download & delete .part">Cancel</button>`);
-    } else if (clearableCnt > 0) {
-      btns.push(`<button type="button" data-action="model-downloads-clear" class="btn btn-sm btn-secondary text-[11px] !h-6 !px-2">Clear</button>`);
+    const isActivePrimary = Boolean(primary && (primary.status === 'downloading' || primary.status === 'queued'));
+    const sig = isActivePrimary
+      ? `active:${primary.id}:${primary.status}`
+      : clearableCnt > 0
+        ? 'clear'
+        : 'none';
+    if (sig !== lastBarActionsSig) {
+      lastBarActionsSig = sig;
+      const btns = [];
+      if (isActivePrimary) {
+        btns.push(`<button type="button" data-action="model-download-pause" data-dl-id="${esc(primary.id)}" class="btn btn-sm btn-secondary text-[11px] !h-6 !px-2">Pause</button>`);
+        btns.push(`<button type="button" data-action="model-download-cancel" data-dl-id="${esc(primary.id)}" class="btn btn-sm btn-secondary fs-dl-cancel-btn text-[11px] !h-6 !px-2" title="Cancel download & delete .part">Cancel</button>`);
+      } else if (clearableCnt > 0) {
+        btns.push(`<button type="button" data-action="model-downloads-clear" class="btn btn-sm btn-secondary text-[11px] !h-6 !px-2">Clear</button>`);
+      }
+      barActions.innerHTML = btns.join('');
     }
-    barActions.innerHTML = btns.join('');
   }
 }
 
@@ -961,6 +971,7 @@ function renderDownloadsList() {
   const items = Array.from(downloadsMap.values());
   if (!items.length) {
     downloadsExpanded = false;
+    lastBarActionsSig = '';
     wrap.classList.add('hidden');
     listEl.innerHTML = '';
     updateModelsNavBadge();
@@ -1714,7 +1725,14 @@ export async function loadEnvStatus() {
       const data = await apiFetch('/api/env/status');
       if (data?.jobs) {
         for (const k of ['comfy', 'llm']) {
-          if (data.jobs[k]) envJobsMap.set(k, data.jobs[k]);
+          const nextJob = data.jobs[k];
+          if (!nextJob) continue;
+          const prevJob = envJobsMap.get(k);
+          if (prevJob?.status === 'running' && nextJob.status !== 'running') {
+            onEnvInstallEvent(nextJob);
+          } else {
+            envJobsMap.set(k, nextJob);
+          }
         }
       }
       renderEnvStatus(data);
@@ -1744,7 +1762,10 @@ export function onEnvInstallEvent(job) {
     loadModelsInventory({ force: true });
     loadPreflight({ autoExpandOnIssue: false, force: true });
     apiFetch('/api/config').then((cfg) => {
-      if (cfg) applyConfigToForm(cfg);
+      if (cfg) {
+        currentConfig = cfg;
+        if (!state.settingsDirty) applyConfigToForm(cfg);
+      }
     }).catch(() => {});
   } else if (job.status === 'error' && prev?.status !== 'error') {
     showToast(`${job.target === 'comfy' ? 'ComfyUI' : 'llama.cpp'} install failed: ${job.error || 'Unknown error'}`, 'err', 4500);
@@ -1760,6 +1781,22 @@ async function refreshSystemStatusOnly() {
     renderSystemStats(status);
   } catch (err) {
     console.error('[settings status refresh]', err);
+  }
+}
+
+export function onSseReconnected() {
+  refreshSystemStatusOnly();
+  const hasRunningEnv =
+    envJobsMap.get('comfy')?.status === 'running' ||
+    envJobsMap.get('llm')?.status === 'running';
+  if (hasRunningEnv) {
+    loadEnvStatus().catch(() => {});
+  }
+  const hasActiveDl = Array.from(downloadsMap.values()).some((d) =>
+    ['queued', 'downloading', 'pausing', 'cancelling'].includes(d?.status)
+  );
+  if (hasActiveDl) {
+    pollDownloadsOnce().catch(() => {});
   }
 }
 

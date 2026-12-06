@@ -10,8 +10,10 @@ import {
   isConfirmModalOpen,
   handleConfirmModalKey,
   initTooltips,
+  lockPageScroll,
+  unlockPageScroll,
 } from './dom.js';
-import { connectSSE } from './api.js';
+import { apiFetch, connectSSE } from './api.js';
 import {
   initSettings,
   loadSettingsData,
@@ -24,11 +26,20 @@ import {
   switchSettingsSection,
   onModelDownloadEvent,
   onEnvInstallEvent,
+  onSseReconnected as onSettingsSseReconnected,
 } from './settings.js';
 import { initStudio, loadStudioData, handleStudioAction, switchStudioSubtab, syncStudioSubtabSlider, flushStudioDrafts } from './studio.js';
 import { initLibrary, loadLibraryData, handleLibraryAction, handleLibraryKey, isDeleteModalOpen, onLeaveLibraryTab } from './library.js';
 import { initViewer, handleViewerAction, handleViewerKey, isViewerOpen } from './viewer.js';
-import { initCanvas, handleCanvasAction, handleCanvasKey, isCanvasFullscreen } from './canvas.js';
+import {
+  initCanvas,
+  handleCanvasAction,
+  handleCanvasKey,
+  isCanvasFullscreen,
+  getCanvasState,
+  sessionIdbClearAll,
+  restoreCanvasSession,
+} from './canvas.js';
 import {
   initEdit,
   refreshEditCatalogs,
@@ -38,7 +49,9 @@ import {
   onEditQueueState,
   onEditJobDone,
   onEditJobError,
+  onEditSseReconnected,
   registerEditNavCallbacks,
+  restoreEditSession,
 } from './edit.js';
 import { initQueue, renderQueue, setQueueExpanded, handleQueueAction, markQueueLiveUpdate } from './queue.js';
 
@@ -133,18 +146,32 @@ export function switchTab(tabKey, { animate = true } = {}) {
   }
 }
 
+let guidePrevFocus = null;
+
 function openGuideModal() {
   const modal = document.getElementById('guide-modal');
   if (!modal) return;
+  const wasOpen = Boolean(state.guideOpen);
+  guidePrevFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  modal.removeAttribute('aria-hidden');
   modal.classList.add('is-open');
   setState({ guideOpen: true });
+  if (!wasOpen) lockPageScroll();
+  modal.querySelector('[data-action="close-guide"]')?.focus?.({ preventScroll: true });
 }
 
 function closeGuideModal() {
   const modal = document.getElementById('guide-modal');
   if (!modal) return;
+  const wasOpen = Boolean(state.guideOpen);
   modal.classList.remove('is-open');
+  modal.setAttribute('aria-hidden', 'true');
   setState({ guideOpen: false });
+  if (wasOpen) unlockPageScroll();
+  if (guidePrevFocus?.isConnected) {
+    guidePrevFocus.focus?.({ preventScroll: true });
+  }
+  guidePrevFocus = null;
 }
 
 function switchGuideTab(tabName) {
@@ -197,6 +224,9 @@ function bindDelegatedActions() {
     }
 
     const action = actionEl.dataset.action;
+    if (action !== 'toggle-dropdown' && !ev.target.closest('.custom-select')) {
+      closeAllDropdowns();
+    }
     switch (action) {
       case 'switch-tab':
         switchTab(actionEl.dataset.tab);
@@ -265,6 +295,7 @@ function bindDelegatedActions() {
       // Qwen Edit tab
       case 'edit-clear-prompt':
       case 'edit-clear-final-prompt':
+      case 'edit-clear-workspace':
       case 'edit-insert-ref':
       case 'edit-toggle-pill':
       case 'edit-reset-pills':
@@ -281,6 +312,7 @@ function bindDelegatedActions() {
       case 'edit-result-compare':
       case 'edit-result-copy-img':
       case 'edit-result-reveal':
+      case 'edit-result-clear':
       case 'edit-result-view':
       case 'edit-copy-seed':
       case 'edit-reuse-seed':
@@ -299,14 +331,11 @@ function bindDelegatedActions() {
       case 'free-vram':
       case 'open-folder':
       case 'browse-dir':
-      case 'browse-output-dir':
-      case 'config-test':
       case 'config-save':
       case 'config-discard':
       case 'select-retention':
       case 'select-format':
       case 'select-vram-profile':
-      case 'toggle-launch-adv':
       case 'preflight-toggle':
       case 'preflight-run':
       case 'preflight-dismiss-item':
@@ -331,7 +360,6 @@ function bindDelegatedActions() {
       case 'model-delete-sam':
       case 'model-delete-local':
       case 'set-custom-dl-slot':
-      case 'toggle-custom-dl':
       case 'env-install-comfy':
       case 'env-install-llm':
       case 'env-cancel-install':
@@ -427,6 +455,7 @@ function bindDelegatedActions() {
 
       // Mask Canvas Editor
       case 'mc-open':
+      case 'mc-paste':
       case 'mc-tool':
       case 'mc-wand-mode':
       case 'mc-wand-op':
@@ -470,6 +499,11 @@ function bindDelegatedActions() {
       if (ev.key === 'Escape' || ev.key === '?') {
         ev.preventDefault();
         closeGuideModal();
+        return;
+      }
+      const gModal = document.getElementById('guide-modal');
+      if ((ev.key === 'Enter' || ev.key === ' ') && gModal && !gModal.contains(document.activeElement)) {
+        ev.preventDefault();
       }
       return;
     }
@@ -511,6 +545,8 @@ function bindDelegatedActions() {
       closeAllDropdowns();
       if (state.queueExpanded) {
         setQueueExpanded(false);
+      } else if (state.activeTab === 'qwen' && handleCanvasKey(ev)) {
+        return;
       } else if (state.activeTab === 'library') {
         handleLibraryKey(ev);
       }
@@ -545,6 +581,46 @@ function bindDelegatedActions() {
   });
 }
 
+const SESSION_BUILD_KEY = 'fs_session_build_id';
+
+async function syncSessionAndRestore() {
+  let serverBuildId = null;
+  try {
+    const health = await apiFetch('/api/health');
+    if (health?.build_id) serverBuildId = String(health.build_id);
+  } catch {
+    /* backend unreachable — keep existing local session */
+  }
+
+  let prevBuildId = null;
+  try {
+    prevBuildId = localStorage.getItem(SESSION_BUILD_KEY);
+  } catch {
+    /* ignore storage errors */
+  }
+
+  const isNewServerSession = Boolean(serverBuildId && prevBuildId !== serverBuildId);
+  if (serverBuildId) {
+    try {
+      localStorage.setItem(SESSION_BUILD_KEY, serverBuildId);
+    } catch {
+      /* ignore */
+    }
+  }
+
+  if (isNewServerSession) {
+    const hasCanvas = getCanvasState().hasImage;
+    const pVal = (document.getElementById('prompt-input')?.value || '').trim();
+    const fVal = (document.getElementById('final-prompt')?.value || '').trim();
+    if (!hasCanvas && !pVal && !fVal) {
+      await sessionIdbClearAll();
+    }
+    return;
+  }
+
+  await Promise.all([restoreCanvasSession(), restoreEditSession()]);
+}
+
 function init() {
   registerEditNavCallbacks({
     onSwitchTab: switchTab,
@@ -556,12 +632,13 @@ function init() {
   initStudio();
   initLibrary();
   initViewer();
-  initCanvas();
-  initEdit();
+  initCanvas({ autoRestore: false });
+  initEdit({ autoRestore: false });
   initQueue((q) => {
     onEditQueueState(q);
     renderHeaderBusyDots();
   });
+  syncSessionAndRestore().catch((err) => console.warn('[session sync]', err));
 
   const hashTab = (location.hash || '').replace(/^#/, '').split('/')[0];
   const initialTab = TAB_PAGES[hashTab] ? hashTab : 'qwen';
@@ -571,6 +648,15 @@ function init() {
   }
 
   connectSSE({
+    onHello: (info) => {
+      if (info?.reconnected) {
+        onSettingsSseReconnected();
+        onEditSseReconnected();
+        if (state.activeTab === 'library') {
+          loadLibraryData({ background: true });
+        }
+      }
+    },
     onQueueState: (q) => {
       markQueueLiveUpdate();
       renderQueue(q);

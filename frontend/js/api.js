@@ -7,6 +7,7 @@ import { t } from './i18n.js';
 
 let sseSource = null;
 let hadDisconnect = false;
+let hadInitialError = false;
 let lastDisconnectToastAt = 0;
 
 function extractApiErrorMessage(data, status) {
@@ -75,12 +76,14 @@ export function connectSSE(handlers = {}) {
         }
         showReloadBanner(t('ui.updated'), t('ui.reload'));
       }
+      const wasReconnected = hadDisconnect;
+      hadDisconnect = false;
+      hadInitialError = false;
       setState({ buildId: nextBuild, sseConnected: true });
-      if (hadDisconnect) {
-        hadDisconnect = false;
+      if (wasReconnected) {
         showToast(t('sse.reconnected'), 'ok', 2500);
       }
-      handlers.onHello?.(data);
+      handlers.onHello?.({ ...data, reconnected: wasReconnected });
     } catch (err) {
       console.error('[SSE hello]', err);
     }
@@ -139,9 +142,13 @@ export function connectSSE(handlers = {}) {
   });
 
   es.onerror = () => {
+    const shouldToast = state.sseConnected || !hadInitialError;
     if (state.sseConnected) {
       hadDisconnect = true;
       setState({ sseConnected: false });
+    }
+    if (shouldToast) {
+      hadInitialError = true;
       const now = Date.now();
       if (now - lastDisconnectToastAt > 10000) {
         lastDisconnectToastAt = now;

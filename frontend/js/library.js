@@ -2,7 +2,7 @@
  * NoFrame Studio — Library tab (Gallery, Filters, Infinite Scroll, HUD Inspector, Compare Pick-2, Delete Modal).
  */
 import { apiFetch } from './api.js';
-import { closeAllDropdowns, esc, showToast, formatDuration, copyImageUrlToClipboard } from './dom.js';
+import { closeAllDropdowns, esc, showToast, formatDuration, copyImageUrlToClipboard, lockPageScroll, unlockPageScroll } from './dom.js';
 import { state } from './state.js';
 import { openLightbox, openPairCompare, isViewerOpen, getViewerMode } from './viewer.js';
 import { sendImageToCanvas, sendMaskToCanvas, loadRecordInEditor } from './edit.js';
@@ -566,19 +566,23 @@ function renderPromptBox() {
   }
 }
 
+let selectSeq = 0;
+
 async function selectRecord(genId, { skipViewerSync = false } = {}) {
   if (!genId) {
+    selectSeq++;
     activeId = null;
     renderInspector(null);
     return;
   }
+  const mySeq = ++selectSeq;
   activeId = genId;
   document.querySelectorAll('#lib-gallery-grid .lib-card').forEach((card) => {
     card.classList.toggle('active', card.dataset.id === genId);
   });
   try {
     const detail = await apiFetch(`/api/library/${encodeURIComponent(genId)}`);
-    if (activeId === genId) {
+    if (mySeq === selectSeq && activeId === genId) {
       renderInspector(detail);
       if (!skipViewerSync && isViewerOpen()) {
         const keepMode =
@@ -588,6 +592,13 @@ async function selectRecord(genId, { skipViewerSync = false } = {}) {
     }
   } catch (err) {
     console.error('[library detail]', err);
+    if (mySeq === selectSeq && activeId === genId) {
+      activeId = activeDetail?.id || null;
+      document.querySelectorAll('#lib-gallery-grid .lib-card').forEach((card) => {
+        card.classList.toggle('active', card.dataset.id === activeId);
+      });
+      showToast('Failed to load generation details', 'err', 2500);
+    }
   }
 }
 
@@ -620,9 +631,10 @@ async function fetchLibraryPage(reset = false, { background = false } = {}) {
   }
 
   const offset = reset ? 0 : items.length;
+  const pageLimit = reset && background ? Math.min(200, Math.max(PAGE_SIZE, items.length)) : PAGE_SIZE;
   const qs = new URLSearchParams({
     offset: String(offset),
-    limit: String(PAGE_SIZE),
+    limit: String(pageLimit),
     bookmarked: filterBookmarked ? '1' : '0',
     model: filterModel,
     lora: filterLora,
@@ -662,8 +674,13 @@ async function fetchLibraryPage(reset = false, { background = false } = {}) {
 
     if (reset) {
       if (!activeId || !items.some((x) => x.id === activeId)) {
-        if (items[0]) selectRecord(items[0].id, { skipViewerSync: background });
-        else renderInspector(null);
+        if (background && activeId) {
+          /* keep current Inspector selection */
+        } else if (items[0]) {
+          selectRecord(items[0].id, { skipViewerSync: background });
+        } else {
+          renderInspector(null);
+        }
       } else {
         selectRecord(activeId, { skipViewerSync: background });
       }
@@ -681,16 +698,23 @@ async function fetchLibraryPage(reset = false, { background = false } = {}) {
   }
 }
 
-async function toggleBookmarkById(genId) {
-  if (!genId) return;
-  try {
-    const res = await apiFetch(`/api/library/${encodeURIComponent(genId)}/bookmark`, { method: 'POST' });
-    const item = items.find((x) => x.id === genId);
-    if (item) item.bookmarked = res.bookmarked;
-    bookmarkedCount += res.bookmarked ? 1 : -1;
-    if (bookmarkedCount < 0) bookmarkedCount = 0;
+const bookmarkInFlight = new Set();
 
-    if (filterBookmarked && !res.bookmarked) {
+async function toggleBookmarkById(genId) {
+  if (!genId || bookmarkInFlight.has(genId)) return;
+  bookmarkInFlight.add(genId);
+  try {
+    const item = items.find((x) => x.id === genId);
+    const prevBookmarked = Boolean(item ? item.bookmarked : activeDetail?.id === genId ? activeDetail.bookmarked : false);
+    const res = await apiFetch(`/api/library/${encodeURIComponent(genId)}/bookmark`, { method: 'POST' });
+    const nextBookmarked = Boolean(res.bookmarked);
+    if (item) item.bookmarked = nextBookmarked;
+    if (prevBookmarked !== nextBookmarked) {
+      bookmarkedCount += nextBookmarked ? 1 : -1;
+      if (bookmarkedCount < 0) bookmarkedCount = 0;
+    }
+
+    if (filterBookmarked && !nextBookmarked) {
       items = items.filter((x) => x.id !== genId);
       totalFiltered = Math.max(0, totalFiltered - 1);
       if (activeId === genId) {
@@ -701,22 +725,26 @@ async function toggleBookmarkById(genId) {
       renderGalleryGrid();
     } else {
       if (activeDetail && activeDetail.id === genId) {
-        activeDetail.bookmarked = res.bookmarked;
+        activeDetail.bookmarked = nextBookmarked;
         renderInspector(activeDetail);
       }
       const card = document.querySelector(`#lib-gallery-grid .lib-card[data-id="${CSS.escape(genId)}"]`);
-      if (card) card.classList.toggle('is-fav', Boolean(res.bookmarked));
+      if (card) card.classList.toggle('is-fav', nextBookmarked);
       updateFilterUI();
     }
   } catch (err) {
     showToast(`Bookmark failed: ${err.message}`, 'err', 3000);
+  } finally {
+    bookmarkInFlight.delete(genId);
   }
 }
 
 function openDeleteModal(ids) {
   if (!ids.length) return;
+  const wasOpen = deleteModalOpen;
   pendingDeleteIds = [...ids];
   deleteModalOpen = true;
+  if (!wasOpen) lockPageScroll();
   const modal = document.getElementById('delete-confirm-modal');
   const badge = document.getElementById('del-modal-badge');
   const title = document.getElementById('del-modal-title');
@@ -740,9 +768,11 @@ function openDeleteModal(ids) {
 }
 
 function closeDeleteModal() {
+  const wasOpen = deleteModalOpen;
   deleteModalOpen = false;
   pendingDeleteIds = [];
   document.getElementById('delete-confirm-modal')?.classList.remove('is-open');
+  if (wasOpen) unlockPageScroll();
 }
 
 async function confirmDelete() {
@@ -1169,7 +1199,11 @@ export function handleLibraryKey(ev) {
     navigateDelta(1);
     return true;
   }
-  if (ev.key === ' ' && activeDetail) {
+  if (
+    ev.key === ' ' &&
+    activeDetail &&
+    (!ev.target?.closest?.('button, a, [role="button"], input, select') || ev.target?.closest?.('#lib-hero-stage'))
+  ) {
     ev.preventDefault();
     openLightbox(activeDetail, activeStage, 'view', navigateDelta);
     return true;

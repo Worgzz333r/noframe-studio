@@ -24,7 +24,7 @@
 <!-- APP HEADER -->
   <header class="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-[var(--fs-line)]">
     <div class="flex items-center gap-4 min-w-0">
-      <img src="/assets/logo_header.png" alt="NoFrame Studio" style="height: 30px; width: auto;" class="object-contain flex-none filter drop-shadow-[0_2px_10px_rgba(163,179,80,0.35)]">
+      <img src="/assets/logo_header.png" alt="NoFrame Studio" style="height: 30px; width: auto;" class="object-contain flex-none fs-header-logo-shadow">
       <div class="min-w-0">
         <h1 class="text-xl font-bold font-brand tracking-tight text-[var(--fs-text-hi)] m-0">
           <span class="text-[#eaf0d4]">NoFrame</span> Studio
@@ -88,10 +88,16 @@
     <div class="space-y-5">
 
       <!-- Card 1: Mask Canvas Editor (Unified Lightroom/Photoshop Frame) -->
-      <div class="fs-card space-y-3">
-        <div class="flex items-center justify-between gap-2 pb-0.5">
+      <div class="fs-card space-y-4">
+        <div class="flex items-center justify-between gap-2 pb-0.5 fs-preview-hdr">
           <p class="fs-sec !m-0">Base Image (Ref 1) · Mask Editor</p>
-          <span id="mc-dims-badge" class="text-[10.5px] font-mono px-2 py-0.5 rounded-md bg-[var(--fs-field)] border border-[var(--fs-line)] text-[var(--fs-mut)]">—</span>
+          <div class="flex items-center gap-2 shrink-0">
+            <span id="mc-dims-badge" class="text-[10.5px] font-mono px-2 py-0.5 rounded-md bg-[var(--fs-field)] border border-[var(--fs-line)] text-[var(--fs-mut)]">—</span>
+            <button type="button" id="btn-clear-workspace" data-action="edit-clear-workspace" disabled class="fs-ws-clear-btn" title="Clear canvas, mask, refs, prompts &amp; result preview (keeps all settings)">
+              <svg class="w-3 h-3 flex-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>
+              <span>Clear workspace</span>
+            </button>
+          </div>
         </div>
 
         <div class="mc" id="mc-root">
@@ -100,6 +106,9 @@
             <div class="mc-group">
               <button type="button" class="mc-t" id="tool-open" data-action="mc-open" title="Open image">
                 <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24"><path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2"/></svg>
+              </button>
+              <button type="button" class="mc-t" id="tool-paste" data-action="mc-paste" title="Paste image from clipboard (Ctrl+V)">
+                <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24"><rect width="8" height="4" x="8" y="2" rx="1" ry="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/></svg>
               </button>
               <span class="mc-vsep"></span>
               <button type="button" class="mc-t on" id="tool-brush" data-action="mc-tool" data-tool="brush" title="Brush (B)">
@@ -720,7 +729,7 @@
     <!-- Right Column: Result & Actions (50% Equal Split, Sticky on Desktop) -->
     <div id="qwen-right-col" class="space-y-5 lg:sticky lg:top-4">
       <div class="fs-card space-y-4">
-        <div class="flex items-center justify-between pb-0.5 gap-2">
+        <div class="flex items-center justify-between pb-0.5 gap-2 fs-preview-hdr">
           <p class="fs-sec !m-0">Result Preview</p>
           <div class="flex items-center gap-1.5 shrink-0">
             <button type="button" id="btn-result-copy-img" data-action="edit-result-copy-img" disabled class="w-7 h-7 rounded-md border border-[var(--fs-line)] bg-[var(--fs-field)] text-[var(--fs-mut)] hover:text-[var(--fs-acc)] hover:border-[var(--fs-acc)] transition-all flex items-center justify-center cursor-pointer shadow-sm disabled:opacity-40 fs-dis-none" title="Copy image to clipboard">
@@ -728,6 +737,9 @@
             </button>
             <button type="button" id="btn-result-reveal" data-action="edit-result-reveal" disabled class="w-7 h-7 rounded-md border border-[var(--fs-line)] bg-[var(--fs-field)] text-[var(--fs-mut)] hover:text-[var(--fs-acc)] hover:border-[var(--fs-acc)] transition-all flex items-center justify-center cursor-pointer shadow-sm disabled:opacity-40 fs-dis-none" title="Reveal file in Explorer">
               <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+            </button>
+            <button type="button" id="btn-result-clear" data-action="edit-result-clear" disabled class="w-7 h-7 rounded-md border border-[var(--fs-line)] bg-[var(--fs-field)] text-[var(--fs-mut)] transition-all flex items-center justify-center cursor-pointer shadow-sm disabled:opacity-40 fs-dis-none fs-icon-btn-danger" title="Clear result preview (keeps image in Library)">
+              <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
             </button>
           </div>
         </div>
@@ -749,7 +761,8 @@
             <span id="btn-enhance-label">Enhance Prompt</span>
           </button>
           <button type="button" id="btn-generate" data-action="edit-generate" class="btn btn-lg btn-primary w-full flex items-center justify-center gap-2" title="Generate with Qwen (Ctrl+Enter)">
-            <svg class="w-4 h-4 flex-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 4v16l13 -8z"/></svg>
+            <svg id="btn-gen-ico-play" class="w-4 h-4 flex-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 4v16l13 -8z"/></svg>
+            <svg id="btn-gen-ico-queue" class="w-4 h-4 flex-none hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg>
             <span id="btn-generate-label">Generate with Qwen</span>
           </button>
         </div>
@@ -953,9 +966,9 @@
                 <label for="pill-edit-snippet" class="text-[11px] font-medium text-[var(--fs-mut)] uppercase tracking-wider">Prompt Trigger Snippet</label>
                 <button type="button" id="btn-pill-lock-text" data-action="pill-toggle-lock" data-lock-field="text" class="fs-lock-btn" title="Lock/unlock Snippet for AI Complete" aria-label="Lock Snippet"><svg class="fs-lock-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="11" width="14" height="10" rx="2"/><circle cx="12" cy="16" r="1.3" fill="currentColor" stroke="none"/><path class="fs-lock-shackle" d="M8 11V7a4 4 0 0 1 8 0v4"/></svg></button>
               </div>
-              <button type="button" id="btn-pill-complete" data-action="pill-autocomplete" class="btn btn-sm btn-secondary text-[11px] text-[var(--fs-acc)] !h-6 !pl-2.5 !pr-3 flex items-center gap-1.5 hover:border-[var(--fs-acc)] transition-all" title="Complete or regenerate unlocked fields with AI">
-                <svg class="w-3 h-3 text-[var(--fs-acc)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M5.6 18.4l2.1-2.1M16.3 7.7l2.1-2.1"/></svg>
-                <span id="btn-pill-complete-label">Complete with LLM</span>
+              <button type="button" id="btn-pill-complete" data-action="pill-autocomplete" class="btn btn-sm btn-secondary text-[11px] text-[var(--fs-acc)] !h-6 !pl-2.5 !pr-3 flex items-center gap-1.5 hover:border-[var(--fs-acc)] transition-all" title="Auto-fill unlocked pill fields with AI">
+                <svg class="w-3.5 h-3.5 text-[var(--fs-acc)] flex-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5l1.8 5.2L19 12l-5.2 1.8L12 19l-1.8-5.2L5 12l5.2-1.8z"/></svg>
+                <span id="btn-pill-complete-label">AI Auto-fill</span>
               </button>
             </div>
             <textarea id="pill-edit-snippet" rows="3" placeholder="Comma-separated visual tokens injected into prompt..." class="w-full bg-[var(--fs-field)] border border-[var(--fs-line-2)] rounded-lg p-2.5 text-xs text-[var(--fs-text)] font-mono leading-relaxed focus:border-[var(--fs-acc)] transition-colors outline-none"></textarea>
@@ -1099,9 +1112,9 @@
               <span class="text-[10.5px] font-mono uppercase tracking-wider text-[var(--fs-mut)]">Discrete Value Prompt Steps</span>
               <button type="button" id="btn-sl-lock-steps" data-action="slider-toggle-lock" data-lock-field="steps" class="fs-lock-btn" title="Lock/unlock Step Phrases for AI Complete" aria-label="Lock Slider Steps"><svg class="fs-lock-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="11" width="14" height="10" rx="2"/><circle cx="12" cy="16" r="1.3" fill="currentColor" stroke="none"/><path class="fs-lock-shackle" d="M8 11V7a4 4 0 0 1 8 0v4"/></svg></button>
             </div>
-            <button type="button" id="btn-slider-complete" data-action="slider-autocomplete" class="btn btn-sm btn-secondary text-[11px] text-[var(--fs-acc)] !h-6 !pl-2.5 !pr-3 flex items-center gap-1.5 hover:border-[var(--fs-acc)] transition-all" title="Generate or regenerate all unlocked slider fields with AI">
-              <svg class="w-3 h-3 text-[var(--fs-acc)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M5.6 18.4l2.1-2.1M16.3 7.7l2.1-2.1"/></svg>
-              <span id="btn-slider-complete-label">Complete with LLM</span>
+            <button type="button" id="btn-slider-complete" data-action="slider-autocomplete" class="btn btn-sm btn-secondary text-[11px] text-[var(--fs-acc)] !h-6 !pl-2.5 !pr-3 flex items-center gap-1.5 hover:border-[var(--fs-acc)] transition-all" title="Auto-fill unlocked slider fields with AI">
+              <svg class="w-3.5 h-3.5 text-[var(--fs-acc)] flex-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5l1.8 5.2L19 12l-5.2 1.8L12 19l-1.8-5.2L5 12l5.2-1.8z"/></svg>
+              <span id="btn-slider-complete-label">AI Auto-fill</span>
             </button>
           </div>
           <div id="sl-steps-container" class="space-y-2"></div>
@@ -1676,7 +1689,7 @@
               <div class="text-xs text-[var(--fs-mut)] p-3 rounded-xl bg-[var(--fs-field)] border border-[var(--fs-line-0)]">Checking ComfyUI installation…</div>
             </div>
 
-            <div class="flex items-center justify-end">
+            <div class="flex items-center">
               <button type="button" data-action="settings-jump" data-section="models" data-model-filter="qwen" class="btn btn-sm btn-ghost text-xs !h-7 btn-compact">Manage Qwen 2.1 Models →</button>
             </div>
           </div>
@@ -1715,7 +1728,7 @@
               <div class="text-xs text-[var(--fs-mut)] p-3 rounded-xl bg-[var(--fs-field)] border border-[var(--fs-line-0)]">Checking llama.cpp installation…</div>
             </div>
 
-            <div class="flex items-center justify-end">
+            <div class="flex items-center">
               <button type="button" data-action="settings-jump" data-section="models" data-model-filter="llm" class="btn btn-sm btn-ghost text-xs !h-7 btn-compact">Manage LLM Models →</button>
             </div>
           </div>
@@ -1805,7 +1818,7 @@
             </div>
 
             <!-- Custom HuggingFace URL Download -->
-            <div class="fs-model-group hidden space-y-3 p-3.5 rounded-xl bg-[var(--fs-field)] border border-[var(--fs-line-0)]" data-model-group="custom">
+            <div class="fs-model-group hidden space-y-3 fs-custom-dl-box rounded-xl bg-[var(--fs-field)] border border-[var(--fs-line-0)]" data-model-group="custom">
               <div>
                 <label class="text-[11px] font-medium text-[var(--fs-mut)] uppercase tracking-wider block mb-1">HuggingFace File URL</label>
                 <input type="text" id="cfg-custom-dl-url" placeholder="https://huggingface.co/owner/repo/resolve/main/model.gguf" class="w-full bg-[var(--fs-card-2)] border border-[var(--fs-line-2)] rounded-lg px-3 py-2 text-xs font-mono text-[var(--fs-text)] focus:border-[var(--fs-acc)] transition-colors outline-none">
@@ -1855,7 +1868,7 @@
 
             <div class="space-y-1.5">
               <label class="text-[11px] font-medium text-[var(--fs-mut)] uppercase tracking-wider block">Output / History Directory</label>
-              <div class="flex items-center gap-2 flex-wrap sm:flex-nowrap">
+              <div class="flex items-center gap-2 flex-wrap fs-dir-input-row">
                 <input type="text" id="cfg-output-dir" placeholder="Folder where generated renders are saved" class="flex-1 min-w-0 bg-[var(--fs-field)] border border-[var(--fs-line-2)] rounded-lg px-3 py-2 text-xs font-mono text-[var(--fs-text)] focus:border-[var(--fs-acc)] transition-colors outline-none">
                 <button type="button" data-action="browse-dir" data-target-input="cfg-output-dir" class="btn btn-sm btn-secondary fs-browse-btn" title="Choose output folder">
                   <svg class="w-3.5 h-3.5 text-[var(--fs-mut)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
@@ -1872,7 +1885,7 @@
               </div>
             </div>
 
-            <div class="pt-3 border-t border-[var(--fs-line-0)] space-y-3">
+            <div class="fs-section-divider-top border-t border-[var(--fs-line-0)] space-y-3">
               <div class="fs-pref-row">
                 <span class="text-xs font-medium text-[var(--fs-text-hi)]">Save Format (Instant Save)</span>
                 <div class="fs-seg" id="set-format-seg">
@@ -2181,7 +2194,7 @@
   </div>
 
   <!-- Global Help & Shortcuts Modal -->
-  <div id="guide-modal" role="dialog" aria-modal="true" aria-labelledby="guide-modal-title" class="fixed inset-0 z-[9500] bg-black/75 backdrop-blur-sm flex items-start justify-center pt-[8vh] p-4 opacity-0 pointer-events-none transition-opacity duration-200" data-action="close-guide-backdrop">
+  <div id="guide-modal" role="dialog" aria-modal="true" aria-labelledby="guide-modal-title" class="fixed inset-0 bg-black/75 backdrop-blur-sm flex items-start justify-center p-4 opacity-0 pointer-events-none transition-opacity duration-200" data-action="close-guide-backdrop">
     <div class="fs-guide-card transform scale-95 transition-transform duration-200" id="guide-modal-card">
       <div class="flex items-center justify-between border-b border-[var(--fs-line)] pb-3">
         <div class="flex items-center gap-2.5">
@@ -2292,7 +2305,7 @@
         <div id="guide-sec-shortcuts" class="fs-guide-shortcut-grid" style="display: none;">
           <!-- Canvas -->
           <div class="fs-guide-card-box space-y-2">
-            <div class="fs-guide-sec-title border-b border-[var(--fs-line-0)] pb-1.5 !mb-0">Mask Canvas</div>
+            <div class="fs-guide-sec-title border-b border-[var(--fs-line-0)] pb-1.5 fs-mb-0">Mask Canvas</div>
             <div class="space-y-1.5 pt-1">
               <div class="fs-guide-row"><span>Brush / Eraser</span><div class="flex gap-1"><kbd class="fs-guide-kbd">B</kbd><kbd class="fs-guide-kbd">E</kbd></div></div>
               <div class="fs-guide-row"><span>Lasso (Alt: erase)</span><kbd class="fs-guide-kbd">L</kbd></div>
@@ -2308,7 +2321,7 @@
 
           <!-- Library -->
           <div class="fs-guide-card-box space-y-2">
-            <div class="fs-guide-sec-title border-b border-[var(--fs-line-0)] pb-1.5 !mb-0">Library</div>
+            <div class="fs-guide-sec-title border-b border-[var(--fs-line-0)] pb-1.5 fs-mb-0">Library</div>
             <div class="space-y-1.5 pt-1">
               <div class="fs-guide-row"><span>Navigate items</span><div class="flex gap-1"><kbd class="fs-guide-kbd">←</kbd><kbd class="fs-guide-kbd">→</kbd></div></div>
               <div class="fs-guide-row"><span>View fullscreen</span><kbd class="fs-guide-kbd">Space</kbd></div>
@@ -2322,7 +2335,7 @@
 
           <!-- Viewer & Global -->
           <div class="fs-guide-card-box space-y-2">
-            <div class="fs-guide-sec-title border-b border-[var(--fs-line-0)] pb-1.5 !mb-0">Viewer &amp; Global</div>
+            <div class="fs-guide-sec-title border-b border-[var(--fs-line-0)] pb-1.5 fs-mb-0">Viewer &amp; Global</div>
             <div class="space-y-1.5 pt-1">
               <div class="fs-guide-row"><span>Generate</span><kbd class="fs-guide-kbd is-acc">Ctrl+Enter</kbd></div>
               <div class="fs-guide-row"><span>Prev / Next</span><div class="flex gap-1"><kbd class="fs-guide-kbd">←</kbd><kbd class="fs-guide-kbd">→</kbd></div></div>
@@ -2348,7 +2361,7 @@
   <!-- UNIFIED FULLSCREEN VIEWER (CLEAN LIGHTBOX + COMPARE SLIDER)       -->
   <!-- Zero overlays on photo pixels — all labels live in the top bar    -->
   <!-- ================================================================= -->
-  <div id="cmp-modal" role="dialog" aria-modal="true" aria-label="Fullscreen Image Viewer" data-action="viewer-backdrop" class="fixed inset-0 w-screen h-screen z-[9000] hidden select-none overflow-hidden touch-none flex-col items-center justify-start pt-2.5 pb-2.5 px-3 gap-2 cursor-default transition-all duration-200">
+  <div id="cmp-modal" role="dialog" aria-modal="true" aria-label="Fullscreen Image Viewer" data-action="viewer-backdrop" class="fixed inset-0 w-screen h-screen hidden select-none overflow-hidden touch-none flex-col items-center justify-start pt-2.5 pb-2.5 px-3 gap-2 cursor-default transition-all duration-200">
     
     <!-- Top Bar Pinned at Top Edge OUTSIDE Photo Stage -->
     <div class="w-full max-w-[calc(100vw-24px)] grid grid-cols-[1fr_auto_1fr] items-center gap-3 z-20 shrink-0">

@@ -30,8 +30,24 @@ export function formatDuration(totalSeconds) {
   return `${h}h ${String(m % 60).padStart(2, '0')}m`;
 }
 
-export function showToast(message, kind = 'info', durationMs = 3500) {
+let toastHostBound = false;
+
+function ensureToastStackHost() {
   const stack = document.getElementById('fs-toast-stack');
+  if (!stack) return null;
+  if (!toastHostBound) {
+    toastHostBound = true;
+    document.addEventListener('fullscreenchange', ensureToastStackHost);
+  }
+  const targetParent = document.fullscreenElement || document.body;
+  if (targetParent && stack.parentElement !== targetParent) {
+    targetParent.appendChild(stack);
+  }
+  return stack;
+}
+
+export function showToast(message, kind = 'info', durationMs = 3500) {
+  const stack = ensureToastStackHost();
   if (!stack) return null;
 
   const el = document.createElement('div');
@@ -51,7 +67,7 @@ export function showToast(message, kind = 'info', durationMs = 3500) {
 }
 
 export function showReloadBanner(message, buttonLabel) {
-  const stack = document.getElementById('fs-toast-stack');
+  const stack = ensureToastStackHost();
   if (!stack || document.getElementById('fs-reload-banner')) return;
 
   const el = document.createElement('div');
@@ -120,6 +136,32 @@ export function toggleSection(targetId, headerEl) {
 
 let activeConfirmResolver = null;
 let confirmModalBound = false;
+let confirmScrollLocked = false;
+let pageScrollLockCount = 0;
+let lockedScrollY = 0;
+
+export function lockPageScroll() {
+  pageScrollLockCount += 1;
+  if (pageScrollLockCount === 1) {
+    lockedScrollY = window.scrollY || document.documentElement.scrollTop || 0;
+    document.body.style.setProperty('--fs-lock-top', `-${lockedScrollY}px`);
+    document.documentElement.classList.add('fs-scroll-lock');
+    document.body.classList.add('fs-scroll-lock');
+  }
+}
+
+export function unlockPageScroll() {
+  if (pageScrollLockCount <= 0) return;
+  pageScrollLockCount -= 1;
+  if (pageScrollLockCount === 0) {
+    const y = lockedScrollY;
+    lockedScrollY = 0;
+    document.documentElement.classList.remove('fs-scroll-lock');
+    document.body.classList.remove('fs-scroll-lock');
+    document.body.style.removeProperty('--fs-lock-top');
+    window.scrollTo(0, y);
+  }
+}
 
 function resolveConfirmModal(result) {
   const modal = document.getElementById('fs-confirm-modal');
@@ -128,6 +170,10 @@ function resolveConfirmModal(result) {
     if (modal.parentElement && modal.parentElement !== document.body) {
       document.body.appendChild(modal);
     }
+  }
+  if (confirmScrollLocked) {
+    confirmScrollLocked = false;
+    unlockPageScroll();
   }
   const fn = activeConfirmResolver;
   activeConfirmResolver = null;
@@ -241,7 +287,14 @@ export function showConfirmModal({
   }
 
   modal.classList.add('is-open');
-  setTimeout(() => okBtn?.focus(), 20);
+  if (!confirmScrollLocked) {
+    confirmScrollLocked = true;
+    lockPageScroll();
+  }
+  setTimeout(() => {
+    if (!isConfirmModalOpen()) return;
+    (danger ? cancelBtn : okBtn)?.focus();
+  }, 20);
 
   return new Promise((resolve) => {
     activeConfirmResolver = resolve;

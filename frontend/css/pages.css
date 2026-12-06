@@ -415,15 +415,12 @@
       animation: fsTabFade 0.2s cubic-bezier(0.16, 1, 0.3, 1) both;
     }
 
-    /* Sticky Right Column on Qwen Edit + Viewport-safe Result Box */
+    /* Sticky Right Column on Qwen Edit */
     @media (min-width: 1024px) {
       #qwen-right-col {
         position: sticky;
         top: 16px;
         align-self: start;
-      }
-      #result-box {
-        max-height: calc(100vh - 285px);
       }
     }
 
@@ -602,7 +599,7 @@
       box-shadow: 0 0 8px var(--fs-acc);
       animation: film-scan 1.6s infinite ease-in-out;
     }
-    .film-card.card-1.is-paused .film-thumb-scan {
+    .film-reel-card.active-reel.is-paused .film-thumb-scan {
       animation-play-state: paused;
       background: #eab308;
       box-shadow: 0 0 8px #eab308;
@@ -841,6 +838,12 @@
 }
 
 /* Modal Z-index layering scale (Viewer < Guide < Delete/Confirm < Toast) */
+#cmp-modal,
+#guide-modal,
+#delete-confirm-modal,
+#fs-confirm-modal {
+  margin: 0 !important;
+}
 #cmp-modal {
   z-index: 9000 !important;
 }
@@ -851,6 +854,7 @@
 }
 #guide-modal {
   z-index: 9500 !important;
+  padding-top: 8vh;
 }
 
 /* Hide empty placeholder img tags until populated by JS */
@@ -1460,6 +1464,11 @@ img[src=""] {
   border-color: var(--fs-line);
   background: var(--fs-card-2);
 }
+.fs-model-status.is-warn {
+  color: #fcd34d;
+  border-color: rgba(245, 158, 11, 0.32);
+  background: rgba(245, 158, 11, 0.1);
+}
 .fs-model-dir-btn {
   height: 28px !important;
   padding: 0 9px !important;
@@ -2049,4 +2058,55 @@ img[src=""] {
 .fs-ref-chip-bar.hidden,
 .fs-ref-chip.hidden {
   display: none;
+}
+
+/* Workspace reset & Result Preview clear controls */
+.fs-ws-clear-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 6px;
+  border: 1px solid var(--fs-line);
+  background: var(--fs-field);
+  color: var(--fs-mut);
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease, color 0.15s ease, opacity 0.15s ease;
+}
+.fs-ws-clear-btn:hover:not(:disabled) {
+  border-color: rgba(244, 63, 94, 0.55);
+  background: rgba(244, 63, 94, 0.12);
+  color: #fda4af;
+}
+.fs-ws-clear-btn:disabled {
+  opacity: 0.38;
+  cursor: not-allowed;
+}
+.fs-icon-btn-danger:hover:not(:disabled) {
+  border-color: rgba(244, 63, 94, 0.55);
+  background: rgba(244, 63, 94, 0.12);
+  color: #fda4af;
+}
+
+/* Missing Tailwind utilities replaced with static CSS (AGENTS.md §3.1) */
+.fs-header-logo-shadow {
+  filter: drop-shadow(0 2px 10px rgba(163, 179, 80, 0.35));
+}
+.fs-custom-dl-box {
+  padding: 14px;
+}
+.fs-section-divider-top {
+  padding-top: 12px;
+}
+.fs-mb-0 {
+  margin-bottom: 0 !important;
+}
+@media (min-width: 640px) {
+  .fs-dir-input-row {
+    flex-wrap: nowrap;
+  }
 }

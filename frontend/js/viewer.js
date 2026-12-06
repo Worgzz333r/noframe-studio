@@ -2,6 +2,7 @@
  * NoFrame Studio — Unified Fullscreen Lightbox & Split Compare Slider
  * with synchronized Zoom/Pan and Ref ↔ Pre-upscale compare source toggle.
  */
+import { lockPageScroll, unlockPageScroll } from './dom.js';
 
 let isOpen = false;
 let viewerMode = 'view'; // 'view' | 'compare'
@@ -224,9 +225,17 @@ function renderViewer() {
   applyTransformAndSplit();
 }
 
+let viewerPrevFocus = null;
+
 export function openLightbox(detail, initialStage = 'out', initialMode = 'view', onNav = null) {
   if (!detail) return;
+  const { modal } = getEls();
+  if (!modal) return;
+  const wasViewerOpen = isOpen;
   const wasOpen = isOpen && !isPairCompare;
+  if (!wasViewerOpen) {
+    viewerPrevFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  }
   currentDetail = detail;
   currentStage = initialStage;
   viewerMode = initialMode === 'compare' && hasComparisonSource(detail) ? 'compare' : 'view';
@@ -240,15 +249,23 @@ export function openLightbox(detail, initialStage = 'out', initialMode = 'view',
   panX = 0;
   panY = 0;
 
-  const { modal } = getEls();
-  if (!modal) return;
   modal.classList.remove('hidden');
   modal.style.display = 'flex';
   isOpen = true;
+  if (!wasViewerOpen) lockPageScroll();
   renderViewer();
+  if (!wasOpen) {
+    modal.querySelector('[data-action="viewer-close"]')?.focus?.({ preventScroll: true });
+  }
 }
 
 export function openPairCompare(leftUrl, leftLabel, rightUrl, rightLabel) {
+  const els = getEls();
+  if (!els.modal) return;
+  const wasViewerOpen = isOpen;
+  if (!wasViewerOpen) {
+    viewerPrevFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  }
   isPairCompare = true;
   viewerMode = 'compare';
   currentDetail = null;
@@ -258,8 +275,6 @@ export function openPairCompare(leftUrl, leftLabel, rightUrl, rightLabel) {
   panX = 0;
   panY = 0;
 
-  const els = getEls();
-  if (!els.modal) return;
   if (els.genLabel) els.genLabel.textContent = 'COMPARE';
   if (els.lblLeft) els.lblLeft.textContent = leftLabel || 'Image A';
   if (els.lblRight) els.lblRight.textContent = rightLabel || 'Image B';
@@ -268,18 +283,27 @@ export function openPairCompare(leftUrl, leftLabel, rightUrl, rightLabel) {
   els.modal.classList.remove('hidden');
   els.modal.style.display = 'flex';
   isOpen = true;
+  if (!wasViewerOpen) lockPageScroll();
   renderViewer();
+  els.modal.querySelector('[data-action="viewer-close"]')?.focus?.({ preventScroll: true });
 }
 
 export function closeViewer() {
+  const wasViewerOpen = isOpen;
   draggingSplit = false;
   panning = false;
   spaceHeld = false;
   const { modal } = getEls();
-  if (!modal) return;
-  modal.classList.add('hidden');
-  modal.style.display = 'none';
+  if (modal) {
+    modal.classList.add('hidden');
+    modal.style.display = 'none';
+  }
   isOpen = false;
+  if (wasViewerOpen) unlockPageScroll();
+  if (viewerPrevFocus?.isConnected) {
+    viewerPrevFocus.focus?.({ preventScroll: true });
+  }
+  viewerPrevFocus = null;
 }
 
 export function isViewerOpen() {
@@ -333,6 +357,11 @@ export function handleViewerKey(ev) {
   if (!isOpen) return false;
   if (ev.key === 'Escape') {
     closeViewer();
+    return true;
+  }
+  const { modal } = getEls();
+  if (ev.key === 'Enter' && modal && !modal.contains(document.activeElement)) {
+    ev.preventDefault();
     return true;
   }
   if (ev.code === 'Space') {

@@ -346,12 +346,25 @@
       box-shadow: none;
     }
 
-/* Responsive canvas/result height on Qwen Edit so Prompt + Generate stay reachable on 768p-900p laptops */
-#page-qwen .mc-stage {
-  height: clamp(300px, 42vh, 520px);
-  max-height: clamp(300px, 42vh, 520px);
+/* Unified equal height & header alignment for Mask Editor (.mc) and Result Preview (#result-box) */
+#page-qwen {
+  --fs-editor-frame-h: min(clamp(380px, 50vh, 580px), calc(100vh - 280px));
+}
+.fs-preview-hdr {
+  min-height: 30px;
+}
+#page-qwen .mc:not(.mc-fs):not(:fullscreen) {
+  height: var(--fs-editor-frame-h);
+}
+#page-qwen .mc:not(.mc-fs):not(:fullscreen) .mc-stage {
+  flex: 1 1 0%;
+  height: auto;
+  min-height: 0;
+  max-height: none;
+  aspect-ratio: auto;
 }
 #page-qwen #result-box {
-  height: min(clamp(320px, 48vh, 560px), calc(100vh - 290px));
-  max-height: min(clamp(320px, 48vh, 560px), calc(100vh - 290px));
+  height: var(--fs-editor-frame-h);
+  max-height: var(--fs-editor-frame-h);
+  aspect-ratio: auto;
 }

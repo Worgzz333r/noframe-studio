@@ -49,6 +49,7 @@ export function hasUnsavedWork() {
     state.isDirty ||
       state.editDirty ||
       state.studioDirty ||
+      state.studioLlmBusy ||
       state.settingsDirty ||
       state.editStatus === 'enhancing'
   );

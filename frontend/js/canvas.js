@@ -201,6 +201,60 @@ async function idbDelete(key) {
   });
 }
 
+export function sessionIdbGet(key) {
+  return idbGet(key);
+}
+
+export function sessionIdbPut(key, value) {
+  return idbPut(key, value);
+}
+
+export function sessionIdbDelete(key) {
+  return idbDelete(key);
+}
+
+export function sessionIdbPutSync(key, value) {
+  if (!cachedDb) return false;
+  try {
+    const tx = cachedDb.transaction(IDB_STORE, 'readwrite');
+    tx.objectStore(IDB_STORE).put(value, key);
+    tx.commit?.();
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+export function sessionIdbDeleteSync(key) {
+  if (!cachedDb) return false;
+  try {
+    const tx = cachedDb.transaction(IDB_STORE, 'readwrite');
+    tx.objectStore(IDB_STORE).delete(key);
+    tx.commit?.();
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+export async function sessionIdbClearAll() {
+  try {
+    const db = await openDB();
+    await new Promise((resolve) => {
+      const tx = db.transaction(IDB_STORE, 'readwrite');
+      tx.objectStore(IDB_STORE).clear();
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    });
+  } catch (err) {
+    console.warn('[IDB clear]', err);
+  }
+}
+
+export function restoreCanvasSession() {
+  return restoreSessionFromIDB();
+}
+
 function toUint8Array(val) {
   if (!val) return null;
   if (val instanceof Uint8Array) return val;
@@ -660,6 +714,7 @@ function setTolerance(v) {
 }
 
 function cancelActiveStroke() {
+  const hadActive = Boolean(S.dirty || S.drawing);
   if (S.strokeRaf) {
     cancelAnimationFrame(S.strokeRaf);
     S.strokeRaf = 0;
@@ -689,12 +744,16 @@ function cancelActiveStroke() {
     }
     S.dirty = null;
   }
-  if (!S.drawing) return;
+  if (!S.drawing) {
+    if (hadActive) emitChange();
+    return;
+  }
   S.drawing = false;
   S.last = null;
   S.pts = [];
   S.lassoErase = false;
   deactivateLassoLayer();
+  emitChange();
 }
 
 function setTool(tool) {
@@ -1197,6 +1256,7 @@ let samEncoding = false;
 let samEncodedKey = '';
 let samEncodePromise = null;
 let samEncodeKeyInFlight = '';
+let samEncodeAbortCtrl = null;
 
 let samOverlayCanvas = null;
 let samOverlayCtx = null;
@@ -1278,6 +1338,14 @@ function clearWandWorkerImage() {
   samEncodedKey = '';
   samEncodePromise = null;
   samEncodeKeyInFlight = '';
+  if (samEncodeAbortCtrl) {
+    try {
+      samEncodeAbortCtrl.abort();
+    } catch {
+      /* ignore */
+    }
+    samEncodeAbortCtrl = null;
+  }
   setWandBusy(false);
   if (wandWorker) {
     try {
@@ -1369,19 +1437,32 @@ async function ensureSamEncoded() {
   const seq = S.loadSeq;
   const w0 = S.w;
   const h0 = S.h;
+  if (samEncodeAbortCtrl) {
+    try {
+      samEncodeAbortCtrl.abort();
+    } catch {
+      /* ignore */
+    }
+  }
+  const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  samEncodeAbortCtrl = ctrl;
   samEncodeKeyInFlight = key;
   samEncoding = true;
   updateButtonsAndBadges();
   const p = (async () => {
     try {
       const blob = await buildSamUploadBlob();
-      if (!blob || seq !== S.loadSeq) return false;
+      if (!blob || seq !== S.loadSeq || ctrl?.signal.aborted) return false;
       const fd = new FormData();
       fd.append('image', blob, 'wand.jpg');
       fd.append('image_key', key);
       fd.append('orig_w', String(w0));
       fd.append('orig_h', String(h0));
-      const res = await fetch('/api/wand/encode', { method: 'POST', body: fd });
+      const res = await fetch('/api/wand/encode', {
+        method: 'POST',
+        body: fd,
+        signal: ctrl?.signal,
+      });
       if (res.status === 503) {
         samAvailable = false;
         updateWandToolbar();
@@ -1394,6 +1475,9 @@ async function ensureSamEncoded() {
     } catch {
       return false;
     } finally {
+      if (samEncodeAbortCtrl === ctrl) {
+        samEncodeAbortCtrl = null;
+      }
       if (samEncodeKeyInFlight === key) {
         samEncodePromise = null;
         samEncodeKeyInFlight = '';
@@ -2103,12 +2187,11 @@ export async function loadCanvasImage(
   if (!els) return null;
   if (S.drawing || S.pan || S.strokeRaf || S.lassoRaf || S.pendingSegs.length) {
     cancelActiveStroke();
-    S.pan = false;
+    S.pan = null;
     S.panLast = null;
+    els.stage?.classList.remove('panning');
   }
   const seq = ++S.loadSeq;
-  S.imageUid = `${SAM_CLIENT_ID}-${seq}-${Date.now().toString(36)}`;
-  cancelSamSession();
   const im = await loadHtmlImage(source);
   if (seq !== S.loadSeq) return null;
 
@@ -2116,6 +2199,13 @@ export async function loadCanvasImage(
   const natH = im.naturalHeight;
   if (!natW || !natH) {
     throw new Error('Image has zero dimensions');
+  }
+
+  S.imageUid = `${SAM_CLIENT_ID}-${seq}-${Date.now().toString(36)}`;
+  cancelSamSession();
+  if (S.viewRaf) {
+    cancelAnimationFrame(S.viewRaf);
+    S.viewRaf = 0;
   }
 
   const k = Math.min(1, MAXSIDE / Math.max(natW, natH));
@@ -2201,15 +2291,25 @@ export async function loadCanvasMask(maskSource, { persist = true } = {}) {
   if (!S.hasImg || !S.w || !S.h || !S.alpha || !maskSource) return false;
   if (S.drawing || S.pan || S.strokeRaf || S.lassoRaf || S.pendingSegs.length) {
     cancelActiveStroke();
-    S.pan = false;
+    S.pan = null;
     S.panLast = null;
+    els?.stage?.classList.remove('panning');
   }
   const seq = S.loadSeq;
+  const epoch0 = S.maskEpoch;
   const w0 = S.w;
   const h0 = S.h;
   const before = S.alpha.slice();
   const applied = await applyMaskImageToLayer(maskSource, seq);
-  if (!applied || seq !== S.loadSeq || S.w !== w0 || S.h !== h0 || !S.alpha || S.alpha.length !== before.length) {
+  if (
+    !applied ||
+    seq !== S.loadSeq ||
+    S.maskEpoch !== epoch0 ||
+    S.w !== w0 ||
+    S.h !== h0 ||
+    !S.alpha ||
+    S.alpha.length !== before.length
+  ) {
     return false;
   }
   S.maskEpoch++;
@@ -2288,6 +2388,12 @@ export function clearCanvasAll({ persist = true } = {}) {
     c.style.width = '';
     c.style.height = '';
   });
+  for (const aux of [scratchCanvas, uploadCanvas, samOverlayCanvas]) {
+    if (aux) {
+      aux.width = 0;
+      aux.height = 0;
+    }
+  }
   deactivateLassoLayer();
   els.stage.classList.remove('has', 'drag', 'pan', 'panning');
   if (els.zoomVal) {
@@ -2405,9 +2511,9 @@ function toggleFullscreen() {
 
 export async function exportImageBlob() {
   if (!S.hasImg || !S.w || !S.h || !els?.base) return null;
+  const seq = S.loadSeq;
   if (S.baseBlob) return S.baseBlob;
   if (!S.baseBlobPromise) {
-    const seq = S.loadSeq;
     S.baseBlobPromise = canvasToPngBlob(els.base)
       .then((blob) => {
         if (seq === S.loadSeq && S.hasImg) {
@@ -2425,17 +2531,40 @@ export async function exportImageBlob() {
       });
   }
   const blob = await S.baseBlobPromise;
-  return S.hasImg ? blob : null;
+  return S.hasImg && S.loadSeq === seq ? blob : null;
 }
 
 /**
  * Exports binary black/white PNG Blob (white = painted red mask, black = untouched).
  * Returns null if no mask pixels exist.
  */
-export async function exportMaskBlob() {
+export async function exportMaskBlob({ commitSam = true } = {}) {
   if (!S.hasImg || !S.w || !S.h || !S.alpha) return null;
+  let alpha = S.alpha;
   if (samSession.active && samSession.preview) {
-    commitSamSession();
+    if (commitSam) {
+      commitSamSession();
+      alpha = S.alpha;
+    } else {
+      const pv = samSession.preview;
+      if (pv?.maskAlpha && pv.bw > 0 && pv.bh > 0) {
+        const tmp = new Uint8Array(S.alpha);
+        const subtract = Boolean(samSession.subtract);
+        const w = S.w;
+        for (let dy = 0; dy < pv.bh; dy++) {
+          const aRow = (pv.bMinY + dy) * w + pv.bMinX;
+          const pRow = dy * pv.bw;
+          for (let dx = 0; dx < pv.bw; dx++) {
+            const pa = pv.maskAlpha[pRow + dx];
+            if (!pa) continue;
+            const aIdx = aRow + dx;
+            const oldA = tmp[aIdx];
+            tmp[aIdx] = subtract ? Math.max(0, oldA - pa) : Math.max(oldA, pa);
+          }
+        }
+        alpha = tmp;
+      }
+    }
   }
   const total = S.w * S.h;
   const off = document.createElement('canvas');
@@ -2444,7 +2573,6 @@ export async function exportMaskBlob() {
   const octx = off.getContext('2d');
   const img = octx.createImageData(S.w, S.h);
   const p = img.data;
-  const alpha = S.alpha;
   let active = 0;
   for (let i = 0, off4 = 0; i < total; i++, off4 += 4) {
     const on = alpha[i] > ALPHA_THRESHOLD;
@@ -2467,9 +2595,20 @@ export async function exportMaskBlob() {
   return blob;
 }
 
-export async function exportCanvasBlobs() {
-  const [image, mask] = await Promise.all([exportImageBlob(), exportMaskBlob()]);
-  return { image, mask, w: S.w, h: S.h };
+export async function exportCanvasBlobs({ commitSam = true } = {}) {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const seq = S.loadSeq;
+    const w = S.w;
+    const h = S.h;
+    const [image, mask] = await Promise.all([exportImageBlob(), exportMaskBlob({ commitSam })]);
+    if (S.loadSeq === seq) {
+      return { image, mask, w, h };
+    }
+    if (!S.hasImg) {
+      return { image: null, mask: null, w: 0, h: 0 };
+    }
+  }
+  return { image: null, mask: null, w: 0, h: 0 };
 }
 
 export function getCanvasState() {
@@ -2492,12 +2631,38 @@ export function onCanvasChange(fn) {
 
 /* ---------------- Delegated Actions & Shortcuts ---------------- */
 
+export async function pasteImageFromClipboard() {
+  if (!navigator.clipboard?.read) {
+    showToast('Press Ctrl+V to paste an image from clipboard', 'info', 2400);
+    return;
+  }
+  try {
+    const items = await navigator.clipboard.read();
+    for (const item of items) {
+      const imgType = item.types.find((t) => t.startsWith('image/'));
+      if (imgType) {
+        const blob = await item.getType(imgType);
+        if (blob) {
+          await handleFileLoad(blob);
+          return;
+        }
+      }
+    }
+    showToast('No image found in clipboard', 'warn', 2200);
+  } catch (err) {
+    console.warn('[clipboard paste]', err);
+    showToast('Clipboard access blocked — press Ctrl+V instead', 'info', 2600);
+  }
+}
+
 export function handleCanvasAction(action, el) {
   if (!els) return;
   switch (action) {
     case 'mc-open':
       els.fileInput?.click();
       return;
+    case 'mc-paste':
+      return pasteImageFromClipboard();
     case 'mc-tool':
       setTool(el.dataset.tool);
       return;
@@ -3140,18 +3305,26 @@ function bindEvents() {
       if (!S.pan) stage.classList.remove('pan');
       cursorUpdate();
     }
-    if (e.code === 'KeyH' && S.peeking) {
+    if ((e.code === 'KeyH' || (e.key || '').toLowerCase() === 'h') && S.peeking) {
       S.peeking = false;
       if (els?.mask) els.mask.style.opacity = '';
     }
   });
 
   window.addEventListener('blur', () => {
+    if (S.drawing) cancelActiveStroke();
+    if (S.pan) {
+      S.pan = null;
+      S.panLast = null;
+      stage.classList.remove('panning');
+    }
     if (S.space) {
       S.space = false;
-      if (!S.pan) stage.classList.remove('pan');
-      cursorUpdate();
     }
+    if (!S.pan && !S.space) {
+      stage.classList.remove('pan');
+    }
+    cursorUpdate();
     if (S.peeking) {
       S.peeking = false;
       if (els?.mask) els.mask.style.opacity = '';
@@ -3173,9 +3346,6 @@ function bindEvents() {
       return;
     }
 
-    const canvasTargeted = S.hover || S.rootHover || isCanvasFullscreen() || root.contains(ae);
-    if (!canvasTargeted) return;
-
     const items = Array.from(e.clipboardData?.items || []);
     const imgItem = items.find((i) => i.type.startsWith('image/'));
     if (!imgItem) return;
@@ -3189,6 +3359,7 @@ function bindEvents() {
 
   if (typeof ResizeObserver !== 'undefined') {
     new ResizeObserver(() => {
+      if (stage.clientWidth <= 0 || stage.clientHeight <= 0) return;
       refreshStageRect();
       if (S.hasImg && (!S.userZoomed || S.needsFit)) {
         fit();
@@ -3197,7 +3368,7 @@ function bindEvents() {
   }
   window.addEventListener('resize', refreshStageRect, { passive: true });
   window.addEventListener('scroll', refreshStageRect, { passive: true });
-  window.addEventListener('pagehide', () => {
+  const flushCanvasPersistSync = () => {
     const hasPendingImg = Boolean(S.imgPersistTimer);
     const hasPendingMask = Boolean(S.maskPersistTimer || S.maskPersistIdleId);
     if (!hasPendingImg && !hasPendingMask) return;
@@ -3220,6 +3391,7 @@ function bindEvents() {
         store.delete(IDB_IMG_KEY);
         store.delete(IDB_MASK_KEY);
         store.delete(IDB_KEY);
+        tx.commit?.();
         return;
       }
       const imgBlobToSave = S.persistBlob || S.baseBlob;
@@ -3230,7 +3402,12 @@ function bindEvents() {
       if (hasPendingMask && (!hasPendingImg || imgBlobToSave)) {
         store.put(buildMaskPersistRecord(), IDB_MASK_KEY);
       }
+      tx.commit?.();
     } catch (_) {}
+  };
+  window.addEventListener('pagehide', flushCanvasPersistSync);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') flushCanvasPersistSync();
   });
 }
 
@@ -3284,7 +3461,7 @@ async function restoreSessionFromIDB() {
   }
 }
 
-export function initCanvas() {
+export function initCanvas({ autoRestore = true } = {}) {
   const root = document.getElementById('mc-root');
   const stage = document.getElementById('mc-stage');
   const view = document.getElementById('mc-view');
@@ -3338,5 +3515,7 @@ export function initCanvas() {
   probeSamAvailability();
   updateButtonsAndBadges();
   bindEvents();
-  restoreSessionFromIDB();
+  if (autoRestore) {
+    restoreSessionFromIDB();
+  }
 }

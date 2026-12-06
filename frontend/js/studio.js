@@ -444,12 +444,27 @@ async function savePillFromForm() {
   const saveBtn = document.getElementById('btn-pill-save');
   if (saveBtn) saveBtn.disabled = true;
   try {
+    while (pillSaveInFlight) {
+      await pillSaveInFlight;
+    }
     const wasUpdate = Boolean(activePillId);
-    const res = activePillId
-      ? await apiFetch(`/api/pills/${encodeURIComponent(activePillId)}`, { method: 'PUT', json: payload })
-      : await apiFetch('/api/pills', { method: 'POST', json: payload });
-    pillsData = res.items || pillsData;
-    if (res.item) activePillId = res.item.id;
+    const mySaveSeq = ++pillSaveSeq;
+    const url = activePillId ? `/api/pills/${encodeURIComponent(activePillId)}` : '/api/pills';
+    const method = activePillId ? 'PUT' : 'POST';
+    const run = (async () => {
+      const res = await apiFetch(url, { method, json: payload });
+      if (mySaveSeq === pillSaveSeq) {
+        pillsData = res.items || pillsData;
+      }
+      if (res.item) activePillId = res.item.id;
+      return res;
+    })();
+    pillSaveInFlight = run;
+    try {
+      await run;
+    } finally {
+      if (pillSaveInFlight === run) pillSaveInFlight = null;
+    }
     syncCategoryDatalists();
     renderPillsList();
     populatePillForm(pillsData.find((p) => p.id === activePillId) || null);
@@ -605,6 +620,8 @@ async function autocompletePillForm() {
 
   if (pillInFlight || pillAutocompletePreparing) return;
 
+  const targetPillId = activePillId;
+  const seqAtStart = pillEditSeq;
   pillAutocompletePreparing = true;
   const pillBtn = document.getElementById('btn-pill-complete');
   if (pillBtn) pillBtn.disabled = true;
@@ -619,9 +636,8 @@ async function autocompletePillForm() {
     if (pillBtn && !pillInFlight) pillBtn.disabled = false;
   }
   if (!llmCheck?.ready) return;
+  if (activePillId !== targetPillId || pillEditSeq !== seqAtStart) return;
 
-  const targetPillId = activePillId;
-  const seqAtStart = pillEditSeq;
   const job = { id: targetPillId, seq: seqAtStart, updateLabel, updateText, updateTip, llmName };
   pillInFlight = job;
   showToast(contextMsg, 'info', 2500);
@@ -970,12 +986,27 @@ async function saveSliderFromForm() {
   const saveBtn = document.getElementById('btn-slider-save');
   if (saveBtn) saveBtn.disabled = true;
   try {
+    while (sliderSaveInFlight) {
+      await sliderSaveInFlight;
+    }
     const wasUpdate = Boolean(activeSliderId);
-    const res = activeSliderId
-      ? await apiFetch(`/api/sliders/${encodeURIComponent(activeSliderId)}`, { method: 'PUT', json: payload })
-      : await apiFetch('/api/sliders', { method: 'POST', json: payload });
-    slidersData = res.items || slidersData;
-    if (res.item) activeSliderId = res.item.id;
+    const mySaveSeq = ++sliderSaveSeq;
+    const url = activeSliderId ? `/api/sliders/${encodeURIComponent(activeSliderId)}` : '/api/sliders';
+    const method = activeSliderId ? 'PUT' : 'POST';
+    const run = (async () => {
+      const res = await apiFetch(url, { method, json: payload });
+      if (mySaveSeq === sliderSaveSeq) {
+        slidersData = res.items || slidersData;
+      }
+      if (res.item) activeSliderId = res.item.id;
+      return res;
+    })();
+    sliderSaveInFlight = run;
+    try {
+      await run;
+    } finally {
+      if (sliderSaveInFlight === run) sliderSaveInFlight = null;
+    }
     syncCategoryDatalists();
     renderSlidersList();
     populateSliderForm(slidersData.find((s) => s.id === activeSliderId) || null);
@@ -1140,6 +1171,8 @@ async function autocompleteSliderForm() {
   }
   if (sliderInFlight || sliderAutocompletePreparing) return;
 
+  const targetSliderId = activeSliderId;
+  const seqAtStart = sliderEditSeq;
   sliderAutocompletePreparing = true;
   const slBtn = document.getElementById('btn-slider-complete');
   if (slBtn) slBtn.disabled = true;
@@ -1154,6 +1187,7 @@ async function autocompleteSliderForm() {
     if (slBtn && !sliderInFlight) slBtn.disabled = false;
   }
   if (!llmCheck?.ready) return;
+  if (activeSliderId !== targetSliderId || sliderEditSeq !== seqAtStart) return;
 
   const llmName = getLlmDisplayName();
   const slDefKey = stepKey(slVals.reduce((best, cur) => (Math.abs(cur - payload.default) < Math.abs(best - payload.default) ? cur : best), slVals[0] ?? 0));
@@ -1162,8 +1196,6 @@ async function autocompleteSliderForm() {
   const updateLock = !sliderFieldLocks.lock;
   const updateUc = !sliderFieldLocks.uc;
 
-  const targetSliderId = activeSliderId;
-  const seqAtStart = sliderEditSeq;
   const job = { id: targetSliderId, seq: seqAtStart, updateTip, updateSteps, updateLock, updateUc, llmName };
   sliderInFlight = job;
   showToast(`Completing unlocked slider fields with ${llmName}…`, 'info', 2500);

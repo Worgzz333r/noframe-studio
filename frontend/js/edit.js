@@ -17,6 +17,11 @@ import {
   clearCanvasAll,
   getCanvasState,
   onCanvasChange,
+  sessionIdbGet,
+  sessionIdbPut,
+  sessionIdbDelete,
+  sessionIdbPutSync,
+  sessionIdbDeleteSync,
 } from './canvas.js';
 import { openLightbox, openPairCompare } from './viewer.js';
 
@@ -48,6 +53,9 @@ const ENHANCER_MODE_LABELS = {
   balanced: 'Balanced',
   rich: 'Rich',
 };
+const IDB_EDIT_PROMPTS_KEY = 'edit_prompts';
+const IDB_EDIT_REF_KEYS = { ref2: 'edit_ref2', ref3: 'edit_ref3' };
+const PROMPT_PERSIST_DEBOUNCE_MS = 300;
 
 let pillDefs = [];
 let sliderDefs = [];
@@ -81,6 +89,7 @@ const refs = {
 };
 
 let sourceGenId = null;
+let pendingActiveJobId = null;
 let lastResult = null; // { genId, outUrl, rawUrl, refUrl, seed, elapsedS }
 let lastUsedPrompt = '';
 let prevCanvasSnapshot = null; // { hadImage, imageBlob, maskBlob, sourceGenId } for Undo Result -> Canvas
@@ -93,6 +102,10 @@ let generatePreparing = false;
 let finalPromptManuallyEdited = false;
 let settingsSaveTimer = null;
 let settingsDirty = false;
+let promptPersistTimer = null;
+let promptPersistDirty = false;
+let promptPersistSeq = 0;
+let promptUserTouched = false;
 let hydrated = false;
 let tabSwitchFn = null;
 let studioSubtabFn = null;
@@ -220,6 +233,7 @@ function syncAddonsInFinalPrompt() {
   const cleanBase = stripAddonsFromText(fIn.value);
   fIn.value = applyActiveAddonsToText(cleanBase);
   syncClearButtons();
+  schedulePromptPersist();
 }
 
 function buildSettingsPayload() {
@@ -263,6 +277,94 @@ function scheduleSettingsSave() {
   settingsSaveTimer = setTimeout(() => {
     flushSettingsNow({ keepalive: false });
   }, 400);
+}
+
+function buildPromptPersistRecord() {
+  const prompt = document.getElementById('prompt-input')?.value || '';
+  const finalPrompt = document.getElementById('final-prompt')?.value || '';
+  if (!prompt && !finalPrompt) return null;
+  return {
+    prompt,
+    finalPrompt,
+    finalPromptManuallyEdited: Boolean(finalPromptManuallyEdited && finalPrompt.trim()),
+    updatedAt: Date.now(),
+  };
+}
+
+function schedulePromptPersist() {
+  promptPersistDirty = true;
+  clearTimeout(promptPersistTimer);
+  const seq = ++promptPersistSeq;
+  promptPersistTimer = setTimeout(() => {
+    promptPersistTimer = null;
+    if (seq !== promptPersistSeq) return;
+    promptPersistDirty = false;
+    const rec = buildPromptPersistRecord();
+    const op = rec ? sessionIdbPut(IDB_EDIT_PROMPTS_KEY, rec) : sessionIdbDelete(IDB_EDIT_PROMPTS_KEY);
+    op.catch((err) => console.warn('[edit prompt persist]', err));
+  }, PROMPT_PERSIST_DEBOUNCE_MS);
+}
+
+function flushPromptPersistSync() {
+  if (!promptPersistDirty && !promptPersistTimer) return;
+  clearTimeout(promptPersistTimer);
+  promptPersistTimer = null;
+  promptPersistSeq++;
+  const rec = buildPromptPersistRecord();
+  const ok = rec
+    ? sessionIdbPutSync(IDB_EDIT_PROMPTS_KEY, rec)
+    : sessionIdbDeleteSync(IDB_EDIT_PROMPTS_KEY);
+  if (ok) {
+    promptPersistDirty = false;
+  }
+}
+
+function persistRefSlot(slot, blob, seq) {
+  const key = IDB_EDIT_REF_KEYS[slot];
+  if (!key || seq !== refLoadSeq[slot]) return;
+  const op = blob ? sessionIdbPut(key, { blob, updatedAt: Date.now() }) : sessionIdbDelete(key);
+  op.catch((err) => console.warn(`[edit ${slot} persist]`, err));
+}
+
+async function restoreEditSessionFromIDB() {
+  const startEditorSeq = editorLoadSeq;
+  const startRef2Seq = refLoadSeq.ref2;
+  const startRef3Seq = refLoadSeq.ref3;
+  try {
+    const [promptRec, ref2Rec, ref3Rec] = await Promise.all([
+      sessionIdbGet(IDB_EDIT_PROMPTS_KEY),
+      sessionIdbGet(IDB_EDIT_REF_KEYS.ref2),
+      sessionIdbGet(IDB_EDIT_REF_KEYS.ref3),
+    ]);
+    if (promptRec && !promptUserTouched && editorLoadSeq === startEditorSeq) {
+      const pIn = document.getElementById('prompt-input');
+      const fIn = document.getElementById('final-prompt');
+      if (pIn) pIn.value = typeof promptRec.prompt === 'string' ? promptRec.prompt : '';
+      if (fIn) fIn.value = typeof promptRec.finalPrompt === 'string' ? promptRec.finalPrompt : '';
+      finalPromptManuallyEdited = Boolean(
+        promptRec.finalPromptManuallyEdited && (fIn?.value || '').trim()
+      );
+      syncClearButtons();
+    }
+    const refTasks = [];
+    if (ref2Rec?.blob instanceof Blob && refLoadSeq.ref2 === startRef2Seq && editorLoadSeq === startEditorSeq) {
+      refTasks.push(setRefBlob('ref2', ref2Rec.blob, { persist: false }));
+    }
+    if (ref3Rec?.blob instanceof Blob && refLoadSeq.ref3 === startRef3Seq && editorLoadSeq === startEditorSeq) {
+      refTasks.push(setRefBlob('ref3', ref3Rec.blob, { persist: false }));
+    }
+    if (refTasks.length) {
+      await Promise.all(refTasks);
+    }
+    updateAccordionSummaries();
+    updateResolutionPreview();
+  } catch (err) {
+    console.warn('[edit restore session]', err);
+  }
+}
+
+export function restoreEditSession() {
+  return restoreEditSessionFromIDB();
 }
 
 function updateAccordionSummaries() {
@@ -385,7 +487,9 @@ function insertRefTokenInPrompt(token) {
     inp.setSelectionRange(caret, caret);
   } catch (_) {}
   finalPromptManuallyEdited = false;
+  promptUserTouched = true;
   syncClearButtons();
+  schedulePromptPersist();
 }
 
 function syncEnhanceButtonState() {
@@ -419,6 +523,21 @@ function syncEnhanceButtonState() {
   if (lbl) lbl.textContent = 'Enhance Prompt';
 }
 
+function syncGenerateButtonState(q = state.queue) {
+  const btn = document.getElementById('btn-generate');
+  const lbl = document.getElementById('btn-generate-label');
+  const playIco = document.getElementById('btn-gen-ico-play');
+  const queueIco = document.getElementById('btn-gen-ico-queue');
+  if (!btn || submitting) return;
+  const busy = Boolean(q?.running || q?.current_job);
+  if (lbl) lbl.textContent = busy ? 'Add to Queue' : 'Generate with Qwen';
+  if (playIco) playIco.classList.toggle('hidden', busy);
+  if (queueIco) queueIco.classList.toggle('hidden', !busy);
+  btn.title = busy
+    ? 'Add another generation to queue (Ctrl+Enter)'
+    : 'Generate with Qwen (Ctrl+Enter)';
+}
+
 function syncClearButtons() {
   const pIn = document.getElementById('prompt-input');
   const pBtn = document.getElementById('btn-clear-prompt');
@@ -435,6 +554,26 @@ function syncClearButtons() {
   setState({
     editDirty: Boolean(pHasText || fHasText || refs.ref2.blob || refs.ref3.blob),
   });
+  syncWorkspaceClearBtn();
+}
+
+function syncWorkspaceClearBtn() {
+  const btn = document.getElementById('btn-clear-workspace');
+  if (!btn) return;
+  const cv = getCanvasState();
+  const pHas = Boolean((document.getElementById('prompt-input')?.value || '').trim());
+  const fHas = Boolean((document.getElementById('final-prompt')?.value || '').trim());
+  const hasAnything = Boolean(
+    cv.hasImage ||
+      cv.hasMask ||
+      pHas ||
+      fHas ||
+      refs.ref2.blob ||
+      refs.ref3.blob ||
+      lastResult?.outUrl ||
+      (lastUsedPrompt && lastUsedPrompt.trim())
+  );
+  btn.disabled = !hasAnything;
 }
 
 /* ---------------- Resolution Preview & VRAM Badges ---------------- */
@@ -906,7 +1045,7 @@ function readImageDims(blob) {
   });
 }
 
-async function setRefBlob(slot, blob, { expectedSeq = null } = {}) {
+async function setRefBlob(slot, blob, { expectedSeq = null, persist = true } = {}) {
   if (!refs[slot]) return;
   if (blob && blob.type === 'image/svg+xml') {
     showToast('SVG vector files are not supported — please use PNG, JPEG, or WebP', 'warn', 3200);
@@ -932,6 +1071,7 @@ async function setRefBlob(slot, blob, { expectedSeq = null } = {}) {
     syncClearButtons();
     updateAccordionSummaries();
     updateResolutionPreview();
+    if (persist) persistRefSlot(slot, null, mySeq);
     return;
   }
 
@@ -959,6 +1099,7 @@ async function setRefBlob(slot, blob, { expectedSeq = null } = {}) {
   syncClearButtons();
   updateAccordionSummaries();
   updateResolutionPreview();
+  if (persist) persistRefSlot(slot, blob, mySeq);
 }
 
 async function setRefFromUrl(slot, url) {
@@ -1082,6 +1223,7 @@ function renderResultPreview() {
   const btnCmp = document.getElementById('btn-result-compare');
   const btnCopyImg = document.getElementById('btn-result-copy-img');
   const btnReveal = document.getElementById('btn-result-reveal');
+  const btnClear = document.getElementById('btn-result-clear');
 
   if (!lastResult || !lastResult.outUrl) {
     if (img) {
@@ -1093,22 +1235,83 @@ function renderResultPreview() {
     if (btnCmp) btnCmp.disabled = true;
     if (btnCopyImg) btnCopyImg.disabled = true;
     if (btnReveal) btnReveal.disabled = true;
+    if (btnClear) btnClear.disabled = true;
     syncSeedRowUI();
+    syncWorkspaceClearBtn();
     return;
   }
 
   if (img) {
-    img.src = `${lastResult.outUrl}?t=${Date.now()}`;
+    const sep = lastResult.outUrl.includes('?') ? '&' : '?';
+    img.src = `${lastResult.outUrl}${sep}t=${Date.now()}`;
     img.classList.remove('hidden', 'fs-anim-img');
     void img.offsetWidth;
     img.classList.add('fs-anim-img');
   }
   if (empty) empty.classList.add('hidden');
   syncResultToCanvasBtn();
-  if (btnCmp) btnCmp.disabled = false;
+  if (btnCmp) btnCmp.disabled = !(lastResult.refUrl || lastResult.rawUrl);
   if (btnCopyImg) btnCopyImg.disabled = false;
   if (btnReveal) btnReveal.disabled = !lastResult.genId;
+  if (btnClear) btnClear.disabled = false;
   syncSeedRowUI();
+  syncWorkspaceClearBtn();
+}
+
+function clearResultPreview({ showFeedback = true } = {}) {
+  lastResult = null;
+  lastUsedPrompt = '';
+  renderResultPreview();
+  renderLastPromptBox();
+  if (!enhancing && !state.queue?.running) {
+    renderStatusRow('idle', 'Idle — ready to generate', '');
+  }
+  if (showFeedback) {
+    showToast('Result preview cleared (still saved in Library)', 'info', 2000);
+  }
+}
+
+async function clearWorkspace() {
+  const btn = document.getElementById('btn-clear-workspace');
+  if (btn?.disabled) return;
+  const ok = await showConfirmModal({
+    title: 'Clear workspace?',
+    message:
+      'Clears the canvas image, mask, Ref 2 / Ref 3, prompts, and result preview. All settings, pills, sliders, and Library stay untouched.',
+    confirmLabel: 'Clear Workspace',
+    cancelLabel: 'Cancel',
+    kicker: 'Reset Workspace',
+    danger: true,
+  });
+  if (!ok) return;
+
+  if (enhancing) cancelEnhance();
+  editorLoadSeq += 1;
+
+  clearCanvasAll({ persist: true });
+  await Promise.all([setRefBlob('ref2', null), setRefBlob('ref3', null)]);
+
+  const pIn = document.getElementById('prompt-input');
+  const fIn = document.getElementById('final-prompt');
+  if (pIn) pIn.value = '';
+  if (fIn) fIn.value = '';
+  setEnhanceObserved('');
+  finalPromptManuallyEdited = false;
+  promptUserTouched = true;
+  clearTimeout(promptPersistTimer);
+  promptPersistTimer = null;
+  promptPersistDirty = false;
+  promptPersistSeq++;
+  sessionIdbDelete(IDB_EDIT_PROMPTS_KEY).catch(() => {});
+
+  sourceGenId = null;
+  clearResultCanvasUndo();
+  clearResultPreview({ showFeedback: false });
+
+  syncClearButtons();
+  updateAccordionSummaries();
+  updateResolutionPreview();
+  showToast('Workspace cleared — settings kept', 'ok', 2200);
 }
 
 let genTimerInterval = null;
@@ -1196,13 +1399,16 @@ function renderLastPromptBox() {
   if (txtEl) txtEl.textContent = hasPrompt ? lastUsedPrompt : '';
   if (copyBtn) copyBtn.disabled = !hasPrompt;
   if (useBtn) useBtn.disabled = !hasPrompt;
+  syncWorkspaceClearBtn();
 }
 
 export function onEditQueueState(q) {
-  if (enhancing) return;
+  syncGenerateButtonState(q);
+  if (enhancing || enhancePreparing) return;
   if (!q) return;
 
   if (q.running && q.current_job) {
+    pendingActiveJobId = q.current_job.job_id || pendingActiveJobId;
     if (q.current_job.prompt && q.current_job.prompt !== lastUsedPrompt) {
       lastUsedPrompt = q.current_job.prompt;
       renderLastPromptBox();
@@ -1235,6 +1441,7 @@ export function onEditQueueState(q) {
 
 export function onEditJobDone(ev) {
   if (!ev || !ev.out_url) return;
+  pendingActiveJobId = null;
   prevCanvasSnapshot = null;
   lastResult = {
     genId: ev.gen_id,
@@ -1249,6 +1456,7 @@ export function onEditJobDone(ev) {
     renderLastPromptBox();
   }
   renderResultPreview();
+  syncGenerateButtonState();
   if (!state.queue?.running) {
     renderStatusRow('done', `Ready · ${lastResult.elapsedS}s`, '');
   }
@@ -1257,6 +1465,8 @@ export function onEditJobDone(ev) {
 
 export function onEditJobError(ev) {
   if (!ev) return;
+  pendingActiveJobId = null;
+  syncGenerateButtonState();
   if (ev.interrupted) {
     renderStatusRow('idle', 'Generation stopped', 'stopped');
     showToast('Generation stopped', 'warn', 2400);
@@ -1266,12 +1476,43 @@ export function onEditJobError(ev) {
   }
 }
 
+export async function onEditSseReconnected() {
+  if (!pendingActiveJobId) return;
+  const expectedJobId = pendingActiveJobId;
+  try {
+    const q = await apiFetch('/api/queue');
+    if (q?.running && q?.current_job?.job_id === expectedJobId) {
+      return;
+    }
+    const lib = await apiFetch('/api/library?limit=1');
+    const latest = lib?.items?.[0];
+    if (latest && latest.id && latest.id !== lastResult?.genId) {
+      const detail = await apiFetch(`/api/library/${encodeURIComponent(latest.id)}`);
+      if (detail && detail.out_url) {
+        onEditJobDone({
+          gen_id: detail.id,
+          out_url: detail.out_url,
+          raw_url: detail.raw_url || null,
+          ref_url: detail.ref_url || null,
+          seed: detail.params?.seed,
+          elapsed_s: detail.params?.generation_time_s ?? 0,
+          prompt: detail.prompt || '',
+        });
+        return;
+      }
+    }
+    pendingActiveJobId = null;
+  } catch (err) {
+    console.warn('[edit sse resync]', err);
+  }
+}
+
 /* ---------------- Enhance & Generate Actions ---------------- */
 
-async function buildFormData(paramsObj) {
+async function buildFormData(paramsObj, { commitSam = true } = {}) {
   const fd = new FormData();
   fd.append('params', JSON.stringify(paramsObj));
-  const { image, mask } = await exportCanvasBlobs();
+  const { image, mask } = await exportCanvasBlobs({ commitSam });
   if (image) fd.append('image', image, 'image.png');
   if (mask) fd.append('mask', mask, 'mask.png');
   if (refs.ref2.blob) fd.append('ref2', refs.ref2.blob, 'ref2.png');
@@ -1310,7 +1551,9 @@ function applyEnhancedPromptResponse(res) {
   if (fIn && res?.final_prompt !== undefined) {
     fIn.value = applyActiveAddonsToText(stripAddonsFromText(res.final_prompt));
     finalPromptManuallyEdited = false;
+    promptUserTouched = true;
     syncClearButtons();
+    schedulePromptPersist();
   }
   setEnhanceObserved(res?.observed || '');
   showToast('Prompt enhanced', 'ok', 2200);
@@ -1412,7 +1655,7 @@ export async function triggerEnhance() {
       pills: Array.from(activePillIds),
       sliders: { ...sliderValues },
     };
-    const fd = await buildFormData(params);
+    const fd = await buildFormData(params, { commitSam: false });
     try {
       const res = await apiFetch('/api/enhance', {
         method: 'POST',
@@ -1439,7 +1682,7 @@ export async function triggerEnhance() {
         if (retryCheck.ready) {
           enhanceAbortController = new AbortController();
           renderStatusRow('enhancing', `Enhancing prompt with ${getLlmDisplayName()}…`, '');
-          const retryFd = await buildFormData(params);
+          const retryFd = await buildFormData(params, { commitSam: false });
           const res = await apiFetch('/api/enhance', {
             method: 'POST',
             body: retryFd,
@@ -1539,7 +1782,7 @@ export async function triggerGenerate() {
       source_gen_id: sourceGenId,
     };
 
-    const fd = await buildFormData(params);
+    const fd = await buildFormData(params, { commitSam: false });
     const res = await apiFetch('/api/generate', { method: 'POST', body: fd });
     const pos = res?.position ?? 1;
     if (!state.queue?.running) {
@@ -1552,7 +1795,7 @@ export async function triggerGenerate() {
   } finally {
     submitting = false;
     if (btn) btn.disabled = false;
-    if (lbl) lbl.textContent = 'Generate with Qwen';
+    syncGenerateButtonState();
   }
 }
 
@@ -1616,6 +1859,7 @@ export async function sendImageToCanvas(url, { sourceId = null, toastMsg = null,
     return;
   }
   tabSwitchFn?.('qwen');
+  const myLoadSeq = editorLoadSeq;
   let snapshot = null;
   if (enableResultUndo) {
     const cv = getCanvasState();
@@ -1623,6 +1867,7 @@ export async function sendImageToCanvas(url, { sourceId = null, toastMsg = null,
     if (cv.hasImage) {
       try {
         const { image, mask } = await exportCanvasBlobs();
+        if (editorLoadSeq !== myLoadSeq) return;
         if (image) {
           snapshot = { hadImage: true, imageBlob: image, maskBlob: mask || null, sourceGenId };
         }
@@ -1632,7 +1877,8 @@ export async function sendImageToCanvas(url, { sourceId = null, toastMsg = null,
     }
   }
   try {
-    await loadCanvasImage(url, { resetMask: true, persist: true });
+    const loaded = await loadCanvasImage(url, { resetMask: true, persist: true });
+    if (!loaded || editorLoadSeq !== myLoadSeq) return;
     if (enableResultUndo) {
       prevCanvasSnapshot = snapshot;
       syncResultToCanvasBtn();
@@ -1658,12 +1904,15 @@ export async function sendMaskToCanvas(
   }
   const cv = getCanvasState();
   tabSwitchFn?.('qwen');
+  const myLoadSeq = editorLoadSeq;
   try {
     if (cv.hasImage) {
-      await loadCanvasMask(maskUrl, { persist: true });
+      const ok = await loadCanvasMask(maskUrl, { persist: true });
+      if (!ok || editorLoadSeq !== myLoadSeq) return;
       if (toastMsg) showToast(toastMsg, 'ok', 2200);
     } else if (fallbackImageUrl) {
-      await loadCanvasImage(fallbackImageUrl, { maskSource: maskUrl, resetMask: true, persist: true });
+      const loaded = await loadCanvasImage(fallbackImageUrl, { maskSource: maskUrl, resetMask: true, persist: true });
+      if (!loaded || editorLoadSeq !== myLoadSeq) return;
       sourceGenId = sourceId;
       updateAccordionSummaries();
       updateResolutionPreview();
@@ -1688,7 +1937,9 @@ function applyParamsToEditor(params, { promptRaw = '', finalPrompt = '', preserv
   }
   setEnhanceObserved('');
   finalPromptManuallyEdited = false;
+  promptUserTouched = true;
   syncClearButtons();
+  schedulePromptPersist();
 
   const finiteNum = (v) => (v != null && v !== '' && Number.isFinite(Number(v)) ? Number(v) : null);
   const p = params || {};
@@ -1826,7 +2077,9 @@ export async function handleEditAction(action, el, ev) {
         inp.value = '';
         inp.focus();
       }
+      promptUserTouched = true;
       syncClearButtons();
+      schedulePromptPersist();
       return;
     }
     case 'edit-clear-final-prompt': {
@@ -1837,9 +2090,14 @@ export async function handleEditAction(action, el, ev) {
       }
       setEnhanceObserved('');
       finalPromptManuallyEdited = false;
+      promptUserTouched = true;
       syncClearButtons();
+      schedulePromptPersist();
       return;
     }
+    case 'edit-clear-workspace':
+      await clearWorkspace();
+      return;
     case 'edit-insert-ref':
       insertRefTokenInPrompt(el.dataset.refToken);
       return;
@@ -1951,6 +2209,9 @@ export async function handleEditAction(action, el, ev) {
         await apiFetch(`/api/library/${encodeURIComponent(lastResult.genId)}/reveal?kind=out`, { method: 'POST' });
       }
       return;
+    case 'edit-result-clear':
+      clearResultPreview();
+      return;
     case 'edit-result-view':
       if (lastResult?.outUrl) {
         openLightbox(
@@ -2029,7 +2290,9 @@ export async function handleEditAction(action, el, ev) {
         if (fIn) {
           fIn.value = lastUsedPrompt;
           finalPromptManuallyEdited = true;
+          promptUserTouched = true;
           syncClearButtons();
+          schedulePromptPersist();
           fIn.focus();
           showToast('Copied to Final Prompt', 'ok', 2000);
         }
@@ -2055,12 +2318,16 @@ export function handleEditKey(ev) {
 function bindStaticInputs() {
   document.getElementById('prompt-input')?.addEventListener('input', () => {
     finalPromptManuallyEdited = false;
+    promptUserTouched = true;
     syncClearButtons();
+    schedulePromptPersist();
   });
   document.getElementById('final-prompt')?.addEventListener('input', () => {
     const val = document.getElementById('final-prompt')?.value || '';
     finalPromptManuallyEdited = Boolean(val.trim());
+    promptUserTouched = true;
     syncClearButtons();
+    schedulePromptPersist();
   });
 
   document.getElementById('q-auto-enhance')?.addEventListener('change', (e) => {
@@ -2173,12 +2440,17 @@ function bindStaticInputs() {
   onCanvasChange(() => {
     updateAccordionSummaries();
     updateResolutionPreview();
+    syncWorkspaceClearBtn();
   });
 
-  window.addEventListener('pagehide', () => flushSettingsNow({ keepalive: true }));
+  window.addEventListener('pagehide', () => {
+    flushSettingsNow({ keepalive: true });
+    flushPromptPersistSync();
+  });
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden') {
       flushSettingsNow({ keepalive: true });
+      flushPromptPersistSync();
     }
   });
 }
@@ -2195,20 +2467,36 @@ export async function refreshEditCatalogs({ reloadSettings = false } = {}) {
     if (reloadSettings || !hydrated) {
       tasks.push(apiFetch('/api/ui-settings'));
     }
-    const results = await Promise.all(tasks);
+    const settled = await Promise.allSettled(tasks);
     if (myCatSeq !== catalogRefreshSeq) return;
-    pillDefs = Array.isArray(results[0]?.items) ? results[0].items : Array.isArray(results[0]) ? results[0] : [];
-    sliderDefs = Array.isArray(results[1]?.items) ? results[1].items : Array.isArray(results[1]) ? results[1] : [];
-    const modelsRes = results[2] || {};
-    modelDefs = Array.isArray(modelsRes.models) ? modelsRes.models : [];
-    loraList = Array.isArray(modelsRes.loras) ? modelsRes.loras : [];
-    upscalerDefs = Array.isArray(modelsRes.upscalers) ? modelsRes.upscalers : [];
-    const activeUpObj =
-      upscalerDefs.find((u) => u.id === modelsRes.active_upscaler) || upscalerDefs[0] || null;
-    activeUpscalerLabel = activeUpObj ? activeUpObj.label : '';
+    settled.forEach((r, idx) => {
+      if (r.status === 'rejected') {
+        console.warn(`[edit load catalog #${idx}]`, r.reason);
+      }
+    });
+    const pillsRes = settled[0]?.status === 'fulfilled' ? settled[0].value : null;
+    const slidersRes = settled[1]?.status === 'fulfilled' ? settled[1].value : null;
+    const modelsRes = settled[2]?.status === 'fulfilled' ? settled[2].value : null;
+    const settingsRes = settled[3]?.status === 'fulfilled' ? settled[3].value : null;
 
-    if (results[3] && typeof results[3] === 'object' && mySetSeq === editorSettingsSeq) {
-      const s = results[3];
+    if (pillsRes !== null) {
+      pillDefs = Array.isArray(pillsRes?.items) ? pillsRes.items : Array.isArray(pillsRes) ? pillsRes : [];
+    }
+    if (slidersRes !== null) {
+      sliderDefs = Array.isArray(slidersRes?.items) ? slidersRes.items : Array.isArray(slidersRes) ? slidersRes : [];
+    }
+    if (modelsRes !== null) {
+      const m = modelsRes || {};
+      modelDefs = Array.isArray(m.models) ? m.models : [];
+      loraList = Array.isArray(m.loras) ? m.loras : [];
+      upscalerDefs = Array.isArray(m.upscalers) ? m.upscalers : [];
+      const activeUpObj =
+        upscalerDefs.find((u) => u.id === m.active_upscaler) || upscalerDefs[0] || null;
+      activeUpscalerLabel = activeUpObj ? activeUpObj.label : '';
+    }
+
+    if (settingsRes && typeof settingsRes === 'object' && mySetSeq === editorSettingsSeq) {
+      const s = settingsRes;
       for (const k of Object.keys(currentSettings)) {
         if (s[k] !== undefined) currentSettings[k] = s[k];
       }
@@ -2219,9 +2507,10 @@ export async function refreshEditCatalogs({ reloadSettings = false } = {}) {
     }
 
     if (modelDefs.length && !modelDefs.some((m) => m.id === currentSettings.model)) {
+      const activeMod = modelsRes?.active_model;
       currentSettings.model =
-        modelsRes.active_model && modelDefs.some((m) => m.id === modelsRes.active_model)
-          ? modelsRes.active_model
+        activeMod && modelDefs.some((m) => m.id === activeMod)
+          ? activeMod
           : modelDefs[0].id;
     }
 
@@ -2233,7 +2522,7 @@ export async function refreshEditCatalogs({ reloadSettings = false } = {}) {
   }
 }
 
-export function initEdit() {
+export function initEdit({ autoRestore = true } = {}) {
   bindStaticInputs();
   syncResolutionVramBadges(state.system?.vram_total_gb);
   subscribe((_s, patch) => {
@@ -2242,7 +2531,11 @@ export function initEdit() {
     }
   });
   renderResultPreview();
+  syncGenerateButtonState();
   renderStatusRow('idle', 'Idle — ready to generate', '');
   syncClearButtons();
+  if (autoRestore) {
+    restoreEditSessionFromIDB();
+  }
   refreshEditCatalogs({ reloadSettings: true });
 }
