@@ -30,6 +30,10 @@ class SamVariantBody(BaseModel):
     variant: str = "sam2.1-tiny"
 
 
+class ModelPackBody(BaseModel):
+    pack: str = "required"
+
+
 @router.get("/models/inventory")
 async def get_models_inventory():
     return await asyncio.to_thread(models_manager.build_inventory)
@@ -61,6 +65,20 @@ async def post_models_download(body: ModelDownloadBody):
         return JSONResponse({"ok": False, "error": "file_in_use", "message": str(exc)}, status_code=409)
 
 
+@router.post("/models/download-pack")
+async def post_models_download_pack(body: ModelPackBody):
+    try:
+        res = await asyncio.to_thread(
+            models_manager.get_downloader().enqueue_pack,
+            pack=body.pack,
+        )
+        return res
+    except ValueError as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+    except OSError as exc:
+        return JSONResponse({"ok": False, "error": "file_in_use", "message": str(exc)}, status_code=409)
+
+
 @router.post("/models/download/{dl_id}/pause")
 async def post_models_download_pause(dl_id: str):
     dl = await asyncio.to_thread(models_manager.get_downloader().pause_download, dl_id)
@@ -81,6 +99,20 @@ async def post_models_download_cancel(dl_id: str):
 async def post_models_catalog_discard_partial(catalog_id: str):
     try:
         return await asyncio.to_thread(models_manager.get_downloader().discard_partial, catalog_id)
+    except ValueError as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+    except OSError as exc:
+        return JSONResponse({"ok": False, "error": "file_in_use", "message": str(exc)}, status_code=409)
+
+
+@router.post("/models/download-pack")
+async def post_models_download_pack(body: ModelPackBody):
+    try:
+        res = await asyncio.to_thread(
+            models_manager.get_downloader().enqueue_pack,
+            pack=body.pack,
+        )
+        return res
     except ValueError as exc:
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
     except OSError as exc:
@@ -117,6 +149,20 @@ async def post_models_delete(body: ModelDeleteBody):
         return JSONResponse({"ok": False, "error": "file_in_use", "message": str(exc)}, status_code=409)
 
 
+@router.post("/models/download-pack")
+async def post_models_download_pack(body: ModelPackBody):
+    try:
+        res = await asyncio.to_thread(
+            models_manager.get_downloader().enqueue_pack,
+            pack=body.pack,
+        )
+        return res
+    except ValueError as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+    except OSError as exc:
+        return JSONResponse({"ok": False, "error": "file_in_use", "message": str(exc)}, status_code=409)
+
+
 @router.post("/models/sam/download")
 async def post_models_sam_download(body: SamVariantBody | None = Body(default=None)):
     variant = body.variant if body is not None else "sam2.1-tiny"
@@ -131,6 +177,20 @@ async def post_models_sam_download(body: SamVariantBody | None = Body(default=No
         return JSONResponse({"ok": False, "error": "file_in_use", "message": str(exc)}, status_code=409)
 
 
+@router.post("/models/download-pack")
+async def post_models_download_pack(body: ModelPackBody):
+    try:
+        res = await asyncio.to_thread(
+            models_manager.get_downloader().enqueue_pack,
+            pack=body.pack,
+        )
+        return res
+    except ValueError as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+    except OSError as exc:
+        return JSONResponse({"ok": False, "error": "file_in_use", "message": str(exc)}, status_code=409)
+
+
 @router.post("/models/sam/delete")
 async def post_models_sam_delete(body: SamVariantBody):
     try:
@@ -139,6 +199,20 @@ async def post_models_sam_delete(body: SamVariantBody):
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=404)
     except models_manager.DownloadConflictError as exc:
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=409)
+    except ValueError as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+    except OSError as exc:
+        return JSONResponse({"ok": False, "error": "file_in_use", "message": str(exc)}, status_code=409)
+
+
+@router.post("/models/download-pack")
+async def post_models_download_pack(body: ModelPackBody):
+    try:
+        res = await asyncio.to_thread(
+            models_manager.get_downloader().enqueue_pack,
+            pack=body.pack,
+        )
+        return res
     except ValueError as exc:
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
     except OSError as exc:

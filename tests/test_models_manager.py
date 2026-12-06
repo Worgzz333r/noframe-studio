@@ -1023,3 +1023,86 @@ class TestModelsManager(unittest.TestCase):
         # Even after a 5.0s stall at 10 MB/s, max burst credit is 2.5 MB, so 3 MB must pace
         sleep_after_stall = bucket.consume(3 * 1024 * 1024, 10.0, now=5.0)
         self.assertGreater(sleep_after_stall, 0.04)
+
+    def test_download_pack_vram_selection_disk_check_and_skip_installed(self) -> None:
+        mgr = models_manager.ModelDownloadManager()
+        enqueued_calls: list[tuple[str, bool]] = []
+
+        def fake_enqueue(*, catalog_id=None, activate=True, **_kw):
+            enqueued_calls.append((str(catalog_id), bool(activate)))
+            item = models_manager._CATALOG_BY_ID[str(catalog_id)]
+            return {
+                "id": f"dl_{catalog_id}",
+                "catalog_id": str(catalog_id),
+                "slot": item["slot"],
+                "filename": item["filename"],
+                "status": "queued",
+                "activate": bool(activate),
+            }
+
+        fake_usage = shutil._ntuple_diskusage(100 * (1024 ** 3), 20 * (1024 ** 3), 80 * (1024 ** 3))
+        with (
+            mock.patch.object(mgr, "enqueue", side_effect=fake_enqueue),
+            mock.patch("fs.core.models_manager.shutil.disk_usage", return_value=fake_usage),
+            mock.patch("fs.core.config.vram_profile", return_value="8gb"),
+        ):
+            res_8gb = mgr.enqueue_pack("required")
+        self.assertTrue(res_8gb["ok"])
+        self.assertEqual(
+            [c[0] for c in enqueued_calls],
+            ["qwen21_uc_int8", "qwen3vl_8b_w4a8", "qwen21_vae_bf16"],
+        )
+        self.assertTrue(all(c[1] for c in enqueued_calls))
+
+        # 12gb profile selects qwen3vl_8b_int8; pre-installed vae on disk is skipped
+        vae_file = self._comfy_dir / "models" / "vae" / "qwen_image_2.1_vae_bf16.safetensors"
+        vae_file.parent.mkdir(parents=True, exist_ok=True)
+        vae_file.write_bytes(b"vae-bytes")
+        enqueued_calls.clear()
+        with (
+            mock.patch.object(mgr, "enqueue", side_effect=fake_enqueue),
+            mock.patch("fs.core.models_manager.shutil.disk_usage", return_value=fake_usage),
+            mock.patch("fs.core.config.vram_profile", return_value="12gb"),
+        ):
+            res_12gb = mgr.enqueue_pack("required")
+        self.assertEqual([c[0] for c in enqueued_calls], ["qwen21_uc_int8", "qwen3vl_8b_int8"])
+        self.assertEqual(len(res_12gb["skipped"]), 1)
+        self.assertEqual(res_12gb["skipped"][0]["catalog_id"], "qwen21_vae_bf16")
+        self.assertEqual(res_12gb["skipped"][0]["reason"], "already_installed")
+
+        # LLM pack queues abliterated GGUF + vision MMProj
+        enqueued_calls.clear()
+        with (
+            mock.patch.object(mgr, "enqueue", side_effect=fake_enqueue),
+            mock.patch("fs.core.models_manager.shutil.disk_usage", return_value=fake_usage),
+        ):
+            res_llm = mgr.enqueue_pack("llm")
+        self.assertTrue(res_llm["ok"])
+        self.assertEqual(
+            [c[0] for c in enqueued_calls],
+            ["huihui_qwen3vl_4b_ablit_q4", "qwen3vl_4b_mmproj_f16"],
+        )
+
+        # Upfront disk space check fails before enqueueing any item
+        low_usage = shutil._ntuple_diskusage(20 * (1024 ** 3), 18 * (1024 ** 3), 2 * (1024 ** 3))
+        enqueued_calls.clear()
+        with (
+            mock.patch.object(mgr, "enqueue", side_effect=fake_enqueue),
+            mock.patch("fs.core.models_manager.shutil.disk_usage", return_value=low_usage),
+        ):
+            with self.assertRaises(ValueError) as ctx:
+                mgr.enqueue_pack("llm")
+        self.assertIn("Insufficient disk space", str(ctx.exception))
+        self.assertEqual(enqueued_calls, [])
+
+        # API route validation & wiring
+        with mock.patch("fs.core.models_manager.get_downloader", return_value=mgr):
+            r_bad = self.client.post("/api/models/download-pack", headers=HEADERS, json={"pack": "bogus"})
+            self.assertEqual(r_bad.status_code, 400)
+            with (
+                mock.patch.object(mgr, "enqueue", side_effect=fake_enqueue),
+                mock.patch("fs.core.models_manager.shutil.disk_usage", return_value=fake_usage),
+            ):
+                r_ok = self.client.post("/api/models/download-pack", headers=HEADERS, json={"pack": "llm"})
+            self.assertEqual(r_ok.status_code, 200)
+            self.assertTrue(r_ok.json()["ok"])

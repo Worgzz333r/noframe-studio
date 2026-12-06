@@ -1112,6 +1112,102 @@ class ModelDownloadManager:
         """Enqueue sequential download of the 5-file SAM 2.1 Hiera Tiny ONNX bundle."""
         return self.enqueue_sam2_variant("sam2.1-tiny")
 
+    @staticmethod
+    def _existing_ancestor(path: str) -> str:
+        cur = os.path.abspath(path)
+        while cur and not os.path.exists(cur):
+            parent = os.path.dirname(cur)
+            if parent == cur:
+                break
+            cur = parent
+        return cur or os.path.abspath(path)
+
+    def enqueue_pack(self, pack: str = "required") -> dict[str, Any]:
+        """Enqueue a curated model pack ('required' or 'llm'), skipping installed or active items."""
+        pack_key = (pack or "").strip().lower()
+        if pack_key == "required":
+            profile = config.vram_profile()
+            clip_id = "qwen3vl_8b_int8" if profile in ("12gb", "16gb+") else "qwen3vl_8b_w4a8"
+            catalog_ids = ["qwen21_uc_int8", clip_id, "qwen21_vae_bf16"]
+        elif pack_key == "llm":
+            catalog_ids = ["huihui_qwen3vl_4b_ablit_q4", "qwen3vl_4b_mmproj_f16"]
+        else:
+            raise ValueError(f"Unknown model pack: {pack}")
+
+        active_map = get_active_model_map()
+        to_enqueue: list[tuple[str, str, int]] = []
+        skipped: list[dict[str, str]] = []
+
+        with self._lock:
+            active_slots = {
+                str(rec.get("slot") or "")
+                for rec in self._items.values()
+                if rec.get("status") in ("queued", "downloading", "pausing", "cancelling")
+            }
+
+        for cid in catalog_ids:
+            item = _CATALOG_BY_ID.get(cid)
+            if not item:
+                continue
+            slot_id = item["slot"]
+            slot_def = MODEL_SLOTS[slot_id]
+            base_dir = _slot_base_dir(slot_id)
+            if not base_dir or base_dir.startswith(("\\\\", "//")):
+                raise ValueError(f"Configured base folder for '{slot_def['group']}' is invalid")
+
+            dest_dir = os.path.join(base_dir, slot_def["primary_dir"])
+            dest_path = os.path.join(dest_dir, item["filename"])
+            part_path = dest_path + ".part"
+
+            local_files, _ = scan_slot_files(slot_id)
+            cand_names = {item["filename"].lower(), *(str(a).lower() for a in item.get("aliases", ()))}
+            active_ok = _active_file_exists(slot_id, active_map.get(slot_id, ""), local_files)
+            has_file = any(
+                str(f.get("filename") or "").lower() in cand_names and int(f.get("size_bytes") or 0) > 0
+                for f in local_files
+            )
+            disk_ok = os.path.isfile(dest_path) and os.path.getsize(dest_path) > 0
+
+            if active_ok or has_file or disk_ok:
+                skipped.append({"catalog_id": cid, "slot": slot_id, "reason": "already_installed"})
+                continue
+            if self.is_dest_active(dest_path) or slot_id in active_slots:
+                skipped.append({"catalog_id": cid, "slot": slot_id, "reason": "already_queued"})
+                continue
+
+            part_bytes = os.path.getsize(part_path) if os.path.isfile(part_path) else 0
+            expected_total = int(float(item.get("size_gb") or 0) * (1024 ** 3))
+            remaining = max(0, expected_total - part_bytes)
+            to_enqueue.append((cid, dest_dir, remaining))
+
+        # Upfront total disk space check across all missing files per target drive
+        drive_needs: dict[str, tuple[str, int]] = {}
+        for _cid, dest_dir, remaining in to_enqueue:
+            anc = self._existing_ancestor(dest_dir)
+            drive_key = os.path.splitdrive(anc)[0].lower() or anc
+            prev_anc, prev_bytes = drive_needs.get(drive_key, (anc, 0))
+            drive_needs[drive_key] = (prev_anc, prev_bytes + remaining)
+
+        for anc, total_remaining in drive_needs.values():
+            if total_remaining <= 0:
+                continue
+            free_bytes = shutil.disk_usage(anc).free
+            if free_bytes < total_remaining + _MIN_FREE_BUFFER_BYTES:
+                need_gb = round((total_remaining + _MIN_FREE_BUFFER_BYTES) / (1024 ** 3), 2)
+                free_gb = round(free_bytes / (1024 ** 3), 2)
+                raise ValueError(f"Insufficient disk space: {free_gb} GB free, need at least {need_gb} GB")
+
+        downloads: list[dict[str, Any]] = []
+        for cid, _dest_dir, _remaining in to_enqueue:
+            try:
+                dl = self.enqueue(catalog_id=cid, activate=True)
+                downloads.append(dl)
+            except DownloadConflictError as exc:
+                item = _CATALOG_BY_ID[cid]
+                skipped.append({"catalog_id": cid, "slot": item["slot"], "reason": str(exc)})
+
+        return {"ok": True, "pack": pack_key, "downloads": downloads, "skipped": skipped}
+
     def is_dest_active(self, path: str) -> bool:
         norm = os.path.normcase(os.path.abspath(path))
         with self._lock:

@@ -75,8 +75,7 @@
       <span id="fs-onboarding-text" class="fs-onboarding-text">Setup required — configure ComfyUI and models to start generating.</span>
     </div>
     <div class="fs-onboarding-actions">
-      <button type="button" data-action="onboarding-goto-models" class="btn btn-sm btn-primary text-xs !h-7 btn-compact">Models</button>
-      <button type="button" data-action="onboarding-goto-services" class="btn btn-sm btn-secondary text-xs !h-7 btn-compact">Engines &amp; GPU</button>
+      <button id="fs-onboarding-cta" type="button" data-action="onboarding-goto-setup" class="btn btn-sm btn-primary text-xs !h-7 btn-compact">Open Setup</button>
       <button type="button" data-action="onboarding-dismiss" class="fs-onboarding-close" title="Dismiss for this session" aria-label="Dismiss">&times;</button>
     </div>
   </div>
@@ -1593,6 +1592,7 @@
 
       <!-- Right Content Stage -->
       <div class="fs-set-main">
+        <div id="set-quick-setup-card" class="fs-card fs-qs-card hidden" aria-label="Quick Setup"></div>
 
         <!-- SECTION 1: ENGINES & GPU -->
         <section id="set-sec-services" class="fs-set-panel active">

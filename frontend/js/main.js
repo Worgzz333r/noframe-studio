@@ -231,6 +231,13 @@ function bindDelegatedActions() {
       case 'switch-tab':
         switchTab(actionEl.dataset.tab);
         break;
+      case 'onboarding-goto-setup':
+        switchTab('settings');
+        switchSettingsSection('services');
+        requestAnimationFrame(() => {
+          document.getElementById('set-quick-setup-card')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        });
+        break;
       case 'onboarding-goto-models':
         switchTab('settings');
         switchSettingsSection('models');
@@ -365,6 +372,8 @@ function bindDelegatedActions() {
       case 'env-cancel-install':
       case 'env-browse-comfy':
       case 'env-browse-llm':
+      case 'setup-download-required':
+      case 'setup-download-llm-pack':
         runSafeAction(handleSettingsAction(action, actionEl, ev));
         break;
 

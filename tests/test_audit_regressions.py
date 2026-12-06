@@ -988,8 +988,15 @@ class TestAuditRegressions(unittest.TestCase):
         self.assertIn("Queue Pill</span> at bottom-right", index_html)
         self.assertNotIn("Queue Pill</span> at bottom-left", index_html)
         self.assertIn('id="set-dl-speed-input"', index_html)
+        self.assertIn('id="fs-onboarding-cta"', index_html)
+        self.assertIn('id="set-quick-setup-card"', index_html)
         self.assertNotIn("--fs-line-1", index_html)
         self.assertNotIn("--fs-surf-1", index_html)
+
+        pages_css = (root / "frontend" / "css" / "pages.css").read_text(encoding="utf-8")
+        self.assertIn(".fs-qs-card", pages_css)
+        self.assertNotIn("--fs-line-1", pages_css)
+        self.assertNotIn("--fs-surf-1", pages_css)
 
         for doc_name in ("CHANGELOG.md", "README.md"):
             doc_text = (root / doc_name).read_text(encoding="utf-8")
