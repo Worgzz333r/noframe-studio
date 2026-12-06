@@ -461,6 +461,18 @@ function updateVramProfileUI(profile) {
   if (hint) hint.textContent = meta.hint;
 }
 
+function updateDownloadSpeedUI(mbps) {
+  const n = Math.max(0, Math.min(500, Number(mbps || 0) || 0));
+  const lbl = document.getElementById('set-dl-speed-label');
+  if (lbl) lbl.textContent = n > 0 ? `Speed: ${n} MB/s` : 'Speed: Unlimited';
+  const menu = document.getElementById('select-dl-speed');
+  if (menu) {
+    menu.querySelectorAll('.select-opt').forEach((opt) => {
+      opt.classList.toggle('selected', Number(opt.dataset.value || 0) === n);
+    });
+  }
+}
+
 function applyConfigToForm(cfg) {
   if (!cfg) return;
   currentConfig = { ...cfg };
@@ -488,6 +500,7 @@ function applyConfigToForm(cfg) {
   const fmt = (cfg.save_format || 'png').toLowerCase();
   setSegmentedSelected('set-format-seg', fmt);
   updateVramProfileUI(String(cfg.vram_profile || '8gb').toLowerCase());
+  updateDownloadSpeedUI(cfg.download_speed_limit_mbps);
 
   const hdrModelSub = document.getElementById('hdr-model-subtitle');
   if (hdrModelSub && cfg.comfy_unet) hdrModelSub.textContent = cfg.comfy_unet;
@@ -817,6 +830,7 @@ async function pollDownloadsOnce() {
         !cur ||
         cur.status !== dl.status ||
         cur.downloaded_bytes !== dl.downloaded_bytes ||
+        (cur.detail || '') !== (dl.detail || '') ||
         cur.error !== dl.error
       ) {
         if (dl.status === 'done' || dl.status === 'error') anyDoneOrErr = true;
@@ -866,6 +880,7 @@ function formatDownloadMeta(dl) {
   const pct = Math.max(0, Math.min(100, Number(dl.pct || 0)));
   const st = dl.status || 'queued';
   if (st === 'downloading') {
+    if (dl.detail) return dl.detail;
     return `${pct.toFixed(1)}% · ${dl.speed_mbps || 0} MB/s · ETA ${formatEta(dl.eta_s)}`;
   }
   if (st === 'cancelling') return 'Cancelling…';
@@ -918,6 +933,8 @@ function updateDownloadsSummaryBar(items) {
         barSummary.textContent = `Pausing ${primary.label || primary.filename}…${extra}`;
       } else if (primary.status === 'queued') {
         barSummary.textContent = `Queued: ${primary.label || primary.filename}${extra}`;
+      } else if (primary.detail) {
+        barSummary.textContent = `${primary.label || primary.filename} · ${pct}% · ${primary.detail}${extra}`;
       } else {
         const eta = primary.eta_s ? ` · ETA ${formatEta(primary.eta_s)}` : '';
         barSummary.textContent = `${primary.label || primary.filename} · ${pct}% · ${primary.speed_mbps || 0} MB/s${eta}${extra}`;
@@ -1841,6 +1858,7 @@ function syncNonTextControlsFromConfig(cfg) {
   const fmt = (cfg.save_format || 'png').toLowerCase();
   setSegmentedSelected('set-format-seg', fmt);
   updateVramProfileUI(String(cfg.vram_profile || '8gb').toLowerCase());
+  updateDownloadSpeedUI(cfg.download_speed_limit_mbps);
 }
 
 async function saveConfigPatch(patch, confirm = false) {
@@ -2425,6 +2443,24 @@ export async function handleSettingsAction(action, el, ev) {
         showToast(`Resume failed: ${err.message}`, 'err', 3500);
       } finally {
         if (el) el.disabled = false;
+      }
+      return;
+    }
+
+    case 'model-speed-limit': {
+      const val = Math.max(0, Math.min(500, Number(el?.dataset?.value || 0) || 0));
+      closeAllDropdowns();
+      try {
+        const res = await apiFetch('/api/config', { method: 'PUT', json: { download_speed_limit_mbps: val } });
+        if (res?.config) {
+          currentConfig = { ...res.config };
+          updateDownloadSpeedUI(res.config.download_speed_limit_mbps);
+        } else {
+          updateDownloadSpeedUI(val);
+        }
+        showToast(val > 0 ? `Download speed capped at ${val} MB/s` : 'Download speed limit removed (Unlimited)', 'ok', 2200);
+      } catch (err) {
+        showToast(`Failed to update speed limit: ${err.message}`, 'err', 3500);
       }
       return;
     }

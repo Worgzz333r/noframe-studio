@@ -2,7 +2,9 @@
 """NoFrame Studio — Model registry, local inventory scanner, and resumable HF downloader."""
 from __future__ import annotations
 
+import errno
 import hashlib
+import http.client
 import os
 import re
 import shutil
@@ -20,7 +22,11 @@ from fs.core import config, sam_wand
 
 _ALLOWED_HF_HOSTS = {"huggingface.co", "www.huggingface.co", "hf.co"}
 _MIN_FREE_BUFFER_BYTES = 100 * 1024 * 1024  # 100 MB safety buffer
-_CHUNK_BYTES = 256 * 1024
+_CHUNK_BYTES = 1024 * 1024
+_WRITE_BUFFER_BYTES = 4 * 1024 * 1024
+_HTTP_TIMEOUT_S = 30.0
+_RETRY_DELAYS_S: tuple[float, ...] = (2.0, 4.0, 8.0, 12.0, 15.0)
+_RETRYABLE_HTTP_CODES = {408, 425, 429, 500, 502, 503, 504}
 _EMIT_INTERVAL_S = 0.35
 _WIN_FORBIDDEN_CHARS = set(':<>"|?*')
 _WIN_RESERVED_NAMES = {
@@ -511,6 +517,60 @@ def _parse_content_range_total(header_val: str | None) -> int:
     return 0
 
 
+def _is_retryable_download_error(exc: BaseException) -> bool:
+    """Return True for transient network/HTTP errors that can safely resume from .part."""
+    if isinstance(exc, urllib.error.HTTPError):
+        return exc.code in _RETRYABLE_HTTP_CODES
+    if isinstance(exc, (http.client.HTTPException, urllib.error.URLError, TimeoutError, socket.timeout, ConnectionError)):
+        return True
+    if isinstance(exc, OSError):
+        if isinstance(exc, (PermissionError, FileNotFoundError)):
+            return False
+        if getattr(exc, "errno", None) in (errno.ENOSPC, errno.EACCES, errno.EPERM, errno.ENOENT):
+            return False
+        return True
+    return False
+
+
+def _format_download_error(exc: BaseException) -> str:
+    """Return a clean, actionable user-facing error message for download failures."""
+    if isinstance(exc, urllib.error.HTTPError):
+        if exc.code in (401, 403):
+            return f"Access denied (HTTP {exc.code}) — check HF_TOKEN if this model requires authentication"
+        if exc.code == 404:
+            return "Model file not found on server (HTTP 404)"
+        return f"Server error (HTTP {exc.code}) — click Resume to retry"
+    msg = str(exc or "").strip()
+    low = msg.lower()
+    if "11001" in low or "getaddrinfo" in low or "name or service not known" in low:
+        return "Network / DNS unreachable — check your internet connection and click Resume"
+    if isinstance(exc, (TimeoutError, socket.timeout)) or "timed out" in low:
+        return "Connection timed out — click Resume to continue"
+    if (
+        isinstance(exc, (http.client.IncompleteRead, http.client.RemoteDisconnected, ConnectionResetError, ConnectionAbortedError))
+        or "incompleteread" in low
+        or "remotedisconnected" in low
+        or "10054" in low
+        or "10053" in low
+        or "interrupted early" in low
+    ):
+        return "Connection interrupted — click Resume to continue"
+    return msg or "Download failed"
+
+
+def _wait_cancelable(cancel_ev: threading.Event, stop_ev: threading.Event | None, delay_s: float) -> bool:
+    """Sleep up to delay_s in <=0.2s slices; return True if cancelled or stopped."""
+    deadline = time.monotonic() + max(0.0, delay_s)
+    while True:
+        if cancel_ev.is_set() or (stop_ev is not None and stop_ev.is_set()):
+            return True
+        rem = deadline - time.monotonic()
+        if rem <= 0.0:
+            return False
+        if cancel_ev.wait(min(0.2, rem)):
+            return True
+
+
 def _close_response_soft(resp: Any) -> None:
     """Best-effort shutdown + close of an active urllib response to unblock read()."""
     if resp is None:
@@ -576,6 +636,7 @@ class ModelDownloadManager:
             "pct": rec["pct"],
             "speed_mbps": rec["speed_mbps"],
             "eta_s": rec["eta_s"],
+            "detail": rec.get("detail", ""),
             "error": rec["error"],
             "activate": rec["activate"],
             "updated_at": rec["updated_at"],
@@ -676,6 +737,7 @@ class ModelDownloadManager:
                 "pct": min(99.9, pct),
                 "speed_mbps": 0.0,
                 "eta_s": None,
+                "detail": "",
                 "error": "",
                 "updated_at": time.time(),
             }
@@ -779,6 +841,7 @@ class ModelDownloadManager:
                     "pct": 0.0,
                     "speed_mbps": 0.0,
                     "eta_s": None,
+                    "detail": "",
                     "error": "",
                     "updated_at": time.time(),
                 }
@@ -862,6 +925,7 @@ class ModelDownloadManager:
                 "pct": 0.0,
                 "speed_mbps": 0.0,
                 "eta_s": None,
+                "detail": "",
                 "error": "",
                 "updated_at": time.time(),
             }
@@ -918,6 +982,7 @@ class ModelDownloadManager:
                     "pct": 0.0,
                     "speed_mbps": 0.0,
                     "eta_s": None,
+                    "detail": "",
                     "error": "",
                     "updated_at": time.time(),
                 }
@@ -985,141 +1050,190 @@ class ModelDownloadManager:
         cancel_ev: threading.Event,
         *,
         on_progress: Callable[[int, int, float], None] | None = None,
+        on_retry: Callable[[int, int, str], None] | None = None,
     ) -> tuple[str, int, int]:
-        """Resumable HTTP download into part_path with HF_TOKEN auth and SHA256 ETag verification."""
+        """Resumable HTTP download into part_path with transient auto-retries, throttling, HF_TOKEN auth, and SHA256 verification."""
         os.makedirs(os.path.dirname(dest_path), exist_ok=True)
-        offset = os.path.getsize(part_path) if os.path.isfile(part_path) else 0
-        cur_bytes = offset
+        cur_bytes = os.path.getsize(part_path) if os.path.isfile(part_path) else 0
         total_bytes = 0
-        resp = None
-        mode = "wb"
-        start_offset = 0
-        expected_sha256: str | None = None
 
-        for attempt in range(2):
+        for retry_idx in range(len(_RETRY_DELAYS_S) + 1):
             if cancel_ev.is_set() or self._stop_event.is_set():
                 return ("aborted", cur_bytes, total_bytes)
-            headers = _hf_auth_headers(url)
-            if offset > 0:
-                headers["Range"] = f"bytes={offset}-"
-            req = urllib.request.Request(url, headers=headers)
+
+            offset = os.path.getsize(part_path) if os.path.isfile(part_path) else 0
+            cur_bytes = offset
+            resp = None
+            mode = "wb"
+            start_offset = 0
+            expected_sha256: str | None = None
+
             try:
-                redir_handler = _HFRedirectHandler(allow_localhost=self._allow_localhost_for_tests)
-                opener = urllib.request.build_opener(redir_handler)
-                resp = opener.open(req, timeout=12.0)
-                status_code = getattr(resp, "status", 200) or 200
-                expected_sha256 = redir_handler.linked_sha256 or _extract_expected_sha256(resp.headers)
-                if status_code == 206 and offset > 0:
-                    mode = "ab"
-                    start_offset = offset
-                    c_len = int(resp.headers.get("Content-Length") or 0)
-                    cr_total = _parse_content_range_total(resp.headers.get("Content-Range"))
-                    total_bytes = cr_total or (start_offset + c_len if c_len > 0 else 0)
-                else:
-                    mode = "wb"
-                    start_offset = 0
-                    c_len = int(resp.headers.get("Content-Length") or 0)
-                    total_bytes = c_len if c_len > 0 else 0
-                break
-            except urllib.error.HTTPError as exc:
-                code = exc.code
-                hdrs = exc.headers
-                try:
-                    exc.close()
-                except Exception:
-                    pass
-                if code == 416 and offset > 0 and attempt == 0:
-                    cr_total = _parse_content_range_total(hdrs.get("Content-Range") if hdrs else None)
-                    expected_416_sha = redir_handler.linked_sha256 or _extract_expected_sha256(hdrs)
-                    if cr_total > 0 and offset == cr_total:
-                        if expected_416_sha and _hash_file_sha256(part_path) != expected_416_sha:
-                            self._remove_part_file_safe(part_path)
-                            raise RuntimeError(
-                                "Integrity check failed (SHA256 mismatch) — corrupted partial file removed. Please retry."
-                            )
-                        os.replace(part_path, dest_path)
-                        return ("ok", cr_total, cr_total)
-                    offset = 0
-                    cur_bytes = 0
+                for attempt in range(2):
+                    if cancel_ev.is_set() or self._stop_event.is_set():
+                        return ("aborted", cur_bytes, total_bytes)
+                    headers = _hf_auth_headers(url)
+                    if offset > 0:
+                        headers["Range"] = f"bytes={offset}-"
+                    req = urllib.request.Request(url, headers=headers)
+                    redir_handler = _HFRedirectHandler(allow_localhost=self._allow_localhost_for_tests)
+                    try:
+                        opener = urllib.request.build_opener(redir_handler)
+                        resp = opener.open(req, timeout=_HTTP_TIMEOUT_S)
+                        status_code = getattr(resp, "status", 200) or 200
+                        expected_sha256 = redir_handler.linked_sha256 or _extract_expected_sha256(resp.headers)
+                        if status_code == 206 and offset > 0:
+                            mode = "ab"
+                            start_offset = offset
+                            c_len = int(resp.headers.get("Content-Length") or 0)
+                            cr_total = _parse_content_range_total(resp.headers.get("Content-Range"))
+                            total_bytes = cr_total or (start_offset + c_len if c_len > 0 else 0)
+                        else:
+                            mode = "wb"
+                            start_offset = 0
+                            c_len = int(resp.headers.get("Content-Length") or 0)
+                            total_bytes = c_len if c_len > 0 else 0
+                        break
+                    except urllib.error.HTTPError as exc:
+                        code = exc.code
+                        hdrs = exc.headers
+                        try:
+                            exc.close()
+                        except Exception:
+                            pass
+                        if code == 416 and offset > 0 and attempt == 0:
+                            cr_total = _parse_content_range_total(hdrs.get("Content-Range") if hdrs else None)
+                            expected_416_sha = redir_handler.linked_sha256 or _extract_expected_sha256(hdrs)
+                            if cr_total > 0 and offset == cr_total:
+                                if expected_416_sha and _hash_file_sha256(part_path) != expected_416_sha:
+                                    self._remove_part_file_safe(part_path)
+                                    raise RuntimeError(
+                                        "Integrity check failed (SHA256 mismatch) — corrupted partial file removed. Please retry."
+                                    )
+                                os.replace(part_path, dest_path)
+                                return ("ok", cr_total, cr_total)
+                            offset = 0
+                            cur_bytes = 0
+                            continue
+                        raise
+
+                if resp is None:
+                    raise RuntimeError("No HTTP response received")
+
+                with self._lock:
+                    self._active_resps[dl_id] = resp
+
+                if cancel_ev.is_set() or self._stop_event.is_set():
+                    return ("aborted", cur_bytes, total_bytes)
+
+                if total_bytes > 0:
+                    remaining = max(0, total_bytes - start_offset)
+                    free_bytes = shutil.disk_usage(dest_dir).free
+                    if free_bytes < remaining + _MIN_FREE_BUFFER_BYTES:
+                        need_gb = round((remaining + _MIN_FREE_BUFFER_BYTES) / (1024 ** 3), 2)
+                        free_gb = round(free_bytes / (1024 ** 3), 2)
+                        raise RuntimeError(f"Insufficient disk space: {free_gb} GB free, need at least {need_gb} GB")
+
+                cur_bytes = start_offset
+                started_at = time.monotonic()
+                last_emit_at = started_at
+                last_emit_bytes = cur_bytes
+                ewma_bps = 0.0
+                last_limit = config.download_speed_limit_mbps()
+                throttle_start = started_at
+                throttle_bytes = 0
+                incremental_hash = hashlib.sha256() if (expected_sha256 and start_offset == 0) else None
+
+                if on_progress:
+                    on_progress(cur_bytes, total_bytes, 0.0)
+
+                aborted_loop = False
+                with open(part_path, mode, buffering=_WRITE_BUFFER_BYTES) as out_f:
+                    while True:
+                        if cancel_ev.is_set() or self._stop_event.is_set():
+                            out_f.flush()
+                            aborted_loop = True
+                            break
+                        limit_mbps = config.download_speed_limit_mbps()
+                        if limit_mbps != last_limit:
+                            throttle_start = time.monotonic()
+                            throttle_bytes = 0
+                            last_limit = limit_mbps
+                        chunk_sz = (128 * 1024) if (0 < limit_mbps < 4) else _CHUNK_BYTES
+                        chunk = resp.read(chunk_sz)
+                        if not chunk:
+                            break
+                        out_f.write(chunk)
+                        if incremental_hash is not None:
+                            incremental_hash.update(chunk)
+                        cur_bytes += len(chunk)
+                        throttle_bytes += len(chunk)
+
+                        if limit_mbps > 0:
+                            target_elapsed = throttle_bytes / (limit_mbps * 1024 * 1024)
+                            sleep_s = target_elapsed - (time.monotonic() - throttle_start)
+                            if sleep_s > 0.005:
+                                if _wait_cancelable(cancel_ev, self._stop_event, sleep_s):
+                                    out_f.flush()
+                                    aborted_loop = True
+                                    break
+
+                        now = time.monotonic()
+                        if (now - last_emit_at) >= _EMIT_INTERVAL_S:
+                            dt = max(0.05, now - last_emit_at)
+                            inst_bps = (cur_bytes - last_emit_bytes) / dt
+                            ewma_bps = inst_bps if ewma_bps <= 0.0 else (0.35 * inst_bps + 0.65 * ewma_bps)
+                            if on_progress:
+                                on_progress(cur_bytes, total_bytes, ewma_bps)
+                            last_emit_at = now
+                            last_emit_bytes = cur_bytes
+                    out_f.flush()
+
+                if aborted_loop or cancel_ev.is_set() or self._stop_event.is_set():
+                    return ("aborted", cur_bytes, total_bytes)
+
+                if total_bytes > 0 and cur_bytes < total_bytes:
+                    raise OSError(f"Download interrupted early ({cur_bytes} / {total_bytes} bytes)")
+
+                if expected_sha256:
+                    actual_sha = (
+                        incremental_hash.hexdigest().lower()
+                        if incremental_hash is not None
+                        else _hash_file_sha256(part_path)
+                    )
+                    if actual_sha != expected_sha256:
+                        self._remove_part_file_safe(part_path)
+                        raise RuntimeError(
+                            "Integrity check failed (SHA256 mismatch) — corrupted partial file removed. Please retry."
+                        )
+
+                if cancel_ev.is_set() or self._stop_event.is_set():
+                    return ("aborted", cur_bytes, total_bytes)
+
+                os.replace(part_path, dest_path)
+                final_total = total_bytes if total_bytes > 0 else cur_bytes
+                return ("ok", final_total, final_total)
+            except Exception as exc:
+                if cancel_ev.is_set() or self._stop_event.is_set():
+                    return ("aborted", cur_bytes, total_bytes)
+                if _is_retryable_download_error(exc) and retry_idx < len(_RETRY_DELAYS_S):
+                    delay = _RETRY_DELAYS_S[retry_idx]
+                    if on_retry:
+                        on_retry(
+                            cur_bytes,
+                            total_bytes,
+                            f"Network dropped — retrying ({retry_idx + 1}/{len(_RETRY_DELAYS_S)}) in {int(round(delay))}s…",
+                        )
+                    if _wait_cancelable(cancel_ev, self._stop_event, delay):
+                        return ("aborted", cur_bytes, total_bytes)
                     continue
                 raise
+            finally:
+                with self._lock:
+                    self._active_resps.pop(dl_id, None)
+                _close_response_soft(resp)
 
-        if resp is None:
-            raise RuntimeError("No HTTP response received")
-
-        with self._lock:
-            self._active_resps[dl_id] = resp
-
-        try:
-            if cancel_ev.is_set() or self._stop_event.is_set():
-                return ("aborted", cur_bytes, total_bytes)
-
-            if total_bytes > 0:
-                remaining = max(0, total_bytes - start_offset)
-                free_bytes = shutil.disk_usage(dest_dir).free
-                if free_bytes < remaining + _MIN_FREE_BUFFER_BYTES:
-                    need_gb = round((remaining + _MIN_FREE_BUFFER_BYTES) / (1024 ** 3), 2)
-                    free_gb = round(free_bytes / (1024 ** 3), 2)
-                    raise RuntimeError(f"Insufficient disk space: {free_gb} GB free, need at least {need_gb} GB")
-
-            cur_bytes = start_offset
-            session_bytes = 0
-            started_at = time.monotonic()
-            last_emit_at = started_at
-            incremental_hash = hashlib.sha256() if (expected_sha256 and start_offset == 0) else None
-
-            if on_progress:
-                on_progress(cur_bytes, total_bytes, 0.0)
-
-            aborted_loop = False
-            with open(part_path, mode) as out_f:
-                while True:
-                    if cancel_ev.is_set() or self._stop_event.is_set():
-                        out_f.flush()
-                        aborted_loop = True
-                        break
-                    chunk = resp.read(_CHUNK_BYTES)
-                    if not chunk:
-                        break
-                    out_f.write(chunk)
-                    if incremental_hash is not None:
-                        incremental_hash.update(chunk)
-                    cur_bytes += len(chunk)
-                    session_bytes += len(chunk)
-
-                    now = time.monotonic()
-                    if (now - last_emit_at) >= _EMIT_INTERVAL_S:
-                        elapsed = max(0.05, now - started_at)
-                        bps = session_bytes / elapsed
-                        if on_progress:
-                            on_progress(cur_bytes, total_bytes, bps)
-                        last_emit_at = now
-                out_f.flush()
-
-            if aborted_loop or cancel_ev.is_set() or self._stop_event.is_set():
-                return ("aborted", cur_bytes, total_bytes)
-
-            if total_bytes > 0 and cur_bytes < total_bytes:
-                raise RuntimeError(f"Download interrupted early ({cur_bytes} / {total_bytes} bytes)")
-
-            if expected_sha256:
-                actual_sha = incremental_hash.hexdigest().lower() if incremental_hash is not None else _hash_file_sha256(part_path)
-                if actual_sha != expected_sha256:
-                    self._remove_part_file_safe(part_path)
-                    raise RuntimeError(
-                        "Integrity check failed (SHA256 mismatch) — corrupted partial file removed. Please retry."
-                    )
-
-            if cancel_ev.is_set() or self._stop_event.is_set():
-                return ("aborted", cur_bytes, total_bytes)
-
-            os.replace(part_path, dest_path)
-            final_total = total_bytes if total_bytes > 0 else cur_bytes
-            return ("ok", final_total, final_total)
-        finally:
-            with self._lock:
-                self._active_resps.pop(dl_id, None)
-            _close_response_soft(resp)
+        raise RuntimeError("Download failed after retries")
 
     def _download_sam2_bundle(self, dl_id: str, rec_snapshot: dict[str, Any], cancel_ev: threading.Event) -> None:
         dest_dir = str(rec_snapshot["dest_dir"])
@@ -1140,6 +1254,9 @@ class ModelDownloadManager:
                 def _on_prog(f_cur: int, _f_tot: int, bps: float, base_b: int = completed_base) -> None:
                     self._update_progress(dl_id, base_b + f_cur, total_bundle_bytes, bps)
 
+                def _on_retry(f_cur: int, _f_tot: int, msg: str, base_b: int = completed_base) -> None:
+                    self._update_progress(dl_id, base_b + f_cur, total_bundle_bytes, 0.0, detail=msg)
+
                 status, f_final, _ = self._stream_http_to_part(
                     dl_id,
                     file_url,
@@ -1148,6 +1265,7 @@ class ModelDownloadManager:
                     part_path,
                     cancel_ev,
                     on_progress=_on_prog,
+                    on_retry=_on_retry,
                 )
                 if status == "aborted":
                     self._finish_cancelled_or_paused(dl_id, part_path, completed_base + f_final, total_bundle_bytes)
@@ -1165,6 +1283,7 @@ class ModelDownloadManager:
                     rec["pct"] = 100.0
                     rec["speed_mbps"] = 0.0
                     rec["eta_s"] = 0
+                    rec["detail"] = ""
                     rec["error"] = ""
                     rec["updated_at"] = time.time()
                     self._emit(rec)
@@ -1180,7 +1299,8 @@ class ModelDownloadManager:
                     rec["pct"] = round(min(99.9, (completed_base / total_bundle_bytes) * 100.0), 1) if total_bundle_bytes > 0 and completed_base > 0 else 0.0
                     rec["speed_mbps"] = 0.0
                     rec["eta_s"] = None
-                    rec["error"] = str(exc)
+                    rec["detail"] = ""
+                    rec["error"] = _format_download_error(exc)
                     rec["updated_at"] = time.time()
                     self._emit(rec)
 
@@ -1229,6 +1349,9 @@ class ModelDownloadManager:
             else:
                 self._update_progress(dl_id, cur_b, tot_b, bps)
 
+        def _on_retry(cur_b: int, tot_b: int, msg: str) -> None:
+            self._update_progress(dl_id, cur_b, tot_b, 0.0, detail=msg)
+
         try:
             status, final_bytes, total_bytes = self._stream_http_to_part(
                 dl_id,
@@ -1238,6 +1361,7 @@ class ModelDownloadManager:
                 part_path,
                 cancel_ev,
                 on_progress=_on_prog,
+                on_retry=_on_retry,
             )
             if status == "aborted":
                 self._finish_cancelled_or_paused(dl_id, part_path, final_bytes, total_bytes)
@@ -1252,16 +1376,23 @@ class ModelDownloadManager:
                 rec = self._items.get(dl_id)
                 if rec:
                     rec["status"] = "error"
-                    if not os.path.isfile(part_path):
+                    if os.path.isfile(part_path):
+                        part_sz = os.path.getsize(part_path)
+                        rec["downloaded_bytes"] = part_sz
+                        tot_b = int(rec.get("total_bytes") or 0)
+                        if tot_b > 0 and part_sz > 0:
+                            rec["pct"] = round(min(99.9, (part_sz / tot_b) * 100.0), 1)
+                    else:
                         rec["downloaded_bytes"] = 0
                         rec["pct"] = 0.0
                     rec["speed_mbps"] = 0.0
                     rec["eta_s"] = None
-                    rec["error"] = str(exc)
+                    rec["detail"] = ""
+                    rec["error"] = _format_download_error(exc)
                     rec["updated_at"] = time.time()
                     self._emit(rec)
 
-    def _update_progress(self, dl_id: str, cur_bytes: int, total_bytes: int, bps: float) -> None:
+    def _update_progress(self, dl_id: str, cur_bytes: int, total_bytes: int, bps: float, detail: str = "") -> None:
         with self._lock:
             rec = self._items.get(dl_id)
             if not rec or rec["status"] != "downloading":
@@ -1274,6 +1405,7 @@ class ModelDownloadManager:
             else:
                 rec["eta_s"] = None
             rec["speed_mbps"] = round(bps / (1024 * 1024), 2)
+            rec["detail"] = detail
             rec["updated_at"] = time.time()
             self._emit(rec)
 
@@ -1291,6 +1423,7 @@ class ModelDownloadManager:
                 rec["pct"] = round(min(99.9, (cur_bytes / eff_total) * 100.0), 1)
             rec["speed_mbps"] = 0.0
             rec["eta_s"] = None
+            rec["detail"] = ""
             rec["updated_at"] = time.time()
             self._emit(rec)
 
@@ -1314,6 +1447,7 @@ class ModelDownloadManager:
             rec["pct"] = 100.0
             rec["speed_mbps"] = 0.0
             rec["eta_s"] = 0
+            rec["detail"] = ""
             rec["error"] = ""
             rec["updated_at"] = time.time()
             self._emit(rec)
@@ -1336,6 +1470,7 @@ class rec_update_ctx:
                 if self._tot > 0:
                     rec["total_bytes"] = self._tot
                     rec["pct"] = round(min(99.9, (self._cur / self._tot) * 100.0), 1)
+                rec["detail"] = ""
                 rec["updated_at"] = time.time()
                 self._mgr._emit(rec)
 

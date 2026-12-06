@@ -321,7 +321,7 @@ class TestEnvInstaller(unittest.TestCase):
         with (
             mock.patch.object(env_installer, "_validate_https_url", side_effect=lambda u: u),
             mock.patch.object(env_installer._OPENER, "open", return_value=_TruncResp()),
-            mock.patch.object(env_installer.time, "sleep"),
+            mock.patch.object(env_installer, "_DOWNLOAD_RETRY_DELAYS", (0.0, 0.0)),
         ):
             with self.assertRaises(RuntimeError):
                 env_installer._download_file_resumable(

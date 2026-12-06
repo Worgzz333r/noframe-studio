@@ -683,6 +683,7 @@ class ConfigUpdateBody(BaseModel):
     history_limit: int | None = None
     save_format: str | None = None
     sam_variant: str | None = None
+    download_speed_limit_mbps: Any = None
     confirm: bool = False
 
 

@@ -2,6 +2,7 @@
 """NoFrame Studio — Runtime environment inspector & installer (ComfyUI + llama.cpp)."""
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import re
@@ -27,7 +28,9 @@ _ALLOWED_HOSTS = {
     "codeload.github.com",
 }
 _USER_AGENT = "NoFrameStudio/0.1.0-beta.1"
-_CHUNK_BYTES = 256 * 1024
+_CHUNK_BYTES = 1024 * 1024
+_WRITE_BUFFER_BYTES = 4 * 1024 * 1024
+_DOWNLOAD_RETRY_DELAYS: tuple[float, ...] = (2.0, 4.0, 8.0, 12.0, 15.0)
 _EMIT_INTERVAL_S = 0.25
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
 _ALLOWED_CUDA_TAGS = {"cu124", "cu128", "cu130", "cpu"}
@@ -241,13 +244,14 @@ def _download_file_resumable(
     on_progress: Callable[[int, int], None],
     cancel_ev: threading.Event,
 ) -> None:
-    """Resumable HTTPS download (.part file) with up to 3 transient retries."""
+    """Resumable HTTPS download (.part file) with transient auto-retries and optional speed limit."""
     _validate_https_url(url)
     dest_path.parent.mkdir(parents=True, exist_ok=True)
     part_path = dest_path.with_suffix(dest_path.suffix + ".part")
 
     last_err: Exception | None = None
-    for attempt in range(3):
+    total_attempts = len(_DOWNLOAD_RETRY_DELAYS) + 1
+    for attempt in range(total_attempts):
         if cancel_ev.is_set():
             raise InterruptedError("Cancelled")
 
@@ -285,15 +289,31 @@ def _download_file_resumable(
                     downloaded = offset
                     on_progress(downloaded, total)
 
-                    with open(part_path, mode) as f:
+                    last_limit = config.download_speed_limit_mbps()
+                    throttle_start = time.monotonic()
+                    throttle_bytes = 0
+
+                    with open(part_path, mode, buffering=_WRITE_BUFFER_BYTES) as f:
                         while True:
                             if cancel_ev.is_set():
                                 raise InterruptedError("Cancelled")
-                            chunk = resp.read(_CHUNK_BYTES)
+                            limit_mbps = config.download_speed_limit_mbps()
+                            if limit_mbps != last_limit:
+                                throttle_start = time.monotonic()
+                                throttle_bytes = 0
+                                last_limit = limit_mbps
+                            chunk_sz = (128 * 1024) if (0 < limit_mbps < 4) else _CHUNK_BYTES
+                            chunk = resp.read(chunk_sz)
                             if not chunk:
                                 break
                             f.write(chunk)
                             downloaded += len(chunk)
+                            throttle_bytes += len(chunk)
+                            if limit_mbps > 0:
+                                target_elapsed = throttle_bytes / (limit_mbps * 1024 * 1024)
+                                sleep_s = target_elapsed - (time.monotonic() - throttle_start)
+                                if sleep_s > 0.005 and cancel_ev.wait(sleep_s):
+                                    raise InterruptedError("Cancelled")
                             on_progress(downloaded, total)
                 finally:
                     with _ACTIVE_RESPS_LOCK:
@@ -321,11 +341,12 @@ def _download_file_resumable(
                 last_err = exc
                 continue
             last_err = exc
-        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        except (http.client.HTTPException, urllib.error.URLError, TimeoutError, OSError) as exc:
             last_err = exc
 
-        if attempt < 2:
-            time.sleep(1.5 * (attempt + 1))
+        if attempt < len(_DOWNLOAD_RETRY_DELAYS):
+            if cancel_ev.wait(_DOWNLOAD_RETRY_DELAYS[attempt]):
+                raise InterruptedError("Cancelled")
 
     raise RuntimeError(f"Download failed after retries: {last_err}")
 

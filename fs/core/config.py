@@ -54,6 +54,7 @@ DEFAULT_APP_CONFIG: dict[str, Any] = {
     "history_limit": 0,  # 0 = Unlimited until user picks a cap
     "save_format": "png",  # "png" | "webp"
     "sam_variant": "auto",  # "auto" | "sam2.1-base-plus" | "sam2.1-tiny" | "off"
+    "download_speed_limit_mbps": 0,  # 0 = Unlimited, 1..500 = MB/s cap
 }
 
 DEFAULT_UI_SETTINGS: dict[str, Any] = {
@@ -427,6 +428,16 @@ def save_app_config(patch: dict[str, Any]) -> dict[str, Any]:
                 if not isinstance(v, str):
                     raise ValueError("sam_variant must be a string")
                 cur[k] = _validate_sam_variant(v)
+            elif k == "download_speed_limit_mbps":
+                if isinstance(v, bool):
+                    raise ValueError("download_speed_limit_mbps must be an integer between 0 and 500")
+                try:
+                    iv = int(v)
+                except (TypeError, ValueError):
+                    raise ValueError("download_speed_limit_mbps must be an integer between 0 and 500")
+                if iv < 0 or iv > 500:
+                    raise ValueError("download_speed_limit_mbps must be an integer between 0 and 500")
+                cur[k] = iv
         _atomic_write_json(APP_CONFIG_PATH, cur)
         _CONFIG_CACHE = cur
         return get_app_config()
@@ -558,6 +569,14 @@ def history_limit() -> int:
 def save_format() -> str:
     fmt = str(cfg("save_format", "png")).lower()
     return "webp" if fmt == "webp" else "png"
+
+
+def download_speed_limit_mbps() -> int:
+    try:
+        val = int(cfg("download_speed_limit_mbps", 0))
+    except (TypeError, ValueError):
+        return 0
+    return max(0, min(500, val))
 
 
 def sam_variant() -> str:

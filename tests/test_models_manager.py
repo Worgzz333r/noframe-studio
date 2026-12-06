@@ -822,3 +822,148 @@ class TestModelsManager(unittest.TestCase):
         finally:
             srv.shutdown()
             srv.server_close()
+
+    def test_download_auto_retries_on_transient_error_and_resumes(self) -> None:
+        import hashlib
+
+        payload = b"retry_resume_payload_" * 2048  # ~43 KB
+        split_at = len(payload) // 2
+        expected_sha = hashlib.sha256(payload).hexdigest()
+        req_ranges: list[str] = []
+        attempt_no = {"n": 0}
+
+        class _FlakyRangeHandler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, _fmt: str, *_args) -> None:
+                return
+
+            def do_GET(self) -> None:
+                attempt_no["n"] += 1
+                rng = self.headers.get("Range") or ""
+                req_ranges.append(rng)
+                if attempt_no["n"] == 1:
+                    self.send_response(200)
+                    self.send_header("Content-Length", str(len(payload)))
+                    self.send_header("X-Linked-Etag", f'"{expected_sha}"')
+                    self.end_headers()
+                    self.wfile.write(payload[:split_at])
+                    self.wfile.flush()
+                    return
+                start = 0
+                if rng.startswith("bytes="):
+                    start = int(rng[6:].split("-", 1)[0] or "0")
+                rem = payload[start:]
+                self.send_response(206)
+                self.send_header("Content-Range", f"bytes {start}-{len(payload) - 1}/{len(payload)}")
+                self.send_header("Content-Length", str(len(rem)))
+                self.send_header("X-Linked-Etag", f'"{expected_sha}"')
+                self.end_headers()
+                self.wfile.write(rem)
+
+        srv = _ThreadingHTTPServer(("127.0.0.1", 0), _FlakyRangeHandler)
+        port = srv.server_address[1]
+        st = threading.Thread(target=srv.serve_forever, daemon=True)
+        st.start()
+        try:
+            dest_dir = self._tmp / "dl_retry"
+            dest_dir.mkdir(parents=True, exist_ok=True)
+            dest_file = dest_dir / "model.gguf"
+            part_file = dest_dir / "model.gguf.part"
+            retry_msgs: list[str] = []
+
+            mgr = models_manager.ModelDownloadManager(allow_localhost_for_tests=True)
+            with mock.patch.object(models_manager, "_RETRY_DELAYS_S", (0.01, 0.01)):
+                status, final_b, total_b = mgr._stream_http_to_part(
+                    "dl_retry_test",
+                    f"http://127.0.0.1:{port}/model.gguf",
+                    str(dest_dir),
+                    str(dest_file),
+                    str(part_file),
+                    threading.Event(),
+                    on_retry=lambda _c, _t, msg: retry_msgs.append(msg),
+                )
+            self.assertEqual(status, "ok")
+            self.assertEqual(final_b, len(payload))
+            self.assertEqual(total_b, len(payload))
+            self.assertEqual(dest_file.read_bytes(), payload)
+            self.assertEqual(len(req_ranges), 2)
+            self.assertEqual(req_ranges[1], f"bytes={split_at}-")
+            self.assertTrue(any("retrying (1/2)" in m for m in retry_msgs))
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    def test_download_formats_dns_error_cleanly_after_retries_exhausted(self) -> None:
+        import urllib.error
+
+        mgr = models_manager.ModelDownloadManager(allow_localhost_for_tests=True)
+        try:
+            with (
+                mock.patch.object(models_manager, "_RETRY_DELAYS_S", (0.01,)),
+                mock.patch(
+                    "urllib.request.OpenerDirector.open",
+                    side_effect=urllib.error.URLError(OSError(11001, "getaddrinfo failed")),
+                ),
+            ):
+                rec = mgr.enqueue(
+                    custom_url="https://huggingface.co/owner/repo/resolve/main/dns_fail.gguf",
+                    slot="llm_model",
+                    activate=False,
+                )
+                final_rec = None
+                for _ in range(100):
+                    cur = next((d for d in mgr.list_downloads() if d["id"] == rec["id"]), None)
+                    if cur and cur["status"] in ("done", "error"):
+                        final_rec = cur
+                        break
+                    time.sleep(0.02)
+            self.assertIsNotNone(final_rec)
+            self.assertEqual(final_rec["status"], "error")
+            self.assertIn("Network / DNS unreachable", final_rec["error"])
+        finally:
+            mgr.stop(timeout=2.0)
+
+    def test_download_speed_limit_config_and_throttling(self) -> None:
+        for good in (0, 25, 500):
+            r = self.client.put("/api/config", headers=HEADERS, json={"download_speed_limit_mbps": good})
+            self.assertEqual(r.status_code, 200, good)
+            self.assertEqual(r.json()["config"]["download_speed_limit_mbps"], good)
+
+        for bad in (-1, 501, True, "fast"):
+            r = self.client.put("/api/config", headers=HEADERS, json={"download_speed_limit_mbps": bad})
+            self.assertEqual(r.status_code, 400, repr(bad))
+
+        payload = b"T" * (256 * 1024)
+        _RangeHandler.payload = payload
+        _RangeHandler.slow_chunk = False
+        _RangeHandler.etag_sha256 = ""
+        _RangeHandler.cdn_etag = ""
+        _RangeHandler.requests_log = []
+
+        srv = _ThreadingHTTPServer(("127.0.0.1", 0), _RangeHandler)
+        port = srv.server_address[1]
+        st = threading.Thread(target=srv.serve_forever, daemon=True)
+        st.start()
+        try:
+            config.save_app_config({"download_speed_limit_mbps": 1})
+            dest_dir = self._tmp / "dl_throttle"
+            dest_dir.mkdir(parents=True, exist_ok=True)
+            dest_file = dest_dir / "model.gguf"
+            part_file = dest_dir / "model.gguf.part"
+            mgr = models_manager.ModelDownloadManager(allow_localhost_for_tests=True)
+            with mock.patch.object(
+                models_manager, "_wait_cancelable", wraps=models_manager._wait_cancelable
+            ) as m_wait:
+                status, final_b, _ = mgr._stream_http_to_part(
+                    "dl_throttle_test",
+                    f"http://127.0.0.1:{port}/model.gguf",
+                    str(dest_dir),
+                    str(dest_file),
+                    str(part_file),
+                    threading.Event(),
+                )
+            self.assertEqual(status, "ok")
+            self.assertEqual(final_b, len(payload))
+            self.assertTrue(any(call.args[2] > 0.005 for call in m_wait.call_args_list))
+        finally:
+            srv.shutdown()
+            srv.server_close()

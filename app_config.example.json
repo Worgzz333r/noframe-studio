@@ -17,5 +17,6 @@
   "auto_start_llm": true,
   "history_limit": 0,
   "save_format": "png",
-  "sam_variant": "auto"
+  "sam_variant": "auto",
+  "download_speed_limit_mbps": 0
 }
