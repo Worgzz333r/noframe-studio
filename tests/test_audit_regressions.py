@@ -992,6 +992,23 @@ class TestAuditRegressions(unittest.TestCase):
             doc_text = (root / doc_name).read_text(encoding="utf-8")
             self.assertNotIn("Models & Setup", doc_text)
 
+    def test_installer_iss_config_schema_and_cleanup(self) -> None:
+        import re
+
+        iss_path = Path(__file__).resolve().parents[1] / "installer" / "NoFrameStudio.iss"
+        raw = iss_path.read_bytes()
+        self.assertFalse(raw.startswith(b"\xef\xbb\xbf"), "BOM found in NoFrameStudio.iss")
+        iss_text = raw.decode("utf-8")
+
+        self.assertIn('Type: dirifempty; Name: "{autoprograms}\\{#MyAppName}"', iss_text)
+
+        m = re.search(r"procedure WriteAppConfig;.*?SaveStringToFile", iss_text, flags=re.S)
+        self.assertIsNotNone(m, "WriteAppConfig block not found")
+        block = m.group(0)
+        keys = re.findall(r'"([a-z0-9_]+)":', block)
+        self.assertEqual(len(keys), len(config.DEFAULT_APP_CONFIG))
+        self.assertEqual(set(keys), set(config.DEFAULT_APP_CONFIG.keys()))
+
 
 if __name__ == "__main__":
     unittest.main()

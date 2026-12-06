@@ -72,3 +72,37 @@ jobs:
           console.log('ES module parse OK:', files.length, 'files');
           '@ | node --experimental-vm-modules --input-type=module -
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+  installer:
+    runs-on: windows-latest
+    needs: test
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Ensure uv and Inno Setup 6
+        shell: pwsh
+        run: |
+          $uv = Get-Command uv -ErrorAction SilentlyContinue
+          if (-not $uv -and -not (Test-Path (Join-Path $env:USERPROFILE ".local\bin\uv.exe"))) {
+            irm https://astral.sh/uv/install.ps1 | iex
+          }
+          $isccPaths = @(
+            (Get-Command ISCC -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -ErrorAction SilentlyContinue),
+            "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
+            "C:\Program Files\Inno Setup 6\ISCC.exe",
+            (Join-Path $env:LOCALAPPDATA "Programs\Inno Setup 6\ISCC.exe")
+          ) | Where-Object { $_ -and (Test-Path $_) }
+          if (-not $isccPaths) {
+            choco install innosetup -y --no-progress
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
+      - name: Build Windows installer
+        shell: pwsh
+        run: |
+          powershell -ExecutionPolicy Bypass -File installer\build_installer.ps1
+          $exe = Get-ChildItem dist\NoFrameStudio-Setup-*.exe | Select-Object -First 1
+          if (-not $exe) { throw "Installer .exe not produced" }
+          Write-Host ("Built {0} ({1:N2} MB)" -f $exe.Name, ($exe.Length / 1MB))

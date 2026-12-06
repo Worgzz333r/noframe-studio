@@ -80,6 +80,7 @@ Type: dirifempty; Name: "{app}\fs\prompts"
 Type: dirifempty; Name: "{app}\fs"
 Type: files; Name: "{app}\fs_jobs.json"
 Type: files; Name: "{app}\fs_pending.json"
+Type: dirifempty; Name: "{autoprograms}\{#MyAppName}"
 
 [Code]
 var

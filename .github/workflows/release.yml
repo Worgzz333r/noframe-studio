@@ -1,0 +1,140 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-release:
+    runs-on: windows-latest
+    env:
+      FS_NO_POPUP: "1"
+      PYTHONUTF8: "1"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Compile Python modules
+        shell: pwsh
+        run: |
+          $pyFiles = @("app_comfy.py", "fs_tray.py", "fs/__init__.py") + (Get-ChildItem fs/api/*.py, fs/core/*.py, tests/*.py | ForEach-Object { $_.FullName })
+          python -m py_compile $pyFiles
+
+      - name: Run unit and integration tests
+        run: python -m unittest discover -s tests -p "test_*.py"
+
+      - name: Run snippet matrix
+        run: python -X utf8 tests/snippet_matrix.py
+
+      - name: Check JS syntax
+        shell: pwsh
+        run: |
+          Get-ChildItem frontend/js/*.js, frontend/js/locales/*.js | ForEach-Object {
+            node --check $_.FullName
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          @'
+          import fs from 'fs';
+          import path from 'path';
+          import vm from 'vm';
+          const files = [
+            ...fs.readdirSync('frontend/js').filter(f => f.endsWith('.js')).map(f => path.join('frontend/js', f)),
+            ...fs.readdirSync('frontend/js/locales').filter(f => f.endsWith('.js')).map(f => path.join('frontend/js/locales', f)),
+          ];
+          for (const f of files) {
+            new vm.SourceTextModule(fs.readFileSync(f, 'utf8'), { identifier: f });
+          }
+          console.log('ES module parse OK:', files.length, 'files');
+          '@ | node --experimental-vm-modules --input-type=module -
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Verify tag matches APP_VERSION
+        if: github.ref_type == 'tag'
+        shell: pwsh
+        run: |
+          $initPy = Get-Content -Path "fs\__init__.py" -Raw -Encoding UTF8
+          if ($initPy -notmatch 'APP_VERSION\s*=\s*"([^"]+)"') {
+            throw "Could not parse APP_VERSION from fs/__init__.py"
+          }
+          $expectedTag = "v$($Matches[1])"
+          if ($env:GITHUB_REF_NAME -ne $expectedTag) {
+            throw "Tag '$($env:GITHUB_REF_NAME)' does not match APP_VERSION '$expectedTag'"
+          }
+
+      - name: Ensure uv and Inno Setup 6
+        shell: pwsh
+        run: |
+          $uv = Get-Command uv -ErrorAction SilentlyContinue
+          if (-not $uv -and -not (Test-Path (Join-Path $env:USERPROFILE ".local\bin\uv.exe"))) {
+            irm https://astral.sh/uv/install.ps1 | iex
+          }
+          $isccPaths = @(
+            (Get-Command ISCC -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -ErrorAction SilentlyContinue),
+            "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
+            "C:\Program Files\Inno Setup 6\ISCC.exe",
+            (Join-Path $env:LOCALAPPDATA "Programs\Inno Setup 6\ISCC.exe")
+          ) | Where-Object { $_ -and (Test-Path $_) }
+          if (-not $isccPaths) {
+            choco install innosetup -y --no-progress
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
+      - name: Build Windows installer and SHA256SUMS.txt
+        shell: pwsh
+        run: |
+          powershell -ExecutionPolicy Bypass -File installer\build_installer.ps1
+          $exe = Get-ChildItem dist\NoFrameStudio-Setup-*.exe | Select-Object -First 1
+          if (-not $exe) { throw "Installer .exe not produced" }
+          $hash = (Get-FileHash -Path $exe.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          $sumsPath = Join-Path (Get-Location) "dist\SHA256SUMS.txt"
+          [System.IO.File]::WriteAllText($sumsPath, "$hash  $($exe.Name)`n", [System.Text.UTF8Encoding]::new($false))
+          Get-Content $sumsPath
+
+      - name: Upload installer artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: noframe-studio-installer
+          retention-days: 30
+          path: |
+            dist/NoFrameStudio-Setup-*.exe
+            dist/SHA256SUMS.txt
+
+      - name: Create or update Draft GitHub Release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: pwsh
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          $exe = Get-ChildItem dist\NoFrameStudio-Setup-*.exe | Select-Object -First 1
+          if (-not $exe) { throw "Installer .exe not found" }
+          $preFlag = @()
+          if ($tag -match '-') { $preFlag = @('--prerelease') }
+          gh release view "$tag" 2>$null | Out-Null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create "$tag" $exe.FullName "dist\SHA256SUMS.txt" --draft @preFlag --title "NoFrame Studio $tag" --generate-notes
+          } else {
+            gh release upload "$tag" $exe.FullName "dist\SHA256SUMS.txt" --clobber
+          }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
