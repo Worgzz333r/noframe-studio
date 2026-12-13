@@ -835,8 +835,14 @@ def _build_comfy_cmd(cdir: str) -> tuple[list[str] | None, str | None]:
         except ValueError as exc:
             return None, f"Invalid comfy_extra_args: {exc}"
 
+    has_preview_flag = any(
+        tok.lower() == "--preview-method" or tok.lower().startswith("--preview-method=")
+        for tok in extra_args
+    )
+    preview_flags = [] if has_preview_flag else ["--preview-method", "auto"]
+
     comfy_port = _get_service_port("comfy", COMFY_PORT)
-    cmd = [py_exe, "main.py", "--port", str(comfy_port), *profile_flags, *extra_args]
+    cmd = [py_exe, "main.py", "--port", str(comfy_port), *profile_flags, *preview_flags, *extra_args]
     return cmd, None
 
 
@@ -847,15 +853,18 @@ def _build_llm_cmd(ldir: str) -> tuple[list[str] | None, str | None]:
     if not os.path.isfile(exe):
         return None, f"llama-server.exe not found in: {ldir}"
 
+    profile = "8gb"
     if _cfg:
         try:
             _maybe_reload_cfg()
             model_path = _cfg.resolve_llm_file(ldir, _cfg.llm_model())
             mmproj_path = _cfg.resolve_llm_file(ldir, _cfg.llm_mmproj())
+            profile = _cfg.vram_profile()
             _, ngl = _cfg.vram_profile_args()
         except Exception:
             model_path = os.path.join(ldir, "models", "Huihui-Qwen3-VL-4B-Instruct-abliterated-Q4_K_M.gguf")
             mmproj_path = os.path.join(ldir, "models", "mmproj-F16.gguf")
+            profile = "8gb"
             ngl = 6
     else:
         model_path = os.path.join(ldir, "models", "Huihui-Qwen3-VL-4B-Instruct-abliterated-Q4_K_M.gguf")
@@ -867,6 +876,7 @@ def _build_llm_cmd(ldir: str) -> tuple[list[str] | None, str | None]:
     if not mmproj_path or not os.path.isfile(mmproj_path):
         return None, f"LLM mmproj file not found: {mmproj_path}"
 
+    ctx_tokens = "4096" if profile == "8gb" else "8192"
     llm_port = _get_service_port("llm", LLM_PORT)
     cmd = [
         exe,
@@ -881,7 +891,7 @@ def _build_llm_cmd(ldir: str) -> tuple[list[str] | None, str | None]:
         "--port",
         str(llm_port),
         "-c",
-        "8192",
+        ctx_tokens,
     ]
     return cmd, None
 
@@ -1103,7 +1113,7 @@ def _make_tray_icon(states) -> "Image.Image":
         if _logo_cache is None and os.path.exists(_LOGO_PATH):
             try:
                 raw = Image.open(_LOGO_PATH).convert("RGBA")
-                _logo_cache = raw.resize((64, 64), Image.LANCZOS)
+                _logo_cache = raw.resize((64, 64), Image.Resampling.LANCZOS)
             except Exception:
                 pass
         base = _logo_cache.copy() if _logo_cache else Image.new("RGBA", (64, 64), (28, 28, 30, 255))
@@ -1132,7 +1142,7 @@ def _dot_image(state: str, d: int) -> "ImageTk.PhotoImage":
         # всередині і крапка ЧИТАЄТЬСЯ круглою (дотик до межі = квадрат-вигляд)
         m = max(1, sz // 8)
         dr.ellipse([m, m, sz - 1 - m, sz - 1 - m], fill=C[state])
-        img = img.resize((d, d), Image.LANCZOS)
+        img = img.resize((d, d), Image.Resampling.LANCZOS)
         _dot_cache[key] = ImageTk.PhotoImage(img)
     return _dot_cache[key]
 
@@ -1170,7 +1180,7 @@ def _icon_photo(kind: str, fg: str, size: int) -> "ImageTk.PhotoImage":
             dr.line([(10*k, 5*k), (5*k, 5*k), (5*k, 19*k), (19*k, 19*k), (19*k, 14*k)], fill=fg, width=w, joint="curve")
             dr.line([(11*k, 13*k), (19.5*k, 4.5*k)], fill=fg, width=w)
             dr.line([(14.5*k, 4.5*k), (19.5*k, 4.5*k), (19.5*k, 9.5*k)], fill=fg, width=w, joint="curve")
-        img = img.resize((size, size), Image.LANCZOS)
+        img = img.resize((size, size), Image.Resampling.LANCZOS)
         _ic_cache[key] = ImageTk.PhotoImage(img)
     return _ic_cache[key]
 

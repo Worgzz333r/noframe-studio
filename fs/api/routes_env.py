@@ -16,6 +16,7 @@ router = APIRouter(prefix="/api", tags=["env"])
 class ComfyInstallBody(BaseModel):
     target_dir: str | None = None
     cuda_tag: str | None = None
+    comfy_tag: str | None = None
 
 
 class LlmInstallBody(BaseModel):
@@ -35,6 +36,7 @@ async def post_env_install_comfy(body: ComfyInstallBody | None = Body(default=No
             env_installer.get_installer().start_comfy_install,
             target_dir=body.target_dir if body else None,
             cuda_tag=body.cuda_tag if body else None,
+            comfy_tag=body.comfy_tag if body else None,
         )
         return {"ok": True, "job": job}
     except env_installer.InstallConflictError as exc:

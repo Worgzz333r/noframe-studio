@@ -239,7 +239,7 @@ class TestEnvInstaller(unittest.TestCase):
 
         uv_calls: list[tuple[list[str], dict[str, str]]] = []
 
-        def fake_run_uv(_self_inst, _target, cmd, _cwd, env, _cancel_ev, _s, _e):
+        def fake_run_uv(_self_inst, _target, cmd, _cwd, env, _cancel_ev, _s, _e, job_gen=0):
             uv_calls.append((list(cmd), dict(env)))
 
         inst = env_installer.EnvInstaller()
@@ -280,7 +280,7 @@ class TestEnvInstaller(unittest.TestCase):
 
         marker_existed_at_uv_call: list[bool] = []
 
-        def fake_run_uv(_self_inst, _target, cmd, _cwd, _env, _cancel_ev, _s, _e):
+        def fake_run_uv(_self_inst, _target, cmd, _cwd, _env, _cancel_ev, _s, _e, job_gen=0):
             if len(cmd) >= 2 and cmd[1] == "venv":
                 marker_existed_at_uv_call.append(broken_marker.exists())
 
@@ -405,3 +405,50 @@ class TestEnvInstaller(unittest.TestCase):
         finally:
             gate.set()
             t.join(timeout=2.0)
+
+    def test_pinned_comfy_tag_default_and_latest_fallback(self) -> None:
+        dest = self._tmp / "ComfyUI_pin"
+        mock_zip_bytes = io.BytesIO()
+        with zipfile.ZipFile(mock_zip_bytes, "w") as zf:
+            zf.writestr("ComfyUI-0.47.0/main.py", "print('ok')\n")
+        zip_payload = mock_zip_bytes.getvalue()
+        urls: list[str] = []
+
+        def fake_download(url, dest_path, _on_progress, _cancel_ev):
+            urls.append(url)
+            dest_path.parent.mkdir(parents=True, exist_ok=True)
+            dest_path.write_bytes(zip_payload)
+
+        def fake_run_uv(_self_inst, _target, _cmd, _cwd, _env, _cancel_ev, _s, _e, job_gen=0):
+            return
+
+        inst = env_installer.EnvInstaller()
+        with (
+            mock.patch.object(
+                env_installer, "_http_get_json", side_effect=AssertionError("should not query GitHub for pinned default")
+            ),
+            mock.patch.object(env_installer, "_download_file_resumable", side_effect=fake_download),
+            mock.patch.object(config, "save_app_config"),
+            mock.patch.object(env_installer.EnvInstaller, "_run_uv_command", autospec=True, side_effect=fake_run_uv),
+        ):
+            inst._jobs["comfy"] = {"target": "comfy", "status": "running"}
+            inst._run_comfy_install("uv.exe", dest, "cu128", threading.Event())
+
+        expected_url = f"https://github.com/Comfy-Org/ComfyUI/archive/refs/tags/{env_installer.PINNED_COMFY_TAG}.zip"
+        self.assertEqual(urls, [expected_url])
+
+        urls.clear()
+        with (
+            mock.patch.object(env_installer, "_http_get_json", side_effect=RuntimeError("rate limited")),
+            mock.patch.object(env_installer, "_download_file_resumable", side_effect=fake_download),
+            mock.patch.object(config, "save_app_config"),
+            mock.patch.object(env_installer.EnvInstaller, "_run_uv_command", autospec=True, side_effect=fake_run_uv),
+        ):
+            inst._jobs["comfy"] = {"target": "comfy", "status": "running"}
+            inst._run_comfy_install("uv.exe", self._tmp / "ComfyUI_latest_fb", "cu128", threading.Event(), comfy_tag="latest")
+
+        self.assertEqual(urls, [expected_url])
+
+        with mock.patch.object(env_installer, "find_uv", return_value="uv.exe"):
+            with self.assertRaises(ValueError):
+                inst.start_comfy_install(target_dir=str(self._tmp / "ComfyUI_bad"), comfy_tag="../evil")

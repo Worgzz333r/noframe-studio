@@ -1,6 +1,6 @@
 @echo off
 setlocal EnableExtensions
-rem NoFrame Studio — shows startup splash immediately, then launches tray manager.
+rem NoFrame Studio - shows startup splash immediately, then launches tray manager.
 rem Tray owns the service process tree (Windows Job Object).
 cd /d "%~dp0"
 set "FS_STARTUP_BROWSER=1"

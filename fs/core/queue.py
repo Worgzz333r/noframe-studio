@@ -6,6 +6,7 @@ import json
 import math
 import os
 import shutil
+import struct
 import threading
 import time
 import urllib.error
@@ -60,6 +61,46 @@ def _safe_int(val: Any, default: int) -> int:
         return int(val)
     except (TypeError, ValueError):
         return default
+
+
+_MAX_PREVIEW_BYTES = 8 * 1024 * 1024
+
+
+def parse_comfy_preview_frame(
+    raw: bytes | bytearray,
+    expected_prompt_id: str | None = None,
+) -> tuple[str, bytes] | None:
+    """Decode ComfyUI binary WS preview frames (PREVIEW_IMAGE=1, PREVIEW_IMAGE_WITH_METADATA=4)."""
+    if not isinstance(raw, (bytes, bytearray)) or len(raw) < 12:
+        return None
+    event_id = struct.unpack_from(">I", raw, 0)[0]
+    if event_id == 1:
+        img_bytes = bytes(raw[8:])
+    elif event_id == 4:
+        meta_len = struct.unpack_from(">I", raw, 4)[0]
+        if meta_len > 65536 or (8 + meta_len) >= len(raw):
+            return None
+        try:
+            meta = json.loads(bytes(raw[8 : 8 + meta_len]).decode("utf-8"))
+        except Exception:
+            return None
+        if isinstance(meta, dict) and expected_prompt_id:
+            mpid = meta.get("prompt_id")
+            if mpid and str(mpid) != str(expected_prompt_id):
+                return None
+        img_bytes = bytes(raw[8 + meta_len :])
+    else:
+        return None
+
+    if not img_bytes or len(img_bytes) > _MAX_PREVIEW_BYTES:
+        return None
+    if img_bytes.startswith(b"\xff\xd8\xff"):
+        return ("image/jpeg", img_bytes)
+    if img_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
+        return ("image/png", img_bytes)
+    if img_bytes.startswith(b"RIFF") and img_bytes[8:12] == b"WEBP":
+        return ("image/webp", img_bytes)
+    return None
 
 
 def _sanitize_job_params(raw_params: dict[str, Any] | None) -> dict[str, Any]:
@@ -136,6 +177,13 @@ def _sanitize_job_params(raw_params: dict[str, Any] | None) -> dict[str, Any]:
         else:
             raise ValueError("sliders must be an object mapping slider IDs to values")
 
+    if "_batch_id" in out:
+        bid = str(out.get("_batch_id") or "").strip()[:32]
+        if bid:
+            out["_batch_id"] = bid
+        else:
+            out.pop("_batch_id", None)
+
     return out
 
 
@@ -153,6 +201,7 @@ class JobQueue:
         self._jobs_file = Path(jobs_file) if jobs_file else (config.ROOT_DIR / "fs_jobs.json")
         self._fixed_staging_root: Path | None = Path(staging_root) if staging_root else None
         self._emitter: EmitterFn | None = emitter
+        self._uses_default_ws = ws_factory is None
         self._ws_factory: WsFactoryFn = ws_factory or _default_ws_factory
         self._poll_interval = max(0.05, float(poll_interval))
         self.client_id = f"noframe_{uuid.uuid4().hex[:10]}"
@@ -172,6 +221,10 @@ class JobQueue:
         self._job_cancel_event: threading.Event | None = None
         self._inflight_staging_ids: set[str] = set()
         self._last_done: dict[str, Any] | None = None
+        self._batch_prompts: dict[str, str] = {}
+        self._preview_seq: int = 0
+        self._preview_data: tuple[int, str, str, bytes] | None = None
+        self._last_preview_emit: float = 0.0
 
     @property
     def _staging_root(self) -> Path:
@@ -289,6 +342,10 @@ class JobQueue:
                     for idx, it in enumerate(self._items)
                 ],
             }
+
+    def get_latest_preview(self) -> tuple[int, str, str, bytes] | None:
+        with self._lock:
+            return self._preview_data
 
     def get_job_detail(self, job_id: str) -> dict[str, Any] | None:
         """Return full params and staged file paths for an active or waiting job."""
@@ -767,13 +824,40 @@ class JobQueue:
             ctx = job.get("ctx")
             if not isinstance(ctx, dict) or not ctx.get("prompt_id"):
                 ws = self._open_ws()
+                job_params = job.get("params") or {}
+                batch_id = str(job_params.get("_batch_id") or "").strip()
+                batch_auto = bool(job_params.get("auto_enhance", True))
+                has_manual_final = bool(str(job_params.get("final_prompt") or "").strip())
+                cached_batch_prompt = ""
+                if batch_id and batch_auto and not has_manual_final:
+                    with self._lock:
+                        cached_batch_prompt = self._batch_prompts.get(batch_id, "")
+                job_for_submit = (
+                    {
+                        **job,
+                        "params": {
+                            **job_params,
+                            "final_prompt": cached_batch_prompt,
+                            "auto_enhance": False,
+                        },
+                    }
+                    if cached_batch_prompt
+                    else job
+                )
+                if self._uses_default_ws and batch_auto and not has_manual_final and not cached_batch_prompt:
+                    comfy.free_vram_if_low_headroom()
                 ctx = pipeline.prepare_and_submit(
-                    job,
+                    job_for_submit,
                     client_id=self.client_id,
                     on_phase=lambda ph: self._set_progress(phase=ph),
                     should_abort=lambda: self._stop_requested or self._stop_event.is_set(),
                     cancel_event=cancel_ev,
                 )
+                if batch_id and batch_auto and not has_manual_final and not cached_batch_prompt and ctx.get("prompt"):
+                    with self._lock:
+                        self._batch_prompts[batch_id] = str(ctx["prompt"])
+                        while len(self._batch_prompts) > 24:
+                            self._batch_prompts.pop(next(iter(self._batch_prompts)))
                 # Total generation time (Preparing/Enhance/Submit/Sampling) for the history record
                 ctx["generation_started_at"] = job.get("started_at") or time.time()
                 aborted_mid_submit = False
@@ -803,7 +887,7 @@ class JobQueue:
                 self._emit("queue_state", self.snapshot())
                 ws = self._open_ws()
 
-            result = self._monitor_until_done(ctx, ws, was_recovered=was_recovered)
+            result = self._monitor_until_done(ctx, ws, was_recovered=was_recovered, job_id=str(job["job_id"]))
             if result is None:
                 if self._stop_event.is_set():
                     # Graceful server shutdown while ComfyUI keeps running: preserve fs_jobs.json for recovery!
@@ -862,10 +946,11 @@ class JobQueue:
         finally:
             with self._lock:
                 self._job_cancel_event = None
+                self._preview_data = None
             self._close_active_ws()
 
     def _monitor_until_done(
-        self, ctx: dict[str, Any], ws: Any, *, was_recovered: bool = False
+        self, ctx: dict[str, Any], ws: Any, *, was_recovered: bool = False, job_id: str = ""
     ) -> dict[str, Any] | None:
         prompt_id = str(ctx["prompt_id"])
         monitor_started = time.monotonic()
@@ -913,6 +998,23 @@ class JobQueue:
                         elif mtype == "execution_error" and msg_pid == prompt_id:
                             emsg = data.get("exception_message") or "ComfyUI execution error"
                             raise RuntimeError(pipeline.format_comfy_error(emsg))
+
+                    elif isinstance(raw, (bytes, bytearray)):
+                        parsed_prev = parse_comfy_preview_frame(raw, expected_prompt_id=prompt_id)
+                        if parsed_prev is not None:
+                            mime, img_bytes = parsed_prev
+                            emit_seq: int | None = None
+                            now_prev = time.monotonic()
+                            prev_jid = job_id or prompt_id
+                            with self._lock:
+                                self._preview_seq += 1
+                                seq = self._preview_seq
+                                self._preview_data = (seq, prev_jid, mime, img_bytes)
+                                if now_prev - self._last_preview_emit >= 0.15:
+                                    self._last_preview_emit = now_prev
+                                    emit_seq = seq
+                            if emit_seq is not None:
+                                self._emit("job_preview", {"job_id": prev_jid, "seq": emit_seq})
 
                 except pipeline.JobInterruptedError:
                     raise

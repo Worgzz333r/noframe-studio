@@ -217,6 +217,28 @@ def free_vram(timeout: float = 10.0) -> bool:
         return r.status == 200
 
 
+def free_vram_if_low_headroom(min_free_gb: float = 1.4, timeout: float = 1.2) -> bool:
+    """Best-effort idle ComfyUI VRAM unload when free VRAM is tight on <=8 GB GPUs."""
+    if cfg.vram_profile() != "8gb":
+        return False
+    try:
+        vram = _vram_from_comfy(timeout=timeout)
+        if not vram:
+            return False
+        total_gb = float(vram.get("vram_total_gb") or 0.0)
+        used_gb = float(vram.get("vram_used_gb") or 0.0)
+        if total_gb <= 0.0 or total_gb > 10.5:
+            return False
+        if (total_gb - used_gb) >= min_free_gb:
+            return False
+        cq = get_comfy_queue(timeout=timeout)
+        if isinstance(cq, dict) and (cq.get("queue_running") or cq.get("queue_pending")):
+            return False
+        return bool(free_vram(timeout=2.0))
+    except Exception:
+        return False
+
+
 def interrupt(timeout: float = 5.0) -> bool:
     """Interrupt current ComfyUI execution."""
     url = cfg.comfy_url()

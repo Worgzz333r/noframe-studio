@@ -2262,3 +2262,60 @@ img[src=""] {
   margin-top: auto;
   padding-top: 2px;
 }
+
+/* Batch variation selector (x1 / x2 / x4) next to Generate */
+.fs-batch-seg {
+  display: inline-flex;
+  align-items: stretch;
+  border-radius: 12px;
+  border: 1px solid var(--fs-line);
+  background: var(--fs-field);
+  padding: 2px;
+  gap: 2px;
+}
+.fs-batch-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 7px;
+  border-radius: 9px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--fs-mut);
+  font-family: var(--fs-mono);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: color 0.14s ease, background-color 0.14s ease, border-color 0.14s ease;
+}
+.fs-batch-btn:hover {
+  color: var(--fs-text-hi);
+  background: var(--fs-hover);
+}
+.fs-batch-btn.active {
+  color: var(--fs-acc-ink);
+  background: var(--fs-acc);
+  border-color: var(--fs-acc-line);
+}
+
+/* Live latent sampling preview badge */
+.fs-live-preview-badge {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  z-index: 4;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px;
+  border-radius: 9999px;
+  background: rgba(9, 9, 10, 0.78);
+  border: 1px solid var(--fs-line-2);
+  color: var(--fs-text-hi);
+  font-size: 10.5px;
+  font-family: var(--fs-mono);
+  backdrop-filter: blur(6px);
+}
+.fs-live-preview-badge.hidden {
+  display: none;
+}

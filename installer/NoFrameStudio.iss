@@ -5,6 +5,10 @@
   #define MyAppVersion "0.1.0-beta.1"
 #endif
 
+#ifndef UvExePath
+  #define UvExePath "stage\tools\uv.exe"
+#endif
+
 #define MyAppName "NoFrame Studio"
 #define MyAppPublisher "NoFrame Studio"
 #define MyAppURL "https://github.com/Worgzz333r/noframe-studio"
@@ -45,6 +49,7 @@ Source: "..\fs_tray.py"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\start_studio.bat"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\noframe_studio.vbs"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\setup.bat"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\update.bat"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\startup.html"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\requirements.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\app_config.example.json"; DestDir: "{app}"; Flags: ignoreversion; AfterInstall: WriteAppConfig
@@ -55,7 +60,7 @@ Source: "..\CHANGELOG.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\fs\*"; DestDir: "{app}\fs"; Excludes: "__pycache__,*.pyc"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\frontend\*"; DestDir: "{app}\frontend"; Flags: ignoreversion recursesubdirs createallsubdirs
-Source: "stage\tools\uv.exe"; DestDir: "{app}\tools"; Flags: ignoreversion
+Source: "{#UvExePath}"; DestDir: "{app}\tools"; DestName: "uv.exe"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\{#MyAppName}\{#MyAppName}"; Filename: "{sys}\wscript.exe"; Parameters: """{app}\noframe_studio.vbs"" --splash"; WorkingDir: "{app}"; IconFilename: "{app}\noframe_studio.ico"

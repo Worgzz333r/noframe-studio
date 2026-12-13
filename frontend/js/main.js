@@ -49,6 +49,7 @@ import {
   onEditQueueState,
   onEditJobDone,
   onEditJobError,
+  onEditJobPreview,
   onEditSseReconnected,
   registerEditNavCallbacks,
   restoreEditSession,
@@ -309,12 +310,14 @@ function bindDelegatedActions() {
       case 'edit-goto-pills':
       case 'edit-reset-sliders':
       case 'edit-goto-sliders':
+      case 'edit-load-demo-pack':
       case 'edit-select-opt':
       case 'ref-upload':
       case 'ref-clear':
       case 'ref-paste':
       case 'edit-enhance':
       case 'edit-generate':
+      case 'edit-batch-count':
       case 'edit-result-to-canvas':
       case 'edit-result-compare':
       case 'edit-result-copy-img':
@@ -680,6 +683,9 @@ function init() {
     },
     onJobError: (ev) => {
       onEditJobError(ev);
+    },
+    onJobPreview: (ev) => {
+      onEditJobPreview(ev);
     },
     onSystemStats: renderSystemStats,
     onModelDownload: onModelDownloadEvent,

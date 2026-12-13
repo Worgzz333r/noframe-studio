@@ -19,7 +19,12 @@ from typing import Any, Callable
 from urllib.parse import urlparse
 
 from fs.core import config
-from fs.core.models_manager import _AutoSpeedGovernor, _TokenBucket, _set_current_thread_below_normal
+from fs.core.models_manager import (
+    _AutoSpeedGovernor,
+    _TokenBucket,
+    _close_response_soft,
+    _set_current_thread_below_normal,
+)
 
 _ALLOWED_HOSTS = {
     "github.com",
@@ -50,6 +55,7 @@ _WIN_RESERVED_NAMES = {
     *(f"LPT{i}" for i in range(1, 10)),
 }
 _TAG_NAME_RX = re.compile(r"^[A-Za-z0-9._-]{1,80}$")
+PINNED_COMFY_TAG = "v0.47.0"
 _ACTIVE_RESPS_LOCK = threading.Lock()
 _ACTIVE_RESPS_BY_EVENT: dict[int, Any] = {}
 
@@ -658,6 +664,7 @@ class EnvInstaller:
         cancel_ev: threading.Event,
         pct_start: float,
         pct_end: float,
+        job_gen: int = 0,
     ) -> None:
         if cancel_ev.is_set():
             raise InterruptedError("Cancelled")
@@ -691,7 +698,7 @@ class EnvInstaller:
                     # Gentle asymptotic progress inside the step range
                     frac = min(0.95, lines_seen / (lines_seen + 25.0))
                     pct = pct_start + (pct_end - pct_start) * frac
-                    self._update_job(target, pct=round(pct, 1), detail=last_line)
+                    self._update_job(target, job_gen=job_gen, pct=round(pct, 1), detail=last_line)
             rc = proc.wait()
         finally:
             if proc.stdout is not None:
@@ -718,7 +725,12 @@ class EnvInstaller:
         if rc != 0:
             raise RuntimeError(f"Command failed (exit {rc}): {last_line or cmd[0]}")
 
-    def start_comfy_install(self, target_dir: str | None = None, cuda_tag: str | None = None) -> dict[str, Any]:
+    def start_comfy_install(
+        self,
+        target_dir: str | None = None,
+        cuda_tag: str | None = None,
+        comfy_tag: str | None = None,
+    ) -> dict[str, Any]:
         uv_path = find_uv()
         if not uv_path:
             raise RuntimeError("uv.exe not found — reinstall NoFrame Studio or install uv first")
@@ -749,6 +761,16 @@ class EnvInstaller:
         if tag not in _ALLOWED_CUDA_TAGS:
             raise ValueError(f"Unsupported cuda_tag: {tag}")
 
+        raw_ctag = (comfy_tag or "").strip()
+        if not raw_ctag:
+            resolved_comfy_tag = PINNED_COMFY_TAG
+        elif raw_ctag.lower() == "latest":
+            resolved_comfy_tag = "latest"
+        elif _TAG_NAME_RX.fullmatch(raw_ctag):
+            resolved_comfy_tag = raw_ctag
+        else:
+            raise ValueError(f"Unsupported comfy_tag: {raw_ctag}")
+
         with self._lock:
             cur = self._jobs.get("comfy")
             prev_t = self._threads.get("comfy")
@@ -766,6 +788,7 @@ class EnvInstaller:
                 "pct": 0.0,
                 "target_dir": resolved_dir,
                 "cuda_tag": tag,
+                "comfy_tag": resolved_comfy_tag,
                 "error": "",
                 "started_at": time.time(),
                 "updated_at": time.time(),
@@ -775,7 +798,7 @@ class EnvInstaller:
         self._emit("comfy", force=True)
         t = threading.Thread(
             target=self._run_comfy_install,
-            args=(uv_path, Path(resolved_dir), tag, cancel_ev, gen),
+            args=(uv_path, Path(resolved_dir), tag, cancel_ev, gen, resolved_comfy_tag),
             daemon=True,
             name="fs-install-comfy",
         )
@@ -791,21 +814,32 @@ class EnvInstaller:
         cuda_tag: str,
         cancel_ev: threading.Event,
         job_gen: int = 0,
+        comfy_tag: str | None = None,
     ) -> None:
         _set_current_thread_below_normal()
         cache_dir = dest / "_install_cache"
         try:
-            self._update_job("comfy", force_emit=True, job_gen=job_gen, phase="Fetching latest ComfyUI release", pct=2.0, detail="Querying GitHub…")
-            zip_url = "https://github.com/Comfy-Org/ComfyUI/archive/refs/heads/master.zip"
-            tag_label = "master"
-            try:
-                rel = _http_get_json("https://api.github.com/repos/Comfy-Org/ComfyUI/releases/latest", timeout=15.0)
-                tag_name = str(rel.get("tag_name") or "").strip()
-                if tag_name and _TAG_NAME_RX.fullmatch(tag_name):
-                    zip_url = f"https://github.com/Comfy-Org/ComfyUI/archive/refs/tags/{tag_name}.zip"
-                    tag_label = tag_name
-            except Exception:
-                pass
+            req_tag = (comfy_tag or "").strip() or PINNED_COMFY_TAG
+            tag_label = PINNED_COMFY_TAG
+            if req_tag.lower() == "latest":
+                self._update_job(
+                    "comfy",
+                    force_emit=True,
+                    job_gen=job_gen,
+                    phase="Fetching latest ComfyUI release",
+                    pct=2.0,
+                    detail="Querying GitHub…",
+                )
+                try:
+                    rel = _http_get_json("https://api.github.com/repos/Comfy-Org/ComfyUI/releases/latest", timeout=15.0)
+                    tag_name = str(rel.get("tag_name") or "").strip()
+                    if tag_name and _TAG_NAME_RX.fullmatch(tag_name):
+                        tag_label = tag_name
+                except Exception:
+                    tag_label = PINNED_COMFY_TAG
+            else:
+                tag_label = req_tag
+            zip_url = f"https://github.com/Comfy-Org/ComfyUI/archive/refs/tags/{tag_label}.zip"
 
             zip_path = cache_dir / f"comfyui-{tag_label}.zip"
             self._update_job("comfy", force_emit=True, job_gen=job_gen, phase=f"Downloading ComfyUI ({tag_label})", pct=5.0, detail=zip_url)
@@ -847,6 +881,7 @@ class EnvInstaller:
                     cancel_ev,
                     30.0,
                     40.0,
+                    job_gen=job_gen,
                 )
 
             existing_torch = ""
@@ -866,13 +901,14 @@ class EnvInstaller:
                 self._update_job(
                     "comfy",
                     force_emit=True,
+                    job_gen=job_gen,
                     phase=f"PyTorch ({cuda_tag}) ready",
                     pct=75.0,
                     detail=f"PyTorch already matches {cuda_tag} ({existing_torch})",
                 )
             else:
                 whl_url = f"https://download.pytorch.org/whl/{cuda_tag}"
-                self._update_job("comfy", force_emit=True, phase=f"Installing PyTorch ({cuda_tag})", pct=40.0, detail="This may take a few minutes…")
+                self._update_job("comfy", force_emit=True, job_gen=job_gen, phase=f"Installing PyTorch ({cuda_tag})", pct=40.0, detail="This may take a few minutes…")
                 torch_cmd = [
                     uv_path,
                     "pip",
@@ -901,11 +937,12 @@ class EnvInstaller:
                     cancel_ev,
                     40.0,
                     75.0,
+                    job_gen=job_gen,
                 )
 
             req_file = dest / "requirements.txt"
             if req_file.is_file():
-                self._update_job("comfy", force_emit=True, phase="Installing ComfyUI requirements", pct=75.0, detail="requirements.txt")
+                self._update_job("comfy", force_emit=True, job_gen=job_gen, phase="Installing ComfyUI requirements", pct=75.0, detail="requirements.txt")
                 filtered_req = cache_dir / "comfy_requirements_no_torch.txt"
                 filtered_req.parent.mkdir(parents=True, exist_ok=True)
                 filtered_req.write_text(
@@ -920,6 +957,7 @@ class EnvInstaller:
                     cancel_ev,
                     75.0,
                     95.0,
+                    job_gen=job_gen,
                 )
 
             self._update_job("comfy", force_emit=True, job_gen=job_gen, phase="Finalizing configuration", pct=96.0, detail="Saving app_config.json")
@@ -1077,10 +1115,7 @@ class EnvInstaller:
                 job["updated_at"] = time.time()
             snap = dict(job)
         if resp_to_close is not None:
-            try:
-                resp_to_close.close()
-            except Exception:
-                pass
+            _close_response_soft(resp_to_close)
         self._emit(key, force=True)
         return snap
 

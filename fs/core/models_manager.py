@@ -816,6 +816,170 @@ class ModelDownloadManager:
         with self._lock:
             return [self._public_rec(r) for r in self._items.values()]
 
+    def hydrate_partials_from_disk(self) -> int:
+        """Scan configured model folders for leftover .part files and register them as paused."""
+        added = 0
+        now_ts = time.time()
+
+        with self._lock:
+            stale_paused: list[str] = []
+            for dl_id, rec in self._items.items():
+                if rec.get("status") != "paused":
+                    continue
+                if rec.get("sam2_files"):
+                    s_dir = str(rec.get("dest_dir") or "")
+                    files_spec = rec.get("sam2_files") or []
+                    all_done = bool(s_dir and files_spec) and all(
+                        os.path.isfile(os.path.join(s_dir, rel))
+                        and os.path.getsize(os.path.join(s_dir, rel)) > 0
+                        for rel, _sz in files_spec
+                    )
+                    has_any_partial = bool(s_dir) and any(
+                        (
+                            os.path.isfile(os.path.join(s_dir, rel))
+                            and os.path.getsize(os.path.join(s_dir, rel)) > 0
+                        )
+                        or (
+                            os.path.isfile(os.path.join(s_dir, rel + ".part"))
+                            and os.path.getsize(os.path.join(s_dir, rel + ".part")) > 0
+                        )
+                        for rel, _sz in files_spec
+                    )
+                    if all_done or not has_any_partial:
+                        stale_paused.append(dl_id)
+                else:
+                    dp = str(rec.get("dest_path") or "")
+                    pp = str(rec.get("part_path") or "")
+                    final_ok = bool(dp and os.path.isfile(dp) and os.path.getsize(dp) > 0)
+                    part_ok = bool(pp and os.path.isfile(pp) and os.path.getsize(pp) > 0)
+                    if final_ok or not part_ok:
+                        stale_paused.append(dl_id)
+            for dl_id in stale_paused:
+                self._items.pop(dl_id, None)
+                self._cancel_events.pop(dl_id, None)
+
+        for item in MODEL_CATALOG:
+            slot_id = item["slot"]
+            slot_def = MODEL_SLOTS[slot_id]
+            base_dir = _slot_base_dir(slot_id)
+            if not base_dir or base_dir.startswith(("\\\\", "//")):
+                continue
+            dest_dir = os.path.join(base_dir, slot_def["primary_dir"])
+            dest_path = os.path.join(dest_dir, item["filename"])
+            part_path = dest_path + ".part"
+            if os.path.isfile(dest_path) and os.path.getsize(dest_path) > 0:
+                continue
+            if not os.path.isfile(part_path):
+                continue
+            try:
+                part_bytes = os.path.getsize(part_path)
+            except OSError:
+                continue
+            if part_bytes <= 0:
+                continue
+
+            norm_dest = os.path.normcase(os.path.abspath(dest_path))
+            expected_total = int(float(item.get("size_gb") or 0) * (1024 ** 3))
+            pct = round((part_bytes / expected_total) * 100.0, 1) if expected_total > 0 else 0.0
+
+            with self._lock:
+                already_tracked = any(
+                    rec.get("catalog_id") == item["id"]
+                    or (
+                        rec.get("dest_path")
+                        and os.path.normcase(os.path.abspath(str(rec["dest_path"]))) == norm_dest
+                    )
+                    for rec in self._items.values()
+                )
+                if already_tracked:
+                    continue
+                dl_id = f"dl_{uuid.uuid4().hex[:10]}"
+                rec = {
+                    "id": dl_id,
+                    "catalog_id": item["id"],
+                    "slot": slot_id,
+                    "label": item["name"],
+                    "filename": item["filename"],
+                    "url": item["url"],
+                    "dest_dir": dest_dir,
+                    "dest_path": dest_path,
+                    "part_path": part_path,
+                    "activate": True,
+                    "status": "paused",
+                    "downloaded_bytes": part_bytes,
+                    "total_bytes": expected_total,
+                    "pct": min(99.9, pct),
+                    "speed_mbps": 0.0,
+                    "eta_s": None,
+                    "detail": "",
+                    "error": "",
+                    "updated_at": now_ts,
+                }
+                self._items[dl_id] = rec
+                added += 1
+
+        for _key, vdef in SAM2_VARIANTS.items():
+            dest_dir = str(config.ROOT_DIR / "models" / vdef["dir_name"])
+            if not os.path.isdir(dest_dir):
+                continue
+            all_done = all(
+                os.path.isfile(os.path.join(dest_dir, rel))
+                and os.path.getsize(os.path.join(dest_dir, rel)) > 0
+                for rel, _sz in vdef["files"]
+            )
+            if all_done:
+                continue
+
+            dl_bytes = 0
+            for rel, _sz in vdef["files"]:
+                fp = os.path.join(dest_dir, rel)
+                pp = fp + ".part"
+                try:
+                    if os.path.isfile(fp):
+                        dl_bytes += os.path.getsize(fp)
+                    elif os.path.isfile(pp):
+                        dl_bytes += os.path.getsize(pp)
+                except OSError:
+                    continue
+            if dl_bytes <= 0:
+                continue
+
+            total_bytes = sum(sz for _, sz in vdef["files"])
+            pct = round((dl_bytes / total_bytes) * 100.0, 1) if total_bytes > 0 else 0.0
+            with self._lock:
+                already_tracked = any(
+                    rec.get("catalog_id") == vdef["catalog_id"] for rec in self._items.values()
+                )
+                if already_tracked:
+                    continue
+                dl_id = f"dl_{uuid.uuid4().hex[:10]}"
+                rec = {
+                    "id": dl_id,
+                    "catalog_id": vdef["catalog_id"],
+                    "slot": "sam2",
+                    "label": f"{vdef['name']} (CPU ONNX)",
+                    "filename": vdef["id"],
+                    "url": vdef["base_url"],
+                    "dest_dir": dest_dir,
+                    "dest_path": dest_dir,
+                    "part_path": "",
+                    "sam2_files": list(vdef["files"]),
+                    "activate": False,
+                    "status": "paused",
+                    "downloaded_bytes": dl_bytes,
+                    "total_bytes": total_bytes,
+                    "pct": min(99.9, pct),
+                    "speed_mbps": 0.0,
+                    "eta_s": None,
+                    "detail": "",
+                    "error": "",
+                    "updated_at": now_ts,
+                }
+                self._items[dl_id] = rec
+                added += 1
+
+        return added
+
     def _ensure_worker_locked(self) -> None:
         if self._worker is not None and self._worker.is_alive():
             return
@@ -1162,14 +1326,24 @@ class ModelDownloadManager:
             local_files, _ = scan_slot_files(slot_id)
             cand_names = {item["filename"].lower(), *(str(a).lower() for a in item.get("aliases", ()))}
             active_ok = _active_file_exists(slot_id, active_map.get(slot_id, ""), local_files)
-            has_file = any(
-                str(f.get("filename") or "").lower() in cand_names and int(f.get("size_bytes") or 0) > 0
-                for f in local_files
+            matched_local = next(
+                (
+                    f
+                    for f in local_files
+                    if str(f.get("filename") or "").lower() in cand_names and int(f.get("size_bytes") or 0) > 0
+                ),
+                None,
             )
             disk_ok = os.path.isfile(dest_path) and os.path.getsize(dest_path) > 0
 
-            if active_ok or has_file or disk_ok:
-                skipped.append({"catalog_id": cid, "slot": slot_id, "reason": "already_installed"})
+            if active_ok or matched_local is not None or disk_ok:
+                if not active_ok:
+                    activate_name = str(matched_local["name"]) if matched_local is not None else item["filename"]
+                    config.save_app_config({slot_def["config_key"]: activate_name})
+                    active_map[slot_id] = activate_name
+                    skipped.append({"catalog_id": cid, "slot": slot_id, "reason": "activated_existing"})
+                else:
+                    skipped.append({"catalog_id": cid, "slot": slot_id, "reason": "already_installed"})
                 continue
             if self.is_dest_active(dest_path) or slot_id in active_slots:
                 skipped.append({"catalog_id": cid, "slot": slot_id, "reason": "already_queued"})

@@ -28,7 +28,7 @@ if exist ".git" (
     set "FS_DIRTY="
     for /f "delims=" %%i in ('git status --porcelain --untracked-files=no 2^>nul') do set "FS_DIRTY=1"
     if defined FS_DIRTY (
-      echo [INFO] Local modifications detected — skipping git pull to keep your changes intact.
+      echo [INFO] Local modifications detected - skipping git pull to keep your changes intact.
     ) else (
       git pull --ff-only
       if errorlevel 1 (
@@ -36,7 +36,7 @@ if exist ".git" (
       )
     )
   ) else (
-    echo [1/2] Git not found in PATH — skipping git pull.
+    echo [1/2] Git not found in PATH - skipping git pull.
   )
 ) else (
   echo [1/2] Non-git installation detected - to upgrade app code, run the newer NoFrameStudio-Setup.exe or extract the newer ZIP over this folder.
@@ -62,6 +62,9 @@ if errorlevel 1 (
   if not defined NO_PAUSE pause
   exit /b 1
 )
+
+"%~dp0.venv\Scripts\python.exe" -c "import hashlib, pathlib; pathlib.Path('.venv/.req_hash').write_text(hashlib.sha256(pathlib.Path('requirements.txt').read_bytes()).hexdigest(), encoding='utf-8')" 2>nul
+echo ok > ".venv\.setup_ok"
 
 echo.
 echo Update complete!

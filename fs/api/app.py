@@ -113,6 +113,7 @@ async def lifespan(_app: FastAPI):
     jq.start(recover_async=True)
     dm = models_manager.get_downloader()
     dm.set_emitter(broadcast_event)
+    dm.hydrate_partials_from_disk()
     ei = env_installer.get_installer()
     ei.set_emitter(broadcast_event)
     sam_wand.preload_async()

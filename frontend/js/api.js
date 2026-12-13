@@ -125,6 +125,14 @@ export function connectSSE(handlers = {}) {
     }
   });
 
+  es.addEventListener('job_preview', (ev) => {
+    try {
+      handlers.onJobPreview?.(JSON.parse(ev.data));
+    } catch (err) {
+      console.error('[SSE job_preview]', err);
+    }
+  });
+
   es.addEventListener('model_download', (ev) => {
     try {
       handlers.onModelDownload?.(JSON.parse(ev.data));

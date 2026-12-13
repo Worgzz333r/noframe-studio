@@ -1784,7 +1784,8 @@ function getQuickSetupState() {
   const llm = lastEnvStatus?.llm || {};
   const comfyJob = envJobsMap.get('comfy') || lastEnvStatus?.jobs?.comfy || null;
   const llmJob = envJobsMap.get('llm') || lastEnvStatus?.jobs?.llm || null;
-  const comfyInstalled = Boolean(comfy.installed && comfy.python_ok);
+  const comfyNeedsQwen21 = Boolean(comfy.installed && comfy.python_ok && comfy.has_qwen21 === false);
+  const comfyInstalled = Boolean(comfy.installed && comfy.python_ok && comfy.has_qwen21 !== false);
   const llmInstalled = Boolean(llm.installed);
 
   const slots = lastInventory?.slots || {};
@@ -1824,6 +1825,7 @@ function getQuickSetupState() {
 
   return {
     comfyInstalled,
+    comfyNeedsQwen21,
     llmInstalled,
     comfyJob,
     llmJob,
@@ -1844,6 +1846,13 @@ function getQuickSetupState() {
   };
 }
 
+function formatEnvJobProgress(job) {
+  if (!job) return 'Installing…';
+  if (job.status === 'error') return job.error || job.detail || 'Installation failed';
+  const phase = job.phase || job.message || job.step || 'Installing…';
+  return job.detail ? `${phase} — ${job.detail}` : phase;
+}
+
 function patchQuickSetupProgress(qs = getQuickSetupState()) {
   if (!qs) return;
   if (qs.runningEnvJob) {
@@ -1852,7 +1861,7 @@ function patchQuickSetupProgress(qs = getQuickSetupState()) {
     const meta = document.getElementById('qs-env-meta');
     const pctEl = document.getElementById('qs-env-pct');
     const fill = document.getElementById('qs-env-fill');
-    if (meta) meta.textContent = job.message || job.step || 'Installing…';
+    if (meta) meta.textContent = formatEnvJobProgress(job);
     if (pctEl) pctEl.textContent = `${Math.round(pct)}%`;
     if (fill) fill.style.width = `${pct}%`;
   }
@@ -1896,9 +1905,12 @@ export function renderQuickSetupCard() {
 
   const sig = JSON.stringify([
     qs.comfyInstalled,
+    qs.comfyNeedsQwen21,
     qs.llmInstalled,
     qs.comfyJob?.status || 'idle',
+    qs.comfyJob?.error || '',
     qs.llmJob?.status || 'idle',
+    qs.llmJob?.error || '',
     qs.reqReadyCount,
     qs.llmReadyCount,
     qs.activeDl ? `${qs.activeDl.id}:${qs.activeDl.status}` : '',
@@ -1930,7 +1942,9 @@ export function renderQuickSetupCard() {
       ? '<span class="fs-qs-badge is-active">Installing LLM…</span>'
       : qs.comfyInstalled
         ? '<span class="fs-qs-badge is-ok">Ready</span>'
-        : '<span class="fs-qs-badge is-missing">Needed</span>';
+        : qs.comfyNeedsQwen21
+          ? '<span class="fs-qs-badge is-missing">Update Needed</span>'
+          : '<span class="fs-qs-badge is-missing">Needed</span>';
   let s1Body = '';
   if (qs.runningEnvJob) {
     const job = qs.runningEnvJob;
@@ -1938,7 +1952,7 @@ export function renderQuickSetupCard() {
     s1Body = `
       <div class="fs-qs-progress">
         <div class="flex items-center justify-between gap-2 text-[10.5px] font-mono">
-          <span id="qs-env-meta" class="text-[var(--fs-mut)] truncate">${esc(job.message || job.step || 'Installing…')}</span>
+          <span id="qs-env-meta" class="text-[var(--fs-mut)] truncate">${esc(formatEnvJobProgress(job))}</span>
           <span id="qs-env-pct" class="text-[var(--fs-mut)] shrink-0">${Math.round(pct)}%</span>
         </div>
         <div class="fs-dl-bar"><div id="qs-env-fill" class="fs-dl-fill" style="width: ${pct}%;"></div></div>
@@ -1948,10 +1962,19 @@ export function renderQuickSetupCard() {
       </div>
     `;
   } else if (!qs.comfyInstalled) {
+    const isErr = qs.comfyJob?.status === 'error';
+    const errHtml = isErr
+      ? `<div class="text-[11px] font-mono text-rose-400">${esc(formatEnvJobProgress(qs.comfyJob))}</div>`
+      : '';
+    const hintText = qs.comfyNeedsQwen21
+      ? 'ComfyUI is missing native Qwen 2.1 nodes (TextEncodeQwenImage21). Update ComfyUI or browse to a newer folder.'
+      : 'Installs isolated Python 3.12 + PyTorch + ComfyUI into the app directory.';
+    const btnLabel = isErr ? 'Retry Install' : qs.comfyNeedsQwen21 ? 'Update ComfyUI' : 'Install ComfyUI';
     s1Body = `
-      <p class="fs-qs-hint">Installs isolated Python 3.12 + PyTorch + ComfyUI into the app directory.</p>
+      <p class="fs-qs-hint">${hintText}</p>
+      ${errHtml}
       <div class="fs-qs-actions">
-        <button type="button" data-action="env-install-comfy" ${qs.uvOk ? '' : 'disabled title="uv.exe not found — Browse to an existing folder"'} class="btn btn-sm btn-primary text-xs !h-7 !px-3">Install ComfyUI</button>
+        <button type="button" data-action="env-install-comfy" ${qs.uvOk ? '' : 'disabled title="uv.exe not found — Browse to an existing folder"'} class="btn btn-sm btn-primary text-xs !h-7 !px-3">${btnLabel}</button>
         <button type="button" data-action="env-browse-comfy" class="btn btn-sm btn-secondary text-xs !h-7 !px-2.5">Browse existing</button>
       </div>
     `;
@@ -1959,11 +1982,16 @@ export function renderQuickSetupCard() {
     const vramWarn = qs.lowVram
       ? `<div class="fs-qs-vram-warn">GPU has ${(qs.vramMb / 1024).toFixed(1)} GB VRAM (&lt;6.5 GB). Optional LLM enhancer uses ~2.4 GB VRAM — skip it if ComfyUI hits OOM.</div>`
       : '';
+    const isLlmErr = qs.llmJob?.status === 'error';
+    const llmErrHtml = isLlmErr
+      ? `<div class="text-[11px] font-mono text-rose-400">${esc(formatEnvJobProgress(qs.llmJob))}</div>`
+      : '';
     s1Body = `
       <p class="fs-qs-hint">ComfyUI engine is installed. You can also add the optional llama.cpp prompt enhancer.</p>
       ${vramWarn}
+      ${llmErrHtml}
       <div class="fs-qs-actions">
-        <button type="button" data-action="env-install-llm" class="btn btn-sm btn-secondary text-xs !h-7 !px-2.5">+ Install llama.cpp (Optional)</button>
+        <button type="button" data-action="env-install-llm" class="btn btn-sm btn-secondary text-xs !h-7 !px-2.5">${isLlmErr ? 'Retry llama.cpp Install' : '+ Install llama.cpp (Optional)'}</button>
       </div>
     `;
   } else {
@@ -2470,8 +2498,7 @@ export async function handleSettingsAction(action, el, ev) {
       }
       return;
 
-    case 'browse-dir':
-    case 'browse-output-dir': {
+    case 'browse-dir': {
       if (browseInFlight) {
         showToast('Folder picker is already open — check your taskbar or Alt+Tab', 'info', 2600);
         return;
@@ -2505,28 +2532,6 @@ export async function handleSettingsAction(action, el, ev) {
       closeAllDropdowns();
       updateVramProfileUI(val);
       return saveConfigPatch({ vram_profile: selectedVramProfile });
-    }
-
-    case 'toggle-launch-adv': {
-      const body = document.getElementById('set-launch-adv-body');
-      const btn = document.getElementById('btn-launch-adv-toggle');
-      if (body) {
-        const nextOpen = body.classList.contains('hidden');
-        body.classList.toggle('hidden', !nextOpen);
-        btn?.classList.toggle('is-open', nextOpen);
-      }
-      return;
-    }
-
-    case 'toggle-custom-dl': {
-      const body = document.getElementById('set-custom-dl-body');
-      const btn = document.getElementById('btn-custom-dl-toggle');
-      if (body) {
-        const nextOpen = body.classList.contains('hidden');
-        body.classList.toggle('hidden', !nextOpen);
-        btn?.classList.toggle('is-open', nextOpen);
-      }
-      return;
     }
 
     case 'set-custom-dl-slot': {
@@ -2859,6 +2864,9 @@ export async function handleSettingsAction(action, el, ev) {
           json: { pack },
         });
         const dls = Array.isArray(res?.downloads) ? res.downloads : [];
+        const skipped = Array.isArray(res?.skipped) ? res.skipped : [];
+        const activatedCnt = skipped.filter((s) => s?.reason === 'activated_existing').length;
+        const prevUnet = currentConfig?.comfy_unet || '';
         let added = 0;
         for (const dl of dls) {
           if (upsertDownload(dl)) added += 1;
@@ -2868,13 +2876,30 @@ export async function handleSettingsAction(action, el, ev) {
           if (lastInventory) renderModelsTab(lastInventory);
         }
         syncDownloadPolling();
-        renderQuickSetupCard();
+        if (dls.length === 0 || activatedCnt > 0) {
+          const [cfg] = await Promise.all([
+            apiFetch('/api/config').catch(() => null),
+            loadModelsInventory({ force: true }),
+            loadPreflight({ autoExpandOnIssue: false, force: true }),
+            refreshSystemStatusOnly(),
+          ]);
+          if (cfg) {
+            currentConfig = { ...cfg };
+            if (cfg.comfy_unet && cfg.comfy_unet !== prevUnet) {
+              await apiFetch('/api/ui-settings', { method: 'PUT', json: { model: cfg.comfy_unet } }).catch(() => {});
+            }
+          }
+        } else {
+          renderQuickSetupCard();
+        }
         if (dls.length > 0) {
           showToast(
             `Queued ${dls.length} ${pack === 'llm' ? 'LLM enhancer' : 'required'} model download(s)`,
             'info',
             2600,
           );
+        } else if (activatedCnt > 0) {
+          showToast('Activated existing local model(s)', 'ok', 2400);
         } else {
           showToast('All models in this pack are already installed or queued', 'ok', 2400);
         }

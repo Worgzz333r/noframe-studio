@@ -1,4 +1,4 @@
-﻿# NoFrame Studio — Build Windows Installer (.exe)
+# NoFrame Studio - Build Windows Installer (.exe)
 $ErrorActionPreference = "Stop"
 
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -12,7 +12,7 @@ if ($InitPy -match 'APP_VERSION\s*=\s*"([^"]+)"') {
     throw "Could not parse APP_VERSION from fs/__init__.py"
 }
 
-# 2. Stage uv.exe into installer/stage/tools/uv.exe
+# 2. Locate uv.exe (pass path directly to ISCC without temporary staging copy)
 $UvCmd = Get-Command uv -ErrorAction SilentlyContinue
 if (-not $UvCmd) {
     $FallbackUv = Join-Path $env:USERPROFILE ".local\bin\uv.exe"
@@ -24,10 +24,6 @@ if (-not $UvCmd) {
 } else {
     $UvPath = $UvCmd.Source
 }
-
-$StageTools = Join-Path $ScriptDir "stage\tools"
-New-Item -ItemType Directory -Force -Path $StageTools | Out-Null
-Copy-Item -Path $UvPath -Destination (Join-Path $StageTools "uv.exe") -Force
 
 # 3. Locate Inno Setup Compiler (ISCC.exe)
 $IsccCandidates = @(
@@ -42,19 +38,12 @@ if (-not $Iscc) {
     throw "ISCC.exe (Inno Setup 6) not found. Install via: winget install JRSoftware.InnoSetup"
 }
 
-# 4. Compile installer & clean up temporary stage
+# 4. Compile installer
 $IssFile = Join-Path $ScriptDir "NoFrameStudio.iss"
 Write-Host "[NoFrame Studio] Building installer v$AppVersion using $Iscc ..."
-try {
-    & $Iscc "/DMyAppVersion=$AppVersion" $IssFile
-    if ($LASTEXITCODE -ne 0) {
-        throw "ISCC.exe failed with exit code $LASTEXITCODE"
-    }
-} finally {
-    $StageRoot = Join-Path $ScriptDir "stage"
-    if (Test-Path $StageRoot) {
-        Remove-Item -Path $StageRoot -Recurse -Force -ErrorAction SilentlyContinue
-    }
+& $Iscc "/DMyAppVersion=$AppVersion" "/DUvExePath=$UvPath" $IssFile
+if ($LASTEXITCODE -ne 0) {
+    throw "ISCC.exe failed with exit code $LASTEXITCODE"
 }
 
 $OutExe = Join-Path $RootDir "dist\NoFrameStudio-Setup-$AppVersion.exe"
@@ -63,4 +52,9 @@ if (-not (Test-Path $OutExe)) {
 }
 
 $Info = Get-Item $OutExe
+$Hash = (Get-FileHash -Path $Info.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+$SumsPath = Join-Path $RootDir "dist\SHA256SUMS.txt"
+[System.IO.File]::WriteAllText($SumsPath, "$Hash  $($Info.Name)`n", [System.Text.UTF8Encoding]::new($false))
+
 Write-Host ("[NoFrame Studio] Built: {0} ({1:N2} MB)" -f $Info.FullName, ($Info.Length / 1MB))
+Write-Host ("[NoFrame Studio] SHA256: {0}" -f $Hash)

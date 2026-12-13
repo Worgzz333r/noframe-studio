@@ -20,7 +20,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from fs import APP_VERSION
-from fs.core import comfy, config, env_installer, history, queue as queue_core, sam_wand
+from fs.core import comfy, config, env_installer, history, models_manager, queue as queue_core, sam_wand
 
 router = APIRouter(prefix="/api", tags=["system"])
 
@@ -470,7 +470,10 @@ def get_system_preflight():
     return collect_preflight()
 
 
-_WIN_USER_PATH_RE = re.compile(r"([A-Za-z]:(?:\\\\|\\|/)+Users(?:\\\\|\\|/)+)([^\\/\s\"']+)", re.IGNORECASE)
+_WIN_USER_PATH_RE = re.compile(
+    r"([A-Za-z]:(?:\\\\|\\|/)+Users(?:\\\\|\\|/)+)([^\\/\"'\r\n]{1,80}?(?=(?:\\\\|\\|/))|[^\\/\s\"']+)",
+    re.IGNORECASE,
+)
 _LOG_PROMPT_JSON_RE = re.compile(
     r'("(?:prompt|final_prompt|negative_prompt|prompt_raw|content)"\s*:\s*")((?:\\.|[^"\\])*)(")',
     re.IGNORECASE,
@@ -479,11 +482,22 @@ _LOG_PROMPT_JSON_RE = re.compile(
 
 def sanitize_diagnostics_text(text: str) -> str:
     """Mask local Windows usernames/home paths and potential user prompts in log tails."""
-    masked = _WIN_USER_PATH_RE.sub(r"\1<USER>", text)
+    masked = text
     home = os.path.expanduser("~")
-    if home and len(home) > 3 and "users" not in home.lower():
-        for variant in dict.fromkeys((home, home.replace("\\", "/"), home.replace("\\", "\\\\"))):
-            masked = masked.replace(variant, "<HOME>")
+    if home and len(home) > 3:
+        m_home = re.match(r"^([A-Za-z]:[\\/]+Users[\\/]+)([^\\/]+)$", home, re.IGNORECASE)
+        if m_home:
+            home_user = m_home.group(2)
+            masked = re.sub(
+                rf"([A-Za-z]:(?:\\\\|\\|/)+Users(?:\\\\|\\|/)+){re.escape(home_user)}",
+                r"\1<USER>",
+                masked,
+                flags=re.IGNORECASE,
+            )
+        else:
+            for variant in dict.fromkeys((home, home.replace("\\", "/"), home.replace("\\", "\\\\"))):
+                masked = masked.replace(variant, "<HOME>")
+    masked = _WIN_USER_PATH_RE.sub(r"\1<USER>", masked)
 
     out_lines: list[str] = []
     in_log_section = False
@@ -740,6 +754,8 @@ def put_config(body: ConfigUpdateBody):
     if "sam_variant" in patch:
         sam_wand.reset_sessions()
         sam_wand.preload_async()
+    if "comfy_dir" in patch or "llm_dir" in patch:
+        models_manager.get_downloader().hydrate_partials_from_disk()
     _invalidate_history_stats_cache()
     return {"ok": True, "config": updated, "trimmed": trimmed}
 

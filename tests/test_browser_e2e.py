@@ -1,0 +1,399 @@
+# -*- coding: utf-8 -*-
+"""Headless Chromium (Edge/Chrome) CDP E2E smoke test for NoFrame Studio UI."""
+from __future__ import annotations
+
+import json
+import os
+import socket
+import subprocess
+import tempfile
+import threading
+import time
+import unittest
+import urllib.request
+from pathlib import Path
+from unittest import mock
+
+import uvicorn
+import websocket
+
+from fs.api import app as app_mod
+from fs.core import config, history, pills, queue as queue_mod, sliders
+
+
+def _find_chromium_binary() -> str | None:
+    candidates = [
+        r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+        r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+        r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+        r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+    ]
+    for cand in candidates:
+        if os.path.isfile(cand):
+            return cand
+    return None
+
+
+def _free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return int(s.getsockname()[1])
+
+
+class _CdpClient:
+    """Minimal synchronous Chrome DevTools Protocol client over websocket-client."""
+
+    def __init__(self, ws_url: str) -> None:
+        self.ws = websocket.create_connection(ws_url, timeout=10.0)
+        self._seq = 0
+        self.exceptions: list[str] = []
+        self.http_errors: list[str] = []
+        self.failed_loads: list[str] = []
+
+    def close(self) -> None:
+        try:
+            self.ws.close()
+        except Exception:
+            pass
+
+    def _record_event(self, msg: dict) -> None:
+        method = msg.get("method")
+        params = msg.get("params") or {}
+        if method == "Runtime.exceptionThrown":
+            details = params.get("exceptionDetails") or {}
+            text = details.get("text") or "JS exception"
+            exc_desc = (details.get("exception") or {}).get("description") or ""
+            self.exceptions.append(f"{text}: {exc_desc}".strip(": "))
+        elif method == "Network.responseReceived":
+            resp = params.get("response") or {}
+            status = int(resp.get("status") or 0)
+            url = str(resp.get("url") or "")
+            if status >= 400:
+                self.http_errors.append(f"{status} {url}")
+        elif method == "Network.loadingFailed":
+            err_text = str(params.get("errorText") or "")
+            # Ignore expected aborted SSE stream when navigating away/tearing down
+            if "ERR_ABORTED" not in err_text:
+                self.failed_loads.append(err_text)
+
+    def call(self, method: str, params: dict | None = None, timeout: float = 15.0) -> dict:
+        self._seq += 1
+        req_id = self._seq
+        self.ws.send(json.dumps({"id": req_id, "method": method, "params": params or {}}))
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            raw = self.ws.recv()
+            msg = json.loads(raw)
+            if msg.get("id") == req_id:
+                if "error" in msg:
+                    raise RuntimeError(f"CDP {method} failed: {msg['error']}")
+                return msg.get("result") or {}
+            self._record_event(msg)
+        raise TimeoutError(f"Timed out waiting for CDP response to {method}")
+
+    def eval_js(self, expr: str, *, await_promise: bool = True):
+        res = self.call(
+            "Runtime.evaluate",
+            {
+                "expression": expr,
+                "returnByValue": True,
+                "awaitPromise": await_promise,
+            },
+        )
+        if "exceptionDetails" in res:
+            details = res["exceptionDetails"]
+            raise AssertionError(f"Browser eval error: {details}")
+        return (res.get("result") or {}).get("value")
+
+    def drain_events(self, wait_s: float = 0.15) -> None:
+        self.ws.settimeout(wait_s)
+        try:
+            while True:
+                raw = self.ws.recv()
+                self._record_event(json.loads(raw))
+        except Exception:
+            pass
+        finally:
+            self.ws.settimeout(10.0)
+
+
+class TestBrowserE2E(unittest.TestCase):
+    def setUp(self) -> None:
+        self._browser_bin = _find_chromium_binary()
+        if not self._browser_bin:
+            self.skipTest("Neither Edge nor Chrome is installed on this machine")
+
+        self._tmp_ctx = tempfile.TemporaryDirectory(prefix="fs_e2e_", ignore_cleanup_errors=True)
+        self._tmp = Path(self._tmp_ctx.name)
+        self._hist_dir = self._tmp / "history"
+        self._hist_dir.mkdir(parents=True, exist_ok=True)
+        self._cfg_file = self._tmp / "app_config.json"
+        self._ui_file = self._tmp / "ui_settings_v2.json"
+        self._jobs_file = self._tmp / "fs_jobs.json"
+        self._staging = self._tmp / "staging"
+        self._profile_dir = self._tmp / "browser_profile"
+        self._profile_dir.mkdir(parents=True, exist_ok=True)
+
+        # Unconfigured ComfyUI/LLM paths trigger Onboarding + Quick Setup 0/3 cleanly
+        missing_comfy = self._tmp / "missing_comfy"
+        missing_llm = self._tmp / "missing_llm"
+
+        self._q = queue_mod.JobQueue(
+            jobs_file=self._jobs_file,
+            staging_root=self._staging,
+            ws_factory=lambda _u, _t: None,
+            poll_interval=0.2,
+        )
+        self._q.pause()
+
+        self._app_port = _free_port()
+        self._orig_hosts = set(app_mod.ALLOWED_HOSTS)
+        self._orig_origins = set(app_mod.ALLOWED_ORIGINS)
+        app_mod.ALLOWED_HOSTS.add(f"127.0.0.1:{self._app_port}")
+        app_mod.ALLOWED_ORIGINS.add(f"http://127.0.0.1:{self._app_port}")
+
+        self._patches = [
+            mock.patch.object(config, "APP_CONFIG_PATH", self._cfg_file),
+            mock.patch.object(config, "UI_SETTINGS_V2_PATH", self._ui_file),
+            mock.patch.object(pills, "PILLS_FILE", str(self._tmp / "pills.json")),
+            mock.patch.object(sliders, "SLIDERS_FILE", str(self._tmp / "sliders.json")),
+            mock.patch.object(config, "history_dir", return_value=str(self._hist_dir)),
+            mock.patch.object(config, "comfy_dir", return_value=str(missing_comfy)),
+            mock.patch.object(config, "llm_dir", return_value=str(missing_llm)),
+            mock.patch.object(config, "resolve_comfy_python", return_value=""),
+            mock.patch.object(queue_mod, "get_queue", return_value=self._q),
+            mock.patch("fs.core.comfy.check_comfy_online", return_value=False),
+            mock.patch("fs.core.comfy.check_llm_online", return_value=False),
+            mock.patch("fs.core.comfy.get_gpu_vram_stats", return_value={"gpu_name": "Test GPU", "vram_used_gb": 1.0, "vram_total_gb": 12.0, "vram_pct": 8}),
+            mock.patch("fs.core.sam_wand.preload_async"),
+        ]
+        for p in self._patches:
+            p.start()
+        config.reload_config()
+        history._MIGRATED_PATH = None
+        history._invalidate_cache()
+
+        uv_cfg = uvicorn.Config(app_mod.app, host="127.0.0.1", port=self._app_port, log_level="warning")
+        self._server = uvicorn.Server(uv_cfg)
+        self._srv_thread = threading.Thread(target=self._server.run, daemon=True)
+        self._srv_thread.start()
+
+        deadline = time.monotonic() + 10.0
+        while time.monotonic() < deadline:
+            try:
+                with urllib.request.urlopen(f"http://127.0.0.1:{self._app_port}/api/health", timeout=1.0) as r:
+                    if r.status == 200:
+                        break
+            except Exception:
+                time.sleep(0.05)
+        else:
+            raise RuntimeError("Uvicorn test server did not start in time")
+
+        self._cdp_port = _free_port()
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        self._browser_proc = subprocess.Popen(
+            [
+                self._browser_bin,
+                "--headless=new",
+                "--disable-gpu",
+                "--no-first-run",
+                "--no-default-browser-check",
+                "--disable-extensions",
+                f"--remote-debugging-port={self._cdp_port}",
+                f"--user-data-dir={self._profile_dir}",
+                "about:blank",
+            ],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            creationflags=flags,
+        )
+        self._cdp: _CdpClient | None = None
+
+    def tearDown(self) -> None:
+        if self._cdp is not None:
+            self._cdp.close()
+        if getattr(self, "_browser_proc", None) is not None:
+            try:
+                self._browser_proc.terminate()
+                self._browser_proc.wait(timeout=5.0)
+            except Exception:
+                try:
+                    self._browser_proc.kill()
+                    self._browser_proc.wait(timeout=3.0)
+                except Exception:
+                    pass
+        if getattr(self, "_server", None) is not None:
+            self._server.should_exit = True
+            self._srv_thread.join(timeout=5.0)
+        self._q.stop(timeout=2.0)
+        app_mod.ALLOWED_HOSTS.clear()
+        app_mod.ALLOWED_HOSTS.update(self._orig_hosts)
+        app_mod.ALLOWED_ORIGINS.clear()
+        app_mod.ALLOWED_ORIGINS.update(self._orig_origins)
+        for p in self._patches:
+            p.stop()
+        history._MIGRATED_PATH = None
+        history._invalidate_cache()
+        self._tmp_ctx.cleanup()
+
+    def _connect_cdp(self) -> _CdpClient:
+        deadline = time.monotonic() + 10.0
+        ws_url = ""
+        while time.monotonic() < deadline:
+            try:
+                with urllib.request.urlopen(f"http://127.0.0.1:{self._cdp_port}/json/list", timeout=1.0) as r:
+                    targets = json.loads(r.read().decode("utf-8"))
+                    page = next((t for t in targets if t.get("type") == "page" and t.get("webSocketDebuggerUrl")), None)
+                    if page:
+                        ws_url = page["webSocketDebuggerUrl"]
+                        break
+            except Exception:
+                time.sleep(0.05)
+        if not ws_url:
+            raise RuntimeError("Could not connect to headless browser CDP target")
+        client = _CdpClient(ws_url)
+        client.call("Runtime.enable")
+        client.call("Network.enable")
+        client.call("Page.enable")
+        self._cdp = client
+        return client
+
+    def test_live_ui_onboarding_quick_setup_tabs_guide_and_speed_limit(self) -> None:
+        cdp = self._connect_cdp()
+        base_url = f"http://127.0.0.1:{self._app_port}/"
+        cdp.call("Page.navigate", {"url": base_url})
+
+        # Wait for boot, onboarding banner, and Quick Setup hydration
+        ready = cdp.eval_js(
+            """
+            (async () => {
+              const deadline = Date.now() + 8000;
+              while (Date.now() < deadline) {
+                const b = document.getElementById('fs-onboarding-banner');
+                const cta = document.getElementById('fs-onboarding-cta');
+                if (b && !b.classList.contains('hidden') && cta && cta.textContent.trim().length > 0) {
+                  return { bannerText: document.getElementById('fs-onboarding-text')?.textContent || '', ctaText: cta.textContent.trim() };
+                }
+                await new Promise(r => setTimeout(r, 60));
+              }
+              return null;
+            })()
+            """
+        )
+        self.assertIsNotNone(ready, "Onboarding banner did not appear for missing ComfyUI")
+
+        # Click onboarding CTA -> switches to Settings and renders 3-step Quick Setup card
+        qs_info = cdp.eval_js(
+            """
+            (async () => {
+              document.getElementById('fs-onboarding-cta').click();
+              const deadline = Date.now() + 6000;
+              while (Date.now() < deadline) {
+                const page = document.getElementById('page-settings');
+                const card = document.getElementById('set-quick-setup-card');
+                const pill = card?.querySelector('.fs-qs-pill');
+                if (page?.classList.contains('tab-active') && card && !card.classList.contains('hidden') && pill) {
+                  return {
+                    pill: pill.textContent.trim(),
+                    stepCount: card.querySelectorAll('.fs-qs-step').length,
+                  };
+                }
+                await new Promise(r => setTimeout(r, 60));
+              }
+              return null;
+            })()
+            """
+        )
+        self.assertEqual(qs_info, {"pill": "0 / 3 complete", "stepCount": 3})
+
+        # Switch to Settings -> Models and verify Speed input saves 25 -> 0 (Auto)
+        speed_roundtrip = cdp.eval_js(
+            """
+            (async () => {
+              document.getElementById('set-nav-models').click();
+              await new Promise(r => setTimeout(r, 250));
+              const sec = document.getElementById('set-sec-models');
+              const inp = document.getElementById('set-dl-speed-input');
+              if (!sec?.classList.contains('active') || !inp) return { ok: false, reason: 'models_not_active' };
+
+              inp.value = '25';
+              inp.dispatchEvent(new Event('change', { bubbles: true }));
+              await new Promise(r => setTimeout(r, 350));
+              const cfg1 = await (await fetch('/api/config')).json();
+
+              inp.value = '';
+              inp.dispatchEvent(new Event('change', { bubbles: true }));
+              await new Promise(r => setTimeout(r, 350));
+              const cfg2 = await (await fetch('/api/config')).json();
+
+              return { ok: true, v1: cfg1.download_speed_limit_mbps, v2: cfg2.download_speed_limit_mbps };
+            })()
+            """
+        )
+        self.assertEqual(speed_roundtrip, {"ok": True, "v1": 25, "v2": 0})
+
+        # Switch through remaining tabs and toggle Guide modal
+        nav_ok = cdp.eval_js(
+            """
+            (async () => {
+              const results = {};
+              for (const tab of ['library', 'studio', 'qwen']) {
+                document.getElementById('tab-btn-' + tab).click();
+                await new Promise(r => setTimeout(r, 150));
+                results[tab] = document.getElementById('page-' + tab)?.classList.contains('tab-active') || false;
+              }
+              document.querySelector('[data-action="open-guide"]').click();
+              await new Promise(r => setTimeout(r, 100));
+              results.guideOpen = document.getElementById('guide-modal')?.classList.contains('is-open') || false;
+              document.querySelector('[data-action="close-guide"]').click();
+              await new Promise(r => setTimeout(r, 100));
+              results.guideClosed = !(document.getElementById('guide-modal')?.classList.contains('is-open'));
+              return results;
+            })()
+            """
+        )
+        self.assertEqual(
+            nav_ok,
+            {"library": True, "studio": True, "qwen": True, "guideOpen": True, "guideClosed": True},
+        )
+
+        # Verify batch x1/x2 selector and 1-click Starter Pack CTA on clean Qwen Edit tab
+        qwen_actions = cdp.eval_js(
+            """
+            (async () => {
+              const b2 = document.querySelector('#edit-batch-seg [data-action="edit-batch-count"][data-count="2"]');
+              const b1 = document.querySelector('#edit-batch-seg [data-action="edit-batch-count"][data-count="1"]');
+              b2.click();
+              const lbl2 = document.getElementById('btn-generate-label')?.textContent?.trim() || '';
+              b1.click();
+              const lbl1 = document.getElementById('btn-generate-label')?.textContent?.trim() || '';
+
+              document.querySelector('[data-action="toggle-section"][data-target="wrap-pills"]')?.click();
+              const deadline = Date.now() + 3000;
+              while (Date.now() < deadline && !document.querySelector('#edit-pills-container [data-action="edit-load-demo-pack"]')) {
+                await new Promise(r => setTimeout(r, 40));
+              }
+              const demoBtn = document.querySelector('#edit-pills-container [data-action="edit-load-demo-pack"]');
+              if (!demoBtn) return { lbl2, lbl1, pillCount: -1 };
+              demoBtn.click();
+              const d2 = Date.now() + 5000;
+              while (Date.now() < d2 && document.querySelectorAll('#edit-pills-container [data-action="edit-toggle-pill"]').length === 0) {
+                await new Promise(r => setTimeout(r, 50));
+              }
+              const pillCount = document.querySelectorAll('#edit-pills-container [data-action="edit-toggle-pill"]').length;
+              return { lbl2, lbl1, pillCount };
+            })()
+            """
+        )
+        self.assertEqual(qwen_actions["lbl2"], "Generate ×2")
+        self.assertEqual(qwen_actions["lbl1"], "Generate with Qwen")
+        self.assertGreater(qwen_actions["pillCount"], 0)
+
+        cdp.drain_events()
+        self.assertEqual(cdp.exceptions, [], f"Uncaught JS exceptions: {cdp.exceptions}")
+        self.assertEqual(cdp.http_errors, [], f"HTTP >= 400 asset/API errors: {cdp.http_errors}")
+        self.assertEqual(cdp.failed_loads, [], f"Failed network loads: {cdp.failed_loads}")
+
+
+if __name__ == "__main__":
+    unittest.main()

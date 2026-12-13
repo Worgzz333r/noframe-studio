@@ -1146,6 +1146,111 @@ class TestJobQueue(_SandboxMixin, unittest.TestCase):
         self.assertEqual(q.snapshot()["items"], [])
         self.assertIsNone(q.snapshot()["current_job"])
 
+    def test_parse_preview_frame_and_preview_route_and_batch_generate(self) -> None:
+        import struct
+        from fastapi.testclient import TestClient
+        from fs.api.app import app
+
+        jpeg_bytes = b"\xff\xd8\xff\xe0dummyjpegdata"
+        png_bytes = b"\x89PNG\r\n\x1a\ndummypngdata"
+
+        frame1 = struct.pack(">II", 1, 1) + jpeg_bytes
+        self.assertEqual(queue_mod.parse_comfy_preview_frame(frame1), ("image/jpeg", jpeg_bytes))
+
+        meta_ok = json.dumps({"prompt_id": "pid_match"}).encode("utf-8")
+        frame4_ok = struct.pack(">II", 4, len(meta_ok)) + meta_ok + png_bytes
+        self.assertEqual(
+            queue_mod.parse_comfy_preview_frame(frame4_ok, expected_prompt_id="pid_match"),
+            ("image/png", png_bytes),
+        )
+        self.assertIsNone(
+            queue_mod.parse_comfy_preview_frame(frame4_ok, expected_prompt_id="pid_other")
+        )
+        self.assertIsNone(queue_mod.parse_comfy_preview_frame(b"badframe"))
+
+        q = self._make_queue(poll_interval=0.05)
+        q.pause()
+        img_bytes = _make_png_bytes((32, 32), (20, 40, 60))
+        with mock.patch("fs.api.routes_edit.queue_core.get_queue", return_value=q):
+            c = TestClient(app, base_url="http://127.0.0.1:7870")
+            r_empty = c.get("/api/queue/preview")
+            self.assertEqual(r_empty.status_code, 204)
+
+            q._preview_data = (7, "job_x", "image/jpeg", jpeg_bytes)
+            r_prev = c.get("/api/queue/preview")
+            self.assertEqual(r_prev.status_code, 200)
+            self.assertEqual(r_prev.content, jpeg_bytes)
+            self.assertEqual(r_prev.headers.get("x-preview-seq"), "7")
+
+            r_bad_batch = c.post(
+                "/api/generate",
+                headers={"Host": "127.0.0.1:7870", "Origin": "http://127.0.0.1:7870"},
+                data={"params": json.dumps({"prompt": "hi", "batch_count": 5})},
+            )
+            self.assertEqual(r_bad_batch.status_code, 400)
+
+            r_batch = c.post(
+                "/api/generate",
+                headers={"Host": "127.0.0.1:7870", "Origin": "http://127.0.0.1:7870"},
+                data={"params": json.dumps({"prompt": "cinematic night", "auto_enhance": True, "seed": 100, "batch_count": 3})},
+                files={"image": ("base.png", img_bytes, "image/png")},
+            )
+            self.assertEqual(r_batch.status_code, 200)
+            bdata = r_batch.json()
+            self.assertEqual(bdata["queued_count"], 3)
+            self.assertEqual(len(bdata["job_ids"]), 3)
+            items = q.snapshot()["items"]
+            self.assertEqual([it["seed"] for it in items], [100, 101, 102])
+            batch_ids = {q.get_job_detail(jid)["params"].get("_batch_id") for jid in bdata["job_ids"]}
+            self.assertEqual(len(batch_ids), 1)
+            self.assertTrue(next(iter(batch_ids)))
+
+        # Verify JobQueue caches enhanced prompt across batch siblings (enhance called once!)
+        out_img = _make_png_file(self._tmp / "batch_out.png", (32, 32), (10, 20, 30))
+        enh_calls: list[str] = []
+        submits: list[str] = []
+
+        def _fake_enhance(text, **_kw):
+            enh_calls.append(text)
+            return f"enhanced {text}"
+
+        def _fake_submit(wf, client_id=None, timeout=60.0):
+            submits.append(wf["20"]["inputs"]["prompt"])
+            return {"prompt_id": f"pid_b_{len(submits)}"}
+
+        with (
+            mock.patch("fs.core.pills.load", return_value=[]),
+            mock.patch("fs.core.sliders.load", return_value=[]),
+            mock.patch("fs.core.enhancer.enhance_prompt", side_effect=_fake_enhance),
+            mock.patch.object(comfy, "submit_prompt", side_effect=_fake_submit),
+            mock.patch.object(comfy, "upload_image", return_value="up.png"),
+            mock.patch.object(
+                pipeline,
+                "check_and_finish",
+                side_effect=lambda ctx, timeout=8.0: {
+                    "gen_id": f"gen_{ctx['seed']}",
+                    "out_path": str(out_img),
+                    "raw_path": None,
+                    "seed": ctx["seed"],
+                    "prompt": ctx["prompt"],
+                    "prompt_raw": ctx["prompt_raw"],
+                    "params": {},
+                    "elapsed_s": 0.1,
+                },
+            ),
+            mock.patch.object(comfy, "get_history", return_value={"pid_b_1": {"outputs": {"23": {}}}}),
+        ):
+            q.start(recover_async=False)
+            q.resume()
+            done_all = self._wait_until(
+                lambda: sum(1 for ev, _ in self._events if ev == "job_done") >= 3,
+                timeout=6.0,
+            )
+            self.assertTrue(done_all)
+        self.assertEqual(len(enh_calls), 1)
+        self.assertEqual(len(submits), 3)
+        self.assertEqual(len(set(submits)), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

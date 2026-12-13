@@ -1106,3 +1106,78 @@ class TestModelsManager(unittest.TestCase):
                 r_ok = self.client.post("/api/models/download-pack", headers=HEADERS, json={"pack": "llm"})
             self.assertEqual(r_ok.status_code, 200)
             self.assertTrue(r_ok.json()["ok"])
+
+    def test_download_pack_activates_existing_disk_model_when_inactive(self) -> None:
+        mgr = models_manager.ModelDownloadManager()
+        config.save_app_config(
+            {
+                "vram_profile": "16gb+",
+                "comfy_clip": "qwen3vl_8b_w4a8.safetensors",
+            }
+        )
+        unet_file = self._comfy_dir / "models" / "diffusion_models" / "qwen-image-2.1-UC-int8_convrot.safetensors"
+        clip_int8_file = self._comfy_dir / "models" / "text_encoders" / "qwen3vl_8b_int8_convrot.safetensors"
+        vae_file = self._comfy_dir / "models" / "vae" / "qwen_image_2.1_vae_bf16.safetensors"
+        for p in (unet_file, clip_int8_file, vae_file):
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_bytes(b"ok")
+
+        inv_before = models_manager.build_inventory()
+        self.assertFalse(inv_before["slots"]["clip"]["active_exists"])
+
+        enqueued_calls: list[str] = []
+        with (
+            mock.patch.object(mgr, "enqueue", side_effect=lambda **kw: enqueued_calls.append(str(kw.get("catalog_id")))),
+            mock.patch("fs.core.models_manager.get_downloader", return_value=mgr),
+        ):
+            r = self.client.post("/api/models/download-pack", headers=HEADERS, json={"pack": "required"})
+
+        self.assertEqual(r.status_code, 200)
+        body = r.json()
+        self.assertTrue(body["ok"])
+        self.assertEqual(enqueued_calls, [])
+        self.assertEqual(body["downloads"], [])
+        reasons = {s["slot"]: s["reason"] for s in body["skipped"]}
+        self.assertEqual(reasons.get("clip"), "activated_existing")
+        self.assertEqual(config.comfy_clip(), "qwen3vl_8b_int8_convrot.safetensors")
+
+        inv_after = models_manager.build_inventory()
+        self.assertTrue(inv_after["slots"]["clip"]["active_exists"])
+        self.assertTrue(inv_after["summary"]["all_comfy_ready"])
+
+    def test_hydrate_partials_from_disk_discovers_and_prunes(self) -> None:
+        mgr = models_manager.ModelDownloadManager()
+        cat_item = models_manager.MODEL_CATALOG[0]
+        slot_def = models_manager.MODEL_SLOTS[cat_item["slot"]]
+        base_dir = Path(config.llm_dir() if slot_def["group"] == "llm" else config.comfy_dir())
+        part_path = base_dir / slot_def["primary_dir"] / (cat_item["filename"] + ".part")
+        part_path.parent.mkdir(parents=True, exist_ok=True)
+        part_path.write_bytes(b"1234567890")
+
+        sam_root = self._tmp / "sam_models"
+        sam_def = models_manager.SAM2_VARIANTS["sam2.1-tiny"]
+        sam_dir = sam_root / "models" / sam_def["dir_name"]
+        sam_sub_part = sam_dir / (sam_def["files"][0][0] + ".part")
+        sam_sub_part.parent.mkdir(parents=True, exist_ok=True)
+        sam_sub_part.write_bytes(b"sam-part")
+
+        with mock.patch.object(config, "ROOT_DIR", sam_root):
+            added = mgr.hydrate_partials_from_disk()
+            self.assertGreaterEqual(added, 2)
+            dls = mgr.list_downloads()
+            by_cat = {d["catalog_id"]: d for d in dls}
+            self.assertEqual(by_cat[cat_item["id"]]["status"], "paused")
+            self.assertEqual(by_cat[cat_item["id"]]["downloaded_bytes"], 10)
+            self.assertEqual(by_cat[sam_def["catalog_id"]]["status"], "paused")
+            self.assertEqual(by_cat[sam_def["catalog_id"]]["downloaded_bytes"], 8)
+
+            # Idempotent re-scan does not duplicate
+            self.assertEqual(mgr.hydrate_partials_from_disk(), 0)
+
+            # Removing .part files prunes stale paused entries on next hydration
+            part_path.unlink()
+            sam_sub_part.unlink()
+            mgr.hydrate_partials_from_disk()
+            remaining_cats = {d["catalog_id"] for d in mgr.list_downloads()}
+            self.assertNotIn(cat_item["id"], remaining_cats)
+            self.assertNotIn(sam_def["catalog_id"], remaining_cats)

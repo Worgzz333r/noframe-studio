@@ -66,6 +66,11 @@ let activeUpscalerLabel = '';
 
 let activePillIds = new Set();
 let sliderValues = {}; // { slider_id: number }
+let batchCount = 1;
+let livePreviewSeq = 0;
+let pendingLivePreviewSeq = 0;
+let livePreviewLoading = false;
+let livePreviewGen = 0;
 let currentSettings = {
   auto_enhance: true,
   enhancer_mode: 'balanced',
@@ -528,14 +533,26 @@ function syncGenerateButtonState(q = state.queue) {
   const lbl = document.getElementById('btn-generate-label');
   const playIco = document.getElementById('btn-gen-ico-play');
   const queueIco = document.getElementById('btn-gen-ico-queue');
+  document.querySelectorAll('#edit-batch-seg [data-action="edit-batch-count"]').forEach((b) => {
+    const cnt = Number(b.dataset.count || 1);
+    const active = cnt === batchCount;
+    b.classList.toggle('active', active);
+    b.setAttribute('aria-pressed', active ? 'true' : 'false');
+  });
   if (!btn || submitting) return;
   const busy = Boolean(q?.running || q?.current_job);
-  if (lbl) lbl.textContent = busy ? 'Add to Queue' : 'Generate with Qwen';
+  if (lbl) {
+    if (batchCount > 1) {
+      lbl.textContent = busy ? `Add ×${batchCount} to Queue` : `Generate ×${batchCount}`;
+    } else {
+      lbl.textContent = busy ? 'Add to Queue' : 'Generate with Qwen';
+    }
+  }
   if (playIco) playIco.classList.toggle('hidden', busy);
   if (queueIco) queueIco.classList.toggle('hidden', !busy);
   btn.title = busy
-    ? 'Add another generation to queue (Ctrl+Enter)'
-    : 'Generate with Qwen (Ctrl+Enter)';
+    ? `Add ${batchCount > 1 ? `×${batchCount} variations` : 'another generation'} to queue (Ctrl+Enter)`
+    : `${batchCount > 1 ? `Generate ×${batchCount} seed variations` : 'Generate'} with Qwen (Ctrl+Enter)`;
 }
 
 function syncClearButtons() {
@@ -692,7 +709,11 @@ function renderPills() {
   }
 
   if (!visible.length) {
-    box.innerHTML = `<div class="text-[11px] text-[var(--fs-mut)]">No visible prompt pills. Add them in Studio.</div>`;
+    if (!pillDefs.length) {
+      box.innerHTML = `<div class="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--fs-mut)]"><span>No prompt pills yet.</span><span class="flex items-center gap-3"><button type="button" data-action="edit-load-demo-pack" class="font-medium text-[var(--fs-acc)] hover:underline cursor-pointer">Load Starter Pack</button><button type="button" data-action="edit-goto-pills" class="text-[var(--fs-mid)] hover:text-[var(--fs-text-hi)] hover:underline cursor-pointer">Open Studio →</button></span></div>`;
+    } else {
+      box.innerHTML = `<div class="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--fs-mut)]"><span>All prompt pills are hidden.</span><button type="button" data-action="edit-goto-pills" class="text-[var(--fs-acc)] hover:underline cursor-pointer">Manage in Studio →</button></div>`;
+    }
     return;
   }
 
@@ -769,7 +790,11 @@ function renderSliders() {
   }
 
   if (!visible.length) {
-    box.innerHTML = `<div class="text-[11px] text-[var(--fs-mut)]">No visible modifier sliders. Configure them in Studio.</div>`;
+    if (!sliderDefs.length) {
+      box.innerHTML = `<div class="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--fs-mut)]"><span>No modifier sliders yet.</span><span class="flex items-center gap-3"><button type="button" data-action="edit-load-demo-pack" class="font-medium text-[var(--fs-acc)] hover:underline cursor-pointer">Load Starter Pack</button><button type="button" data-action="edit-goto-sliders" class="text-[var(--fs-mid)] hover:text-[var(--fs-text-hi)] hover:underline cursor-pointer">Open Studio →</button></span></div>`;
+    } else {
+      box.innerHTML = `<div class="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--fs-mut)]"><span>All modifier sliders are hidden.</span><button type="button" data-action="edit-goto-sliders" class="text-[var(--fs-acc)] hover:underline cursor-pointer">Manage in Studio →</button></div>`;
+    }
     return;
   }
 
@@ -1305,6 +1330,8 @@ async function clearWorkspace() {
   sessionIdbDelete(IDB_EDIT_PROMPTS_KEY).catch(() => {});
 
   sourceGenId = null;
+  batchCount = 1;
+  syncGenerateButtonState();
   clearResultCanvasUndo();
   clearResultPreview({ showFeedback: false });
 
@@ -1402,6 +1429,74 @@ function renderLastPromptBox() {
   syncWorkspaceClearBtn();
 }
 
+function clearLivePreview() {
+  livePreviewGen += 1;
+  livePreviewSeq = 0;
+  pendingLivePreviewSeq = 0;
+  livePreviewLoading = false;
+  const liveImg = document.getElementById('result-live-img');
+  const badge = document.getElementById('result-live-badge');
+  const empty = document.getElementById('result-empty');
+  if (liveImg) {
+    liveImg.classList.add('hidden');
+    liveImg.removeAttribute('src');
+  }
+  if (badge) badge.classList.add('hidden');
+  if (empty) empty.classList.toggle('hidden', Boolean(lastResult && lastResult.outUrl));
+}
+
+function loadLivePreviewFrame(seq) {
+  const myGen = livePreviewGen;
+  livePreviewLoading = true;
+  const loader = new Image();
+  loader.onload = () => {
+    if (myGen !== livePreviewGen) return;
+    livePreviewLoading = false;
+    if (!state.queue?.running) {
+      clearLivePreview();
+      return;
+    }
+    if (seq >= livePreviewSeq) {
+      livePreviewSeq = seq;
+      const liveImg = document.getElementById('result-live-img');
+      const badge = document.getElementById('result-live-badge');
+      const empty = document.getElementById('result-empty');
+      if (liveImg) {
+        liveImg.src = loader.src;
+        liveImg.classList.remove('hidden');
+      }
+      if (badge) badge.classList.remove('hidden');
+      if (empty) empty.classList.add('hidden');
+    }
+    if (pendingLivePreviewSeq > livePreviewSeq) {
+      const nextSeq = pendingLivePreviewSeq;
+      pendingLivePreviewSeq = 0;
+      loadLivePreviewFrame(nextSeq);
+    }
+  };
+  loader.onerror = () => {
+    if (myGen !== livePreviewGen) return;
+    livePreviewLoading = false;
+    if (pendingLivePreviewSeq > seq && state.queue?.running) {
+      const nextSeq = pendingLivePreviewSeq;
+      pendingLivePreviewSeq = 0;
+      loadLivePreviewFrame(nextSeq);
+    }
+  };
+  loader.src = `/api/queue/preview?seq=${encodeURIComponent(seq)}`;
+}
+
+export function onEditJobPreview(ev) {
+  const seq = Number(ev?.seq || 0);
+  if (!seq || !state.queue?.running) return;
+  if (seq <= livePreviewSeq) return;
+  if (livePreviewLoading) {
+    if (seq > pendingLivePreviewSeq) pendingLivePreviewSeq = seq;
+    return;
+  }
+  loadLivePreviewFrame(seq);
+}
+
 export function onEditQueueState(q) {
   syncGenerateButtonState(q);
   if (enhancing || enhancePreparing) return;
@@ -1421,6 +1516,7 @@ export function onEditQueueState(q) {
     renderGenProgress(pct, q.current_job.started_at);
     ensureGenTimer();
   } else {
+    clearLivePreview();
     stopGenTimer();
     hideGenProgress();
     if (q.items && q.items.length > 0) {
@@ -1441,6 +1537,7 @@ export function onEditQueueState(q) {
 
 export function onEditJobDone(ev) {
   if (!ev || !ev.out_url) return;
+  clearLivePreview();
   pendingActiveJobId = null;
   prevCanvasSnapshot = null;
   lastResult = {
@@ -1465,6 +1562,7 @@ export function onEditJobDone(ev) {
 
 export function onEditJobError(ev) {
   if (!ev) return;
+  clearLivePreview();
   pendingActiveJobId = null;
   syncGenerateButtonState();
   if (ev.interrupted) {
@@ -1780,15 +1878,21 @@ export async function triggerGenerate() {
       denoise: Number(currentSettings.denoise ?? 0.9),
       feathering: Number(currentSettings.feathering ?? 4.0),
       source_gen_id: sourceGenId,
+      batch_count: batchCount,
     };
 
     const fd = await buildFormData(params, { commitSam: false });
     const res = await apiFetch('/api/generate', { method: 'POST', body: fd });
     const pos = res?.position ?? 1;
+    const qCnt = Number(res?.queued_count || 1);
     if (!state.queue?.running) {
-      renderStatusRow('queued', `Submitted to queue (#${pos})`, 'queued');
+      renderStatusRow('queued', qCnt > 1 ? `Submitted ×${qCnt} to queue (#${pos})` : `Submitted to queue (#${pos})`, 'queued');
     }
-    showToast(pos > 1 ? `Added to queue (#${pos})` : 'Generation started', 'ok', 2200);
+    if (qCnt > 1) {
+      showToast(pos > 1 ? `Added ×${qCnt} variations to queue (#${pos})` : `Started batch of ${qCnt} variations`, 'ok', 2400);
+    } else {
+      showToast(pos > 1 ? `Added to queue (#${pos})` : 'Generation started', 'ok', 2200);
+    }
   } catch (err) {
     renderStatusRow('error', `Submit failed: ${err.message}`, 'error');
     showToast(`Generate failed: ${err.message}`, 'err', 4000);
@@ -2128,6 +2232,29 @@ export async function handleEditAction(action, el, ev) {
       tabSwitchFn?.('studio');
       studioSubtabFn?.('sliders');
       return;
+    case 'edit-load-demo-pack': {
+      ev?.stopPropagation();
+      if (el) el.disabled = true;
+      try {
+        const demoPack = await apiFetch('/api/pack/demo');
+        const res = await apiFetch('/api/pack/import', {
+          method: 'POST',
+          json: { mode: 'merge', data: demoPack },
+        });
+        await refreshEditCatalogs();
+        const s = res?.summary || {};
+        showToast(
+          `Loaded Starter Pack (+${s.pills_added || 0} pills, +${s.sliders_added || 0} sliders)`,
+          'ok',
+          2800,
+        );
+      } catch (err) {
+        showToast(`Failed to load Starter Pack: ${err.message}`, 'err', 3500);
+      } finally {
+        if (el) el.disabled = false;
+      }
+      return;
+    }
     case 'edit-select-opt': {
       const field = el.dataset.field;
       const val = el.dataset.value ?? '';
@@ -2161,6 +2288,12 @@ export async function handleEditAction(action, el, ev) {
     case 'edit-generate':
       await triggerGenerate();
       return;
+    case 'edit-batch-count': {
+      const n = Number(el?.dataset?.count || 1);
+      batchCount = n === 2 || n === 4 ? n : 1;
+      syncGenerateButtonState();
+      return;
+    }
     case 'edit-result-to-canvas':
       if (prevCanvasSnapshot) {
         await undoSendImageToCanvas();

@@ -51,7 +51,7 @@ NoFrame Studio is a local **Windows** image generation and masked editing studio
 2. In **Engines & GPU**, install **ComfyUI** (and optionally **`llama.cpp`**) in 1 click, or click **Use Existing…** / **Change Folder** to link existing directories.
    - If you use a custom Python environment or URL/extra flags, set them under **Settings → Diagnostics & Advanced → Advanced Launch & Path Overrides**.
 3. Verify the **VRAM Profile** (auto-detected from GPU memory on first install; changeable anytime):
-   - `8 GB · Low VRAM` (`--cache-none --disable-cuda-malloc --disable-async-offload --reserve-vram 2.5`, LLM `-ngl 6`)
+   - `8 GB · Low VRAM` (`--cache-none --disable-cuda-malloc --disable-async-offload --reserve-vram 2.5`, LLM `-ngl 6 -c 4096`)
    - `12 GB · Balanced` (`--reserve-vram 1.5`, LLM `-ngl 16`)
    - `16+ GB · Full Speed` (no VRAM cap flags, LLM `-ngl 99`)
    - `Custom` (uses your `Extra ComfyUI Args`)
@@ -59,13 +59,12 @@ NoFrame Studio is a local **Windows** image generation and masked editing studio
 
 ---
 
-## 4. Installing Models (Recommended: 1-Click in `Settings → Models`)
+## 4. Installing Models (Recommended: 1-Click in `Quick Setup` or `Settings → Models`)
 
 You do **not** need to place files manually unless you already have them:
 
-1. Open **Settings → Models**.
-2. Click **Download** next to each required slot (**Diffusion UNET**, **Text / Vision Encoder**, **VAE**) and optional slots (**Upscaler**, **LLM**, **SAM 2.1**).
-   - Downloads support **Pause / Resume** (`.part` files), verify HuggingFace **`X-Linked-Etag` SHA256** integrity automatically, and can be deleted cleanly from the UI.
+1. Use **Download Required Pack** in the **Quick Setup** card (**Settings → Engines & GPU**), or open **Settings → Models** and click **Download** next to each required slot (**Diffusion UNET**, **Text / Vision Encoder**, **VAE**) and optional slots (**Upscaler**, **LLM**, **SAM 2.1**).
+   - Downloads support **Pause / Resume** (`.part` files), adaptive slow-start bandwidth pacing with an optional **`Speed`** cap (`Auto` or `1–500 MB/s`), automatic HuggingFace **`X-Linked-Etag` SHA256** verification, and clean UI deletion.
    - If you hit HuggingFace rate limits (HTTP 429) or use gated repos, set the `HF_TOKEN` (or `HUGGINGFACE_HUB_TOKEN`) environment variable before launching.
 
 ### Manual Model Paths (if you already downloaded files)
@@ -82,7 +81,7 @@ You do **not** need to place files manually unless you already have them:
 ### Optional ComfyUI & LLM Sidecar (`llama.cpp`)
 
 If you didn't link existing folders during setup, open **Settings → Engines & GPU** to install them in 1 click:
-- **Install ComfyUI:** auto-detects your NVIDIA GPU/driver and selects the optimal PyTorch wheel (`cu130`, `cu128`, `cu124`, or `cpu`).
+- **Install ComfyUI:** downloads the pinned verified ComfyUI release (`v0.47.0`), auto-detects your NVIDIA GPU/driver, and selects the optimal PyTorch wheel (`cu130`, `cu128`, `cu124`, or `cpu`).
 - **Install llama.cpp:** downloads the `llama-server.exe` Windows release (`cuda-12.4` or `cpu`) into your `llm/` folder. NoFrame Studio also works without the LLM sidecar in manual prompt mode.
 
 ### Optional Smart Magic Wand (`SAM 2.1 ONNX`)

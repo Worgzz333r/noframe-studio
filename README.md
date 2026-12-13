@@ -105,11 +105,11 @@ NoFrameStudio/
   - Zoom to cursor (`wheel`, `1:1`, `+`/`-`, `0`/`Fit`), `Space`/MMB pan, `MAXSIDE=2560`, 30-step Undo/Redo, fullscreen (`Esc`), drag&drop and `Ctrl+V`.
   - Auto-persisted session in `IndexedDB` (`noframe_studio_db`), lossless PNG `Blob` uploads, and seamless OpenCV alignment + LAB boundary tone match + Laplacian pyramid compositing.
 - **Two-Layer Queue (`fs/core/queue.py`):**
-  - Persistent `fs_jobs.json` + `history/queue_staging/{job_id}/`, depth=1 in ComfyUI, live WebSocket progress (`NODE_PHASES` + `Sampling step/total`) with HTTP fallback, honest pause, reorder, and crash recovery.
+  - Persistent `fs_jobs.json` + `history/queue_staging/{job_id}/`, depth=1 in ComfyUI, `×1 / ×2 / ×4` batch seed variations, live `Latent2RGB` sampling preview (`--preview-method auto`, 0 MB extra VRAM), WebSocket progress (`NODE_PHASES` + `Sampling step/total`) with HTTP fallback, honest pause, reorder, and crash recovery.
 - **Library & Unified Viewer:** filters (`All`, `Bookmarked`, `Model`, `LoRA`), text/seed search, `8x/6x/4x` grid, infinite scroll, lazy WebP thumbs, `Keep last N` protecting bookmarks and shared files, Lightbox Zoom/Pan + Split Compare (`Pick 2` and `Ref vs Result`), `Load in Editor`, `Regenerate (new seed)`.
-- **Studio:** unlimited Prompt Pills and Modifier Sliders (clean start with 1-click **Load Starter Demo Pack**), AI autocomplete with field locks, Export/Import packs (`Merge`/`Replace`).
+- **Studio & Quick-Start Presets:** unlimited Prompt Pills and Modifier Sliders (clean start with 1-click **Load Starter Pack** right in Qwen Edit or Studio), AI autocomplete with field locks, Export/Import packs (`Merge`/`Replace`).
 - **Models Manager (`fs/core/models_manager.py`, `Settings → Models`):**
-  - Built-in resumable HuggingFace downloads (`.part`), `X-Linked-Etag` SHA256 integrity verification, optional `HF_TOKEN` / `HUGGINGFACE_HUB_TOKEN` support, 1-click deletion of local models, SAM 2.1 Base+/Tiny management, and live sync between active UNET and **Qwen Edit → Diffusion Model**.
+  - Built-in resumable HuggingFace downloads (`.part` preserved and re-hydrated as `Paused` across restarts), slow-start AIMD + adaptive speed governor with live `Speed` cap (`Auto` or `1–500 MB/s`), `X-Linked-Etag` SHA256 integrity verification, optional `HF_TOKEN` / `HUGGINGFACE_HUB_TOKEN` support, 1-click batch packs (`Download Required Pack`), 1-click deletion of local models, SAM 2.1 Base+/Tiny management, and live sync between active UNET and **Qwen Edit → Diffusion Model**.
 - **First-Run Onboarding, Diagnostics & Settings:**
   - Startup onboarding banner when required paths/models are missing, live header status pills, VRAM telemetry without `torch`, tray-backed service controls and native `Browse` dialogs, **VRAM Profiles**, **Environment Check**, **Open Logs**, and **Sanitized Copy Diagnostics** (automatically masks local Windows usernames and log prompt payloads).
 
@@ -119,7 +119,7 @@ NoFrameStudio/
 
 | GPU VRAM | Recommended Profile | CLIP / Text Encoder | Comfortable Resolution | Notes |
 |---|---|---|---|---|
-| **8 GB** | `8 GB · Low VRAM` | `qwen3vl_8b_w4a8.safetensors` | `768` – `1024` px | Passes `--cache-none --disable-cuda-malloc --disable-async-offload --reserve-vram 2.5`; LLM `-ngl 6`. |
+| **8 GB** | `8 GB · Low VRAM` | `qwen3vl_8b_w4a8.safetensors` | `768` – `1024` px | Passes `--cache-none --disable-cuda-malloc --disable-async-offload --reserve-vram 2.5`; LLM `-ngl 6 -c 4096`. |
 | **12 GB** | `12 GB · Balanced` | `qwen3vl_8b_w4a8.safetensors` or `qwen3vl_8b_int8_convrot.safetensors` | `1024` – `1280` px | Passes `--reserve-vram 1.5`; LLM `-ngl 16`. |
 | **16+ GB** | `16+ GB · Full Speed` | `qwen3vl_8b_int8_convrot.safetensors` | `1280` – `1536` px / `Original` | No VRAM cap flags; LLM `-ngl 99`. |
 
@@ -135,9 +135,10 @@ NoFrameStudio/
    - *SmartScreen note:* the beta `.exe` is unsigned, so Windows may prompt *More info → Run anyway*. Verify the SHA256 checksum on the GitHub Release page.
 2. During setup, optionally point to existing **ComfyUI** / **`llama.cpp`** folders, or leave them blank to install directly inside the app.
 3. Launch **NoFrame Studio** from the Start Menu or Desktop shortcut (default UI port `7870`, silent tray launcher with no console window).
-4. Open **Settings → Engines & GPU** to install **ComfyUI** (auto-detects GPU/driver and selects `cu130`, `cu128`, `cu124`, or `cpu`) and **`llama.cpp`** with 1 click if you left them blank.
-5. Open **Settings → Models** to download the required Qwen 2.1 models (and optional LLM Sidecar / SAM 2.1).
-6. Click **Start** on the ComfyUI card (or **Re-check**), then open **Qwen Edit** and generate!
+4. Open **Settings → Engines & GPU** and follow the **3-step Quick Setup** card:
+   - Step 1: Install **ComfyUI** (auto-detects GPU/driver and selects `cu130`, `cu128`, `cu124`, or `cpu`) and optional **`llama.cpp`** with 1 click if you left them blank.
+   - Step 2: Click **Download Required Pack** (or customize individual slots in **Settings → Models**; set a manual `Speed` cap in `MB/s` or leave on `Auto`).
+   - Step 3: Click **Start ComfyUI**, then open **Qwen Edit** and generate!
 
 > **Building the installer from source** (requires [Inno Setup 6](https://jrsoftware.org/isinfo.php) and [`uv`](https://docs.astral.sh/uv/)):
 > ```powershell

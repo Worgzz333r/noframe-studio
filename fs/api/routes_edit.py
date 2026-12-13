@@ -12,6 +12,7 @@ import os
 import shutil
 import tempfile
 import threading
+import uuid
 from pathlib import Path
 from typing import Any, Literal
 
@@ -236,6 +237,8 @@ def _run_enhance_sync(
         }
         if cancel_event is not None:
             enh_kwargs["cancel_event"] = cancel_event
+        if not queue_core.get_queue().snapshot().get("running"):
+            comfy.free_vram_if_low_headroom()
         final_prompt = pipeline.enhance_edit_prompt(**enh_kwargs)
         return final_prompt, meta_out.get("observed", "")
     finally:
@@ -309,14 +312,59 @@ async def post_generate(
 ):
     try:
         p = _parse_params_json(params)
+        raw_bc = p.get("batch_count", 1)
+        if raw_bc is None or raw_bc == "":
+            batch_count = 1
+        elif isinstance(raw_bc, bool):
+            raise ValueError("batch_count must be an integer between 1 and 4")
+        else:
+            try:
+                fbc = float(raw_bc)
+            except (TypeError, ValueError, OverflowError) as exc:
+                raise ValueError("batch_count must be an integer between 1 and 4") from exc
+            if not math.isfinite(fbc) or not fbc.is_integer():
+                raise ValueError("batch_count must be an integer between 1 and 4")
+            batch_count = int(fbc)
+        if batch_count < 1 or batch_count > 4:
+            raise ValueError("batch_count must be an integer between 1 and 4")
+
+        raw_seed = p.get("seed", -1)
+        base_seed = -1
+        if raw_seed is not None and raw_seed != "":
+            if isinstance(raw_seed, bool):
+                raise ValueError("seed must be an integer")
+            try:
+                parsed_seed = int(raw_seed)
+            except (TypeError, ValueError, OverflowError) as exc:
+                raise ValueError("seed must be an integer") from exc
+            if parsed_seed >= 0:
+                base_seed = parsed_seed
+
         file_bytes = {
             "image": await _read_upload_bytes(image, "image"),
             "mask": await _read_upload_bytes(mask, "mask"),
             "ref2": await _read_upload_bytes(ref2, "ref2"),
             "ref3": await _read_upload_bytes(ref3, "ref3"),
         }
-        res = await asyncio.to_thread(queue_core.get_queue().enqueue, p, file_bytes=file_bytes)
-        return res
+
+        batch_id = f"b_{uuid.uuid4().hex[:8]}" if batch_count > 1 else ""
+        results: list[dict[str, Any]] = []
+        q = queue_core.get_queue()
+        for idx in range(batch_count):
+            job_p = dict(p)
+            job_p.pop("batch_count", None)
+            job_p["seed"] = (base_seed + idx) if base_seed >= 0 else -1
+            if batch_id:
+                job_p["_batch_id"] = batch_id
+            q_res = await asyncio.to_thread(q.enqueue, job_p, file_bytes=file_bytes)
+            results.append(q_res)
+
+        return {
+            "job_id": results[0]["job_id"],
+            "position": results[0]["position"],
+            "job_ids": [r["job_id"] for r in results],
+            "queued_count": len(results),
+        }
     except ValueError as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
     except Exception as exc:
@@ -326,6 +374,19 @@ async def post_generate(
 @router.get("/api/queue")
 def get_queue_state():
     return queue_core.get_queue().snapshot()
+
+
+@router.get("/api/queue/preview")
+def get_queue_preview():
+    prev = queue_core.get_queue().get_latest_preview()
+    if not prev:
+        return Response(status_code=204, headers={"Cache-Control": "no-store"})
+    seq, _job_id, mime, img_bytes = prev
+    return Response(
+        content=img_bytes,
+        media_type=mime,
+        headers={"Cache-Control": "no-store", "X-Preview-Seq": str(seq)},
+    )
 
 
 @router.get("/api/queue/{job_id}")

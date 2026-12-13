@@ -375,7 +375,21 @@ class TestTrayIPC(unittest.TestCase):
             ):
                 cmd, err = fs_tray._build_comfy_cmd(Path_cdir)
             self.assertIsNone(err)
-            self.assertEqual(cmd, [fake_py, "main.py", "--port", "8199", "--output-directory", r"D:\My Folder"])
+            self.assertEqual(
+                cmd,
+                [fake_py, "main.py", "--port", "8199", "--preview-method", "auto", "--output-directory", r"D:\My Folder"],
+            )
+
+            with mock.patch.object(fs_tray._cfg, "resolve_comfy_python", return_value=fake_py), mock.patch.object(
+                fs_tray._cfg, "vram_profile_args", return_value=([], 6)
+            ), mock.patch.object(
+                fs_tray._cfg, "comfy_extra_args", return_value="--preview-method none"
+            ), mock.patch.object(
+                fs_tray._cfg, "comfy_url", return_value="http://127.0.0.1:8199"
+            ):
+                cmd_override, err2 = fs_tray._build_comfy_cmd(Path_cdir)
+            self.assertIsNone(err2)
+            self.assertEqual(cmd_override, [fake_py, "main.py", "--port", "8199", "--preview-method", "none"])
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
@@ -444,6 +458,61 @@ class TestTrayIPC(unittest.TestCase):
 
         m_clean.assert_called_once_with()
         tray._icon.stop.assert_called_once_with()
+
+    def test_llm_cmd_ctx_size_and_low_headroom_vram_guard(self):
+        import tempfile
+        from fs.core import comfy
+
+        tmp = tempfile.mkdtemp(prefix="fs_llm_cmd_")
+        try:
+            os.makedirs(os.path.join(tmp, "models"), exist_ok=True)
+            for fn in ("llama-server.exe", os.path.join("models", "m.gguf"), os.path.join("models", "mm.gguf")):
+                with open(os.path.join(tmp, fn), "w", encoding="utf-8") as f:
+                    f.write("stub")
+
+            with (
+                mock.patch.object(fs_tray._cfg, "resolve_llm_file", side_effect=lambda d, p: os.path.join(d, "models", p)),
+                mock.patch.object(fs_tray._cfg, "llm_model", return_value="m.gguf"),
+                mock.patch.object(fs_tray._cfg, "llm_mmproj", return_value="mm.gguf"),
+                mock.patch.object(fs_tray._cfg, "vram_profile", return_value="8gb"),
+                mock.patch.object(fs_tray._cfg, "vram_profile_args", return_value=([], 6)),
+            ):
+                cmd_8, err_8 = fs_tray._build_llm_cmd(tmp)
+            self.assertIsNone(err_8)
+            self.assertEqual(cmd_8[-2:], ["-c", "4096"])
+
+            with (
+                mock.patch.object(fs_tray._cfg, "resolve_llm_file", side_effect=lambda d, p: os.path.join(d, "models", p)),
+                mock.patch.object(fs_tray._cfg, "llm_model", return_value="m.gguf"),
+                mock.patch.object(fs_tray._cfg, "llm_mmproj", return_value="mm.gguf"),
+                mock.patch.object(fs_tray._cfg, "vram_profile", return_value="16gb+"),
+                mock.patch.object(fs_tray._cfg, "vram_profile_args", return_value=([], 99)),
+            ):
+                cmd_16, err_16 = fs_tray._build_llm_cmd(tmp)
+            self.assertIsNone(err_16)
+            self.assertEqual(cmd_16[-2:], ["-c", "8192"])
+        finally:
+            import shutil
+
+            shutil.rmtree(tmp, ignore_errors=True)
+
+        with (
+            mock.patch.object(comfy.cfg, "vram_profile", return_value="8gb"),
+            mock.patch.object(comfy, "_vram_from_comfy", return_value={"vram_total_gb": 8.0, "vram_used_gb": 7.2}),
+            mock.patch.object(comfy, "get_comfy_queue", return_value={"queue_running": [], "queue_pending": []}),
+            mock.patch.object(comfy, "free_vram", return_value=True) as m_free,
+        ):
+            self.assertTrue(comfy.free_vram_if_low_headroom())
+            m_free.assert_called_once()
+
+        with (
+            mock.patch.object(comfy.cfg, "vram_profile", return_value="8gb"),
+            mock.patch.object(comfy, "_vram_from_comfy", return_value={"vram_total_gb": 8.0, "vram_used_gb": 7.2}),
+            mock.patch.object(comfy, "get_comfy_queue", return_value={"queue_running": [[0, "pid1"]], "queue_pending": []}),
+            mock.patch.object(comfy, "free_vram", return_value=True) as m_free_busy,
+        ):
+            self.assertFalse(comfy.free_vram_if_low_headroom())
+            m_free_busy.assert_not_called()
 
 
 if __name__ == "__main__":

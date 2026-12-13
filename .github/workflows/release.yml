@@ -8,6 +8,8 @@ on:
 
 permissions:
   contents: write
+  id-token: write
+  attestations: write
 
 jobs:
   build-release:
@@ -34,6 +36,11 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
+
+      - name: Audit dependencies for known vulnerabilities
+        run: |
+          python -m pip install pip-audit
+          pip-audit -r requirements.txt
 
       - name: Compile Python modules
         shell: pwsh
@@ -110,6 +117,12 @@ jobs:
           $sumsPath = Join-Path (Get-Location) "dist\SHA256SUMS.txt"
           [System.IO.File]::WriteAllText($sumsPath, "$hash  $($exe.Name)`n", [System.Text.UTF8Encoding]::new($false))
           Get-Content $sumsPath
+
+      - name: Attest installer build provenance
+        if: github.ref_type == 'tag'
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: dist/NoFrameStudio-Setup-*.exe
 
       - name: Upload installer artifacts
         uses: actions/upload-artifact@v4
