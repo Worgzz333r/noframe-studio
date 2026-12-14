@@ -36,6 +36,12 @@ WizardStyle=modern
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 CloseApplications=yes
+; Per-user installer (PrivilegesRequired=lowest) spawns uv.exe, which creates
+; managed Python minor-version NTFS junctions; Inno Setup 6.7+ enables Windows
+; RedirectionGuard by default, causing WinError 448 (untrusted mount point) in uv.
+#if VER >= 0x06070000
+RedirectionGuard=no
+#endif
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"

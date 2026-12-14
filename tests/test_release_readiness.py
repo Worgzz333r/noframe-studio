@@ -317,6 +317,7 @@ console.log(JSON.stringify({ missingUk, missingEn, missingUsedEn, missingUsedUk,
         changelog_txt = (ROOT_DIR / "CHANGELOG.md").read_text(encoding="utf-8")
 
         self.assertIn(f'#define MyAppVersion "{APP_VERSION}"', iss_txt)
+        self.assertIn("RedirectionGuard=no", iss_txt)
         self.assertIn(APP_VERSION, env_installer._USER_AGENT)
         self.assertIn(f"(`v{APP_VERSION}`)", readme_txt)
         self.assertIn(f"## [{APP_VERSION}]", changelog_txt)
