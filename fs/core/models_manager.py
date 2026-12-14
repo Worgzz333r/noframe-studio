@@ -10,7 +10,10 @@ import os
 import re
 import shutil
 import socket
+import struct
+import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
@@ -35,6 +38,9 @@ _HTTP_TIMEOUT_S = 20.0
 _RETRY_DELAYS_S: tuple[float, ...] = (3.0, 5.0, 10.0, 15.0, 20.0, 30.0, 30.0, 45.0)
 _RETRYABLE_HTTP_CODES = {408, 425, 429, 500, 502, 503, 504}
 _EMIT_INTERVAL_S = 0.35
+_CURL_WIFI_AUTO_STEPS_MBPS: tuple[float, ...] = (20.0, 12.0, 8.0, 5.0)
+_CURL_ETH_AUTO_STEPS_MBPS: tuple[float, ...] = (0.0, 25.0, 15.0, 10.0, 5.0)
+_CURL_RETRYABLE_CODES: frozenset[int] = frozenset({6, 7, 18, 28, 35, 52, 55, 56, 92})
 _WIN_FORBIDDEN_CHARS = set(':<>"|?*')
 _WIN_RESERVED_NAMES = {
     "CON",
@@ -323,10 +329,16 @@ class _HFRedirectHandler(urllib.request.HTTPRedirectHandler):
         return new_req
 
 
-def _hash_file_sha256(path: str) -> str:
+def _hash_file_sha256(
+    path: str,
+    cancel_ev: threading.Event | None = None,
+    stop_ev: threading.Event | None = None,
+) -> str | None:
     h = hashlib.sha256()
     with open(path, "rb") as f:
         while True:
+            if (cancel_ev is not None and cancel_ev.is_set()) or (stop_ev is not None and stop_ev.is_set()):
+                return None
             chunk = f.read(1024 * 1024)
             if not chunk:
                 break
@@ -761,6 +773,216 @@ def _close_response_soft(resp: Any) -> None:
         pass
 
 
+def _find_system_curl() -> str | None:
+    """Locate Windows built-in curl.exe (libcurl + Schannel) when available."""
+    if sys.platform != "win32":
+        return None
+    sys_curl = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "curl.exe")
+    if os.path.isfile(sys_curl):
+        return sys_curl
+    return shutil.which("curl.exe")
+
+
+def _is_wifi_default_route() -> bool:
+    """Detect via IP Helper API whether the default internet route uses a Wi-Fi adapter."""
+    if sys.platform != "win32":
+        return False
+    try:
+        from ctypes import wintypes
+
+        class _MIB_IFROW(ctypes.Structure):
+            _fields_ = [
+                ("wszName", wintypes.WCHAR * 256),
+                ("dwIndex", wintypes.DWORD),
+                ("dwType", wintypes.DWORD),
+                ("dwMtu", wintypes.DWORD),
+                ("dwSpeed", wintypes.DWORD),
+                ("dwPhysAddrLen", wintypes.DWORD),
+                ("bPhysAddr", ctypes.c_ubyte * 8),
+                ("dwAdminStatus", wintypes.DWORD),
+                ("dwOperStatus", wintypes.DWORD),
+                ("dwLastChange", wintypes.DWORD),
+                ("dwInOctets", wintypes.DWORD),
+                ("dwInUcastPkts", wintypes.DWORD),
+                ("dwInNUcastPkts", wintypes.DWORD),
+                ("dwInDiscards", wintypes.DWORD),
+                ("dwInErrors", wintypes.DWORD),
+                ("dwInUnknownProtos", wintypes.DWORD),
+                ("dwOutOctets", wintypes.DWORD),
+                ("dwOutUcastPkts", wintypes.DWORD),
+                ("dwOutNUcastPkts", wintypes.DWORD),
+                ("dwOutDiscards", wintypes.DWORD),
+                ("dwOutErrors", wintypes.DWORD),
+                ("dwOutQLen", wintypes.DWORD),
+                ("dwDescrLen", wintypes.DWORD),
+                ("bDescr", ctypes.c_ubyte * 256),
+            ]
+
+        iphlp = ctypes.windll.iphlpapi
+        dest = struct.unpack("<I", socket.inet_aton("1.1.1.1"))[0]
+        idx = wintypes.DWORD(0)
+        if iphlp.GetBestInterface(dest, ctypes.byref(idx)) != 0 or idx.value == 0:
+            return False
+        row = _MIB_IFROW()
+        row.dwIndex = idx.value
+        if iphlp.GetIfEntry(ctypes.byref(row)) != 0:
+            return False
+        if row.dwType == 71:  # IF_TYPE_IEEE80211
+            return True
+        descr_len = min(int(row.dwDescrLen), 256)
+        descr = bytes(row.bDescr[:descr_len]).decode("mbcs", errors="replace").lower()
+        return any(tok in descr for tok in ("wi-fi", "wifi", "wireless", "wlan", "802.11"))
+    except Exception:
+        return False
+
+
+def _compute_curl_limit_mbps(configured_mbps: int, is_wifi: bool, drop_step: int) -> float:
+    """Resolve effective curl rate cap in MB/s (0.0 means unthrottled)."""
+    if configured_mbps > 0:
+        return float(configured_mbps)
+    steps = _CURL_WIFI_AUTO_STEPS_MBPS if is_wifi else _CURL_ETH_AUTO_STEPS_MBPS
+    idx = max(0, min(len(steps) - 1, int(drop_step)))
+    return steps[idx]
+
+
+def _build_curl_invocation(
+    curl_exe: str,
+    url: str,
+    part_path: str,
+    header_path: str,
+    *,
+    offset: int = 0,
+    limit_mbps: float = 0.0,
+    auth_headers: dict[str, str] | None = None,
+) -> tuple[list[str], str]:
+    """Build curl.exe command args and stdin config (-K -) keeping auth tokens off CLI."""
+    cmd = [
+        curl_exe,
+        "--silent",
+        "--show-error",
+        "--fail",
+        "--location",
+        "--max-redirs", "10",
+        "--proto", "=https",
+        "--proto-redir", "=https",
+        "--connect-timeout", "20",
+        "--speed-limit", "1024",
+        "--speed-time", "25",
+        "--output", part_path,
+        "--dump-header", header_path,
+        "-K", "-",
+    ]
+    if offset > 0:
+        cmd.extend(["--continue-at", "-"])
+    if limit_mbps > 0:
+        rate_k = max(64, int(round(limit_mbps * 1024)))
+        cmd.extend(["--limit-rate", f"{rate_k}K"])
+    cmd.append(url)
+
+    cfg_lines = ['user-agent = "NoFrameStudio/1.0"']
+    if auth_headers:
+        auth_val = str(auth_headers.get("Authorization") or "")
+        auth_clean = auth_val.replace("\r", "").replace("\n", "").replace('"', "").strip()
+        if auth_clean:
+            cfg_lines.append(f'header = "Authorization: {auth_clean}"')
+    return cmd, "\n".join(cfg_lines) + "\n"
+
+
+def _parse_curl_dump_headers(header_path: str, offset: int = 0) -> tuple[int, str | None]:
+    """Extract (total_bytes, expected_sha256) from curl --dump-header output."""
+    if not header_path or not os.path.isfile(header_path):
+        return (0, None)
+    try:
+        with open(header_path, "r", encoding="utf-8", errors="replace") as f:
+            raw = f.read()
+    except OSError:
+        return (0, None)
+
+    norm_raw = raw.replace("\r\n", "\n").replace("\r", "\n")
+    blocks = [b.strip() for b in re.split(r"\n\s*\n", norm_raw) if b.strip()]
+    http_blocks: list[list[str]] = []
+    for blk in blocks:
+        lines = [ln.strip() for ln in blk.splitlines() if ln.strip()]
+        if not lines or not lines[0].upper().startswith("HTTP/"):
+            continue
+        m_st = re.match(r"^HTTP/\S+\s+(\d{3})", lines[0], re.IGNORECASE)
+        if m_st and 100 <= int(m_st.group(1)) < 200:
+            continue
+        http_blocks.append(lines)
+
+    if not http_blocks:
+        return (0, None)
+
+    expected_sha: str | None = None
+    for lines in http_blocks:
+        for ln in lines[1:]:
+            if ":" not in ln:
+                continue
+            k, v = ln.split(":", 1)
+            if k.strip().lower() == "x-linked-etag":
+                cand = v.strip()
+                if cand.startswith("W/"):
+                    cand = cand[2:].strip()
+                cand = cand.strip('"').strip("'").strip()
+                if _SHA256_HEX_RE.fullmatch(cand):
+                    expected_sha = cand.lower()
+                    break
+        if expected_sha:
+            break
+
+    last_lines = http_blocks[-1]
+    m_last = re.match(r"^HTTP/\S+\s+(\d{3})", last_lines[0], re.IGNORECASE)
+    status_code = int(m_last.group(1)) if m_last else 0
+    cr_total = 0
+    c_len = 0
+    for ln in last_lines[1:]:
+        if ":" not in ln:
+            continue
+        k, v = ln.split(":", 1)
+        kl = k.strip().lower()
+        vl = v.strip()
+        if kl == "content-range":
+            cr_total = _parse_content_range_total(vl)
+        elif kl == "content-length" and vl.isdigit():
+            c_len = int(vl)
+
+    total_bytes = 0
+    if cr_total > 0:
+        total_bytes = cr_total
+    elif status_code == 206 and c_len > 0 and offset > 0:
+        total_bytes = offset + c_len
+    elif status_code == 200 and c_len > 0:
+        total_bytes = c_len
+    return (total_bytes, expected_sha)
+
+
+def _parse_curl_http_error_code(stderr_text: str) -> int | None:
+    m = re.search(r"returned error:\s*(\d{3})", stderr_text or "")
+    return int(m.group(1)) if m else None
+
+
+def _terminate_proc_soft(proc: subprocess.Popen[Any] | None) -> None:
+    """Best-effort terminate/kill of an active curl.exe child process."""
+    if proc is None:
+        return
+    try:
+        if proc.poll() is not None:
+            return
+        proc.terminate()
+        try:
+            proc.wait(timeout=2.0)
+            return
+        except subprocess.TimeoutExpired:
+            pass
+        proc.kill()
+        try:
+            proc.wait(timeout=1.0)
+        except Exception:
+            pass
+    except Exception:
+        pass
+
+
 class ModelDownloadManager:
     """Thread-safe FIFO resumable model download manager with SSE progress emission."""
 
@@ -772,6 +994,7 @@ class ModelDownloadManager:
         self._cancel_events: dict[str, threading.Event] = {}
         self._discard_ids: set[str] = set()
         self._active_resps: dict[str, Any] = {}
+        self._active_procs: dict[str, subprocess.Popen[Any]] = {}
         self._stop_event = threading.Event()
         self._wake_event = threading.Event()
         self._worker: threading.Thread | None = None
@@ -1086,6 +1309,7 @@ class ModelDownloadManager:
 
     def pause_download(self, dl_id: str) -> dict[str, Any] | None:
         active_resp = None
+        active_proc = None
         with self._lock:
             rec = self._items.get(dl_id)
             if not rec:
@@ -1109,10 +1333,13 @@ class ModelDownloadManager:
                 rec["eta_s"] = None
                 rec["updated_at"] = time.time()
                 active_resp = self._active_resps.get(dl_id)
+                active_proc = self._active_procs.get(dl_id)
                 self._emit(rec)
             snap = self._public_rec(rec)
         if active_resp is not None:
             _close_response_soft(active_resp)
+        if active_proc is not None:
+            _terminate_proc_soft(active_proc)
         return snap
 
     @staticmethod
@@ -1132,6 +1359,7 @@ class ModelDownloadManager:
     def cancel_download(self, dl_id: str) -> dict[str, Any] | None:
         """Cancel a queued, active, paused, or errored download and delete its .part file."""
         active_resp = None
+        active_proc = None
         part_to_remove = ""
         sam2_dir_to_clean = ""
         sam2_files_to_clean: list[tuple[str, int]] = []
@@ -1154,6 +1382,7 @@ class ModelDownloadManager:
                 rec["eta_s"] = None
                 rec["updated_at"] = time.time()
                 active_resp = self._active_resps.get(dl_id)
+                active_proc = self._active_procs.get(dl_id)
                 self._emit(rec)
                 snap = self._public_rec(rec)
             else:
@@ -1185,6 +1414,8 @@ class ModelDownloadManager:
 
         if active_resp is not None:
             _close_response_soft(active_resp)
+        if active_proc is not None:
+            _terminate_proc_soft(active_proc)
         if part_to_remove:
             self._remove_part_file_safe(part_to_remove)
         if sam2_dir_to_clean:
@@ -1472,9 +1703,12 @@ class ModelDownloadManager:
             for ev in self._cancel_events.values():
                 ev.set()
             active_resps = list(self._active_resps.values())
+            active_procs = list(self._active_procs.values())
             worker = self._worker
         for resp in active_resps:
             _close_response_soft(resp)
+        for proc in active_procs:
+            _terminate_proc_soft(proc)
         self._wake_event.set()
         if worker and worker.is_alive():
             worker.join(timeout=timeout)
@@ -1497,7 +1731,399 @@ class ModelDownloadManager:
                 continue
             self._download_item(dl_id)
 
+    def _probe_download_head(self, url: str) -> tuple[int, str | None]:
+        """Lightweight HEAD probe to fetch total size and X-Linked-Etag SHA256."""
+        req = urllib.request.Request(url, headers=_hf_auth_headers(url), method="HEAD")
+        redir_handler = _HFRedirectHandler(allow_localhost=self._allow_localhost_for_tests)
+        opener = urllib.request.build_opener(redir_handler)
+        try:
+            with opener.open(req, timeout=15.0) as resp:
+                c_len = int(resp.headers.get("Content-Length") or 0)
+                sha = redir_handler.linked_sha256 or _extract_expected_sha256(resp.headers)
+                return (max(0, c_len), sha)
+        except urllib.error.HTTPError as exc:
+            code = exc.code
+            try:
+                exc.close()
+            except Exception:
+                pass
+            if code in (405, 501):
+                return (0, redir_handler.linked_sha256)
+            raise
+
+    def _stream_http_to_part_curl(
+        self,
+        dl_id: str,
+        curl_exe: str,
+        url: str,
+        dest_dir: str,
+        dest_path: str,
+        part_path: str,
+        cancel_ev: threading.Event,
+        *,
+        on_progress: Callable[[int, int, float], None] | None = None,
+        on_retry: Callable[[int, int, str], None] | None = None,
+    ) -> tuple[str, int, int] | None:
+        """Native Windows curl.exe (libcurl + Schannel) resumable download; returns None to fallback to urllib."""
+        os.makedirs(os.path.dirname(dest_path), exist_ok=True)
+        cur_bytes = os.path.getsize(part_path) if os.path.isfile(part_path) else 0
+        total_bytes = 0
+        expected_sha256: str | None = None
+        probe_done = False
+        is_wifi = _is_wifi_default_route()
+        with self._lock:
+            cur_drop_step = self._session_drop_step
+        _log_dl(
+            f"Start {os.path.basename(dest_path)} via curl.exe "
+            f"(offset={cur_bytes}, wifi={is_wifi}, mode_cfg={config.download_speed_limit_mbps()} MB/s, drop_step={cur_drop_step})"
+        )
+
+        consec_failures = 0
+        bytes_transferred_any = 0
+
+        for _attempt in range(40):
+            if cancel_ev.is_set() or self._stop_event.is_set():
+                return ("aborted", cur_bytes, total_bytes)
+
+            offset = os.path.getsize(part_path) if os.path.isfile(part_path) else 0
+            cur_bytes = offset
+            start_offset = offset
+            proc: subprocess.Popen[Any] | None = None
+            header_tmp_path = ""
+
+            try:
+                if not probe_done:
+                    probed_total, probed_sha = self._probe_download_head(url)
+                    if probed_total > 0:
+                        total_bytes = probed_total
+                    if probed_sha:
+                        expected_sha256 = probed_sha
+                    probe_done = True
+
+                if total_bytes > 0 and offset == total_bytes and os.path.isfile(part_path):
+                    if expected_sha256:
+                        actual_sha = _hash_file_sha256(part_path, cancel_ev=cancel_ev, stop_ev=self._stop_event)
+                        if actual_sha is None:
+                            return ("aborted", cur_bytes, total_bytes)
+                        if actual_sha != expected_sha256:
+                            self._remove_part_file_safe(part_path)
+                            raise RuntimeError(
+                                "Integrity check failed (SHA256 mismatch) — corrupted partial file removed. Please retry."
+                            )
+                    if cancel_ev.is_set() or self._stop_event.is_set():
+                        return ("aborted", cur_bytes, total_bytes)
+                    os.replace(part_path, dest_path)
+                    _log_dl(f"Done {os.path.basename(dest_path)} ({total_bytes} bytes)")
+                    return ("ok", total_bytes, total_bytes)
+
+                if total_bytes > 0 and offset > total_bytes:
+                    self._remove_part_file_safe(part_path)
+                    offset = 0
+                    cur_bytes = 0
+                    start_offset = 0
+
+                if total_bytes > 0:
+                    remaining = max(0, total_bytes - offset)
+                    free_bytes = shutil.disk_usage(dest_dir).free
+                    if free_bytes < remaining + _MIN_FREE_BUFFER_BYTES:
+                        need_gb = round((remaining + _MIN_FREE_BUFFER_BYTES) / (1024 ** 3), 2)
+                        free_gb = round(free_bytes / (1024 ** 3), 2)
+                        raise RuntimeError(f"Insufficient disk space: {free_gb} GB free, need at least {need_gb} GB")
+
+                fd, header_tmp_path = tempfile.mkstemp(prefix="fs_curl_hdr_", suffix=".txt")
+                os.close(fd)
+
+                cfg_limit = config.download_speed_limit_mbps()
+                active_limit_mbps = _compute_curl_limit_mbps(cfg_limit, is_wifi, cur_drop_step)
+                cmd, stdin_cfg = _build_curl_invocation(
+                    curl_exe,
+                    url,
+                    part_path,
+                    header_tmp_path,
+                    offset=offset,
+                    limit_mbps=active_limit_mbps,
+                    auth_headers=_hf_auth_headers(url),
+                )
+                creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(
+                    subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0x00004000
+                )
+                try:
+                    proc = subprocess.Popen(
+                        cmd,
+                        stdin=subprocess.PIPE,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.PIPE,
+                        creationflags=creationflags,
+                    )
+                except OSError as exc:
+                    if bytes_transferred_any == 0:
+                        _log_dl(f"curl.exe launch failed ({exc}) — falling back to Python urllib")
+                        return None
+                    raise
+
+                with self._lock:
+                    self._active_procs[dl_id] = proc
+
+                if proc.stdin is not None:
+                    try:
+                        proc.stdin.write(stdin_cfg.encode("utf-8"))
+                        proc.stdin.flush()
+                    except OSError:
+                        pass
+                    finally:
+                        try:
+                            proc.stdin.close()
+                        except OSError:
+                            pass
+
+                if on_progress:
+                    on_progress(cur_bytes, total_bytes, 0.0)
+
+                started_at = time.monotonic()
+                last_emit_at = started_at
+                last_emit_bytes = cur_bytes
+                ewma_bps = 0.0
+                speed_changed = False
+
+                while proc.poll() is None:
+                    if cancel_ev.is_set() or self._stop_event.is_set():
+                        _terminate_proc_soft(proc)
+                        return ("aborted", cur_bytes, total_bytes)
+
+                    new_cfg = config.download_speed_limit_mbps()
+                    want_limit = _compute_curl_limit_mbps(new_cfg, is_wifi, cur_drop_step)
+                    if abs(want_limit - active_limit_mbps) > 1e-6:
+                        _log_dl(
+                            f"{os.path.basename(dest_path)}: limit {active_limit_mbps:.0f} -> {want_limit:.0f} MB/s (restarting curl)"
+                        )
+                        _terminate_proc_soft(proc)
+                        speed_changed = True
+                        break
+
+                    if os.path.isfile(part_path):
+                        try:
+                            sz = os.path.getsize(part_path)
+                            if sz > cur_bytes:
+                                bytes_transferred_any += sz - cur_bytes
+                                cur_bytes = sz
+                        except OSError:
+                            pass
+
+                    now = time.monotonic()
+                    if (now - last_emit_at) >= _EMIT_INTERVAL_S:
+                        dt = max(0.05, now - last_emit_at)
+                        inst_bps = max(0.0, (cur_bytes - last_emit_bytes) / dt)
+                        ewma_bps = inst_bps if ewma_bps <= 0.0 else (0.35 * inst_bps + 0.65 * ewma_bps)
+                        if on_progress:
+                            on_progress(cur_bytes, total_bytes, ewma_bps)
+                        last_emit_at = now
+                        last_emit_bytes = cur_bytes
+
+                    if cancel_ev.wait(0.2) or self._stop_event.is_set():
+                        _terminate_proc_soft(proc)
+                        return ("aborted", cur_bytes, total_bytes)
+
+                rc = proc.returncode
+                stderr_raw = b""
+                if proc.stderr is not None:
+                    try:
+                        stderr_raw = proc.stderr.read() or b""
+                    except OSError:
+                        pass
+                stderr_clean = stderr_raw.decode("utf-8", errors="replace").strip()
+
+                with self._lock:
+                    self._active_procs.pop(dl_id, None)
+
+                hdr_total, hdr_sha = _parse_curl_dump_headers(header_tmp_path, offset=start_offset)
+                if total_bytes <= 0 and hdr_total > 0:
+                    total_bytes = hdr_total
+                if not expected_sha256 and hdr_sha:
+                    expected_sha256 = hdr_sha
+
+                if os.path.isfile(part_path):
+                    try:
+                        cur_bytes = os.path.getsize(part_path)
+                    except OSError:
+                        pass
+
+                if speed_changed:
+                    continue
+
+                if cancel_ev.is_set() or self._stop_event.is_set():
+                    return ("aborted", cur_bytes, total_bytes)
+
+                if rc == 0:
+                    if total_bytes > 0 and cur_bytes < total_bytes:
+                        raise OSError(f"Download interrupted early ({cur_bytes} / {total_bytes} bytes)")
+                    if expected_sha256:
+                        actual_sha = _hash_file_sha256(part_path, cancel_ev=cancel_ev, stop_ev=self._stop_event)
+                        if actual_sha is None:
+                            return ("aborted", cur_bytes, total_bytes)
+                        if actual_sha != expected_sha256:
+                            self._remove_part_file_safe(part_path)
+                            raise RuntimeError(
+                                "Integrity check failed (SHA256 mismatch) — corrupted partial file removed. Please retry."
+                            )
+                    if cancel_ev.is_set() or self._stop_event.is_set():
+                        return ("aborted", cur_bytes, total_bytes)
+                    os.replace(part_path, dest_path)
+                    final_total = total_bytes if total_bytes > 0 else cur_bytes
+                    _log_dl(f"Done {os.path.basename(dest_path)} ({final_total} bytes)")
+                    return ("ok", final_total, final_total)
+
+                http_code = _parse_curl_http_error_code(stderr_clean) if rc == 22 else None
+                if rc == 33 or (rc == 22 and http_code == 416):
+                    if start_offset > 0 and total_bytes > 0 and start_offset == total_bytes and os.path.isfile(part_path):
+                        if expected_sha256:
+                            actual_sha = _hash_file_sha256(part_path, cancel_ev=cancel_ev, stop_ev=self._stop_event)
+                            if actual_sha is None:
+                                return ("aborted", cur_bytes, total_bytes)
+                            if actual_sha != expected_sha256:
+                                self._remove_part_file_safe(part_path)
+                                raise RuntimeError(
+                                    "Integrity check failed (SHA256 mismatch) — corrupted partial file removed. Please retry."
+                                )
+                        os.replace(part_path, dest_path)
+                        _log_dl(f"Done {os.path.basename(dest_path)} ({total_bytes} bytes)")
+                        return ("ok", total_bytes, total_bytes)
+                    self._remove_part_file_safe(part_path)
+                    cur_bytes = 0
+                    if consec_failures < len(_RETRY_DELAYS_S):
+                        consec_failures += 1
+                        continue
+                    raise RuntimeError("Server rejected resume range — please retry download")
+
+                if rc == 22 and http_code in (401, 403, 404):
+                    raise urllib.error.HTTPError(url, http_code, f"HTTP {http_code}", {}, None)  # type: ignore[arg-type]
+
+                if rc == 23:
+                    raise RuntimeError("Disk write error while downloading model (check free space and permissions)")
+
+                is_retryable_curl = rc in _CURL_RETRYABLE_CODES or (rc == 22 and http_code in _RETRYABLE_HTTP_CODES)
+                if not is_retryable_curl:
+                    raise RuntimeError(f"Download failed (curl exit {rc}): {stderr_clean or 'unknown error'}")
+
+                bytes_this_attempt = max(0, cur_bytes - start_offset)
+                if bytes_this_attempt >= 5 * 1024 * 1024:
+                    consec_failures = 0
+
+                if consec_failures >= len(_RETRY_DELAYS_S):
+                    if rc == 6:
+                        raise OSError(11001, "getaddrinfo failed")
+                    raise OSError(f"Network error (curl exit {rc}): {stderr_clean or 'connection dropped'}")
+
+                delay = _RETRY_DELAYS_S[consec_failures]
+                consec_failures += 1
+
+                if bytes_this_attempt >= 1024 * 1024 and rc not in (6, 7):
+                    steps = _CURL_WIFI_AUTO_STEPS_MBPS if is_wifi else _CURL_ETH_AUTO_STEPS_MBPS
+                    cur_drop_step = min(len(steps) - 1, cur_drop_step + 1)
+                    with self._lock:
+                        self._session_drop_step = max(self._session_drop_step, cur_drop_step)
+
+                drop_cap = _compute_curl_limit_mbps(0, is_wifi, cur_drop_step)
+                _log_dl(
+                    f"Retry {consec_failures}/{len(_RETRY_DELAYS_S)} {os.path.basename(dest_path)} "
+                    f"at {cur_bytes} B in {int(round(delay))}s (curl rc={rc}, drop_cap={drop_cap:.0f} MB/s): {stderr_clean}"
+                )
+                cap_note = (
+                    f" · auto-cap {int(drop_cap)} MB/s"
+                    if (config.download_speed_limit_mbps() == 0 and drop_cap > 0)
+                    else ""
+                )
+                prefix = "Waiting for network / DNS" if rc in (6, 7) else "Network dropped"
+                if on_retry:
+                    on_retry(
+                        cur_bytes,
+                        total_bytes,
+                        f"{prefix} — retrying ({consec_failures}/{len(_RETRY_DELAYS_S)}) in {int(round(delay))}s{cap_note}…",
+                    )
+                if _wait_cancelable(cancel_ev, self._stop_event, delay):
+                    return ("aborted", cur_bytes, total_bytes)
+            except Exception as exc:
+                if cancel_ev.is_set() or self._stop_event.is_set():
+                    return ("aborted", cur_bytes, total_bytes)
+                if _is_retryable_download_error(exc) and consec_failures < len(_RETRY_DELAYS_S):
+                    delay = _RETRY_DELAYS_S[consec_failures]
+                    consec_failures += 1
+                    drop_cap = _compute_curl_limit_mbps(0, is_wifi, cur_drop_step)
+                    _log_dl(
+                        f"Retry {consec_failures}/{len(_RETRY_DELAYS_S)} {os.path.basename(dest_path)} "
+                        f"at {cur_bytes} B in {int(round(delay))}s (drop_cap={drop_cap:.0f} MB/s): "
+                        f"{type(exc).__name__} errno={getattr(exc, 'errno', None)} {exc}"
+                    )
+                    prefix = "Waiting for network / DNS" if _is_dns_or_offline_error(exc) else "Network dropped"
+                    if on_retry:
+                        on_retry(
+                            cur_bytes,
+                            total_bytes,
+                            f"{prefix} — retrying ({consec_failures}/{len(_RETRY_DELAYS_S)}) in {int(round(delay))}s…",
+                        )
+                    if _wait_cancelable(cancel_ev, self._stop_event, delay):
+                        return ("aborted", cur_bytes, total_bytes)
+                    continue
+                _log_dl(f"Failed {os.path.basename(dest_path)} at {cur_bytes} B: {type(exc).__name__}: {exc}")
+                raise
+            finally:
+                with self._lock:
+                    self._active_procs.pop(dl_id, None)
+                if proc is not None:
+                    _terminate_proc_soft(proc)
+                    if proc.stderr is not None:
+                        try:
+                            proc.stderr.close()
+                        except OSError:
+                            pass
+                if header_tmp_path and os.path.isfile(header_tmp_path):
+                    try:
+                        os.remove(header_tmp_path)
+                    except OSError:
+                        pass
+
+        raise RuntimeError("Download failed after retries")
+
     def _stream_http_to_part(
+        self,
+        dl_id: str,
+        url: str,
+        dest_dir: str,
+        dest_path: str,
+        part_path: str,
+        cancel_ev: threading.Event,
+        *,
+        on_progress: Callable[[int, int, float], None] | None = None,
+        on_retry: Callable[[int, int, str], None] | None = None,
+    ) -> tuple[str, int, int]:
+        """Dispatch to native curl.exe on Windows HTTPS downloads, falling back to Python urllib."""
+        if sys.platform == "win32" and not self._allow_localhost_for_tests and url.lower().startswith("https://"):
+            curl_exe = _find_system_curl()
+            if curl_exe:
+                res = self._stream_http_to_part_curl(
+                    dl_id,
+                    curl_exe,
+                    url,
+                    dest_dir,
+                    dest_path,
+                    part_path,
+                    cancel_ev,
+                    on_progress=on_progress,
+                    on_retry=on_retry,
+                )
+                if res is not None:
+                    return res
+        return self._stream_http_to_part_urllib(
+            dl_id,
+            url,
+            dest_dir,
+            dest_path,
+            part_path,
+            cancel_ev,
+            on_progress=on_progress,
+            on_retry=on_retry,
+        )
+
+    def _stream_http_to_part_urllib(
         self,
         dl_id: str,
         url: str,
@@ -1527,6 +2153,7 @@ class ModelDownloadManager:
 
             offset = os.path.getsize(part_path) if os.path.isfile(part_path) else 0
             cur_bytes = offset
+            attempt_start_bytes = offset
             resp = None
             mode = "wb"
             start_offset = 0
@@ -1599,6 +2226,7 @@ class ModelDownloadManager:
                         raise RuntimeError(f"Insufficient disk space: {free_gb} GB free, need at least {need_gb} GB")
 
                 cur_bytes = start_offset
+                attempt_start_bytes = start_offset
                 started_at = time.monotonic()
                 last_emit_at = started_at
                 last_emit_bytes = cur_bytes
@@ -1688,9 +2316,13 @@ class ModelDownloadManager:
                     return ("aborted", cur_bytes, total_bytes)
                 if _is_retryable_download_error(exc) and retry_idx < len(_RETRY_DELAYS_S):
                     delay = _RETRY_DELAYS_S[retry_idx]
-                    drop_cap = governor.on_network_drop()
-                    with self._lock:
-                        self._session_drop_step = max(self._session_drop_step, governor.drop_step)
+                    bytes_this_attempt = max(0, cur_bytes - attempt_start_bytes)
+                    if bytes_this_attempt > 0 and not _is_dns_or_offline_error(exc):
+                        drop_cap = governor.on_network_drop()
+                        with self._lock:
+                            self._session_drop_step = max(self._session_drop_step, governor.drop_step)
+                    else:
+                        drop_cap = governor._current_auto_cap()
                     _log_dl(
                         f"Retry {retry_idx + 1}/{len(_RETRY_DELAYS_S)} {os.path.basename(dest_path)} "
                         f"at {cur_bytes} B in {int(round(delay))}s (drop_cap={drop_cap:.0f} MB/s): "

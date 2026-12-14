@@ -2,7 +2,9 @@
 """Tests for models inventory, config model fields, open-folder targets, and resumable HF downloader."""
 from __future__ import annotations
 
+import hashlib
 import http.server
+import io
 import os
 import shutil
 import socketserver
@@ -923,6 +925,7 @@ class TestModelsManager(unittest.TestCase):
             self.assertIsNotNone(final_rec)
             self.assertEqual(final_rec["status"], "error")
             self.assertIn("Network / DNS unreachable", final_rec["error"])
+            self.assertEqual(mgr._session_drop_step, 0)
         finally:
             mgr.stop(timeout=2.0)
 
@@ -1199,3 +1202,177 @@ class TestModelsManager(unittest.TestCase):
             self.assertFalse(sam_sub_part2.exists())
             self.assertEqual(mgr.hydrate_partials_from_disk(), 0)
             self.assertNotIn(sam_def["catalog_id"], {d["catalog_id"] for d in mgr.list_downloads()})
+
+    def test_curl_limit_invocation_and_header_parsing_helpers(self) -> None:
+        self.assertEqual(
+            [models_manager._compute_curl_limit_mbps(0, True, s) for s in range(5)],
+            [20.0, 12.0, 8.0, 5.0, 5.0],
+        )
+        self.assertEqual(
+            [models_manager._compute_curl_limit_mbps(0, False, s) for s in range(6)],
+            [0.0, 25.0, 15.0, 10.0, 5.0, 5.0],
+        )
+        self.assertEqual(models_manager._compute_curl_limit_mbps(12, True, 3), 12.0)
+
+        cmd, stdin_cfg = models_manager._build_curl_invocation(
+            r"C:\Windows\System32\curl.exe",
+            "https://huggingface.co/owner/repo/resolve/main/model.safetensors",
+            r"D:\tmp\model.safetensors.part",
+            r"D:\tmp\hdr.txt",
+            offset=128,
+            limit_mbps=20.0,
+            auth_headers={"Authorization": "Bearer secret_tok_123"},
+        )
+        for flag in ("--proto", "=https", "--proto-redir", "--continue-at", "--limit-rate", "-K", "-"):
+            self.assertIn(flag, cmd)
+        self.assertIn("20480K", cmd)
+        self.assertNotIn("secret_tok_123", " ".join(cmd))
+        self.assertIn("Authorization: Bearer secret_tok_123", stdin_cfg)
+
+        hdr_file = self._tmp / "curl_hdrs.txt"
+        sha = hashlib.sha256(b"payload").hexdigest()
+        hdr_file.write_bytes(
+            (
+                f"HTTP/1.1 302 Found\r\n"
+                f"X-Linked-Etag: \"{sha}\"\r\n"
+                f"Location: https://cdn.example/blob\r\n\r\n"
+                f"HTTP/1.1 206 Partial Content\r\n"
+                f"ETag: \"not-a-sha256-xet-hash\"\r\n"
+                f"Content-Range: bytes 100-199/500\r\n"
+                f"Content-Length: 100\r\n\r\n"
+            ).encode("utf-8")
+        )
+        self.assertEqual(models_manager._parse_curl_dump_headers(str(hdr_file), offset=100), (500, sha))
+
+    def test_curl_downloader_success_dns_drop_step_mid_drop_and_fallback(self) -> None:
+        mgr = models_manager.ModelDownloadManager(allow_localhost_for_tests=False)
+        dest_dir = self._tmp / "curl_dl"
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        url = "https://huggingface.co/owner/repo/resolve/main/model.safetensors"
+
+        class _FakeProc:
+            def __init__(self, rc: int, stderr_txt: str = "", on_run=None) -> None:
+                self.returncode = rc
+                self.stdin = io.BytesIO()
+                self.stderr = io.BytesIO(stderr_txt.encode("utf-8"))
+                self._on_run = on_run
+                self._ran = False
+
+            def poll(self):
+                if not self._ran:
+                    self._ran = True
+                    if self._on_run:
+                        self._on_run()
+                return self.returncode
+
+            def terminate(self) -> None:
+                pass
+
+            def kill(self) -> None:
+                pass
+
+            def wait(self, timeout=None) -> int:
+                return self.returncode
+
+        try:
+            # 1. Successful curl download + SHA256 verification + os.replace
+            payload = b"curl-model-bytes-" * 64
+            payload_sha = hashlib.sha256(payload).hexdigest()
+            dest_ok = dest_dir / "ok.safetensors"
+            part_ok = dest_dir / "ok.safetensors.part"
+
+            def _popen_ok(cmd, **_kw):
+                return _FakeProc(0, on_run=lambda: part_ok.write_bytes(payload))
+
+            with (
+                mock.patch.object(models_manager, "_is_wifi_default_route", return_value=True),
+                mock.patch.object(mgr, "_probe_download_head", return_value=(len(payload), payload_sha)),
+                mock.patch("subprocess.Popen", side_effect=_popen_ok),
+            ):
+                st, cur_b, tot_b = mgr._stream_http_to_part_curl(
+                    "dl_curl_ok",
+                    "curl.exe",
+                    url,
+                    str(dest_dir),
+                    str(dest_ok),
+                    str(part_ok),
+                    threading.Event(),
+                )
+            self.assertEqual((st, cur_b, tot_b), ("ok", len(payload), len(payload)))
+            self.assertTrue(dest_ok.is_file())
+            self.assertFalse(part_ok.exists())
+
+            # 2. 0-byte DNS failures (rc=6) must NOT advance _session_drop_step
+            dest_dns = dest_dir / "dns.safetensors"
+            part_dns = dest_dir / "dns.safetensors.part"
+            with (
+                mock.patch.object(models_manager, "_RETRY_DELAYS_S", (0.01,)),
+                mock.patch.object(models_manager, "_is_wifi_default_route", return_value=True),
+                mock.patch.object(mgr, "_probe_download_head", return_value=(1000, None)),
+                mock.patch("subprocess.Popen", side_effect=lambda *a, **kw: _FakeProc(6, "Could not resolve host")),
+            ):
+                with self.assertRaises(OSError) as dns_ctx:
+                    mgr._stream_http_to_part_curl(
+                        "dl_curl_dns",
+                        "curl.exe",
+                        url,
+                        str(dest_dir),
+                        str(dest_dns),
+                        str(part_dns),
+                        threading.Event(),
+                    )
+                self.assertEqual(getattr(dns_ctx.exception, "errno", None), 11001)
+            self.assertEqual(mgr._session_drop_step, 0)
+
+            # 3. Mid-transfer drop (>= 1 MB written, rc=56) DOES advance _session_drop_step
+            dest_drop = dest_dir / "drop.safetensors"
+            part_drop = dest_dir / "drop.safetensors.part"
+            attempts = {"n": 0}
+            big_chunk = b"x" * (1200 * 1024)
+
+            def _popen_drop(*_a, **_kw):
+                attempts["n"] += 1
+                if attempts["n"] == 1:
+                    return _FakeProc(56, "Recv failure", on_run=lambda: part_drop.write_bytes(big_chunk))
+                return _FakeProc(0, on_run=lambda: part_drop.write_bytes(big_chunk + b"tail"))
+
+            with (
+                mock.patch.object(models_manager, "_RETRY_DELAYS_S", (0.01,)),
+                mock.patch.object(models_manager, "_is_wifi_default_route", return_value=True),
+                mock.patch.object(mgr, "_probe_download_head", return_value=(len(big_chunk) + 4, None)),
+                mock.patch("subprocess.Popen", side_effect=_popen_drop),
+            ):
+                st, cur_b, tot_b = mgr._stream_http_to_part_curl(
+                    "dl_curl_drop",
+                    "curl.exe",
+                    url,
+                    str(dest_dir),
+                    str(dest_drop),
+                    str(part_drop),
+                    threading.Event(),
+                )
+            self.assertEqual(st, "ok")
+            self.assertGreaterEqual(mgr._session_drop_step, 1)
+
+            # 4. OSError launching curl.exe falls back seamlessly to _stream_http_to_part_urllib
+            dest_fb = dest_dir / "fb.safetensors"
+            part_fb = dest_dir / "fb.safetensors.part"
+            with (
+                mock.patch("fs.core.models_manager.sys.platform", "win32"),
+                mock.patch.object(models_manager, "_find_system_curl", return_value="curl.exe"),
+                mock.patch.object(mgr, "_probe_download_head", return_value=(100, None)),
+                mock.patch("subprocess.Popen", side_effect=OSError("blocked by policy")),
+                mock.patch.object(mgr, "_stream_http_to_part_urllib", return_value=("ok", 100, 100)) as m_fb,
+            ):
+                res_fb = mgr._stream_http_to_part(
+                    "dl_curl_fb",
+                    url,
+                    str(dest_dir),
+                    str(dest_fb),
+                    str(part_fb),
+                    threading.Event(),
+                )
+            self.assertEqual(res_fb, ("ok", 100, 100))
+            m_fb.assert_called_once()
+        finally:
+            mgr.stop(timeout=2.0)
