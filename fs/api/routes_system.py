@@ -87,6 +87,19 @@ def _count_history_records() -> tuple[int, float]:
     return val
 
 
+def _llm_readiness() -> tuple[bool, str]:
+    """Return (runnable, missing_reason) for local LLM Sidecar (engine + model + mmproj)."""
+    ldir = config.llm_dir()
+    exe_path = os.path.join(ldir, "llama-server.exe") if ldir else ""
+    if not ldir or not os.path.isfile(exe_path):
+        return (False, "missing_engine")
+    m_path = config.resolve_llm_file(ldir, config.llm_model())
+    mm_path = config.resolve_llm_file(ldir, config.llm_mmproj())
+    if not m_path or not os.path.isfile(m_path) or not mm_path or not os.path.isfile(mm_path):
+        return (False, "missing_model")
+    return (True, "")
+
+
 def collect_system_stats() -> dict[str, Any]:
     comfy_on = comfy.check_comfy_online()
     llm_on = comfy.check_llm_online()
@@ -108,6 +121,7 @@ def get_system_status():
     stats = collect_system_stats()
     h_count, h_mb = _count_history_records()
     port, token = _tray_ipc_config()
+    llm_ready, llm_missing = _llm_readiness()
     return {
         **stats,
         "version": APP_VERSION,
@@ -120,6 +134,8 @@ def get_system_status():
         "llm_url": config.llm_url(),
         "comfy_unet": config.comfy_unet(),
         "llm_model_config": config.llm_model(),
+        "llm_ready": llm_ready,
+        "llm_missing": llm_missing,
     }
 
 
@@ -656,6 +672,15 @@ def post_browse_dir(body: BrowseDirBody):
 def post_service_action(svc: str, action: str):
     if svc not in ("comfy", "llm") or action not in ("start", "stop", "restart"):
         return JSONResponse({"error": "invalid_service_or_action"}, status_code=400)
+    if svc == "llm" and action in ("start", "restart"):
+        llm_ready, llm_missing = _llm_readiness()
+        if not llm_ready:
+            msg = (
+                "llama.cpp (llama-server.exe) is not installed — install it in Settings -> Engines & GPU first."
+                if llm_missing == "missing_engine"
+                else "LLM Sidecar GGUF / MMProj model file is missing — download it in Settings -> Models first."
+            )
+            return JSONResponse({"ok": False, "error": llm_missing, "message": msg}, status_code=409)
     try:
         res = _call_tray_ipc(f"/service/{svc}/{action}", {}, timeout=10.0)
         return {"ok": True, **res}

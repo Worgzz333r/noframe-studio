@@ -474,11 +474,26 @@ class TestTrayIPC(unittest.TestCase):
                 mock.patch.object(fs_tray._cfg, "resolve_llm_file", side_effect=lambda d, p: os.path.join(d, "models", p)),
                 mock.patch.object(fs_tray._cfg, "llm_model", return_value="m.gguf"),
                 mock.patch.object(fs_tray._cfg, "llm_mmproj", return_value="mm.gguf"),
+                mock.patch.object(fs_tray._cfg, "vram_profile", return_value="4gb"),
+                mock.patch.object(fs_tray._cfg, "vram_profile_args", return_value=([], 0)),
+            ):
+                cmd_4, err_4 = fs_tray._build_llm_cmd(tmp)
+            self.assertIsNone(err_4)
+            self.assertIn("--no-mmproj-offload", cmd_4)
+            ngl_idx = cmd_4.index("-ngl")
+            self.assertEqual(cmd_4[ngl_idx + 1], "0")
+            self.assertEqual(cmd_4[-2:], ["-c", "4096"])
+
+            with (
+                mock.patch.object(fs_tray._cfg, "resolve_llm_file", side_effect=lambda d, p: os.path.join(d, "models", p)),
+                mock.patch.object(fs_tray._cfg, "llm_model", return_value="m.gguf"),
+                mock.patch.object(fs_tray._cfg, "llm_mmproj", return_value="mm.gguf"),
                 mock.patch.object(fs_tray._cfg, "vram_profile", return_value="8gb"),
                 mock.patch.object(fs_tray._cfg, "vram_profile_args", return_value=([], 6)),
             ):
                 cmd_8, err_8 = fs_tray._build_llm_cmd(tmp)
             self.assertIsNone(err_8)
+            self.assertNotIn("--no-mmproj-offload", cmd_8)
             self.assertEqual(cmd_8[-2:], ["-c", "4096"])
 
             with (

@@ -876,7 +876,7 @@ def _build_llm_cmd(ldir: str) -> tuple[list[str] | None, str | None]:
     if not mmproj_path or not os.path.isfile(mmproj_path):
         return None, f"LLM mmproj file not found: {mmproj_path}"
 
-    ctx_tokens = "4096" if profile == "8gb" else "8192"
+    ctx_tokens = "4096" if profile in ("4gb", "8gb") else "8192"
     llm_port = _get_service_port("llm", LLM_PORT)
     cmd = [
         exe,
@@ -886,13 +886,17 @@ def _build_llm_cmd(ldir: str) -> tuple[list[str] | None, str | None]:
         mmproj_path,
         "-ngl",
         str(ngl),
+    ]
+    if ngl == 0:
+        cmd.append("--no-mmproj-offload")
+    cmd.extend([
         "--host",
         "127.0.0.1",
         "--port",
         str(llm_port),
         "-c",
         ctx_tokens,
-    ]
+    ])
     return cmd, None
 
 
@@ -1952,6 +1956,14 @@ class FSTray:
                 ldir = _get_llm_dir()
                 if not ldir or not os.path.isfile(os.path.join(ldir, "llama-server.exe")):
                     continue
+                if _cfg:
+                    try:
+                        m_p = _cfg.resolve_llm_file(ldir, _cfg.llm_model())
+                        mm_p = _cfg.resolve_llm_file(ldir, _cfg.llm_mmproj())
+                        if not m_p or not os.path.isfile(m_p) or not mm_p or not os.path.isfile(mm_p):
+                            continue
+                    except Exception:
+                        pass
             if key == "ui":
                 ui_was_dead = True
             dead.append(i)

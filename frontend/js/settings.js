@@ -12,6 +12,11 @@ let browseInFlight = false;
 let selectedVramProfile = '8gb';
 let activeSection = 'services'; // services | models | storage | paths
 let activeModelFilter = 'all'; // all | qwen | llm | tools | custom
+let settingsNavCb = null;
+
+export function registerSettingsNavCallbacks({ onNavigateSettings } = {}) {
+  settingsNavCb = typeof onNavigateSettings === 'function' ? onNavigateSettings : null;
+}
 const PREFLIGHT_DISMISSED_KEY = 'fs_preflight_dismissed_v1';
 let preflightOpen = true;
 let preflightInFlight = null;
@@ -78,6 +83,10 @@ const FORMAT_LABELS = {
 };
 
 const VRAM_PROFILE_META = {
+  '4gb': {
+    label: '4–6 GB · Ultra-Low',
+    hint: '--cache-none --disable-cuda-malloc --disable-async-offload --reserve-vram 0.6 · LLM CPU-only (-ngl 0)',
+  },
   '8gb': {
     label: '8 GB · Low VRAM',
     hint: '--cache-none --disable-cuda-malloc --disable-async-offload --reserve-vram 2.5 · LLM -ngl 6',
@@ -199,16 +208,22 @@ export function renderHeaderBusyDots() {
   applyDot('hdr-llm-dot', isLlmBusy(), state.system?.llm_online);
 }
 
-function updateServiceToggleBtn(btnId, online) {
+function updateServiceToggleBtn(btnId, online, { ready = true, missing = '' } = {}) {
   const btn = document.getElementById(btnId);
   if (!btn) return;
   btn.dataset.online = online ? '1' : '0';
-  btn.disabled = !trayIpcAvailable;
-  btn.title = trayIpcAvailable
-    ? online
-      ? 'Stop service via system tray'
-      : 'Start service via system tray'
-    : 'Requires system tray (start_studio.bat / fs_tray.py)';
+  const missingReq = !online && ready === false;
+  btn.disabled = !trayIpcAvailable || missingReq;
+  if (!trayIpcAvailable) {
+    btn.title = 'Requires system tray (start_studio.bat / fs_tray.py)';
+  } else if (missingReq) {
+    btn.title =
+      missing === 'missing_engine'
+        ? 'Install llama.cpp in Engines & GPU first'
+        : 'Download LLM model & MMProj in Models first';
+  } else {
+    btn.title = online ? 'Stop service via system tray' : 'Start service via system tray';
+  }
   if (online) {
     btn.classList.remove('btn-primary');
     btn.classList.add('btn-danger');
@@ -288,6 +303,8 @@ export function renderSystemStats(stats) {
         ...state.system,
         comfy_online: stats.comfy_online ?? state.system.comfy_online,
         llm_online: stats.llm_online ?? state.system.llm_online,
+        llm_ready: stats.llm_ready !== undefined ? Boolean(stats.llm_ready) : state.system.llm_ready,
+        llm_missing: stats.llm_missing !== undefined ? String(stats.llm_missing || '') : state.system.llm_missing,
         llm_model: stats.llm_model !== undefined ? (stats.llm_model || '') : state.system.llm_model,
         comfy_unet: stats.comfy_unet !== undefined ? (stats.comfy_unet || '') : state.system.comfy_unet,
         gpu_name: stats.gpu_name ?? state.system.gpu_name,
@@ -385,14 +402,23 @@ export function renderSystemStats(stats) {
   }
   const llmSt = document.getElementById('svc-llm-status');
   if (llmSt) {
-    llmSt.textContent = stats.llm_online ? `Online ${llmPort}` : 'Offline';
-    llmSt.className = stats.llm_online
-      ? 'text-[10.5px] font-mono text-emerald-400'
-      : 'text-[10.5px] font-mono text-rose-400';
+    if (stats.llm_online) {
+      llmSt.textContent = `Online ${llmPort}`;
+      llmSt.className = 'text-[10.5px] font-mono text-emerald-400';
+    } else if (stats.llm_ready === false) {
+      llmSt.textContent = stats.llm_missing === 'missing_engine' ? 'Not Installed' : 'Model Missing';
+      llmSt.className = 'text-[10.5px] font-mono text-amber-400';
+    } else {
+      llmSt.textContent = 'Offline';
+      llmSt.className = 'text-[10.5px] font-mono text-rose-400';
+    }
   }
 
   updateServiceToggleBtn('btn-svc-comfy-toggle', Boolean(stats.comfy_online));
-  updateServiceToggleBtn('btn-svc-llm-toggle', Boolean(stats.llm_online));
+  updateServiceToggleBtn('btn-svc-llm-toggle', Boolean(stats.llm_online), {
+    ready: stats.llm_ready !== false,
+    missing: stats.llm_missing || '',
+  });
   document.querySelectorAll('[data-action="svc-action"]').forEach((btn) => {
     btn.disabled = !trayIpcAvailable;
     if (!trayIpcAvailable) {
@@ -2375,19 +2401,36 @@ export async function ensureLlmSidecarOrPrompt({
   onStarting = null,
   forcePrompt = false,
 } = {}) {
-  if (!forcePrompt) {
-    if (state.system?.llm_online === true) {
+  if (!forcePrompt && state.system?.llm_online === true) {
+    return { ready: true };
+  }
+
+  let sysStatus = state.system;
+  try {
+    const st = await apiFetch('/api/system/status');
+    renderSystemStats(st);
+    sysStatus = st;
+    if (!forcePrompt && st?.llm_online === true) {
       return { ready: true };
     }
-    if (state.system?.llm_online == null) {
-      try {
-        const st = await apiFetch('/api/system/status');
-        renderSystemStats(st);
-        if (st?.llm_online === true) {
-          return { ready: true };
-        }
-      } catch (_) {}
+  } catch (_) {}
+
+  if (!sysStatus?.llm_online && sysStatus?.llm_ready === false) {
+    const missingEngine = sysStatus.llm_missing === 'missing_engine';
+    const goToSetup = await showConfirmModal({
+      kicker: missingEngine ? 'LLM Sidecar Not Installed' : 'LLM Model Missing',
+      title: missingEngine ? 'llama.cpp is not installed' : 'LLM model file not found',
+      message: missingEngine
+        ? `The optional llama.cpp engine is not installed yet, so LLM Sidecar cannot start to ${actionLabel}. Install llama.cpp in Settings → Engines & GPU, or disable Auto-enhance.`
+        : `The LLM Sidecar GGUF / MMProj model files are not downloaded yet, so the sidecar cannot start to ${actionLabel}. Download them in Settings → Models, or disable Auto-enhance.`,
+      confirmLabel: missingEngine ? 'Open Engines & GPU' : 'Open Models',
+      cancelLabel: 'Cancel',
+      danger: false,
+    });
+    if (goToSetup) {
+      settingsNavCb?.(missingEngine ? 'services' : 'models');
     }
+    return { ready: false, cancelled: true, missing: sysStatus.llm_missing || 'missing_model' };
   }
 
   const confirmed = await showConfirmModal({

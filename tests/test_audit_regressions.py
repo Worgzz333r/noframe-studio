@@ -463,8 +463,11 @@ class TestAuditRegressions(unittest.TestCase):
 
     def test_config_validates_vram_profile_comfy_python_and_llm_files(self) -> None:
         # Invalid vram_profile
-        r_bad_prof = self.client.put("/api/config", headers=HEADERS, json={"vram_profile": "4gb"})
+        r_bad_prof = self.client.put("/api/config", headers=HEADERS, json={"vram_profile": "2gb"})
         self.assertEqual(r_bad_prof.status_code, 400)
+        r_4gb = self.client.put("/api/config", headers=HEADERS, json={"vram_profile": "4gb"})
+        self.assertEqual(r_4gb.status_code, 200)
+        self.assertEqual(r_4gb.json()["config"]["vram_profile"], "4gb")
 
         # UNC path in comfy_python rejected; empty string allowed
         r_unc_py = self.client.put("/api/config", headers=HEADERS, json={"comfy_python": r"\\server\share\python.exe"})
@@ -1020,6 +1023,52 @@ class TestAuditRegressions(unittest.TestCase):
         keys = re.findall(r'"([a-z0-9_]+)":', block)
         self.assertEqual(len(keys), len(config.DEFAULT_APP_CONFIG))
         self.assertEqual(set(keys), set(config.DEFAULT_APP_CONFIG.keys()))
+
+    def test_system_status_and_service_start_llm_readiness_guard(self) -> None:
+        from fs.core import comfy
+
+        ldir = self._tmp / "llm_sidecar"
+        self.client.put(
+            "/api/config",
+            headers=HEADERS,
+            json={
+                "llm_dir": str(ldir),
+                "llm_model": "model.gguf",
+                "llm_mmproj": "mmproj.gguf",
+            },
+        )
+        with (
+            mock.patch.object(comfy, "check_comfy_online", return_value=False),
+            mock.patch.object(comfy, "check_llm_online", return_value=False),
+        ):
+            # 1. Missing llama-server.exe
+            r1 = self.client.get("/api/system/status", headers=HEADERS)
+            self.assertEqual(r1.status_code, 200)
+            self.assertFalse(r1.json()["llm_ready"])
+            self.assertEqual(r1.json()["llm_missing"], "missing_engine")
+            s1 = self.client.post("/api/system/service/llm/start", headers=HEADERS)
+            self.assertEqual(s1.status_code, 409)
+            self.assertEqual(s1.json()["error"], "missing_engine")
+
+            # 2. Engine exists, model/mmproj missing
+            ldir.mkdir(parents=True, exist_ok=True)
+            (ldir / "llama-server.exe").write_text("", encoding="utf-8")
+            r2 = self.client.get("/api/system/status", headers=HEADERS)
+            self.assertEqual(r2.status_code, 200)
+            self.assertFalse(r2.json()["llm_ready"])
+            self.assertEqual(r2.json()["llm_missing"], "missing_model")
+            s2 = self.client.post("/api/system/service/llm/start", headers=HEADERS)
+            self.assertEqual(s2.status_code, 409)
+            self.assertEqual(s2.json()["error"], "missing_model")
+
+            # 3. Engine + model + mmproj all present
+            (ldir / "models").mkdir(parents=True, exist_ok=True)
+            (ldir / "models" / "model.gguf").write_text("gguf", encoding="utf-8")
+            (ldir / "models" / "mmproj.gguf").write_text("mm", encoding="utf-8")
+            r3 = self.client.get("/api/system/status", headers=HEADERS)
+            self.assertEqual(r3.status_code, 200)
+            self.assertTrue(r3.json()["llm_ready"])
+            self.assertEqual(r3.json()["llm_missing"], "")
 
 
 if __name__ == "__main__":

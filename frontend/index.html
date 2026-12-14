@@ -264,6 +264,7 @@
             <span class="fs-toggle-title">
               <svg class="w-4 h-4 fs-toggle-ico flex-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h3a1 1 0 0 0 1-1v-1a2 2 0 0 1 4 0v1a1 1 0 0 0 1 1h3a1 1 0 0 1 1 1v3a1 1 0 0 0 1 1h1a2 2 0 0 1 0 4h-1a1 1 0 0 0-1 1v3a1 1 0 0 1-1 1h-3a1 1 0 0 1-1-1v-1a2 2 0 0 0-4 0v1a1 1 0 0 1-1 1h-3a1 1 0 0 1-1-1v-3a1 1 0 0 1 1-1h1a2 2 0 0 0 0-4h-1a1 1 0 0 1-1-1v-3a1 1 0 0 1 1-1"/></svg>
               <span>Prompt Pills</span>
+              <span class="fs-exp-badge" title="Experimental feature — results vary by prompt and model">Experimental</span>
               <span id="badge-pills-count" class="fs-count-badge" title="Active prompt pills" style="display:none;">0</span>
             </span>
             <div class="flex items-center gap-2.5">
@@ -292,6 +293,7 @@
             <span class="fs-toggle-title">
               <svg class="w-4 h-4 fs-toggle-ico flex-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 10a2 2 0 1 0 4 0a2 2 0 0 0 -4 0"/><path d="M6 4v4"/><path d="M6 12v8"/><path d="M10 16a2 2 0 1 0 4 0a2 2 0 0 0 -4 0"/><path d="M12 4v10"/><path d="M12 18v2"/><path d="M16 7a2 2 0 1 0 4 0a2 2 0 0 0 -4 0"/><path d="M18 4v1"/><path d="M18 9v11"/></svg>
               <span>Modifier Sliders</span>
+              <span class="fs-exp-badge" title="Experimental feature — results vary by prompt and model">Experimental</span>
               <span id="badge-sliders-count" class="fs-count-badge" title="Active non-default modifier sliders" style="display:none;">0</span>
             </span>
             <div class="flex items-center gap-2.5">
@@ -872,6 +874,7 @@
         </button>
       </div>
       <div class="flex items-center gap-2">
+        <span class="fs-exp-badge" title="Prompt Pills and Modifier Sliders are experimental in beta">Experimental</span>
         <span id="studio-save-status" class="text-[11px] font-mono text-[var(--fs-acc)] px-2.5 py-1 rounded-lg bg-[rgba(163,179,80,0.08)] border border-[rgba(163,179,80,0.3)] opacity-0 translate-y-0.5 pointer-events-none transition-all duration-200"></span>
       </div>
     </div>
@@ -1650,6 +1653,10 @@
             <div class="space-y-2">
               <label class="text-[11px] font-medium text-[var(--fs-mut)] uppercase tracking-wider block">VRAM Profile (Instant Save)</label>
               <div class="fs-vram-grid" id="set-vram-profile-grid">
+                <button type="button" class="fs-vram-card" data-action="select-vram-profile" data-value="4gb">
+                  <div class="fs-vram-card-title">4–6 GB</div>
+                  <div class="fs-vram-card-sub">Ultra-Low</div>
+                </button>
                 <button type="button" class="fs-vram-card active" data-action="select-vram-profile" data-value="8gb">
                   <div class="fs-vram-card-title">8 GB</div>
                   <div class="fs-vram-card-sub">Low VRAM</div>

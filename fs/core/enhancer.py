@@ -21,7 +21,7 @@ from urllib.parse import urlparse
 from fs.core import comfy, config, sliders as sl_mod
 
 _SIDECAR_LOCK = threading.Lock()
-_VL_MAX_SIDE = 1280
+_VL_MAX_SIDE = 768
 
 
 class SidecarOfflineError(RuntimeError):
@@ -210,23 +210,29 @@ def ensure_sidecar(auto_start: bool = False) -> None:
             if sys.platform == "win32"
             else 0
         )
+        ctx_tokens = "4096" if config.vram_profile() in ("4gb", "8gb") else "8192"
+        cmd = [
+            exe,
+            "-m",
+            model,
+            "--mmproj",
+            mmproj,
+            "-ngl",
+            str(ngl),
+        ]
+        if ngl == 0:
+            cmd.append("--no-mmproj-offload")
+        cmd.extend([
+            "--host",
+            "127.0.0.1",
+            "--port",
+            port,
+            "-c",
+            ctx_tokens,
+        ])
         with open(logs_dir / "llm_log.txt", "a", encoding="utf-8") as log_f:
             proc = subprocess.Popen(
-                [
-                    exe,
-                    "-m",
-                    model,
-                    "--mmproj",
-                    mmproj,
-                    "-ngl",
-                    str(ngl),
-                    "--host",
-                    "127.0.0.1",
-                    "--port",
-                    port,
-                    "-c",
-                    "8192",
-                ],
+                cmd,
                 cwd=llm_dir,
                 stdout=log_f,
                 stderr=subprocess.STDOUT,
@@ -912,15 +918,15 @@ def enhance_prompt(
     ]
     content: list[dict[str, Any]] = []
 
-    def _encode_pil_png_b64(pil_img: Any) -> str:
+    def _encode_pil_vl_b64(pil_img: Any) -> tuple[str, str]:
         from PIL import Image as _PILImage
 
         im = pil_img.convert("RGB")
         if max(im.size) > _VL_MAX_SIDE:
             im.thumbnail((_VL_MAX_SIDE, _VL_MAX_SIDE), _PILImage.Resampling.LANCZOS)
         buf = io.BytesIO()
-        im.save(buf, format="PNG", optimize=True)
-        return base64.b64encode(buf.getvalue()).decode("ascii")
+        im.save(buf, format="JPEG", quality=88)
+        return base64.b64encode(buf.getvalue()).decode("ascii"), "image/jpeg"
 
     def add_image(p: str, lbl: str) -> None:
         from PIL import Image as _PILImage, ImageOps as _ImageOps
@@ -929,8 +935,7 @@ def enhance_prompt(
             with _PILImage.open(p) as im:
                 im.load()
                 oriented = _ImageOps.exif_transpose(im)
-                b64 = _encode_pil_png_b64(oriented)
-            mime = "image/png"
+                b64, mime = _encode_pil_vl_b64(oriented)
         except Exception:
             with open(p, "rb") as f:
                 b64 = base64.b64encode(f.read()).decode("ascii")
@@ -953,7 +958,7 @@ def enhance_prompt(
             overlay = _PILImage.new("RGBA", source.size, (255, 45, 45, 0))
             overlay.putalpha(mask.point(lambda value: int(value * 0.48)))
             source.alpha_composite(overlay)
-            b64_preview = _encode_pil_png_b64(source)
+            b64_preview, mime_preview = _encode_pil_vl_b64(source)
         content.append(
             {
                 "type": "text",
@@ -961,7 +966,7 @@ def enhance_prompt(
             }
         )
         content.append(
-            {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64_preview}"}}
+            {"type": "image_url", "image_url": {"url": f"data:{mime_preview};base64,{b64_preview}"}}
         )
 
     for index, p in enumerate(image_paths[1:], start=2):

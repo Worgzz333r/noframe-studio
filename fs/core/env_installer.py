@@ -138,11 +138,13 @@ def _is_venv_python_healthy(venv_py: Path) -> bool:
 
 
 def recommended_vram_profile(vram_mb: int) -> str:
-    """Choose the initial VRAM profile ('8gb', '12gb', or '16gb+') from GPU VRAM in MB."""
+    """Choose the initial VRAM profile ('4gb', '8gb', '12gb', or '16gb+') from GPU VRAM in MB."""
     if vram_mb >= 15000:
         return "16gb+"
     if vram_mb >= 11000:
         return "12gb"
+    if 0 < vram_mb < 7000:
+        return "4gb"
     return "8gb"
 
 

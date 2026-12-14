@@ -16,6 +16,7 @@ import {
 import { apiFetch, connectSSE } from './api.js';
 import {
   initSettings,
+  registerSettingsNavCallbacks,
   loadSettingsData,
   loadPreflight,
   dismissOnboardingBanner,
@@ -637,6 +638,12 @@ function init() {
   registerEditNavCallbacks({
     onSwitchTab: switchTab,
     onStudioSubtab: switchStudioSubtab,
+  });
+  registerSettingsNavCallbacks({
+    onNavigateSettings: (sec) => {
+      switchTab('settings');
+      switchSettingsSection(sec || 'services');
+    },
   });
   initTooltips();
   bindDelegatedActions();

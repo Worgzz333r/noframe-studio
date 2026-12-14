@@ -219,7 +219,7 @@ def free_vram(timeout: float = 10.0) -> bool:
 
 def free_vram_if_low_headroom(min_free_gb: float = 1.4, timeout: float = 1.2) -> bool:
     """Best-effort idle ComfyUI VRAM unload when free VRAM is tight on <=8 GB GPUs."""
-    if cfg.vram_profile() != "8gb":
+    if cfg.vram_profile() not in ("4gb", "8gb"):
         return False
     try:
         vram = _vram_from_comfy(timeout=timeout)

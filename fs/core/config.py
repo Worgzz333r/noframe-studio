@@ -28,6 +28,7 @@ _LOCK = threading.RLock()
 _CONFIG_CACHE: dict[str, Any] | None = None
 
 VRAM_PROFILES: dict[str, tuple[list[str], int]] = {
+    "4gb": (["--cache-none", "--disable-cuda-malloc", "--disable-async-offload", "--reserve-vram", "0.6"], 0),
     "8gb": (["--cache-none", "--disable-cuda-malloc", "--disable-async-offload", "--reserve-vram", "2.5"], 6),
     "12gb": (["--reserve-vram", "1.5"], 16),
     "16gb+": ([], 99),

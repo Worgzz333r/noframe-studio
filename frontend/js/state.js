@@ -31,6 +31,8 @@ export const state = {
   system: {
     comfy_online: null,
     llm_online: null,
+    llm_ready: null,
+    llm_missing: '',
     llm_model: '',
     gpu_name: '',
     vram_used_gb: null,
