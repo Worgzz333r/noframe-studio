@@ -39,6 +39,7 @@ function saveDismissedPreflightIds() {
 let inventoryInFlight = null;
 let lastInventory = null;
 let lastQuickSetupSig = '';
+let quickSetupSessionActive = false;
 let customDownloadSlot = 'llm_model';
 let dlPollTimer = null;
 let dlPollMode = null; // 'poll' | 'watchdog' | null
@@ -1778,7 +1779,7 @@ export function renderEnvStatus(status = lastEnvStatus) {
 }
 
 function getQuickSetupState() {
-  if (!lastEnvStatus && !lastInventory) return null;
+  if (!lastEnvStatus || !lastInventory) return null;
 
   const comfy = lastEnvStatus?.comfy || {};
   const llm = lastEnvStatus?.llm || {};
@@ -1809,6 +1810,18 @@ function getQuickSetupState() {
   const runningEnvJob =
     comfyJob?.status === 'running' ? comfyJob : llmJob?.status === 'running' ? llmJob : null;
   const anyRunning = Boolean(runningEnvJob || activeDl);
+  const reqPackDownloads = packDownloads.filter((d) => ['unet', 'clip', 'vae'].includes(d.slot));
+  const reqActiveDl = reqPackDownloads.find((d) => ACTIVE_DL_STATUSES.has(d.status)) || null;
+  const reqPausedDl = reqActiveDl
+    ? null
+    : reqPackDownloads.find((d) => d.status === 'paused' || d.status === 'error') || null;
+  const setupIncomplete = Boolean(
+    !comfyInstalled ||
+      reqReadyCount < 3 ||
+      comfyJob?.status === 'running' ||
+      reqActiveDl ||
+      reqPausedDl,
+  );
 
   const profile = String(currentConfig?.vram_profile || selectedVramProfile || '8gb').toLowerCase();
   const clipGb = profile === '12gb' || profile === '16gb+' ? 8.7 : 5.9;
@@ -1838,6 +1851,7 @@ function getQuickSetupState() {
     pausedDl,
     comfyOnline,
     anyRunning,
+    setupIncomplete,
     reqMissingGb: reqMissingGb.toFixed(1),
     llmMissingGb: llmMissingGb.toFixed(1),
     vramMb,
@@ -1888,16 +1902,18 @@ export function renderQuickSetupCard() {
   if (!card) return;
 
   const qs = getQuickSetupState();
-  const fullyReady = Boolean(
-    qs &&
-      lastEnvStatus &&
-      lastInventory &&
-      qs.comfyInstalled &&
-      qs.reqReadyCount >= 3 &&
-      qs.comfyOnline &&
-      !qs.anyRunning,
-  );
-  if (!qs || fullyReady) {
+  if (!qs) {
+    card.classList.add('hidden');
+    lastQuickSetupSig = '';
+    return;
+  }
+  if (qs.setupIncomplete) {
+    quickSetupSessionActive = true;
+  } else if (qs.comfyOnline && !qs.anyRunning && !qs.pausedDl) {
+    quickSetupSessionActive = false;
+  }
+  const shouldHide = !qs.setupIncomplete && !quickSetupSessionActive;
+  if (shouldHide) {
     card.classList.add('hidden');
     lastQuickSetupSig = '';
     return;

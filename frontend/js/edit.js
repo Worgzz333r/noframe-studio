@@ -55,6 +55,7 @@ const ENHANCER_MODE_LABELS = {
 };
 const IDB_EDIT_PROMPTS_KEY = 'edit_prompts';
 const IDB_EDIT_REF_KEYS = { ref2: 'edit_ref2', ref3: 'edit_ref3' };
+const IDB_EDIT_LAST_RESULT_KEY = 'edit_last_result';
 const PROMPT_PERSIST_DEBOUNCE_MS = 300;
 
 let pillDefs = [];
@@ -331,15 +332,33 @@ function persistRefSlot(slot, blob, seq) {
   op.catch((err) => console.warn(`[edit ${slot} persist]`, err));
 }
 
+function persistLastResult() {
+  const op =
+    lastResult && lastResult.outUrl
+      ? sessionIdbPut(IDB_EDIT_LAST_RESULT_KEY, {
+          genId: lastResult.genId || null,
+          outUrl: lastResult.outUrl,
+          rawUrl: lastResult.rawUrl || null,
+          refUrl: lastResult.refUrl || null,
+          seed: lastResult.seed ?? null,
+          elapsedS: lastResult.elapsedS ?? 0,
+          lastUsedPrompt: lastUsedPrompt || '',
+          updatedAt: Date.now(),
+        })
+      : sessionIdbDelete(IDB_EDIT_LAST_RESULT_KEY);
+  op.catch((err) => console.warn('[edit result persist]', err));
+}
+
 async function restoreEditSessionFromIDB() {
   const startEditorSeq = editorLoadSeq;
   const startRef2Seq = refLoadSeq.ref2;
   const startRef3Seq = refLoadSeq.ref3;
   try {
-    const [promptRec, ref2Rec, ref3Rec] = await Promise.all([
+    const [promptRec, ref2Rec, ref3Rec, resRec] = await Promise.all([
       sessionIdbGet(IDB_EDIT_PROMPTS_KEY),
       sessionIdbGet(IDB_EDIT_REF_KEYS.ref2),
       sessionIdbGet(IDB_EDIT_REF_KEYS.ref3),
+      sessionIdbGet(IDB_EDIT_LAST_RESULT_KEY),
     ]);
     if (promptRec && !promptUserTouched && editorLoadSeq === startEditorSeq) {
       const pIn = document.getElementById('prompt-input');
@@ -360,6 +379,30 @@ async function restoreEditSessionFromIDB() {
     }
     if (refTasks.length) {
       await Promise.all(refTasks);
+    }
+    if (resRec && resRec.genId && !lastResult && editorLoadSeq === startEditorSeq) {
+      try {
+        const detail = await apiFetch('/api/library/' + encodeURIComponent(resRec.genId));
+        if (detail?.urls?.out && !lastResult && editorLoadSeq === startEditorSeq) {
+          lastResult = {
+            genId: detail.id,
+            outUrl: detail.urls.out,
+            rawUrl: detail.urls.raw || null,
+            refUrl: detail.urls.ref || null,
+            seed: detail.params?.seed ?? resRec.seed ?? null,
+            elapsedS: detail.params?.generation_time_s ?? resRec.elapsedS ?? 0,
+          };
+          lastUsedPrompt = detail.prompt || resRec.lastUsedPrompt || '';
+          renderResultPreview();
+          renderLastPromptBox();
+        } else if (!detail?.urls?.out) {
+          sessionIdbDelete(IDB_EDIT_LAST_RESULT_KEY).catch(() => {});
+        }
+      } catch (err) {
+        if (err?.status === 404) {
+          sessionIdbDelete(IDB_EDIT_LAST_RESULT_KEY).catch(() => {});
+        }
+      }
     }
     updateAccordionSummaries();
     updateResolutionPreview();
@@ -1286,6 +1329,7 @@ function renderResultPreview() {
 function clearResultPreview({ showFeedback = true } = {}) {
   lastResult = null;
   lastUsedPrompt = '';
+  persistLastResult();
   renderResultPreview();
   renderLastPromptBox();
   if (!enhancing && !state.queue?.running) {
@@ -1429,19 +1473,41 @@ function renderLastPromptBox() {
   syncWorkspaceClearBtn();
 }
 
+function syncLivePreviewVisuals(pctOverride = null) {
+  const stage = document.getElementById('result-live-stage');
+  const badgeText = document.getElementById('result-live-badge-text');
+  const pct = Math.max(0, Math.min(100, Math.round(pctOverride ?? state.queue?.progress_pct ?? 0)));
+  if (stage) {
+    const blurPx = Math.max(5.5, 13.5 - (pct / 100) * 8).toFixed(1);
+    const scale = (1.06 - (pct / 100) * 0.035).toFixed(3);
+    stage.style.setProperty('--fs-live-blur', `${blurPx}px`);
+    stage.style.setProperty('--fs-live-scale', scale);
+  }
+  if (badgeText) {
+    badgeText.textContent = pct > 0 ? `Live Preview · ${pct}%` : 'Live Preview';
+  }
+}
+
 function clearLivePreview() {
   livePreviewGen += 1;
   livePreviewSeq = 0;
   pendingLivePreviewSeq = 0;
   livePreviewLoading = false;
+  const stage = document.getElementById('result-live-stage');
   const liveImg = document.getElementById('result-live-img');
   const badge = document.getElementById('result-live-badge');
+  const badgeText = document.getElementById('result-live-badge-text');
   const empty = document.getElementById('result-empty');
+  if (stage) {
+    stage.classList.add('hidden');
+    stage.style.removeProperty('--fs-live-blur');
+    stage.style.removeProperty('--fs-live-scale');
+  }
   if (liveImg) {
-    liveImg.classList.add('hidden');
     liveImg.removeAttribute('src');
   }
   if (badge) badge.classList.add('hidden');
+  if (badgeText) badgeText.textContent = 'Live Preview';
   if (empty) empty.classList.toggle('hidden', Boolean(lastResult && lastResult.outUrl));
 }
 
@@ -1458,15 +1524,17 @@ function loadLivePreviewFrame(seq) {
     }
     if (seq >= livePreviewSeq) {
       livePreviewSeq = seq;
+      const stage = document.getElementById('result-live-stage');
       const liveImg = document.getElementById('result-live-img');
       const badge = document.getElementById('result-live-badge');
       const empty = document.getElementById('result-empty');
       if (liveImg) {
         liveImg.src = loader.src;
-        liveImg.classList.remove('hidden');
       }
+      if (stage) stage.classList.remove('hidden');
       if (badge) badge.classList.remove('hidden');
       if (empty) empty.classList.add('hidden');
+      syncLivePreviewVisuals();
     }
     if (pendingLivePreviewSeq > livePreviewSeq) {
       const nextSeq = pendingLivePreviewSeq;
@@ -1514,6 +1582,7 @@ export function onEditQueueState(q) {
     const badge = pct > 0 ? `${pct}%` : '';
     renderStatusRow(amber ? 'warming' : 'running', q.finishing_current ? `Paused · finishing current (${phase})` : phase, badge);
     renderGenProgress(pct, q.current_job.started_at);
+    syncLivePreviewVisuals(pct);
     ensureGenTimer();
   } else {
     clearLivePreview();
@@ -1552,6 +1621,7 @@ export function onEditJobDone(ev) {
     lastUsedPrompt = ev.prompt;
     renderLastPromptBox();
   }
+  persistLastResult();
   renderResultPreview();
   syncGenerateButtonState();
   if (!state.queue?.running) {
@@ -1586,12 +1656,13 @@ export async function onEditSseReconnected() {
     const latest = lib?.items?.[0];
     if (latest && latest.id && latest.id !== lastResult?.genId) {
       const detail = await apiFetch(`/api/library/${encodeURIComponent(latest.id)}`);
-      if (detail && detail.out_url) {
+      const outUrl = detail?.urls?.out || detail?.out_url;
+      if (detail && outUrl) {
         onEditJobDone({
           gen_id: detail.id,
-          out_url: detail.out_url,
-          raw_url: detail.raw_url || null,
-          ref_url: detail.ref_url || null,
+          out_url: outUrl,
+          raw_url: detail?.urls?.raw || detail?.raw_url || null,
+          ref_url: detail?.urls?.ref || detail?.ref_url || null,
           seed: detail.params?.seed,
           elapsed_s: detail.params?.generation_time_s ?? 0,
           prompt: detail.prompt || '',

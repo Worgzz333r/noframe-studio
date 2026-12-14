@@ -74,3 +74,12 @@
    - **Wave 2 передрелізних доопрацювань:** зафіксовано перевірений тег ComfyUI `v0.47.0` у `env_installer.py`, відновлення недокачаних `.part` при рестарті, 1-клік CTA `Load Starter Pack` в порожніх Pills/Sliders, батч-варіації `×1 / ×2 / ×4`, live sampling preview (`--preview-method auto` + `Latent2RGB`, `0 MB` зайвого VRAM), знижено контекст `-c 4096` + idle VRAM guard для профілю `8gb`, і додано `actions/attest-build-provenance@v2` у `release.yml`.
 4. **Залишилось вручну (Release Sign-off):**
    - Прогнати зібраний `dist\NoFrameStudio-Setup-0.1.0-beta.1.exe` на чистій Windows-машині / ноуті (перевірка завантаження з новим pacing, інстал + апдейт + тихий деінстал), прогнати VirusTotal на `.exe`, оновити скріншоти у `docs/screenshots/` за потреби і виставити тег `v0.1.0-beta.1`.
+
+---
+
+## Після бети (`v0.2` / Post-Beta Backlog)
+- **Нативний тонкий лаунчер `NoFrameStudio.exe` замість `noframe_studio.vbs` / `start_studio.bat`:**
+  - **Навіщо:** Microsoft оголосила VBScript deprecated у Windows 11 (поступове вимкнення `wscript.exe` за замовчуванням); ярлик на `wscript.exe` погано закріплюється на панелі завдань, а в корені папки користувач бачить набір `.bat`/`.vbs` замість одного очевидного `.exe`.
+  - **Архітектура (без PyInstaller-моноліту):** маленький нативний GUI-бінарник (~50–100 KB, C/C++ під MSVC/MinGW або Rust) із вшитою іконкою `noframe_studio.ico` та `AppUserModelID`. Не пакує Python/пакети всередину — перевіряє `.venv\Scripts\pythonw.exe` та `.venv\.setup_ok` / базові пакети, показує нативний `MessageBoxW` при проблемі, за `--splash` відкриває `startup.html` і тихо запускає `pythonw.exe fs_tray.py`.
+  - **Організація кореня:** ярлики в `installer/NoFrameStudio.iss` перевести з `wscript.exe noframe_studio.vbs` на `{app}\NoFrameStudio.exe`; службові `setup.bat` та `update.bat` за потреби винести в `scripts/` (із перевіркою сумісності інсталятора та документації).
+  - **Ризики / вимоги до впровадження:** додати збірку лаунчера в локальний `build_installer.ps1` та CI (`ci.yml` / `release.yml`), врахувати перевірку SmartScreen/VirusTotal для другого непідписаного `.exe` (ідеально — поєднати з Code Signing сертифікатом, коли з'явиться).

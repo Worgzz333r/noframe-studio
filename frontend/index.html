@@ -751,10 +751,14 @@
             <p class="text-xs font-medium text-[var(--fs-mut)] m-0">Result will appear here</p>
           </div>
           <img id="result-img" data-action="edit-result-view" class="absolute inset-0 w-full h-full object-contain hidden cursor-zoom-in" alt="Generated result preview">
-          <img id="result-live-img" class="absolute inset-0 w-full h-full object-contain bg-[var(--fs-bg)] hidden pointer-events-none select-none" alt="Live sampling preview">
+          <div id="result-live-stage" class="fs-live-stage hidden pointer-events-none select-none" aria-hidden="true">
+            <img id="result-live-img" class="fs-live-img" alt="Live sampling preview">
+            <div class="fs-live-veil"></div>
+            <div class="fs-live-shimmer"></div>
+          </div>
           <div id="result-live-badge" class="fs-live-preview-badge hidden pointer-events-none" aria-hidden="true">
             <span class="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse"></span>
-            <span>Live Preview</span>
+            <span id="result-live-badge-text">Live Preview</span>
           </div>
         </div>
 
