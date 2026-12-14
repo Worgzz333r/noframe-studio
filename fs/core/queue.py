@@ -838,7 +838,6 @@ class JobQueue:
                         "params": {
                             **job_params,
                             "final_prompt": cached_batch_prompt,
-                            "auto_enhance": False,
                         },
                     }
                     if cached_batch_prompt

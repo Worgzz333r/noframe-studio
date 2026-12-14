@@ -1134,6 +1134,7 @@ class ModelDownloadManager:
         active_resp = None
         part_to_remove = ""
         sam2_dir_to_clean = ""
+        sam2_files_to_clean: list[tuple[str, int]] = []
         emit_rec: dict[str, Any] | None = None
         snap: dict[str, Any] | None = None
 
@@ -1165,6 +1166,7 @@ class ModelDownloadManager:
                     part_to_remove = str(rec.get("part_path") or "")
                     if rec.get("sam2_files") and rec.get("dest_dir"):
                         sam2_dir_to_clean = str(rec["dest_dir"])
+                        sam2_files_to_clean = list(rec.get("sam2_files") or [])
                 self._discard_ids.discard(dl_id)
                 self._cancel_events.pop(dl_id, None)
                 self._items.pop(dl_id, None)
@@ -1186,7 +1188,7 @@ class ModelDownloadManager:
         if part_to_remove:
             self._remove_part_file_safe(part_to_remove)
         if sam2_dir_to_clean:
-            self._cleanup_sam2_parts(sam2_dir_to_clean)
+            self._cleanup_sam2_parts(sam2_dir_to_clean, sam2_files_to_clean)
         if emit_rec is not None:
             with self._lock:
                 self._emit(emit_rec)
@@ -1393,28 +1395,40 @@ class ModelDownloadManager:
         return False
 
     @staticmethod
-    def _cleanup_sam2_parts(dest_dir: str) -> None:
+    def _cleanup_sam2_parts(
+        dest_dir: str,
+        sam2_files: list[tuple[str, int]] | None = None,
+    ) -> None:
         if not dest_dir or not os.path.isdir(dest_dir):
             return
         for root, _dirs, files in os.walk(dest_dir):
             for fname in files:
                 if fname.lower().endswith(".part"):
                     ModelDownloadManager._remove_part_file_safe(os.path.join(root, fname))
+        if sam2_files:
+            abs_dir = os.path.abspath(dest_dir)
+            targets = [os.path.join(abs_dir, rel.replace("/", os.sep)) for rel, _sz in sam2_files]
+            all_done = all(os.path.isfile(fp) and os.path.getsize(fp) > 0 for fp in targets)
+            if not all_done:
+                for fp in targets:
+                    if os.path.commonpath([abs_dir, fp]) == abs_dir and os.path.isfile(fp):
+                        ModelDownloadManager._remove_part_file_safe(fp)
 
     def _finalize_cancelled(self, dl_id: str, part_path: str, dest_dir: str = "") -> None:
         if part_path:
             self._remove_part_file_safe(part_path)
-        if dest_dir:
-            self._cleanup_sam2_parts(dest_dir)
         sam2_dest = ""
+        sam2_files: list[tuple[str, int]] = []
         cancelled: dict[str, Any] | None = None
         with self._lock:
             self._discard_ids.discard(dl_id)
             self._cancel_events.pop(dl_id, None)
             rec = self._items.pop(dl_id, None)
             if rec:
-                if rec.get("sam2_files") and rec.get("dest_dir"):
-                    sam2_dest = str(rec["dest_dir"])
+                if rec.get("sam2_files"):
+                    sam2_files = list(rec.get("sam2_files") or [])
+                    if rec.get("dest_dir"):
+                        sam2_dest = str(rec["dest_dir"])
                 cancelled = {
                     **rec,
                     "status": "cancelled",
@@ -1426,8 +1440,10 @@ class ModelDownloadManager:
                     "error": "",
                     "updated_at": time.time(),
                 }
+        if dest_dir:
+            self._cleanup_sam2_parts(dest_dir, sam2_files)
         if sam2_dest and sam2_dest != dest_dir:
-            self._cleanup_sam2_parts(sam2_dest)
+            self._cleanup_sam2_parts(sam2_dest, sam2_files)
         if cancelled is not None:
             self._emit(cancelled)
 

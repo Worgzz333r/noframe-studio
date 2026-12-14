@@ -2085,7 +2085,7 @@ export function renderQuickSetupCard() {
     s3Body = `
       <p class="fs-qs-hint">ComfyUI is running and connected. You are ready to edit images.</p>
       <div class="fs-qs-actions">
-        <button type="button" data-action="switch-tab" data-tab="edit" class="btn btn-sm btn-primary text-xs !h-7 !px-3">Open Qwen Edit →</button>
+        <button type="button" data-action="switch-tab" data-tab="qwen" class="btn btn-sm btn-primary text-xs !h-7 !px-3">Open Qwen Edit →</button>
       </div>
     `;
   } else if (s3Ready) {

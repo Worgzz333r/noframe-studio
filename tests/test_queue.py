@@ -1209,6 +1209,7 @@ class TestJobQueue(_SandboxMixin, unittest.TestCase):
         out_img = _make_png_file(self._tmp / "batch_out.png", (32, 32), (10, 20, 30))
         enh_calls: list[str] = []
         submits: list[str] = []
+        logged_enhance_flags: list[bool] = []
 
         def _fake_enhance(text, **_kw):
             enh_calls.append(text)
@@ -1218,26 +1219,26 @@ class TestJobQueue(_SandboxMixin, unittest.TestCase):
             submits.append(wf["20"]["inputs"]["prompt"])
             return {"prompt_id": f"pid_b_{len(submits)}"}
 
+        def _fake_finish(ctx, timeout=8.0):
+            logged_enhance_flags.append(bool((ctx.get("log") or {}).get("enhance")))
+            return {
+                "gen_id": f"gen_{ctx['seed']}",
+                "out_path": str(out_img),
+                "raw_path": None,
+                "seed": ctx["seed"],
+                "prompt": ctx["prompt"],
+                "prompt_raw": ctx["prompt_raw"],
+                "params": {},
+                "elapsed_s": 0.1,
+            }
+
         with (
             mock.patch("fs.core.pills.load", return_value=[]),
             mock.patch("fs.core.sliders.load", return_value=[]),
             mock.patch("fs.core.enhancer.enhance_prompt", side_effect=_fake_enhance),
             mock.patch.object(comfy, "submit_prompt", side_effect=_fake_submit),
             mock.patch.object(comfy, "upload_image", return_value="up.png"),
-            mock.patch.object(
-                pipeline,
-                "check_and_finish",
-                side_effect=lambda ctx, timeout=8.0: {
-                    "gen_id": f"gen_{ctx['seed']}",
-                    "out_path": str(out_img),
-                    "raw_path": None,
-                    "seed": ctx["seed"],
-                    "prompt": ctx["prompt"],
-                    "prompt_raw": ctx["prompt_raw"],
-                    "params": {},
-                    "elapsed_s": 0.1,
-                },
-            ),
+            mock.patch.object(pipeline, "check_and_finish", side_effect=_fake_finish),
             mock.patch.object(comfy, "get_history", return_value={"pid_b_1": {"outputs": {"23": {}}}}),
         ):
             q.start(recover_async=False)
@@ -1250,6 +1251,7 @@ class TestJobQueue(_SandboxMixin, unittest.TestCase):
         self.assertEqual(len(enh_calls), 1)
         self.assertEqual(len(submits), 3)
         self.assertEqual(len(set(submits)), 1)
+        self.assertEqual(logged_enhance_flags, [True, True, True])
 
 
 if __name__ == "__main__":

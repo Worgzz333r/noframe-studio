@@ -2319,3 +2319,36 @@ img[src=""] {
 .fs-live-preview-badge.hidden {
   display: none;
 }
+
+/* Qwen Edit Enhance + Generate + Batch row (compiled locally without sm: Tailwind CDN) */
+.fs-gen-action-row {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+}
+@media (min-width: 640px) {
+  .fs-gen-action-row {
+    flex-direction: row;
+  }
+  .fs-gen-enhance-btn {
+    flex: 1 1 0%;
+  }
+  .fs-gen-primary-wrap {
+    flex: 1.28 1 0%;
+  }
+}
+
+/* Settings -> Models compact Download Speed cap input */
+.fs-dl-speed-wrap:focus-within {
+  border-color: var(--fs-acc);
+}
+.fs-dl-speed-input {
+  background-color: transparent;
+  outline: none;
+  border: 0;
+}
+.fs-dl-speed-input::placeholder {
+  color: var(--fs-acc);
+  opacity: 0.9;
+}

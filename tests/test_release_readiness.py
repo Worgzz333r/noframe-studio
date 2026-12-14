@@ -54,6 +54,10 @@ class TestReleaseReadiness(unittest.TestCase):
             bad = [(idx, b) for idx, b in enumerate(raw) if b > 127]
             self.assertEqual(bad, [], f"Non-ASCII byte(s) in {rel}: {bad[:5]}")
 
+        setup_txt = (ROOT_DIR / "setup.bat").read_text(encoding="utf-8")
+        self.assertIn(":need_setup", setup_txt)
+        self.assertIn('if /i not "%CUR_REQ_HASH%"=="%OLD_REQ_HASH%" goto need_setup', setup_txt)
+
     def test_python_ast_no_duplicates_no_deprecated_pillow_and_clean_imports(self) -> None:
         req_text = (ROOT_DIR / "requirements.txt").read_text(encoding="utf-8")
         self.assertGreater(len(req_text.strip()), 0)
@@ -117,15 +121,28 @@ class TestReleaseReadiness(unittest.TestCase):
         self.assertEqual(unlisted_imports, [], f"Unlisted third-party imports: {unlisted_imports}")
 
     def test_fastapi_has_no_duplicate_routes(self) -> None:
+        def _flatten_routes(routes, prefix: str = ""):
+            out = []
+            for r in routes:
+                orig = getattr(r, "original_router", None)
+                if orig is not None and hasattr(orig, "routes"):
+                    ctx = getattr(r, "include_context", None)
+                    sub_prefix = prefix + (getattr(ctx, "prefix", "") or "")
+                    out.extend(_flatten_routes(orig.routes, sub_prefix))
+                elif getattr(r, "path", None):
+                    out.append(
+                        (
+                            prefix + r.path,
+                            getattr(r, "methods", None) or set(),
+                            getattr(r, "endpoint", None),
+                        )
+                    )
+            return out
+
         seen: dict[tuple[str, str], str] = {}
         dups: list[str] = []
-        for route in app_mod.app.routes:
-            path = getattr(route, "path", None)
-            methods = getattr(route, "methods", None) or set()
-            endpoint = getattr(route, "endpoint", None)
+        for path, methods, endpoint in _flatten_routes(app_mod.app.routes):
             ep_name = getattr(endpoint, "__name__", repr(endpoint))
-            if not path:
-                continue
             for method in methods:
                 if method in ("HEAD", "OPTIONS"):
                     continue
@@ -134,6 +151,7 @@ class TestReleaseReadiness(unittest.TestCase):
                     dups.append(f"{method} {path}: {ep_name} vs {seen[key]}")
                 seen[key] = ep_name
         self.assertEqual(dups, [], f"Duplicate FastAPI routes: {dups}")
+        self.assertGreaterEqual(len(seen), 50, "Expected flattened sub-router API routes")
 
     def test_frontend_offline_tokens_ids_i18n_and_action_routing(self) -> None:
         fe_dir = ROOT_DIR / "frontend"
@@ -193,6 +211,58 @@ class TestReleaseReadiness(unittest.TestCase):
             if missing:
                 unrouted_cases[mod_name] = missing
         self.assertEqual(unrouted_cases, {}, f"Dead module action cases not routed in main.js: {unrouted_cases}")
+
+        # 4b. Static data-tab / data-section / data-subtab / data-guide-tab values match valid targets
+        bad_targets: list[str] = []
+        valid_targets = {
+            "data-tab": {"qwen", "library", "studio", "settings"},
+            "data-section": {"services", "models", "storage", "paths"},
+            "data-subtab": {"pills", "sliders", "export"},
+            "data-guide-tab": {"workflow", "recipes", "shortcuts"},
+        }
+        for fe_p in [fe_dir / "index.html", *(fe_dir / "js").glob("*.js")]:
+            fe_txt = fe_p.read_text(encoding="utf-8")
+            for attr, allowed_vals in valid_targets.items():
+                for m in re.finditer(rf'{attr}="([^"]+)"', fe_txt):
+                    val = m.group(1)
+                    if "${" in val:
+                        continue
+                    if val not in allowed_vals:
+                        bad_targets.append(f'{fe_p.name}: {attr}="{val}"')
+        self.assertEqual(bad_targets, [], f"Invalid static UI target attributes: {bad_targets}")
+
+        # 4c. Every Tailwind-style utility class used in HTML/JS exists in bundled CSS
+        css_all = "\n".join(p.read_text(encoding="utf-8") for p in (fe_dir / "css").glob("*.css"))
+        css_norm = re.sub(r"\\([0-9a-fA-F]{1,6})\s?", lambda m: "\\" + chr(int(m.group(1), 16)), css_all)
+        util_prefixes = (
+            "sm:", "md:", "lg:", "xl:", "hover:", "focus:", "focus-within:", "disabled:",
+            "placeholder:", "!", "bg-", "text-", "border-", "flex", "grid", "gap-",
+            "p-", "px-", "py-", "pt-", "pb-", "pl-", "pr-", "m-", "mt-", "mb-", "mx-", "my-",
+            "w-", "h-", "min-", "max-", "rounded", "items-", "justify-", "z-", "shadow",
+            "opacity-", "cursor-", "pointer-events-", "select-", "truncate", "shrink-",
+            "animate-", "space-", "inset-", "top-", "left-", "right-", "bottom-",
+            "object-", "overflow-", "aspect-", "font-", "tracking-", "leading-",
+        )
+        missing_utils: dict[str, set[str]] = {}
+        for fe_p in [fe_dir / "index.html", *(fe_dir / "js").glob("*.js")]:
+            fe_txt = fe_p.read_text(encoding="utf-8")
+            for m in re.finditer(r'class(?:Name)?\s*=\s*(?:"([^"]*)"|\'([^\']*)\'|`([^`]*)`)', fe_txt):
+                raw_cls = next(g for g in m.groups() if g is not None)
+                raw_cls = re.sub(r"\$\{[^}]*\}", " ", raw_cls)
+                for tok in raw_cls.split():
+                    if not tok or (any(ch in tok for ch in "{}$<>=;&?()") and "[" not in tok):
+                        continue
+                    if tok.startswith(("is-", "has-")) and tok.endswith("-"):
+                        continue
+                    if tok.startswith(util_prefixes):
+                        esc_cls = re.sub(r"([^A-Za-z0-9_-])", lambda x: "\\" + x.group(1), tok)
+                        if ("." + esc_cls) not in css_norm:
+                            missing_utils.setdefault(tok, set()).add(fe_p.name)
+        self.assertEqual(
+            {k: sorted(v) for k, v in missing_utils.items()},
+            {},
+            f"Tailwind utility classes missing from offline CSS bundle: {missing_utils}",
+        )
 
         # 5. Locale parity and static key coverage via Node (skip gracefully only if node binary unavailable)
         node_exe = shutil.which("node")

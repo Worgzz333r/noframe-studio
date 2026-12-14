@@ -758,13 +758,13 @@
           </div>
         </div>
 
-        <div class="flex flex-col sm:flex-row items-stretch gap-2.5">
-          <button type="button" id="btn-enhance" data-action="edit-enhance" disabled class="btn btn-lg btn-secondary sm:flex-1 min-w-0 flex items-center justify-center gap-2 disabled:opacity-40 disabled:cursor-not-allowed" title="Enter a prompt instruction first">
+        <div class="fs-gen-action-row">
+          <button type="button" id="btn-enhance" data-action="edit-enhance" disabled class="btn btn-lg btn-secondary fs-gen-enhance-btn min-w-0 flex items-center justify-center gap-2 disabled:opacity-40 disabled:cursor-not-allowed" title="Enter a prompt instruction first">
             <svg id="btn-enhance-ico-spark" class="w-4 h-4 text-[var(--fs-acc)] flex-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5l1.8 5.2L19 12l-5.2 1.8L12 19l-1.8-5.2L5 12l5.2-1.8z"/></svg>
             <svg id="btn-enhance-ico-cancel" class="w-4 h-4 flex-none hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
             <span id="btn-enhance-label" class="truncate">Enhance Prompt</span>
           </button>
-          <div class="flex items-stretch gap-1.5 sm:flex-[1.28] min-w-0">
+          <div class="fs-gen-primary-wrap flex items-stretch gap-1.5 min-w-0">
             <button type="button" id="btn-generate" data-action="edit-generate" class="btn btn-lg btn-primary flex-1 min-w-0 flex items-center justify-center gap-2" title="Generate with Qwen (Ctrl+Enter)">
               <svg id="btn-gen-ico-play" class="w-4 h-4 flex-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 4v16l13 -8z"/></svg>
               <svg id="btn-gen-ico-queue" class="w-4 h-4 flex-none hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg>
@@ -1757,12 +1757,12 @@
               <div class="flex items-center gap-2 shrink-0 flex-wrap">
                 <span id="set-models-summary-pill" class="fs-preflight-summary">Scanning…</span>
                 <label id="set-dl-speed-wrap"
-                       class="flex items-center gap-1.5 h-7 px-2.5 rounded-lg border border-[var(--fs-line)] bg-[var(--fs-field)] focus-within:border-[var(--fs-acc)] text-xs font-mono transition-colors"
+                       class="fs-dl-speed-wrap flex items-center gap-1.5 h-7 px-2.5 rounded-lg border border-[var(--fs-line)] bg-[var(--fs-field)] text-xs font-mono transition-colors"
                        title="Leave empty for Auto (slow-start adaptive 15–50 MB/s); enter 1–500 MB/s for a fixed limit">
                   <span class="text-[var(--fs-mut)] select-none">Speed</span>
                   <input id="set-dl-speed-input" type="text" inputmode="numeric" placeholder="Auto"
                          autocomplete="off" spellcheck="false" maxlength="3"
-                         class="w-10 bg-transparent text-center text-xs font-mono text-[var(--fs-text-hi)] placeholder:text-[var(--fs-acc)] focus:outline-none" />
+                         class="fs-dl-speed-input w-10 text-center text-xs font-mono text-[var(--fs-text-hi)]" />
                   <span class="text-[var(--fs-mut)] select-none">MB/s</span>
                 </label>
                 <button type="button" data-action="models-refresh" class="btn btn-sm btn-secondary text-xs !h-7 btn-compact flex items-center gap-1.5">

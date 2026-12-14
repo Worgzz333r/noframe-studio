@@ -1181,3 +1181,21 @@ class TestModelsManager(unittest.TestCase):
             remaining_cats = {d["catalog_id"] for d in mgr.list_downloads()}
             self.assertNotIn(cat_item["id"], remaining_cats)
             self.assertNotIn(sam_def["catalog_id"], remaining_cats)
+
+            # Cancelling a partially downloaded SAM 2.1 bundle (finished sub-file + .part) removes both & never resurrects
+            sam_finished_sub = sam_dir / sam_def["files"][0][0].replace("/", os.sep)
+            sam_finished_sub.parent.mkdir(parents=True, exist_ok=True)
+            sam_finished_sub.write_bytes(b"already-fetched-onnx")
+            sam_sub_part2 = sam_dir / (sam_def["files"][1][0].replace("/", os.sep) + ".part")
+            sam_sub_part2.parent.mkdir(parents=True, exist_ok=True)
+            sam_sub_part2.write_bytes(b"half-onnx")
+
+            self.assertGreaterEqual(mgr.hydrate_partials_from_disk(), 1)
+            sam_dl = next(d for d in mgr.list_downloads() if d["catalog_id"] == sam_def["catalog_id"])
+            cancelled = mgr.cancel_download(sam_dl["id"])
+            self.assertIsNotNone(cancelled)
+            self.assertEqual(cancelled["status"], "cancelled")
+            self.assertFalse(sam_finished_sub.exists())
+            self.assertFalse(sam_sub_part2.exists())
+            self.assertEqual(mgr.hydrate_partials_from_disk(), 0)
+            self.assertNotIn(sam_def["catalog_id"], {d["catalog_id"] for d in mgr.list_downloads()})

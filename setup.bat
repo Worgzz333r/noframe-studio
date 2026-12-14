@@ -15,25 +15,21 @@ echo   [%DATE% %TIME%] NoFrame Studio - Setup
 echo ==================================================
 echo.
 
-if exist ".venv\Scripts\python.exe" (
-  if exist ".venv\.setup_ok" (
-    if exist ".venv\.req_hash" (
-      ".venv\Scripts\python.exe" -c "import sys" >nul 2>&1
-      if not errorlevel 1 (
-        set "CUR_REQ_HASH="
-        for /f "delims=" %%H in ('".venv\Scripts\python.exe" -c "import hashlib, pathlib; print(hashlib.sha256(pathlib.Path('requirements.txt').read_bytes()).hexdigest())" 2^>nul') do set "CUR_REQ_HASH=%%H"
-        set "OLD_REQ_HASH="
-        set /p OLD_REQ_HASH=<".venv\.req_hash"
-        if defined CUR_REQ_HASH (
-          if /i "%CUR_REQ_HASH%"=="%OLD_REQ_HASH%" (
-            echo [1-2/3] Dependencies unchanged - keeping existing .venv.
-            goto check_config
-          )
-        )
-      )
-    )
-  )
-)
+if not exist ".venv\Scripts\python.exe" goto need_setup
+if not exist ".venv\.setup_ok" goto need_setup
+if not exist ".venv\.req_hash" goto need_setup
+".venv\Scripts\python.exe" -c "import sys" >nul 2>&1
+if errorlevel 1 goto need_setup
+set "CUR_REQ_HASH="
+for /f "delims=" %%H in ('".venv\Scripts\python.exe" -c "import hashlib, pathlib; print(hashlib.sha256(pathlib.Path('requirements.txt').read_bytes()).hexdigest())" 2^>nul') do set "CUR_REQ_HASH=%%H"
+set "OLD_REQ_HASH="
+set /p OLD_REQ_HASH=<".venv\.req_hash"
+if not defined CUR_REQ_HASH goto need_setup
+if /i not "%CUR_REQ_HASH%"=="%OLD_REQ_HASH%" goto need_setup
+echo [1-2/3] Dependencies unchanged - keeping existing .venv.
+goto check_config
+
+:need_setup
 
 if exist ".venv\.setup_ok" del /f /q ".venv\.setup_ok" >nul 2>&1
 
