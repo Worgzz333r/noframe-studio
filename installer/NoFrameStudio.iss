@@ -49,6 +49,9 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
 
+[Dirs]
+Name: "{app}\logs"
+
 [Files]
 Source: "..\app_comfy.py"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\fs_tray.py"; DestDir: "{app}"; Flags: ignoreversion
@@ -74,7 +77,7 @@ Name: "{autoprograms}\{#MyAppName}\Uninstall {#MyAppName}"; Filename: "{uninstal
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{sys}\wscript.exe"; Parameters: """{app}\noframe_studio.vbs"" --splash"; WorkingDir: "{app}"; IconFilename: "{app}\noframe_studio.ico"; Tasks: desktopicon
 
 [Run]
-Filename: "{cmd}"; Parameters: "/C ""if not exist ""{app}\logs"" mkdir ""{app}\logs"" & ""{app}\setup.bat"" {code:GetSetupParams} > ""{app}\logs\setup_log.txt"" 2>&1"""; WorkingDir: "{app}"; StatusMsg: "Setting up isolated Python 3.12 runtime and dependencies..."; Flags: runhidden waituntilterminated
+Filename: "{cmd}"; Parameters: "/C """"{app}\setup.bat"" {code:GetSetupParams} > ""{app}\logs\setup_log.txt"" 2>&1"""; WorkingDir: "{app}"; StatusMsg: "Setting up isolated Python 3.12 runtime and dependencies..."; Flags: runhidden waituntilterminated
 Filename: "{sys}\wscript.exe"; Parameters: """{app}\noframe_studio.vbs"" --splash"; WorkingDir: "{app}"; Description: "Launch {#MyAppName}"; Flags: postinstall nowait skipifsilent; Check: HasVenvReady
 
 [UninstallDelete]

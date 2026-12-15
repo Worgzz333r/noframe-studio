@@ -21,7 +21,7 @@ if not exist ".venv\.req_hash" goto need_setup
 ".venv\Scripts\python.exe" -c "import sys" >nul 2>&1
 if errorlevel 1 goto need_setup
 set "CUR_REQ_HASH="
-for /f "delims=" %%H in ('".venv\Scripts\python.exe" -c "import hashlib, pathlib; print(hashlib.sha256(pathlib.Path('requirements.txt').read_bytes()).hexdigest())" 2^>nul') do set "CUR_REQ_HASH=%%H"
+for /f "delims=" %%H in ('.venv\Scripts\python.exe -c "import hashlib, pathlib; print(hashlib.sha256(pathlib.Path('requirements.txt').read_bytes()).hexdigest())" 2^>nul') do set "CUR_REQ_HASH=%%H"
 set "OLD_REQ_HASH="
 set /p OLD_REQ_HASH=<".venv\.req_hash"
 if not defined CUR_REQ_HASH goto need_setup

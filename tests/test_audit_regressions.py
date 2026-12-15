@@ -1016,6 +1016,12 @@ class TestAuditRegressions(unittest.TestCase):
         self.assertIn('Type: dirifempty; Name: "{autoprograms}\\{#MyAppName}"', iss_text)
         self.assertIn("function ShouldSkipPage(", iss_text)
         self.assertIn("function UpdateReadyMemo(", iss_text)
+        norm_iss = iss_text.replace("\r\n", "\n")
+        self.assertIn('[Dirs]\nName: "{app}\\logs"', norm_iss)
+        self.assertNotIn('if not exist ""{app}\\logs""', norm_iss)
+
+        setup_bat = (Path(__file__).resolve().parents[1] / "setup.bat").read_text(encoding="utf-8")
+        self.assertIn("for /f \"delims=\" %%H in ('.venv\\Scripts\\python.exe -c", setup_bat)
 
         m = re.search(r"procedure WriteAppConfig;.*?SaveStringToFile", iss_text, flags=re.S)
         self.assertIsNotNone(m, "WriteAppConfig block not found")
