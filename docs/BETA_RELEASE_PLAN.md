@@ -74,6 +74,11 @@
    - **Wave 2 передрелізних доопрацювань:** зафіксовано перевірений тег ComfyUI `v0.47.0` у `env_installer.py`, відновлення недокачаних `.part` при рестарті, 1-клік CTA `Load Starter Pack` в порожніх Pills/Sliders, батч-варіації `×1 / ×2 / ×4`, live sampling preview (`--preview-method auto` + `Latent2RGB`, `0 MB` зайвого VRAM), знижено контекст `-c 4096` + idle VRAM guard для профілю `8gb`, і додано `actions/attest-build-provenance@v2` у `release.yml`.
 4. **Залишилось вручну (Release Sign-off):**
    - Прогнати зібраний `dist\NoFrameStudio-Setup-0.1.0-beta.1.exe` на чистій Windows-машині / ноуті (перевірка завантаження з новим pacing, інстал + апдейт + тихий деінстал), прогнати VirusTotal на `.exe`, оновити скріншоти у `docs/screenshots/` за потреби і виставити тег `v0.1.0-beta.1`.
+   - **Увага:** локальний `dist\NoFrameStudio-Setup-0.1.0-beta.1.exe` від 14.12 застарів (зібраний до `2e5dc76` і до незакомічених змін 15.12). Для релізу й smoke-тесту брати тільки CI-артефакт, зібраний із тегу.
+5. **Оновлення 2026-12-15:**
+   - Профіль `4gb` (`4–6 GB · Ultra-Low`) перевірено наживо на ноуті з 4 ГБ VRAM.
+   - Дубль перевірки моделей (`routes_system` / `fs_tray`) винесено в `config.missing_comfy_models` / `config.find_comfy_model_file`; SSE-цикл `system_stats` кешує readiness на 10 с.
+   - Трей при помилці перевірки моделей тепер fail-closed (автостарт ComfyUI пропускається з логом `[FS] comfy: auto-start skipped (...)`).
 
 ---
 

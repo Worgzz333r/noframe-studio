@@ -477,6 +477,52 @@ def comfy_vae() -> str:
     return val or str(DEFAULT_APP_CONFIG["comfy_vae"])
 
 
+COMFY_REQUIRED_MODEL_FOLDERS: dict[str, tuple[str, ...]] = {
+    "unet": ("models/diffusion_models", "models/unet"),
+    "clip": ("models/text_encoders", "models/clip"),
+    "vae": ("models/vae",),
+}
+
+
+def find_comfy_model_file(base_dir: str, rel_folders: tuple[str, ...], filename: str) -> str | None:
+    """Locate a ComfyUI model file directly or recursively under rel_folders."""
+    if not base_dir or not filename or not os.path.isdir(base_dir):
+        return None
+    target = os.path.basename(filename).lower()
+    for rel in rel_folders:
+        folder = os.path.join(base_dir, rel)
+        if not os.path.isdir(folder):
+            continue
+        direct = os.path.join(folder, filename)
+        if os.path.isfile(direct):
+            return direct
+        try:
+            for root, _dirs, files in os.walk(folder):
+                for fname in files:
+                    if fname.lower() == target:
+                        return os.path.join(root, fname)
+        except OSError:
+            continue
+    return None
+
+
+def missing_comfy_models(cdir: str) -> list[str]:
+    """Return slot keys ('unet', 'clip', 'vae') whose configured file is not found."""
+    missing: list[str] = []
+    for slot, fname in (("unet", comfy_unet()), ("clip", comfy_clip()), ("vae", comfy_vae())):
+        cleaned = (fname or "").strip()
+        if not cleaned:
+            missing.append(slot)
+            continue
+        if os.path.isabs(cleaned):
+            if not os.path.isfile(cleaned):
+                missing.append(slot)
+            continue
+        if not find_comfy_model_file(cdir, COMFY_REQUIRED_MODEL_FOLDERS[slot], cleaned):
+            missing.append(slot)
+    return missing
+
+
 def comfy_upscaler() -> str:
     val = str(cfg("comfy_upscaler", DEFAULT_APP_CONFIG["comfy_upscaler"]) or "").strip()
     return val or str(DEFAULT_APP_CONFIG["comfy_upscaler"])

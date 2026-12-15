@@ -350,6 +350,134 @@ class DownloadConflictError(RuntimeError):
     """Raised when the requested model file is already downloading or already exists."""
 
 
+class EngineNotInstalledError(RuntimeError):
+    """Raised when downloading models whose runtime engine (ComfyUI / llama.cpp) is not installed."""
+
+
+def is_comfy_engine_installed() -> bool:
+    cdir = config.comfy_dir()
+    return bool(cdir and os.path.isfile(os.path.join(cdir, "main.py")))
+
+
+def is_llm_engine_installed() -> bool:
+    ldir = config.llm_dir()
+    return bool(ldir and os.path.isfile(os.path.join(ldir, "llama-server.exe")))
+
+
+class _InstallTransferCoordinator:
+    """Serialize heavy runtime installs and model downloads so they never contend on disk/network."""
+
+    def __init__(self) -> None:
+        self._cond = threading.Condition()
+        self._engine_exec_lock = threading.Lock()
+        self._exec_holder: str | None = None
+        self._active_env_targets: set[str] = set()
+        self._active_model_transfers = 0
+
+    def _wake_downloader(self) -> None:
+        dl = _DOWNLOADER
+        if dl is not None:
+            dl._wake_event.set()
+
+    def mark_env_job_queued(self, target: str) -> None:
+        with self._cond:
+            self._active_env_targets.add(target)
+            self._cond.notify_all()
+
+    def mark_env_job_finished(self, target: str) -> None:
+        with self._cond:
+            self._active_env_targets.discard(target)
+            self._cond.notify_all()
+        self._wake_downloader()
+
+    def is_env_target_active(self, target: str) -> bool:
+        with self._cond:
+            return target in self._active_env_targets
+
+    def has_any_env_active(self) -> bool:
+        with self._cond:
+            return bool(self._active_env_targets)
+
+    def acquire_env_execution_slot(
+        self,
+        target: str,
+        cancel_ev: threading.Event,
+        on_waiting: Callable[[str], None] | None = None,
+    ) -> None:
+        acquired = self._engine_exec_lock.acquire(blocking=False)
+        if not acquired:
+            if on_waiting:
+                on_waiting("Queued — waiting for active installation…")
+            while not self._engine_exec_lock.acquire(timeout=0.25):
+                if cancel_ev.is_set():
+                    raise InterruptedError("Cancelled")
+
+        try:
+            with self._cond:
+                need_wait = self._active_model_transfers > 0
+            if need_wait and on_waiting:
+                on_waiting("Queued — waiting for active model download…")
+            with self._cond:
+                while self._active_model_transfers > 0:
+                    if cancel_ev.is_set():
+                        raise InterruptedError("Cancelled")
+                    self._cond.wait(timeout=0.25)
+                self._exec_holder = target
+        except Exception:
+            try:
+                self._engine_exec_lock.release()
+            except RuntimeError:
+                pass
+            raise
+
+    def release_env_execution_slot(self, target: str) -> None:
+        should_release = False
+        with self._cond:
+            if self._exec_holder == target:
+                self._exec_holder = None
+                should_release = True
+            self._cond.notify_all()
+        if should_release:
+            try:
+                self._engine_exec_lock.release()
+            except RuntimeError:
+                pass
+        self._wake_downloader()
+
+    def try_begin_model_transfer(self) -> bool:
+        with self._cond:
+            if self._active_env_targets:
+                return False
+            self._active_model_transfers += 1
+            return True
+
+    def end_model_transfer(self) -> None:
+        with self._cond:
+            if self._active_model_transfers > 0:
+                self._active_model_transfers -= 1
+            self._cond.notify_all()
+
+
+_COORD = _InstallTransferCoordinator()
+
+
+def is_group_busy(group: str) -> bool:
+    """Return True if an engine install or any model download for `group` ('comfy'|'llm') is active."""
+    grp = (group or "").strip().lower()
+    if grp not in ("comfy", "llm"):
+        return False
+    if _COORD.is_env_target_active(grp):
+        return True
+    dl = get_downloader()
+    for rec in dl.list_downloads():
+        if rec.get("status") not in ("queued", "downloading", "pausing", "cancelling"):
+            continue
+        slot_def = MODEL_SLOTS.get(str(rec.get("slot") or ""))
+        if slot_def and slot_def.get("group") == grp:
+            return True
+    return False
+
+
 def get_active_model_map() -> dict[str, str]:
     return {
         "unet": config.comfy_unet(),
@@ -1218,6 +1346,7 @@ class ModelDownloadManager:
         slot: str | None = None,
         filename: str | None = None,
         activate: bool = True,
+        require_engine: bool = False,
     ) -> dict[str, Any]:
         cat_id = (catalog_id or "").strip() or None
         expected_total = 0
@@ -1246,6 +1375,13 @@ class ModelDownloadManager:
             label = safe_filename
 
         slot_def = MODEL_SLOTS[slot_id]
+        if require_engine:
+            grp = slot_def["group"]
+            if grp == "comfy" and not (is_comfy_engine_installed() or _COORD.is_env_target_active("comfy")):
+                raise EngineNotInstalledError("Install ComfyUI engine first before downloading ComfyUI models.")
+            if grp == "llm" and not (is_llm_engine_installed() or _COORD.is_env_target_active("llm")):
+                raise EngineNotInstalledError("Install llama.cpp first before downloading LLM Prompt Enhancer models.")
+
         base_dir = _slot_base_dir(slot_id)
         if not base_dir or base_dir.startswith(("\\\\", "//")):
             raise ValueError(f"Configured base folder for '{slot_def['group']}' is invalid")
@@ -1288,6 +1424,7 @@ class ModelDownloadManager:
                 "dest_path": dest_path,
                 "part_path": part_path,
                 "activate": bool(activate),
+                "require_engine": bool(require_engine),
                 "status": "queued",
                 "downloaded_bytes": part_bytes,
                 "total_bytes": expected_total,
@@ -1519,7 +1656,7 @@ class ModelDownloadManager:
             cur = parent
         return cur or os.path.abspath(path)
 
-    def enqueue_pack(self, pack: str = "required") -> dict[str, Any]:
+    def enqueue_pack(self, pack: str = "required", *, require_engine: bool = False) -> dict[str, Any]:
         """Enqueue a curated model pack ('required' or 'llm'), skipping installed or active items."""
         pack_key = (pack or "").strip().lower()
         if pack_key == "required":
@@ -1530,6 +1667,12 @@ class ModelDownloadManager:
             catalog_ids = ["huihui_qwen3vl_4b_ablit_q4", "qwen3vl_4b_mmproj_f16"]
         else:
             raise ValueError(f"Unknown model pack: {pack}")
+
+        if require_engine:
+            if pack_key == "required" and not (is_comfy_engine_installed() or _COORD.is_env_target_active("comfy")):
+                raise EngineNotInstalledError("Install ComfyUI engine first before downloading Qwen 2.1 models.")
+            if pack_key == "llm" and not (is_llm_engine_installed() or _COORD.is_env_target_active("llm")):
+                raise EngineNotInstalledError("Install llama.cpp first before downloading LLM Prompt Enhancer models.")
 
         active_map = get_active_model_map()
         to_enqueue: list[tuple[str, str, int]] = []
@@ -1595,6 +1738,17 @@ class ModelDownloadManager:
             prev_anc, prev_bytes = drive_needs.get(drive_key, (anc, 0))
             drive_needs[drive_key] = (prev_anc, prev_bytes + remaining)
 
+        if pack_key == "required" and _COORD.is_env_target_active("comfy") and to_enqueue:
+            anc = self._existing_ancestor(config.comfy_dir() or to_enqueue[0][1])
+            drive_key = os.path.splitdrive(anc)[0].lower() or anc
+            prev_anc, prev_bytes = drive_needs.get(drive_key, (anc, 0))
+            drive_needs[drive_key] = (prev_anc, prev_bytes + 6 * (1024 ** 3))
+        elif pack_key == "llm" and _COORD.is_env_target_active("llm") and to_enqueue:
+            anc = self._existing_ancestor(config.llm_dir() or to_enqueue[0][1])
+            drive_key = os.path.splitdrive(anc)[0].lower() or anc
+            prev_anc, prev_bytes = drive_needs.get(drive_key, (anc, 0))
+            drive_needs[drive_key] = (prev_anc, prev_bytes + 512 * (1024 ** 2))
+
         for anc, total_remaining in drive_needs.values():
             if total_remaining <= 0:
                 continue
@@ -1607,7 +1761,7 @@ class ModelDownloadManager:
         downloads: list[dict[str, Any]] = []
         for cid, _dest_dir, _remaining in to_enqueue:
             try:
-                dl = self.enqueue(catalog_id=cid, activate=True)
+                dl = self.enqueue(catalog_id=cid, activate=True, require_engine=require_engine)
                 downloads.append(dl)
             except DownloadConflictError as exc:
                 item = _CATALOG_BY_ID[cid]
@@ -1716,20 +1870,49 @@ class ModelDownloadManager:
     def _worker_loop(self) -> None:
         _set_current_thread_below_normal()
         while not self._stop_event.is_set():
-            dl_id: str | None = None
+            has_runnable = False
             with self._lock:
-                while self._queue:
-                    cand = self._queue.popleft()
+                for cand in self._queue:
                     rec = self._items.get(cand)
                     ev = self._cancel_events.get(cand)
                     if rec and rec["status"] == "queued" and (not ev or not ev.is_set()):
-                        dl_id = cand
+                        has_runnable = True
                         break
-            if not dl_id:
+            if not has_runnable:
                 self._wake_event.wait(timeout=0.5)
                 self._wake_event.clear()
                 continue
-            self._download_item(dl_id)
+
+            if not _COORD.try_begin_model_transfer():
+                with self._lock:
+                    for cand in self._queue:
+                        rec = self._items.get(cand)
+                        ev = self._cancel_events.get(cand)
+                        if rec and rec["status"] == "queued" and (not ev or not ev.is_set()):
+                            if rec.get("detail") != "Waiting for engine installation…":
+                                rec["detail"] = "Waiting for engine installation…"
+                                rec["updated_at"] = time.time()
+                                self._emit(rec)
+                            break
+                self._wake_event.wait(timeout=0.4)
+                self._wake_event.clear()
+                continue
+
+            dl_id: str | None = None
+            try:
+                with self._lock:
+                    while self._queue:
+                        cand = self._queue.popleft()
+                        rec = self._items.get(cand)
+                        ev = self._cancel_events.get(cand)
+                        if rec and rec["status"] == "queued" and (not ev or not ev.is_set()):
+                            dl_id = cand
+                            break
+                if not dl_id:
+                    continue
+                self._download_item(dl_id)
+            finally:
+                _COORD.end_model_transfer()
 
     def _probe_download_head(self, url: str) -> tuple[int, str | None]:
         """Lightweight HEAD probe to fetch total size and X-Linked-Etag SHA256."""
@@ -2438,6 +2621,8 @@ class ModelDownloadManager:
             else:
                 is_discard = None
                 rec["status"] = "downloading"
+                if rec.get("detail") == "Waiting for engine installation…":
+                    rec["detail"] = ""
                 rec["error"] = ""
                 rec["updated_at"] = time.time()
                 self._emit(rec)
@@ -2452,6 +2637,26 @@ class ModelDownloadManager:
         if rec_snap.get("sam2_files"):
             self._download_sam2_bundle(dl_id, rec_snap, cancel_ev)
             return
+
+        if rec_snap.get("require_engine"):
+            slot_group = MODEL_SLOTS[rec_snap["slot"]]["group"]
+            engine_ok = (
+                is_comfy_engine_installed()
+                if slot_group == "comfy"
+                else is_llm_engine_installed()
+            )
+            if not engine_ok:
+                with self._lock:
+                    rec = self._items.get(dl_id)
+                    if rec:
+                        rec["status"] = "error"
+                        rec["speed_mbps"] = 0.0
+                        rec["eta_s"] = None
+                        rec["detail"] = ""
+                        rec["error"] = "Engine installation did not complete — install the engine first."
+                        rec["updated_at"] = time.time()
+                        self._emit(rec)
+                return
 
         url = rec_snap["url"]
         dest_dir = rec_snap["dest_dir"]
@@ -2781,6 +2986,7 @@ def build_inventory() -> dict[str, Any]:
             "comfy_ready": comfy_ready,
             "comfy_total": len(comfy_req_slots),
             "all_comfy_ready": comfy_ready == len(comfy_req_slots),
+            "comfy_engine_ok": is_comfy_engine_installed(),
             "llm_ready": llm_ready,
             "llm_total": len(llm_slots),
             "llm_exe_ok": llm_exe_ok,

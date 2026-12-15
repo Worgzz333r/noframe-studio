@@ -111,7 +111,9 @@ class TestModelsManager(unittest.TestCase):
             "models/upscale_models",
         ):
             (self._comfy_dir / sub).mkdir(parents=True, exist_ok=True)
+        (self._comfy_dir / "main.py").write_bytes(b"# comfy stub\n")
         (self._llm_dir / "models").mkdir(parents=True, exist_ok=True)
+        (self._llm_dir / "llama-server.exe").write_bytes(b"exe")
         self._hist_dir.mkdir(parents=True, exist_ok=True)
 
         self._q = queue_mod.JobQueue(
@@ -1411,4 +1413,55 @@ class TestModelsManager(unittest.TestCase):
             self.assertEqual(res_fb, ("ok", 100, 100))
             m_fb.assert_called_once()
         finally:
+            mgr.stop(timeout=2.0)
+
+    def test_api_blocks_model_download_until_engine_installed_or_installing(self) -> None:
+        (self._llm_dir / "llama-server.exe").unlink(missing_ok=True)
+        (self._comfy_dir / "main.py").unlink(missing_ok=True)
+
+        mgr = models_manager.ModelDownloadManager()
+        coord = models_manager._COORD
+        try:
+            with mock.patch("fs.core.models_manager.get_downloader", return_value=mgr):
+                r_llm = self.client.post(
+                    "/api/models/download",
+                    headers=HEADERS,
+                    json={"catalog_id": "huihui_qwen3vl_4b_ablit_q4", "activate": True},
+                )
+                self.assertEqual(r_llm.status_code, 409)
+                self.assertEqual(r_llm.json().get("error"), "missing_engine")
+
+                r_pack = self.client.post(
+                    "/api/models/download-pack",
+                    headers=HEADERS,
+                    json={"pack": "required"},
+                )
+                self.assertEqual(r_pack.status_code, 409)
+                self.assertEqual(r_pack.json().get("error"), "missing_engine")
+
+                # When llama.cpp install is active in _COORD, enqueue succeeds; if install fails before
+                # transfer starts, _download_item fails fast with missing-engine error.
+                coord.mark_env_job_queued("llm")
+                r_combo = self.client.post(
+                    "/api/models/download",
+                    headers=HEADERS,
+                    json={"catalog_id": "huihui_qwen3vl_4b_ablit_q4", "activate": True},
+                )
+                self.assertEqual(r_combo.status_code, 200)
+                dl_id = r_combo.json()["download"]["id"]
+                coord.mark_env_job_finished("llm")
+
+                deadline = time.monotonic() + 3.0
+                final_dl = None
+                while time.monotonic() < deadline:
+                    cur = next((d for d in mgr.list_downloads() if d["id"] == dl_id), None)
+                    if cur and cur["status"] in ("done", "error"):
+                        final_dl = cur
+                        break
+                    time.sleep(0.03)
+                self.assertIsNotNone(final_dl)
+                self.assertEqual(final_dl["status"], "error")
+                self.assertIn("Engine installation", final_dl["error"])
+        finally:
+            coord.mark_env_job_finished("llm")
             mgr.stop(timeout=2.0)

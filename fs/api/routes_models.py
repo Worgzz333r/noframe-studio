@@ -55,8 +55,11 @@ async def post_models_download(body: ModelDownloadBody):
             slot=body.slot,
             filename=body.filename,
             activate=body.activate,
+            require_engine=True,
         )
         return {"ok": True, "download": dl}
+    except models_manager.EngineNotInstalledError as exc:
+        return JSONResponse({"ok": False, "error": "missing_engine", "message": str(exc)}, status_code=409)
     except models_manager.DownloadConflictError as exc:
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=409)
     except ValueError as exc:
@@ -71,8 +74,11 @@ async def post_models_download_pack(body: ModelPackBody):
         res = await asyncio.to_thread(
             models_manager.get_downloader().enqueue_pack,
             pack=body.pack,
+            require_engine=True,
         )
         return res
+    except models_manager.EngineNotInstalledError as exc:
+        return JSONResponse({"ok": False, "error": "missing_engine", "message": str(exc)}, status_code=409)
     except ValueError as exc:
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
     except OSError as exc:

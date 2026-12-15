@@ -8,7 +8,7 @@ NoFrame Studio is a local **Windows** image generation and masked editing studio
 
 - **OS:** Windows 10 / Windows 11 (64-bit)
 - **Runtime:** [Microsoft Visual C++ 2015–2022 Redistributable (x64)](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist) (already present on most PCs; checked in **Settings → Diagnostics & Advanced**)
-- **GPU:** NVIDIA GPU with **8 GB+ VRAM** (12 GB+ recommended for higher resolutions). GPUs under 8 GB VRAM (e.g., 4–6 GB laptops) are experimental and rely heavily on RAM offload — on `<6.5 GB` GPUs, the optional LLM Sidecar auto-start is disabled by default.
+- **GPU:** NVIDIA GPU with **8 GB+ VRAM** (12 GB+ recommended for higher resolutions). GPUs under 8 GB VRAM (e.g., 4–6 GB laptops) use the `4–6 GB · Ultra-Low` VRAM profile (verified on a 4 GB VRAM laptop) and rely heavily on RAM offload — the optional LLM Sidecar runs CPU-only in this profile, and on `<6.5 GB` GPUs its auto-start is disabled by default.
 - **Python:** Not required for the Windows installer (bundles `uv` and an isolated Python 3.12 runtime). Only needed for manual source/ZIP installs (Python **3.10+** in `PATH`).
 - **ComfyUI:** **ComfyUI 0.43+** (or a recent `main` checkout) with native **Qwen Image 2.1** nodes (`TextEncodeQwenImage21` and `QwenImage21Cache` in `comfy_extras/nodes_qwen.py`). You can install ComfyUI in 1 click directly from **Settings → Engines & GPU** inside NoFrame Studio.
 

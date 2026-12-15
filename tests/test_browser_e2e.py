@@ -263,39 +263,26 @@ class TestBrowserE2E(unittest.TestCase):
         base_url = f"http://127.0.0.1:{self._app_port}/"
         cdp.call("Page.navigate", {"url": base_url})
 
-        # Wait for boot, onboarding banner, and Quick Setup hydration
-        ready = cdp.eval_js(
+        # Wait for boot autofocus onto Settings + Quick Setup card, with banner hidden while on Settings
+        qs_info = cdp.eval_js(
             """
             (async () => {
               const deadline = Date.now() + 8000;
               while (Date.now() < deadline) {
-                const b = document.getElementById('fs-onboarding-banner');
-                const cta = document.getElementById('fs-onboarding-cta');
-                if (b && !b.classList.contains('hidden') && cta && cta.textContent.trim().length > 0) {
-                  return { bannerText: document.getElementById('fs-onboarding-text')?.textContent || '', ctaText: cta.textContent.trim() };
-                }
-                await new Promise(r => setTimeout(r, 60));
-              }
-              return null;
-            })()
-            """
-        )
-        self.assertIsNotNone(ready, "Onboarding banner did not appear for missing ComfyUI")
-
-        # Click onboarding CTA -> switches to Settings and renders 3-step Quick Setup card
-        qs_info = cdp.eval_js(
-            """
-            (async () => {
-              document.getElementById('fs-onboarding-cta').click();
-              const deadline = Date.now() + 6000;
-              while (Date.now() < deadline) {
                 const page = document.getElementById('page-settings');
                 const card = document.getElementById('set-quick-setup-card');
                 const pill = card?.querySelector('.fs-qs-pill');
-                if (page?.classList.contains('tab-active') && card && !card.classList.contains('hidden') && pill) {
+                const banner = document.getElementById('fs-onboarding-banner');
+                if (
+                  page?.classList.contains('tab-active')
+                  && card && !card.classList.contains('hidden')
+                  && pill
+                  && banner?.classList.contains('hidden')
+                ) {
                   return {
                     pill: pill.textContent.trim(),
                     stepCount: card.querySelectorAll('.fs-qs-step').length,
+                    bannerHiddenOnSettings: true,
                   };
                 }
                 await new Promise(r => setTimeout(r, 60));
@@ -304,9 +291,12 @@ class TestBrowserE2E(unittest.TestCase):
             })()
             """
         )
-        self.assertEqual(qs_info, {"pill": "0 / 3 complete", "stepCount": 3})
+        self.assertEqual(
+            qs_info,
+            {"pill": "0 / 3 complete", "stepCount": 3, "bannerHiddenOnSettings": True},
+        )
 
-        # Switch to Settings -> Models and verify Speed input saves 25 -> 0 (Auto)
+        # Switch to Settings -> Models and verify Speed input saves 25 -> 0 (Auto) + model downloads disabled without engine
         speed_roundtrip = cdp.eval_js(
             """
             (async () => {
@@ -315,6 +305,11 @@ class TestBrowserE2E(unittest.TestCase):
               const sec = document.getElementById('set-sec-models');
               const inp = document.getElementById('set-dl-speed-input');
               if (!sec?.classList.contains('active') || !inp) return { ok: false, reason: 'models_not_active' };
+
+              const qwenDlBtns = Array.from(
+                document.querySelectorAll('[data-model-group="qwen"] [data-action="model-download"]')
+              );
+              const qwenDlAllDisabled = qwenDlBtns.length > 0 && qwenDlBtns.every(b => b.disabled === true);
 
               inp.value = '25';
               inp.dispatchEvent(new Event('change', { bubbles: true }));
@@ -326,11 +321,20 @@ class TestBrowserE2E(unittest.TestCase):
               await new Promise(r => setTimeout(r, 350));
               const cfg2 = await (await fetch('/api/config')).json();
 
-              return { ok: true, v1: cfg1.download_speed_limit_mbps, v2: cfg2.download_speed_limit_mbps };
+              return {
+                ok: true,
+                v1: cfg1.download_speed_limit_mbps,
+                v2: cfg2.download_speed_limit_mbps,
+                qwenDlCount: qwenDlBtns.length,
+                qwenDlAllDisabled,
+              };
             })()
             """
         )
-        self.assertEqual(speed_roundtrip, {"ok": True, "v1": 25, "v2": 0})
+        self.assertEqual(speed_roundtrip["ok"], True)
+        self.assertEqual(speed_roundtrip["v1"], 25)
+        self.assertEqual(speed_roundtrip["v2"], 0)
+        self.assertTrue(speed_roundtrip["qwenDlAllDisabled"], f"Expected Qwen model downloads disabled: {speed_roundtrip}")
 
         # Switch through remaining tabs and toggle Guide modal
         nav_ok = cdp.eval_js(
@@ -342,6 +346,9 @@ class TestBrowserE2E(unittest.TestCase):
                 await new Promise(r => setTimeout(r, 150));
                 results[tab] = document.getElementById('page-' + tab)?.classList.contains('tab-active') || false;
               }
+              const banner = document.getElementById('fs-onboarding-banner');
+              const cta = document.getElementById('fs-onboarding-cta');
+              results.bannerVisibleOnQwen = Boolean(banner && !banner.classList.contains('hidden') && cta && cta.textContent.trim().length > 0);
               document.querySelector('[data-action="open-guide"]').click();
               await new Promise(r => setTimeout(r, 100));
               results.guideOpen = document.getElementById('guide-modal')?.classList.contains('is-open') || false;
@@ -354,13 +361,25 @@ class TestBrowserE2E(unittest.TestCase):
         )
         self.assertEqual(
             nav_ok,
-            {"library": True, "studio": True, "qwen": True, "guideOpen": True, "guideClosed": True},
+            {
+                "library": True,
+                "studio": True,
+                "qwen": True,
+                "bannerVisibleOnQwen": True,
+                "guideOpen": True,
+                "guideClosed": True,
+            },
         )
 
-        # Verify batch x1/x2 selector and 1-click Starter Pack CTA on clean Qwen Edit tab
+        # Verify dependent buttons are disabled, batch x1/x2 selector still updates label, and Starter Pack CTA works
         qwen_actions = cdp.eval_js(
             """
             (async () => {
+              const genBtn = document.getElementById('btn-generate');
+              const autoEnh = document.getElementById('q-auto-enhance');
+              const genDisabled = Boolean(genBtn && genBtn.disabled === true);
+              const autoEnhanceDisabled = Boolean(autoEnh && autoEnh.disabled === true);
+
               const b2 = document.querySelector('#edit-batch-seg [data-action="edit-batch-count"][data-count="2"]');
               const b1 = document.querySelector('#edit-batch-seg [data-action="edit-batch-count"][data-count="1"]');
               b2.click();
@@ -374,17 +393,19 @@ class TestBrowserE2E(unittest.TestCase):
                 await new Promise(r => setTimeout(r, 40));
               }
               const demoBtn = document.querySelector('#edit-pills-container [data-action="edit-load-demo-pack"]');
-              if (!demoBtn) return { lbl2, lbl1, pillCount: -1 };
+              if (!demoBtn) return { genDisabled, autoEnhanceDisabled, lbl2, lbl1, pillCount: -1 };
               demoBtn.click();
               const d2 = Date.now() + 5000;
               while (Date.now() < d2 && document.querySelectorAll('#edit-pills-container [data-action="edit-toggle-pill"]').length === 0) {
                 await new Promise(r => setTimeout(r, 50));
               }
               const pillCount = document.querySelectorAll('#edit-pills-container [data-action="edit-toggle-pill"]').length;
-              return { lbl2, lbl1, pillCount };
+              return { genDisabled, autoEnhanceDisabled, lbl2, lbl1, pillCount };
             })()
             """
         )
+        self.assertTrue(qwen_actions["genDisabled"])
+        self.assertTrue(qwen_actions["autoEnhanceDisabled"])
         self.assertEqual(qwen_actions["lbl2"], "Generate ×2")
         self.assertEqual(qwen_actions["lbl1"], "Generate with Qwen")
         self.assertGreater(qwen_actions["pillCount"], 0)

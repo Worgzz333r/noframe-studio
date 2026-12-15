@@ -1070,6 +1070,167 @@ class TestAuditRegressions(unittest.TestCase):
             self.assertTrue(r3.json()["llm_ready"])
             self.assertEqual(r3.json()["llm_missing"], "")
 
+    def test_comfy_readiness_service_start_and_busy_path_guards(self) -> None:
+        from fs.core import comfy, models_manager
+
+        cdir = self._tmp / "comfy_guard"
+        (cdir / "models" / "diffusion_models").mkdir(parents=True, exist_ok=True)
+        (cdir / "models" / "text_encoders").mkdir(parents=True, exist_ok=True)
+        (cdir / "models" / "vae").mkdir(parents=True, exist_ok=True)
+        self.client.put(
+            "/api/config",
+            headers=HEADERS,
+            json={
+                "comfy_dir": str(cdir),
+                "comfy_python": str(cdir / ".venv" / "Scripts" / "python.exe"),
+                "comfy_unet": "u.safetensors",
+                "comfy_clip": "c.safetensors",
+                "comfy_vae": "v.safetensors",
+            },
+        )
+
+        with (
+            mock.patch.object(comfy, "check_comfy_online", return_value=False),
+            mock.patch.object(comfy, "check_llm_online", return_value=False),
+        ):
+            r_miss_eng = self.client.get("/api/system/status", headers=HEADERS)
+            self.assertEqual(r_miss_eng.status_code, 200)
+            self.assertFalse(r_miss_eng.json()["comfy_ready"])
+            self.assertEqual(r_miss_eng.json()["comfy_missing"], "missing_engine")
+
+            s_eng = self.client.post("/api/system/service/comfy/start", headers=HEADERS)
+            self.assertEqual(s_eng.status_code, 409)
+            self.assertEqual(s_eng.json()["error"], "missing_engine")
+
+            (cdir / "main.py").write_text("# stub", encoding="utf-8")
+            (cdir / ".venv" / "Scripts").mkdir(parents=True, exist_ok=True)
+            (cdir / ".venv" / "Scripts" / "python.exe").write_text("", encoding="utf-8")
+            r_miss_mod = self.client.get("/api/system/status", headers=HEADERS)
+            self.assertFalse(r_miss_mod.json()["comfy_ready"])
+            self.assertEqual(r_miss_mod.json()["comfy_missing"], "missing_models")
+
+            s_mod = self.client.post("/api/system/service/comfy/start", headers=HEADERS)
+            self.assertEqual(s_mod.status_code, 409)
+            self.assertEqual(s_mod.json()["error"], "missing_models")
+
+            (cdir / "models" / "diffusion_models" / "u.safetensors").write_text("u", encoding="utf-8")
+            (cdir / "models" / "text_encoders" / "c.safetensors").write_text("c", encoding="utf-8")
+            (cdir / "models" / "vae" / "v.safetensors").write_text("v", encoding="utf-8")
+            r_ok = self.client.get("/api/system/status", headers=HEADERS)
+            self.assertTrue(r_ok.json()["comfy_ready"])
+            self.assertEqual(r_ok.json()["comfy_missing"], "")
+
+        # Changing comfy_dir / llm_dir while group is busy returns HTTP 409
+        other_cdir = self._tmp / "comfy_other"
+        other_ldir = self._tmp / "llm_other"
+        with mock.patch.object(models_manager, "is_group_busy", side_effect=lambda g: g == "comfy"):
+            r_c_busy = self.client.put("/api/config", headers=HEADERS, json={"comfy_dir": str(other_cdir)})
+            self.assertEqual(r_c_busy.status_code, 409)
+            self.assertEqual(r_c_busy.json()["error"], "install_or_download_active")
+        with mock.patch.object(models_manager, "is_group_busy", side_effect=lambda g: g == "llm"):
+            r_l_busy = self.client.put("/api/config", headers=HEADERS, json={"llm_dir": str(other_ldir)})
+            self.assertEqual(r_l_busy.status_code, 409)
+            self.assertEqual(r_l_busy.json()["error"], "install_or_download_active")
+
+    def test_config_missing_comfy_models_variants(self) -> None:
+        cdir = self._tmp / "comfy_models_var"
+        (cdir / "models" / "diffusion_models" / "sub").mkdir(parents=True, exist_ok=True)
+        (cdir / "models" / "text_encoders").mkdir(parents=True, exist_ok=True)
+        (cdir / "models" / "vae").mkdir(parents=True, exist_ok=True)
+        abs_clip = self._tmp / "abs_clip.safetensors"
+
+        r_cfg = self.client.put(
+            "/api/config",
+            headers=HEADERS,
+            json={
+                "comfy_dir": str(cdir),
+                "comfy_unet": "u.safetensors",
+                "comfy_clip": "c.safetensors",
+                "comfy_vae": "v.safetensors",
+            },
+        )
+        self.assertEqual(r_cfg.status_code, 200)
+        # All 3 missing
+        self.assertEqual(config.missing_comfy_models(str(cdir)), ["unet", "clip", "vae"])
+
+        # Absolute path override (missing -> present)
+        with mock.patch.object(config, "comfy_clip", return_value=str(abs_clip)):
+            self.assertEqual(config.missing_comfy_models(str(cdir)), ["unet", "clip", "vae"])
+            abs_clip.write_text("clip", encoding="utf-8")
+            self.assertEqual(config.missing_comfy_models(str(cdir)), ["unet", "vae"])
+
+        # Nested subfolder match + all relative files present
+        (cdir / "models" / "diffusion_models" / "sub" / "u.safetensors").write_text("u", encoding="utf-8")
+        (cdir / "models" / "text_encoders" / "c.safetensors").write_text("c", encoding="utf-8")
+        (cdir / "models" / "vae" / "v.safetensors").write_text("v", encoding="utf-8")
+        self.assertEqual(config.missing_comfy_models(str(cdir)), [])
+
+        # Subfolder-prefixed config value matches via basename in os.walk
+        r_sub = self.client.put("/api/config", headers=HEADERS, json={"comfy_unet": "other/u.safetensors"})
+        self.assertEqual(r_sub.status_code, 200)
+        self.assertEqual(config.missing_comfy_models(str(cdir)), [])
+
+        # Empty name counts as missing
+        with mock.patch.object(config, "comfy_vae", return_value=""):
+            self.assertEqual(config.missing_comfy_models(str(cdir)), ["vae"])
+
+    def test_comfy_readiness_sse_cache_ttl_vs_uncached(self) -> None:
+        from fs.api import routes_system
+        from fs.core import comfy
+
+        cdir = self._tmp / "comfy_cache"
+        (cdir / "models" / "diffusion_models").mkdir(parents=True, exist_ok=True)
+        (cdir / "models" / "text_encoders").mkdir(parents=True, exist_ok=True)
+        (cdir / "models" / "vae").mkdir(parents=True, exist_ok=True)
+        (cdir / "main.py").write_text("# stub", encoding="utf-8")
+        (cdir / ".venv" / "Scripts").mkdir(parents=True, exist_ok=True)
+        (cdir / ".venv" / "Scripts" / "python.exe").write_text("", encoding="utf-8")
+
+        self.client.put(
+            "/api/config",
+            headers=HEADERS,
+            json={
+                "comfy_dir": str(cdir),
+                "comfy_python": str(cdir / ".venv" / "Scripts" / "python.exe"),
+                "comfy_unet": "u.safetensors",
+                "comfy_clip": "c.safetensors",
+                "comfy_vae": "v.safetensors",
+            },
+        )
+        routes_system._comfy_ready_cache = None
+        self.addCleanup(setattr, routes_system, "_comfy_ready_cache", None)
+
+        with mock.patch.object(comfy, "check_comfy_online", return_value=False):
+            # Populate cache with missing_models
+            self.assertEqual(routes_system._comfy_readiness(False, use_cache=True), (False, "missing_models"))
+
+            # Create files on disk while within TTL
+            (cdir / "models" / "diffusion_models" / "u.safetensors").write_text("u", encoding="utf-8")
+            (cdir / "models" / "text_encoders" / "c.safetensors").write_text("c", encoding="utf-8")
+            (cdir / "models" / "vae" / "v.safetensors").write_text("v", encoding="utf-8")
+
+            # Cached SSE call still sees stale value within TTL
+            self.assertEqual(routes_system._comfy_readiness(False, use_cache=True), (False, "missing_models"))
+            # Uncached check sees live state immediately and refreshes cache
+            self.assertEqual(routes_system._comfy_readiness(False, use_cache=False), (True, ""))
+            self.assertEqual(routes_system._comfy_readiness(False, use_cache=True), (True, ""))
+
+    def test_tray_comfy_models_ready_fail_closed_on_exception(self) -> None:
+        import fs_tray
+
+        self.addCleanup(setattr, fs_tray, "_last_comfy_models_note", None)
+        with (
+            mock.patch.object(fs_tray, "_maybe_reload_cfg"),
+            mock.patch.object(fs_tray._cfg, "missing_comfy_models", side_effect=OSError("boom")),
+        ):
+            self.assertFalse(fs_tray._comfy_models_ready(str(self._tmp)))
+
+        with (
+            mock.patch.object(fs_tray, "_maybe_reload_cfg"),
+            mock.patch.object(fs_tray._cfg, "missing_comfy_models", return_value=[]),
+        ):
+            self.assertTrue(fs_tray._comfy_models_ready(str(self._tmp)))
+
 
 if __name__ == "__main__":
     unittest.main()

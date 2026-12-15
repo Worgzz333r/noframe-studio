@@ -900,6 +900,27 @@ def _build_llm_cmd(ldir: str) -> tuple[list[str] | None, str | None]:
     return cmd, None
 
 
+_last_comfy_models_note: str | None = None
+
+
+def _comfy_models_ready(cdir: str) -> bool:
+    """Return True if all 3 required Qwen 2.1 models exist in cdir (fail-open only if _cfg unavailable)."""
+    global _last_comfy_models_note
+    if not _cfg or not cdir:
+        return True
+    try:
+        _maybe_reload_cfg()
+        missing = _cfg.missing_comfy_models(cdir)
+        note = ("missing " + ", ".join(missing)) if missing else None
+    except Exception as exc:
+        missing, note = ["?"], f"model check failed: {exc}"
+    if note != _last_comfy_models_note:
+        _last_comfy_models_note = note
+        if note:
+            print(f"[FS] comfy: auto-start skipped ({note})", flush=True)
+    return not missing
+
+
 def _start_comfy() -> bool:
     comfy_port = _get_service_port("comfy", COMFY_PORT)
     if _port_alive(comfy_port, "/queue") or _service_procs("comfy"):
@@ -1949,6 +1970,8 @@ class FSTray:
                     continue
                 cdir = _get_comfy_dir()
                 if not cdir or not os.path.isfile(os.path.join(cdir, "main.py")):
+                    continue
+                if not _comfy_models_ready(cdir):
                     continue
             if key == "llm":
                 if not auto_llm:

@@ -17,9 +17,11 @@ import { apiFetch, connectSSE } from './api.js';
 import {
   initSettings,
   registerSettingsNavCallbacks,
+  setInitialUrlHadHash,
   loadSettingsData,
   loadPreflight,
   dismissOnboardingBanner,
+  refreshOnboardingBannerVisibility,
   renderSystemStats,
   renderHeaderBusyDots,
   handleSettingsAction,
@@ -146,6 +148,7 @@ export function switchTab(tabKey, { animate = true } = {}) {
   } else if (tabKey === 'library') {
     loadLibraryData();
   }
+  refreshOnboardingBannerVisibility();
 }
 
 let guidePrevFocus = null;
@@ -282,6 +285,7 @@ function bindDelegatedActions() {
         toggleSection(actionEl.dataset.target, actionEl);
         break;
       case 'toggle-dropdown':
+        if (actionEl.disabled || actionEl.getAttribute('aria-disabled') === 'true') break;
         ev.stopPropagation();
         toggleDropdown(actionEl.dataset.menu);
         break;
@@ -378,6 +382,9 @@ function bindDelegatedActions() {
       case 'env-browse-llm':
       case 'setup-download-required':
       case 'setup-download-llm-pack':
+      case 'setup-install-core':
+      case 'setup-install-llm-bundle':
+      case 'quick-setup-dismiss':
         runSafeAction(handleSettingsAction(action, actionEl, ev));
         break;
 
@@ -659,7 +666,9 @@ function init() {
   });
   syncSessionAndRestore().catch((err) => console.warn('[session sync]', err));
 
-  const hashTab = (location.hash || '').replace(/^#/, '').split('/')[0];
+  const rawHash = (location.hash || '').replace(/^#/, '').trim();
+  setInitialUrlHadHash(Boolean(rawHash));
+  const hashTab = rawHash.split('/')[0];
   const initialTab = TAB_PAGES[hashTab] ? hashTab : 'qwen';
   switchTab(initialTab, { animate: false });
   if (initialTab !== 'settings') {

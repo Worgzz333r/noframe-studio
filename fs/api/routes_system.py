@@ -87,8 +87,46 @@ def _count_history_records() -> tuple[int, float]:
     return val
 
 
-def _llm_readiness() -> tuple[bool, str]:
+_READINESS_TTL_S = 10.0
+_comfy_ready_cache: tuple[float, tuple[str, str, str, str, str], tuple[bool, str]] | None = None
+_comfy_ready_lock = threading.Lock()
+
+
+def _comfy_readiness(comfy_online: bool = False, *, use_cache: bool = False) -> tuple[bool, str]:
+    """Return (runnable, missing_reason) for local ComfyUI (engine + required Qwen 2.1 models)."""
+    global _comfy_ready_cache
+    if comfy_online:
+        return (True, "")
+    cdir = config.comfy_dir()
+    resolved_py = config.resolve_comfy_python(cdir) if cdir else ""
+    key = (cdir, config.comfy_unet(), config.comfy_clip(), config.comfy_vae(), resolved_py)
+    now = time.monotonic()
+    if use_cache:
+        with _comfy_ready_lock:
+            if (
+                _comfy_ready_cache is not None
+                and (now - _comfy_ready_cache[0]) < _READINESS_TTL_S
+                and _comfy_ready_cache[1] == key
+            ):
+                return _comfy_ready_cache[2]
+
+    main_py = os.path.join(cdir, "main.py") if cdir else ""
+    if not cdir or not os.path.isfile(main_py) or not env_installer.is_python_home_valid(resolved_py):
+        res = (False, "missing_engine")
+    elif config.missing_comfy_models(cdir):
+        res = (False, "missing_models")
+    else:
+        res = (True, "")
+
+    with _comfy_ready_lock:
+        _comfy_ready_cache = (now, key, res)
+    return res
+
+
+def _llm_readiness(llm_online: bool = False) -> tuple[bool, str]:
     """Return (runnable, missing_reason) for local LLM Sidecar (engine + model + mmproj)."""
+    if llm_online:
+        return (True, "")
     ldir = config.llm_dir()
     exe_path = os.path.join(ldir, "llama-server.exe") if ldir else ""
     if not ldir or not os.path.isfile(exe_path):
@@ -100,14 +138,20 @@ def _llm_readiness() -> tuple[bool, str]:
     return (True, "")
 
 
-def collect_system_stats() -> dict[str, Any]:
+def collect_system_stats(cache_readiness: bool = False) -> dict[str, Any]:
     comfy_on = comfy.check_comfy_online()
     llm_on = comfy.check_llm_online()
+    comfy_ready, comfy_missing = _comfy_readiness(comfy_on, use_cache=cache_readiness)
+    llm_ready, llm_missing = _llm_readiness(llm_on)
     llm_model = comfy.get_llm_model_name() if llm_on else ""
     vram = comfy.get_gpu_vram_stats(comfy_online=comfy_on)
     return {
         "comfy_online": comfy_on,
         "llm_online": llm_on,
+        "comfy_ready": comfy_ready,
+        "comfy_missing": comfy_missing,
+        "llm_ready": llm_ready,
+        "llm_missing": llm_missing,
         "llm_model": llm_model,
         "gpu_name": vram["gpu_name"],
         "vram_used_gb": vram["vram_used_gb"],
@@ -121,7 +165,6 @@ def get_system_status():
     stats = collect_system_stats()
     h_count, h_mb = _count_history_records()
     port, token = _tray_ipc_config()
-    llm_ready, llm_missing = _llm_readiness()
     return {
         **stats,
         "version": APP_VERSION,
@@ -134,8 +177,6 @@ def get_system_status():
         "llm_url": config.llm_url(),
         "comfy_unet": config.comfy_unet(),
         "llm_model_config": config.llm_model(),
-        "llm_ready": llm_ready,
-        "llm_missing": llm_missing,
     }
 
 
@@ -203,24 +244,7 @@ def _python_has_torch(py_path: str) -> bool | None:
 
 
 def _find_model_file(base_dir: str, rel_folders: tuple[str, ...], filename: str) -> str | None:
-    if not base_dir or not os.path.isdir(base_dir):
-        return None
-    target = filename.lower()
-    for rel in rel_folders:
-        folder = os.path.join(base_dir, rel)
-        if not os.path.isdir(folder):
-            continue
-        direct = os.path.join(folder, filename)
-        if os.path.isfile(direct):
-            return direct
-        try:
-            for root, _dirs, files in os.walk(folder):
-                for fname in files:
-                    if fname.lower() == target:
-                        return os.path.join(root, fname)
-        except OSError:
-            continue
-    return None
+    return config.find_comfy_model_file(base_dir, rel_folders, filename)
 
 
 def _tail_log_lines(path: Path, max_lines: int = 40) -> list[str]:
@@ -672,13 +696,22 @@ def post_browse_dir(body: BrowseDirBody):
 def post_service_action(svc: str, action: str):
     if svc not in ("comfy", "llm") or action not in ("start", "stop", "restart"):
         return JSONResponse({"error": "invalid_service_or_action"}, status_code=400)
+    if svc == "comfy" and action in ("start", "restart"):
+        comfy_ready, comfy_missing = _comfy_readiness(comfy.check_comfy_online())
+        if not comfy_ready:
+            msg = (
+                "ComfyUI engine is not installed or Python runtime is missing — install ComfyUI in Settings first."
+                if comfy_missing == "missing_engine"
+                else "Required Qwen 2.1 models (UNET / CLIP / VAE) are missing — download them in Settings first."
+            )
+            return JSONResponse({"ok": False, "error": comfy_missing, "message": msg}, status_code=409)
     if svc == "llm" and action in ("start", "restart"):
-        llm_ready, llm_missing = _llm_readiness()
+        llm_ready, llm_missing = _llm_readiness(comfy.check_llm_online())
         if not llm_ready:
             msg = (
-                "llama.cpp (llama-server.exe) is not installed — install it in Settings -> Engines & GPU first."
+                "llama.cpp (llama-server.exe) is not installed — install it in Settings first."
                 if llm_missing == "missing_engine"
-                else "LLM Sidecar GGUF / MMProj model file is missing — download it in Settings -> Models first."
+                else "LLM Sidecar GGUF / MMProj model file is missing — download it in Settings first."
             )
             return JSONResponse({"ok": False, "error": llm_missing, "message": msg}, status_code=409)
     try:
@@ -731,6 +764,42 @@ def put_config(body: ConfigUpdateBody):
     patch = body.model_dump(exclude_none=True, exclude={"confirm"})
     output_dir_changing = False
     target_out_resolved = ""
+    if "comfy_dir" in patch:
+        new_cdir_raw = str(patch["comfy_dir"]).strip()
+        try:
+            config._validate_local_dir(new_cdir_raw, "comfy_dir")
+        except ValueError as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+        target_cdir = config.resolve_path(new_cdir_raw)
+        cur_cdir = str(config.comfy_dir()).strip()
+        if target_cdir and os.path.normcase(os.path.abspath(target_cdir)) != os.path.normcase(os.path.abspath(cur_cdir)):
+            if models_manager.is_group_busy("comfy"):
+                return JSONResponse(
+                    {
+                        "ok": False,
+                        "error": "install_or_download_active",
+                        "message": "Cannot change ComfyUI directory while an installation or model download is active.",
+                    },
+                    status_code=409,
+                )
+    if "llm_dir" in patch:
+        new_ldir_raw = str(patch["llm_dir"]).strip()
+        try:
+            config._validate_local_dir(new_ldir_raw, "llm_dir")
+        except ValueError as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+        target_ldir = config.resolve_path(new_ldir_raw)
+        cur_ldir = str(config.llm_dir()).strip()
+        if target_ldir and os.path.normcase(os.path.abspath(target_ldir)) != os.path.normcase(os.path.abspath(cur_ldir)):
+            if models_manager.is_group_busy("llm"):
+                return JSONResponse(
+                    {
+                        "ok": False,
+                        "error": "install_or_download_active",
+                        "message": "Cannot change LLM Sidecar directory while an installation or model download is active.",
+                    },
+                    status_code=409,
+                )
     if "output_dir" in patch:
         new_out_raw = str(patch["output_dir"]).strip()
         try:

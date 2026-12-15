@@ -45,8 +45,12 @@ class TestEnvInstaller(unittest.TestCase):
         self.assertEqual(rtx3050["vram_mb"], 4096)
         self.assertEqual(rtx3050["driver_major"], 560)
         self.assertEqual(rtx3050["recommended_torch_cuda"], "cu124")
-        self.assertEqual(rtx3050["recommended_llama_backend"], "cuda-12.4")
+        self.assertEqual(rtx3050["recommended_llama_backend"], "cpu")
         self.assertEqual(rtx3050["recommended_vram_profile"], "4gb")
+
+        rtx3060_6g = env_installer.parse_nvidia_smi_output("NVIDIA GeForce RTX 3060 Laptop GPU, 6144, 560.94\n")
+        self.assertEqual(rtx3060_6g["recommended_llama_backend"], "cuda-12.4")
+        self.assertEqual(rtx3060_6g["recommended_vram_profile"], "4gb")
 
         rtx4070 = env_installer.parse_nvidia_smi_output("NVIDIA GeForce RTX 4070, 12288, 572.16\n")
         self.assertEqual(rtx4070["recommended_torch_cuda"], "cu128")
@@ -260,6 +264,8 @@ class TestEnvInstaller(unittest.TestCase):
         self.assertIn("only-managed", cmd)
         self.assertEqual(env.get("UV_PYTHON_INSTALL_DIR"), str(dest / ".python"))
         self.assertEqual(env.get("UV_PYTHON_PREFERENCE"), "only-managed")
+        self.assertEqual(env.get("UV_CONCURRENT_DOWNLOADS"), "4")
+        self.assertEqual(env.get("UV_CONCURRENT_INSTALLS"), "2")
 
     def test_broken_venv_is_removed_before_uv_venv_runs(self) -> None:
         dest = self._tmp / "ComfyUI_rm"
@@ -320,6 +326,7 @@ class TestEnvInstaller(unittest.TestCase):
         dest_zip = self._tmp / "trunc.zip"
         with (
             mock.patch.object(env_installer, "_validate_https_url", side_effect=lambda u: u),
+            mock.patch.object(env_installer, "_find_system_curl", return_value=None),
             mock.patch.object(env_installer._OPENER, "open", return_value=_TruncResp()),
             mock.patch.object(env_installer, "_DOWNLOAD_RETRY_DELAYS", (0.0, 0.0)),
         ):
@@ -452,3 +459,153 @@ class TestEnvInstaller(unittest.TestCase):
         with mock.patch.object(env_installer, "find_uv", return_value="uv.exe"):
             with self.assertRaises(ValueError):
                 inst.start_comfy_install(target_dir=str(self._tmp / "ComfyUI_bad"), comfy_tag="../evil")
+
+    def test_github_api_retries_dns_error_and_curl_download_resumes(self) -> None:
+        import urllib.error
+
+        # 1. _http_get_json_any recovers from transient getaddrinfo (11001) errors
+        calls = {"n": 0}
+
+        class _OkResp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_a):
+                return False
+
+            def read(self) -> bytes:
+                return b'{"tag_name": "v1.2.3"}'
+
+        def fake_open(_req, timeout=20.0):
+            calls["n"] += 1
+            if calls["n"] < 3:
+                raise urllib.error.URLError(OSError(11001, "getaddrinfo failed"))
+            return _OkResp()
+
+        with (
+            mock.patch.object(env_installer, "_API_RETRY_DELAYS", (0.0, 0.0, 0.0)),
+            mock.patch.object(env_installer._OPENER, "open", side_effect=fake_open),
+        ):
+            res = env_installer._http_get_json("https://api.github.com/repos/Comfy-Org/ComfyUI/releases/latest")
+        self.assertEqual(res.get("tag_name"), "v1.2.3")
+        self.assertEqual(calls["n"], 3)
+
+        # 2. _download_file_resumable uses curl.exe on Windows HTTPS and promotes partial cleanly
+        dest_curl = self._tmp / "env_curl" / "llama.zip"
+        part_curl = dest_curl.with_suffix(".zip.part")
+        part_curl.parent.mkdir(parents=True, exist_ok=True)
+        part_curl.write_bytes(b"head-")
+        cmds: list[list[str]] = []
+
+        class _FakeProc:
+            def __init__(self, rc: int, fn=None) -> None:
+                self.returncode = rc
+                self.stdin = io.BytesIO()
+                self.stderr = io.BytesIO(b"")
+                self._fn = fn
+                self._done = False
+
+            def poll(self):
+                if not self._done:
+                    self._done = True
+                    if self._fn:
+                        self._fn()
+                return self.returncode
+
+            def terminate(self) -> None:
+                pass
+
+            def kill(self) -> None:
+                pass
+
+            def wait(self, timeout=None) -> int:
+                return self.returncode
+
+        def fake_popen(cmd, **_kw):
+            cmds.append(list(cmd))
+            return _FakeProc(0, fn=lambda: part_curl.write_bytes(b"head-tail"))
+
+        with (
+            mock.patch("fs.core.env_installer.sys.platform", "win32"),
+            mock.patch.object(env_installer, "_find_system_curl", return_value="curl.exe"),
+            mock.patch.object(env_installer, "_is_wifi_default_route", return_value=False),
+            mock.patch("subprocess.Popen", side_effect=fake_popen),
+        ):
+            env_installer._download_file_resumable(
+                "https://github.com/ggml-org/llama.cpp/releases/download/b1/llama.zip",
+                dest_curl,
+                lambda _d, _t: None,
+                threading.Event(),
+            )
+        self.assertTrue(dest_curl.is_file())
+        self.assertEqual(dest_curl.read_bytes(), b"head-tail")
+        self.assertFalse(part_curl.exists())
+        self.assertEqual(len(cmds), 1)
+        self.assertIn("--proto", cmds[0])
+        self.assertIn("--continue-at", cmds[0])
+
+    def test_coordinator_serializes_engine_install_and_model_download(self) -> None:
+        from fs.core import models_manager
+        import http.server
+        import socketserver
+        import time
+
+        class _OkHandler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, _fmt, *_args) -> None:
+                return
+
+            def do_GET(self) -> None:
+                body = b"coord-model-data"
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        class _Srv(socketserver.ThreadingMixIn, http.server.HTTPServer):
+            daemon_threads = True
+
+        srv = _Srv(("127.0.0.1", 0), _OkHandler)
+        port = srv.server_address[1]
+        st = threading.Thread(target=srv.serve_forever, daemon=True)
+        st.start()
+
+        llm_dir = self._tmp / "coord_llm"
+        (llm_dir / "models").mkdir(parents=True, exist_ok=True)
+        config.save_app_config({"llm_dir": str(llm_dir)})
+
+        mgr = models_manager.ModelDownloadManager(allow_localhost_for_tests=True)
+        coord = models_manager._COORD
+        cancel_ev = threading.Event()
+        try:
+            with mock.patch.object(models_manager, "_DOWNLOADER", mgr):
+                coord.mark_env_job_queued("llm")
+                coord.acquire_env_execution_slot("llm", cancel_ev)
+                dl = mgr.enqueue(
+                    custom_url=f"http://127.0.0.1:{port}/coord.gguf",
+                    slot="llm_model",
+                    activate=False,
+                )
+                time.sleep(0.35)
+                cur = next(d for d in mgr.list_downloads() if d["id"] == dl["id"])
+                self.assertEqual(cur["status"], "queued")
+                self.assertIn("Waiting for engine", cur.get("detail", ""))
+
+                coord.release_env_execution_slot("llm")
+                coord.mark_env_job_finished("llm")
+
+                deadline = time.monotonic() + 5.0
+                final_dl = None
+                while time.monotonic() < deadline:
+                    cur = next(d for d in mgr.list_downloads() if d["id"] == dl["id"])
+                    if cur["status"] in ("done", "error"):
+                        final_dl = cur
+                        break
+                    time.sleep(0.05)
+                self.assertIsNotNone(final_dl)
+                self.assertEqual(final_dl["status"], "done")
+        finally:
+            coord.release_env_execution_slot("llm")
+            coord.mark_env_job_finished("llm")
+            mgr.stop(timeout=2.0)
+            srv.shutdown()
+            srv.server_close()

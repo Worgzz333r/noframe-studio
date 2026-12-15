@@ -9,7 +9,7 @@
 import { state, setState, subscribe, getLlmDisplayName } from './state.js';
 import { apiFetch } from './api.js';
 import { esc, showToast, showConfirmModal, closeAllDropdowns, formatDuration, copyImageUrlToClipboard } from './dom.js';
-import { renderHeaderBusyDots, ensureLlmSidecarOrPrompt } from './settings.js';
+import { renderHeaderBusyDots, ensureLlmSidecarOrPrompt, ensureComfyBackendOrPrompt } from './settings.js';
 import {
   exportCanvasBlobs,
   loadCanvasImage,
@@ -540,6 +540,41 @@ function insertRefTokenInPrompt(token) {
   schedulePromptPersist();
 }
 
+function isLlmBlocked() {
+  return state.system?.llm_ready === false && !state.system?.llm_online;
+}
+
+function isComfyBlocked() {
+  return state.system?.comfy_ready === false && !state.system?.comfy_online;
+}
+
+function syncLlmControlsAvailability() {
+  const blocked = isLlmBlocked();
+  const missEngine = state.system?.llm_missing === 'missing_engine';
+  const reason = missEngine
+    ? 'Install optional AI Enhancer (llama.cpp + models) in Settings to enable'
+    : 'Download LLM Enhancer GGUF & MMProj models in Settings to enable';
+
+  const autoWrap = document.getElementById('auto-enhance-wrap');
+  const autoChk = document.getElementById('q-auto-enhance');
+  if (autoChk) {
+    autoChk.disabled = blocked;
+    autoChk.checked = blocked ? false : Boolean(currentSettings.auto_enhance);
+  }
+  if (autoWrap) {
+    autoWrap.style.opacity = blocked ? '0.5' : '';
+    autoWrap.title = blocked ? reason : '';
+  }
+
+  const modeBtn = document.querySelector('[data-menu="select-enhancer-mode-menu"]');
+  if (modeBtn) {
+    modeBtn.setAttribute('aria-disabled', blocked ? 'true' : 'false');
+    modeBtn.style.opacity = blocked ? '0.5' : '';
+    modeBtn.style.cursor = blocked ? 'not-allowed' : '';
+    modeBtn.title = blocked ? reason : '';
+  }
+}
+
 function syncEnhanceButtonState() {
   const btn = document.getElementById('btn-enhance');
   if (!btn) return;
@@ -560,12 +595,19 @@ function syncEnhanceButtonState() {
   const fRaw = document.getElementById('final-prompt')?.value || '';
   const fEff = getEffectiveEnhanceFinal(pText, fRaw);
   const hasPrompt = Boolean(pText || fEff);
+  const llmBlocked = isLlmBlocked();
   btn.classList.remove('btn-danger');
   btn.classList.add('btn-secondary');
-  btn.disabled = !hasPrompt;
-  btn.title = hasPrompt
-    ? `Enhance prompt with ${getLlmDisplayName()}`
-    : 'Enter a prompt instruction first';
+  btn.disabled = llmBlocked || !hasPrompt;
+  if (llmBlocked) {
+    btn.title = state.system?.llm_missing === 'missing_engine'
+      ? 'Install llama.cpp & LLM models in Settings to enable Enhance Prompt'
+      : 'Download LLM Enhancer models in Settings to enable Enhance Prompt';
+  } else {
+    btn.title = hasPrompt
+      ? `Enhance prompt with ${getLlmDisplayName()}`
+      : 'Enter a prompt instruction first';
+  }
   if (sparkIco) sparkIco.classList.remove('hidden');
   if (cancelIco) cancelIco.classList.add('hidden');
   if (lbl) lbl.textContent = 'Enhance Prompt';
@@ -582,7 +624,7 @@ function syncGenerateButtonState(q = state.queue) {
     b.classList.toggle('active', active);
     b.setAttribute('aria-pressed', active ? 'true' : 'false');
   });
-  if (!btn || submitting) return;
+  if (!btn || submitting || generatePreparing) return;
   const busy = Boolean(q?.running || q?.current_job);
   if (lbl) {
     if (batchCount > 1) {
@@ -593,9 +635,18 @@ function syncGenerateButtonState(q = state.queue) {
   }
   if (playIco) playIco.classList.toggle('hidden', busy);
   if (queueIco) queueIco.classList.toggle('hidden', !busy);
-  btn.title = busy
-    ? `Add ${batchCount > 1 ? `×${batchCount} variations` : 'another generation'} to queue (Ctrl+Enter)`
-    : `${batchCount > 1 ? `Generate ×${batchCount} seed variations` : 'Generate'} with Qwen (Ctrl+Enter)`;
+
+  const comfyBlocked = isComfyBlocked();
+  btn.disabled = comfyBlocked;
+  if (comfyBlocked) {
+    btn.title = state.system?.comfy_missing === 'missing_engine'
+      ? 'Install ComfyUI & required models in Settings first'
+      : 'Download required Qwen 2.1 models in Settings first';
+  } else {
+    btn.title = busy
+      ? `Add ${batchCount > 1 ? `×${batchCount} variations` : 'another generation'} to queue (Ctrl+Enter)`
+      : `${batchCount > 1 ? `Generate ×${batchCount} seed variations` : 'Generate'} with Qwen (Ctrl+Enter)`;
+  }
 }
 
 function syncClearButtons() {
@@ -1094,6 +1145,8 @@ function syncSettingsToDOM() {
 
   updateAccordionSummaries();
   updateResolutionPreview();
+  syncLlmControlsAvailability();
+  syncEnhanceButtonState();
 }
 
 /* ---------------- Ref 2 / Ref 3 Slots ---------------- */
@@ -1694,6 +1747,8 @@ function restoreIdleOrLastStatus() {
     onEditQueueState(state.queue);
   } else if (lastResult) {
     renderStatusRow('done', `Ready · ${lastResult.elapsedS}s`, '');
+  } else if (isComfyBlocked()) {
+    renderStatusRow('idle', 'Setup required — complete Quick Setup in Settings', '');
   } else {
     renderStatusRow('idle', 'Idle — ready to generate', '');
   }
@@ -1890,32 +1945,54 @@ export async function triggerGenerate() {
     showToast('Wait for Enhance Prompt to finish before generating', 'info', 2200);
     return;
   }
+  if (isComfyBlocked()) {
+    showToast('Complete Quick Setup (ComfyUI & Qwen 2.1 models) in Settings first', 'warn', 3500);
+    syncGenerateButtonState();
+    return;
+  }
 
   const promptText = document.getElementById('prompt-input')?.value || '';
   const finalText = document.getElementById('final-prompt')?.value || '';
-  const willAutoEnhance = Boolean(currentSettings.auto_enhance && promptText.trim() && !finalText.trim());
+  const effectiveAutoEnhance = Boolean(currentSettings.auto_enhance && !isLlmBlocked());
+  const willAutoEnhance = Boolean(effectiveAutoEnhance && promptText.trim() && !finalText.trim());
   const btn = document.getElementById('btn-generate');
-  if (willAutoEnhance) {
+  if (willAutoEnhance || state.system?.comfy_online === false || state.system?.comfy_online == null) {
     generatePreparing = true;
     if (btn) btn.disabled = true;
-    let llmCheck;
     try {
-      llmCheck = await ensureLlmSidecarOrPrompt({
-        actionLabel: 'run Auto-enhance before generating (or cancel and turn off Auto-enhance)',
-        confirmLabel: 'Start & Generate',
-        onStarting: () => renderStatusRow('enhancing', 'Starting LLM Sidecar…', ''),
-      });
+      if (state.system?.comfy_online !== true) {
+        const comfyCheck = await ensureComfyBackendOrPrompt({
+          actionLabel: 'generate with Qwen',
+          confirmLabel: 'Start & Generate',
+          onStarting: () => renderStatusRow('warming', 'Starting ComfyUI…', ''),
+        });
+        if (!comfyCheck?.ready) {
+          if (!comfyCheck?.cancelled) {
+            renderStatusRow('error', comfyCheck?.error || 'ComfyUI is offline', 'error');
+          } else {
+            restoreIdleOrLastStatus();
+          }
+          return;
+        }
+      }
+      if (willAutoEnhance) {
+        const llmCheck = await ensureLlmSidecarOrPrompt({
+          actionLabel: 'run Auto-enhance before generating (or cancel and turn off Auto-enhance)',
+          confirmLabel: 'Start & Generate',
+          onStarting: () => renderStatusRow('enhancing', 'Starting LLM Sidecar…', ''),
+        });
+        if (!llmCheck?.ready) {
+          if (!llmCheck?.cancelled) {
+            renderStatusRow('error', llmCheck?.error || 'LLM Sidecar is offline', 'error');
+          } else {
+            restoreIdleOrLastStatus();
+          }
+          return;
+        }
+      }
     } finally {
       generatePreparing = false;
-    }
-    if (!llmCheck?.ready) {
-      if (btn) btn.disabled = false;
-      if (!llmCheck?.cancelled) {
-        renderStatusRow('error', llmCheck?.error || 'LLM Sidecar is offline', 'error');
-      } else {
-        restoreIdleOrLastStatus();
-      }
-      return;
+      syncGenerateButtonState();
     }
   }
 
@@ -1932,7 +2009,7 @@ export async function triggerGenerate() {
     const params = {
       prompt: promptText,
       final_prompt: finalText,
-      auto_enhance: Boolean(currentSettings.auto_enhance),
+      auto_enhance: effectiveAutoEnhance,
       enhancer_mode: currentSettings.enhancer_mode || 'balanced',
       mask_crop: Boolean(currentSettings.mask_crop),
       upscale: Boolean(currentSettings.upscale),
@@ -1969,7 +2046,6 @@ export async function triggerGenerate() {
     showToast(`Generate failed: ${err.message}`, 'err', 4000);
   } finally {
     submitting = false;
-    if (btn) btn.disabled = false;
     syncGenerateButtonState();
   }
 }
@@ -2732,11 +2808,18 @@ export function initEdit({ autoRestore = true } = {}) {
   subscribe((_s, patch) => {
     if (patch.system !== undefined) {
       syncResolutionVramBadges(state.system?.vram_total_gb);
+      syncGenerateButtonState();
+      syncEnhanceButtonState();
+      syncLlmControlsAvailability();
+      if (state.editStatus === 'idle' && !lastResult && !state.queue?.running) {
+        restoreIdleOrLastStatus();
+      }
     }
   });
   renderResultPreview();
   syncGenerateButtonState();
-  renderStatusRow('idle', 'Idle — ready to generate', '');
+  syncLlmControlsAvailability();
+  restoreIdleOrLastStatus();
   syncClearButtons();
   if (autoRestore) {
     restoreEditSessionFromIDB();

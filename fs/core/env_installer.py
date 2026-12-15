@@ -9,6 +9,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
@@ -20,10 +21,21 @@ from urllib.parse import urlparse
 
 from fs.core import config
 from fs.core.models_manager import (
+    _COORD,
+    _CURL_ETH_AUTO_STEPS_MBPS,
+    _CURL_RETRYABLE_CODES,
+    _CURL_WIFI_AUTO_STEPS_MBPS,
     _AutoSpeedGovernor,
     _TokenBucket,
+    _build_curl_invocation,
     _close_response_soft,
+    _compute_curl_limit_mbps,
+    _find_system_curl,
+    _is_wifi_default_route,
+    _parse_curl_dump_headers,
+    _parse_curl_http_error_code,
     _set_current_thread_below_normal,
+    _terminate_proc_soft,
 )
 
 _ALLOWED_HOSTS = {
@@ -58,6 +70,9 @@ _TAG_NAME_RX = re.compile(r"^[A-Za-z0-9._-]{1,80}$")
 PINNED_COMFY_TAG = "v0.47.0"
 _ACTIVE_RESPS_LOCK = threading.Lock()
 _ACTIVE_RESPS_BY_EVENT: dict[int, Any] = {}
+_ACTIVE_PROCS_BY_EVENT: dict[int, subprocess.Popen[Any]] = {}
+_API_RETRY_DELAYS: tuple[float, ...] = (2.0, 4.0, 8.0)
+_RETRYABLE_HTTP_CODES = {408, 425, 429, 500, 502, 503, 504}
 
 
 class InstallConflictError(RuntimeError):
@@ -200,7 +215,7 @@ def parse_nvidia_smi_output(raw: str) -> dict[str, Any]:
         torch_cuda = "cu128"
     else:
         torch_cuda = "cu124"
-    llama_backend = "cuda-12.4" if driver_major >= 550 else "cpu"
+    llama_backend = "cuda-12.4" if (driver_major >= 550 and vram_mb >= 5000) else "cpu"
     return {
         "found": True,
         "name": name,
@@ -230,33 +245,259 @@ class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
 _OPENER = urllib.request.build_opener(_SafeRedirectHandler())
 
 
-def _http_get_json_any(url: str, timeout: float = 20.0) -> Any:
+def _http_get_json_any(
+    url: str,
+    timeout: float = 20.0,
+    cancel_ev: threading.Event | None = None,
+) -> Any:
     _validate_https_url(url)
-    req = urllib.request.Request(
-        url,
-        headers={
-            "User-Agent": _USER_AGENT,
-            "Accept": "application/vnd.github+json",
-        },
-    )
-    with _OPENER.open(req, timeout=timeout) as resp:
-        return json.loads(resp.read().decode("utf-8", errors="replace"))
+    last_exc: Exception | None = None
+    total_attempts = len(_API_RETRY_DELAYS) + 1
+    for attempt in range(total_attempts):
+        if cancel_ev is not None and cancel_ev.is_set():
+            raise InterruptedError("Cancelled")
+        req = urllib.request.Request(
+            url,
+            headers={
+                "User-Agent": _USER_AGENT,
+                "Accept": "application/vnd.github+json",
+            },
+        )
+        try:
+            with _OPENER.open(req, timeout=timeout) as resp:
+                return json.loads(resp.read().decode("utf-8", errors="replace"))
+        except urllib.error.HTTPError as exc:
+            code = exc.code
+            try:
+                exc.close()
+            except Exception:
+                pass
+            if code not in _RETRYABLE_HTTP_CODES or attempt >= len(_API_RETRY_DELAYS):
+                raise
+            last_exc = exc
+        except (urllib.error.URLError, http.client.HTTPException, TimeoutError, OSError) as exc:
+            if attempt >= len(_API_RETRY_DELAYS):
+                raise
+            last_exc = exc
+
+        delay = _API_RETRY_DELAYS[attempt]
+        if cancel_ev is not None:
+            if cancel_ev.wait(delay):
+                raise InterruptedError("Cancelled")
+        else:
+            time.sleep(delay)
+    if last_exc is not None:
+        raise last_exc
+    raise RuntimeError("GitHub API request failed")
 
 
-def _http_get_json(url: str, timeout: float = 20.0) -> dict[str, Any]:
-    data = _http_get_json_any(url, timeout=timeout)
+def _http_get_json(
+    url: str,
+    timeout: float = 20.0,
+    cancel_ev: threading.Event | None = None,
+) -> dict[str, Any]:
+    data = _http_get_json_any(url, timeout=timeout, cancel_ev=cancel_ev)
     return data if isinstance(data, dict) else {}
 
 
-def _download_file_resumable(
+def _download_file_resumable_curl(
+    curl_exe: str,
+    url: str,
+    dest_path: Path,
+    on_progress: Callable[[int, int], None],
+    cancel_ev: threading.Event,
+) -> bool:
+    """Native Windows curl.exe resumable download; returns False if launch fails at 0 bytes to fall back to urllib."""
+    part_path = dest_path.with_suffix(dest_path.suffix + ".part")
+    is_wifi = _is_wifi_default_route()
+    cur_drop_step = 0
+    total = 0
+    bytes_transferred_any = 0
+    consec_failures = 0
+    ev_key = id(cancel_ev)
+
+    for _attempt in range(len(_DOWNLOAD_RETRY_DELAYS) + 1):
+        if cancel_ev.is_set():
+            raise InterruptedError("Cancelled")
+
+        offset = part_path.stat().st_size if part_path.is_file() else 0
+        start_offset = offset
+        cur_bytes = offset
+        proc: subprocess.Popen[Any] | None = None
+        header_tmp_path = ""
+        speed_changed = False
+
+        try:
+            fd, header_tmp_path = tempfile.mkstemp(prefix="fs_env_curl_", suffix=".txt")
+            os.close(fd)
+
+            cfg_limit = config.download_speed_limit_mbps()
+            active_limit_mbps = _compute_curl_limit_mbps(cfg_limit, is_wifi, cur_drop_step)
+            cmd, stdin_cfg = _build_curl_invocation(
+                curl_exe,
+                url,
+                str(part_path),
+                header_tmp_path,
+                offset=offset,
+                limit_mbps=active_limit_mbps,
+                auth_headers=None,
+            )
+            try:
+                proc = subprocess.Popen(
+                    cmd,
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.PIPE,
+                    creationflags=_NO_WINDOW | _BELOW_NORMAL_PRIORITY,
+                )
+            except OSError:
+                if bytes_transferred_any == 0:
+                    return False
+                raise
+
+            with _ACTIVE_RESPS_LOCK:
+                _ACTIVE_PROCS_BY_EVENT[ev_key] = proc
+
+            if proc.stdin is not None:
+                try:
+                    proc.stdin.write(stdin_cfg.encode("utf-8"))
+                    proc.stdin.flush()
+                except OSError:
+                    pass
+                finally:
+                    try:
+                        proc.stdin.close()
+                    except OSError:
+                        pass
+
+            on_progress(cur_bytes, total)
+            last_emit_at = time.monotonic()
+
+            while proc.poll() is None:
+                if cancel_ev.is_set():
+                    _terminate_proc_soft(proc)
+                    raise InterruptedError("Cancelled")
+
+                want_limit = _compute_curl_limit_mbps(config.download_speed_limit_mbps(), is_wifi, cur_drop_step)
+                if abs(want_limit - active_limit_mbps) > 1e-6:
+                    _terminate_proc_soft(proc)
+                    speed_changed = True
+                    break
+
+                if total <= 0 and header_tmp_path:
+                    hdr_t, _ = _parse_curl_dump_headers(header_tmp_path, offset=start_offset)
+                    if hdr_t > 0:
+                        total = hdr_t
+
+                if part_path.is_file():
+                    try:
+                        sz = part_path.stat().st_size
+                        if sz > cur_bytes:
+                            bytes_transferred_any += sz - cur_bytes
+                            cur_bytes = sz
+                    except OSError:
+                        pass
+
+                now = time.monotonic()
+                if (now - last_emit_at) >= _EMIT_INTERVAL_S:
+                    on_progress(cur_bytes, total)
+                    last_emit_at = now
+
+                if cancel_ev.wait(0.2):
+                    _terminate_proc_soft(proc)
+                    raise InterruptedError("Cancelled")
+
+            rc = proc.returncode
+            stderr_raw = b""
+            if proc.stderr is not None:
+                try:
+                    stderr_raw = proc.stderr.read() or b""
+                except OSError:
+                    pass
+            stderr_clean = stderr_raw.decode("utf-8", errors="replace").strip()
+
+            hdr_total, _ = _parse_curl_dump_headers(header_tmp_path, offset=start_offset)
+            if hdr_total > 0:
+                total = hdr_total
+            if part_path.is_file():
+                try:
+                    cur_bytes = part_path.stat().st_size
+                except OSError:
+                    pass
+
+            if speed_changed:
+                continue
+
+            if cancel_ev.is_set():
+                raise InterruptedError("Cancelled")
+
+            if rc == 0:
+                if total > 0 and cur_bytes < total:
+                    raise OSError(f"Incomplete download ({cur_bytes}/{total} bytes)")
+                on_progress(cur_bytes, total)
+                os.replace(part_path, dest_path)
+                return True
+
+            http_code = _parse_curl_http_error_code(stderr_clean) if rc == 22 else None
+            if rc == 33 or (rc == 22 and http_code == 416):
+                if start_offset > 0 and total > 0 and start_offset == total and part_path.is_file():
+                    on_progress(total, total)
+                    os.replace(part_path, dest_path)
+                    return True
+                part_path.unlink(missing_ok=True)
+                if consec_failures < len(_DOWNLOAD_RETRY_DELAYS):
+                    consec_failures += 1
+                    continue
+                raise RuntimeError("Server rejected resume range")
+
+            is_retryable = rc in _CURL_RETRYABLE_CODES or (rc == 22 and http_code in _RETRYABLE_HTTP_CODES)
+            if not is_retryable:
+                raise RuntimeError(f"Download failed (curl exit {rc}): {stderr_clean or 'unknown error'}")
+
+            bytes_this_attempt = max(0, cur_bytes - start_offset)
+            if bytes_this_attempt >= 5 * 1024 * 1024:
+                consec_failures = 0
+
+            if consec_failures >= len(_DOWNLOAD_RETRY_DELAYS):
+                if rc == 6:
+                    raise OSError(11001, "getaddrinfo failed")
+                raise RuntimeError(f"Download failed after retries (curl exit {rc}): {stderr_clean}")
+
+            delay = _DOWNLOAD_RETRY_DELAYS[consec_failures]
+            consec_failures += 1
+            if bytes_this_attempt >= 1024 * 1024 and rc not in (6, 7):
+                steps = _CURL_WIFI_AUTO_STEPS_MBPS if is_wifi else _CURL_ETH_AUTO_STEPS_MBPS
+                cur_drop_step = min(len(steps) - 1, cur_drop_step + 1)
+
+            if cancel_ev.wait(delay):
+                raise InterruptedError("Cancelled")
+        finally:
+            with _ACTIVE_RESPS_LOCK:
+                if proc is not None and _ACTIVE_PROCS_BY_EVENT.get(ev_key) is proc:
+                    _ACTIVE_PROCS_BY_EVENT.pop(ev_key, None)
+            if proc is not None:
+                _terminate_proc_soft(proc)
+                if proc.stderr is not None:
+                    try:
+                        proc.stderr.close()
+                    except OSError:
+                        pass
+            if header_tmp_path and os.path.isfile(header_tmp_path):
+                try:
+                    os.remove(header_tmp_path)
+                except OSError:
+                    pass
+
+    raise RuntimeError("Download failed after retries")
+
+
+def _download_file_resumable_urllib(
     url: str,
     dest_path: Path,
     on_progress: Callable[[int, int], None],
     cancel_ev: threading.Event,
 ) -> None:
-    """Resumable HTTPS download (.part file) with transient auto-retries and optional speed limit."""
-    _validate_https_url(url)
-    dest_path.parent.mkdir(parents=True, exist_ok=True)
+    """Resumable HTTPS urllib fallback (.part file) with transient auto-retries and optional speed limit."""
     part_path = dest_path.with_suffix(dest_path.suffix + ".part")
 
     last_err: Exception | None = None
@@ -281,7 +522,6 @@ def _download_file_resumable(
                 try:
                     status = getattr(resp, "status", 200)
                     if status == 200 and offset > 0:
-                        # Server ignored Range header; restart cleanly
                         offset = 0
                         mode = "wb"
                     elif status == 206:
@@ -300,8 +540,9 @@ def _download_file_resumable(
 
                     downloaded = offset
                     on_progress(downloaded, total)
+                    last_emit_at = time.monotonic()
 
-                    bucket.reset(time.monotonic())
+                    bucket.reset(last_emit_at)
 
                     read_fn = getattr(resp, "read1", None) or resp.read
                     with open(part_path, mode, buffering=_WRITE_BUFFER_BYTES) as f:
@@ -324,7 +565,10 @@ def _download_file_resumable(
                             sleep_s = bucket.consume(len(chunk), limit_mbps, time.monotonic())
                             if sleep_s > 0.005 and cancel_ev.wait(sleep_s):
                                 raise InterruptedError("Cancelled")
-                            on_progress(downloaded, total)
+                            now = time.monotonic()
+                            if (now - last_emit_at) >= _EMIT_INTERVAL_S:
+                                on_progress(downloaded, total)
+                                last_emit_at = now
                 finally:
                     with _ACTIVE_RESPS_LOCK:
                         if _ACTIVE_RESPS_BY_EVENT.get(ev_key) is resp:
@@ -335,6 +579,7 @@ def _download_file_resumable(
             if total > 0 and downloaded < total:
                 raise OSError(f"Incomplete download ({downloaded}/{total} bytes)")
 
+            on_progress(downloaded, total)
             os.replace(part_path, dest_path)
             return
         except InterruptedError:
@@ -346,7 +591,6 @@ def _download_file_resumable(
             except Exception:
                 pass
             if code == 416 and part_path.is_file():
-                # Existing .part matches or exceeds size; restart clean
                 part_path.unlink(missing_ok=True)
                 last_err = exc
                 continue
@@ -355,11 +599,38 @@ def _download_file_resumable(
             last_err = exc
 
         if attempt < len(_DOWNLOAD_RETRY_DELAYS):
-            governor.on_network_drop()
+            if last_err is None or not isinstance(last_err, OSError) or downloaded_or_offset_nonzero(part_path):
+                governor.on_network_drop()
             if cancel_ev.wait(_DOWNLOAD_RETRY_DELAYS[attempt]):
                 raise InterruptedError("Cancelled")
 
     raise RuntimeError(f"Download failed after retries: {last_err}")
+
+
+def downloaded_or_offset_nonzero(part_path: Path) -> bool:
+    try:
+        return part_path.is_file() and part_path.stat().st_size > 0
+    except OSError:
+        return False
+
+
+def _download_file_resumable(
+    url: str,
+    dest_path: Path,
+    on_progress: Callable[[int, int], None],
+    cancel_ev: threading.Event,
+) -> None:
+    """Resumable HTTPS download (.part file) using curl.exe on Windows with Python urllib fallback."""
+    _validate_https_url(url)
+    dest_path.parent.mkdir(parents=True, exist_ok=True)
+
+    if sys.platform == "win32" and url.lower().startswith("https://"):
+        curl_exe = _find_system_curl()
+        if curl_exe:
+            if _download_file_resumable_curl(curl_exe, url, dest_path, on_progress, cancel_ev):
+                return
+
+    _download_file_resumable_urllib(url, dest_path, on_progress, cancel_ev)
 
 
 def safe_extract_zip(
@@ -797,6 +1068,7 @@ class EnvInstaller:
             }
             self._jobs["comfy"] = job
 
+        _COORD.mark_env_job_queued("comfy")
         self._emit("comfy", force=True)
         t = threading.Thread(
             target=self._run_comfy_install,
@@ -806,7 +1078,11 @@ class EnvInstaller:
         )
         with self._lock:
             self._threads["comfy"] = t
-        t.start()
+        try:
+            t.start()
+        except BaseException:
+            _COORD.mark_env_job_finished("comfy")
+            raise
         return dict(job)
 
     def _run_comfy_install(
@@ -820,7 +1096,14 @@ class EnvInstaller:
     ) -> None:
         _set_current_thread_below_normal()
         cache_dir = dest / "_install_cache"
+        slot_acquired = False
         try:
+            _COORD.acquire_env_execution_slot(
+                "comfy",
+                cancel_ev,
+                on_waiting=lambda msg: self._update_job("comfy", force_emit=True, job_gen=job_gen, phase=msg, pct=0.0),
+            )
+            slot_acquired = True
             req_tag = (comfy_tag or "").strip() or PINNED_COMFY_TAG
             tag_label = PINNED_COMFY_TAG
             if req_tag.lower() == "latest":
@@ -833,10 +1116,16 @@ class EnvInstaller:
                     detail="Querying GitHub…",
                 )
                 try:
-                    rel = _http_get_json("https://api.github.com/repos/Comfy-Org/ComfyUI/releases/latest", timeout=15.0)
+                    rel = _http_get_json(
+                        "https://api.github.com/repos/Comfy-Org/ComfyUI/releases/latest",
+                        timeout=15.0,
+                        cancel_ev=cancel_ev,
+                    )
                     tag_name = str(rel.get("tag_name") or "").strip()
                     if tag_name and _TAG_NAME_RX.fullmatch(tag_name):
                         tag_label = tag_name
+                except InterruptedError:
+                    raise
                 except Exception:
                     tag_label = PINNED_COMFY_TAG
             else:
@@ -865,6 +1154,9 @@ class EnvInstaller:
             env = dict(os.environ)
             env["UV_PYTHON_INSTALL_DIR"] = str(dest / ".python")
             env["UV_PYTHON_PREFERENCE"] = "only-managed"
+            env.setdefault("UV_CONCURRENT_DOWNLOADS", "4")
+            env.setdefault("UV_CONCURRENT_INSTALLS", "2")
+            env.setdefault("UV_CONCURRENT_BUILDS", "2")
 
             self._update_job("comfy", force_emit=True, job_gen=job_gen, phase="Creating Python 3.12 venv", pct=30.0, detail=str(venv_dir))
             if not _is_venv_python_healthy(venv_py):
@@ -970,6 +1262,10 @@ class EnvInstaller:
             self._update_job("comfy", force_emit=True, job_gen=job_gen, status="cancelled", phase="Cancelled", detail="Installation cancelled")
         except Exception as exc:
             self._update_job("comfy", force_emit=True, job_gen=job_gen, status="error", phase="Failed", error=str(exc), detail=str(exc))
+        finally:
+            if slot_acquired:
+                _COORD.release_env_execution_slot("comfy")
+            _COORD.mark_env_job_finished("comfy")
 
     def start_llm_install(self, target_dir: str | None = None, backend: str | None = None) -> dict[str, Any]:
         resolved_dir = config.resolve_path(
@@ -1018,6 +1314,7 @@ class EnvInstaller:
             }
             self._jobs["llm"] = job
 
+        _COORD.mark_env_job_queued("llm")
         self._emit("llm", force=True)
         t = threading.Thread(
             target=self._run_llm_install,
@@ -1027,7 +1324,11 @@ class EnvInstaller:
         )
         with self._lock:
             self._threads["llm"] = t
-        t.start()
+        try:
+            t.start()
+        except BaseException:
+            _COORD.mark_env_job_finished("llm")
+            raise
         return dict(job)
 
     def _run_llm_install(
@@ -1039,9 +1340,20 @@ class EnvInstaller:
     ) -> None:
         _set_current_thread_below_normal()
         cache_dir = dest / "_install_cache"
+        slot_acquired = False
         try:
+            _COORD.acquire_env_execution_slot(
+                "llm",
+                cancel_ev,
+                on_waiting=lambda msg: self._update_job("llm", force_emit=True, job_gen=job_gen, phase=msg, pct=0.0),
+            )
+            slot_acquired = True
             self._update_job("llm", force_emit=True, job_gen=job_gen, phase="Fetching latest llama.cpp release", pct=3.0, detail="Querying GitHub…")
-            rels = _http_get_json_any("https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=10", timeout=20.0)
+            rels = _http_get_json_any(
+                "https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=10",
+                timeout=20.0,
+                cancel_ev=cancel_ev,
+            )
             if not isinstance(rels, list):
                 rels = [rels] if isinstance(rels, dict) else []
             tag_name, selected = select_llama_release_from_list(rels, backend)
@@ -1088,10 +1400,16 @@ class EnvInstaller:
             self._update_job("llm", force_emit=True, job_gen=job_gen, status="cancelled", phase="Cancelled", detail="Installation cancelled")
         except Exception as exc:
             self._update_job("llm", force_emit=True, job_gen=job_gen, status="error", phase="Failed", error=str(exc), detail=str(exc))
+        finally:
+            if slot_acquired:
+                _COORD.release_env_execution_slot("llm")
+            _COORD.mark_env_job_finished("llm")
 
     def cancel_install(self, target: str) -> dict[str, Any] | None:
         key = str(target or "").strip().lower()
         resp_to_close = None
+        proc_to_kill = None
+        finished_early = False
         with self._lock:
             job = self._jobs.get(key)
             if not job:
@@ -1101,6 +1419,7 @@ class EnvInstaller:
                 ev.set()
                 with _ACTIVE_RESPS_LOCK:
                     resp_to_close = _ACTIVE_RESPS_BY_EVENT.pop(id(ev), None)
+                    proc_to_kill = _ACTIVE_PROCS_BY_EVENT.pop(id(ev), None)
             proc = self._procs.get(key)
             if proc and proc.poll() is None:
                 try:
@@ -1114,10 +1433,15 @@ class EnvInstaller:
                 else:
                     job["status"] = "cancelled"
                     job["phase"] = "Cancelled"
+                    finished_early = True
                 job["updated_at"] = time.time()
             snap = dict(job)
         if resp_to_close is not None:
             _close_response_soft(resp_to_close)
+        if proc_to_kill is not None:
+            _terminate_proc_soft(proc_to_kill)
+        if finished_early:
+            _COORD.mark_env_job_finished(key)
         self._emit(key, force=True)
         return snap
 

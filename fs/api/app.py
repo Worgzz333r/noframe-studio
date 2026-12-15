@@ -46,7 +46,7 @@ async def _system_stats_loop() -> None:
     while not shutdown_ev.is_set():
         if _sse_subscribers:
             try:
-                stats = await asyncio.to_thread(routes_system.collect_system_stats)
+                stats = await asyncio.to_thread(routes_system.collect_system_stats, cache_readiness=True)
                 broadcast_event("system_stats", stats)
             except Exception:
                 pass

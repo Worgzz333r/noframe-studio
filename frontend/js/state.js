@@ -31,6 +31,8 @@ export const state = {
   system: {
     comfy_online: null,
     llm_online: null,
+    comfy_ready: null,
+    comfy_missing: '',
     llm_ready: null,
     llm_missing: '',
     llm_model: '',

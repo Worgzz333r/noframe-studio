@@ -3,7 +3,7 @@
  */
 import { apiFetch } from './api.js';
 import { esc, showToast, showConfirmModal } from './dom.js';
-import { state, setState, getLlmDisplayName } from './state.js';
+import { state, setState, subscribe, getLlmDisplayName } from './state.js';
 import { renderHeaderBusyDots, ensureLlmSidecarOrPrompt } from './settings.js';
 
 let pillsData = [];
@@ -64,13 +64,23 @@ const selectedSliderIds = new Set();
 const sliderFieldLocks = { tip: false, steps: false, lock: false, uc: false };
 let sliderInFlight = null; // { id, seq, updateTip, updateSteps, updateLock, updateUc, llmName }
 
+function isStudioLlmBlocked() {
+  return state.system?.llm_ready === false && !state.system?.llm_online;
+}
+
 function syncPillBusyUI() {
   const btn = document.getElementById('btn-pill-complete');
   const nameEl = document.getElementById('pill-edit-name');
   const snipEl = document.getElementById('pill-edit-snippet');
   const descEl = document.getElementById('pill-edit-desc');
   const match = Boolean(pillInFlight && pillInFlight.id === activePillId && (pillInFlight.id !== null || pillInFlight.seq === pillEditSeq));
-  if (btn) btn.disabled = Boolean(pillInFlight);
+  const blocked = isStudioLlmBlocked();
+  if (btn) {
+    btn.disabled = Boolean(pillInFlight || pillAutocompletePreparing || blocked);
+    btn.title = blocked
+      ? 'Install optional AI Enhancer (llama.cpp + models) in Settings first'
+      : `Auto-fill unlocked pill fields with ${getLlmDisplayName()}`;
+  }
   nameEl?.classList.toggle('fs-ai-generating', match && pillInFlight.updateLabel);
   snipEl?.classList.toggle('fs-ai-generating', match && pillInFlight.updateText);
   descEl?.classList.toggle('fs-ai-generating', match && pillInFlight.updateTip);
@@ -86,7 +96,13 @@ function syncSliderBusyUI() {
   const lockEl = document.getElementById('sl-edit-lock');
   const ucEl = document.getElementById('sl-edit-uc');
   const match = Boolean(sliderInFlight && sliderInFlight.id === activeSliderId && (sliderInFlight.id !== null || sliderInFlight.seq === sliderEditSeq));
-  if (btn) btn.disabled = Boolean(sliderInFlight);
+  const blocked = isStudioLlmBlocked();
+  if (btn) {
+    btn.disabled = Boolean(sliderInFlight || sliderAutocompletePreparing || blocked);
+    btn.title = blocked
+      ? 'Install optional AI Enhancer (llama.cpp + models) in Settings first'
+      : `Auto-fill unlocked slider fields with ${getLlmDisplayName()}`;
+  }
   setFieldBusy(stepsEl, match && sliderInFlight.updateSteps, match ? `Steps · ${sliderInFlight.llmName}…` : '');
   setFieldBusy(tipEl, match && sliderInFlight.updateTip, match ? `Tooltip · ${sliderInFlight.llmName}…` : '');
   setFieldBusy(lockEl, match && sliderInFlight.updateLock, match ? `Lock · ${sliderInFlight.llmName}…` : '');
@@ -633,7 +649,7 @@ async function autocompletePillForm() {
     });
   } finally {
     pillAutocompletePreparing = false;
-    if (pillBtn && !pillInFlight) pillBtn.disabled = false;
+    syncPillBusyUI();
   }
   if (!llmCheck?.ready) return;
   if (activePillId !== targetPillId || pillEditSeq !== seqAtStart) return;
@@ -1184,7 +1200,7 @@ async function autocompleteSliderForm() {
     });
   } finally {
     sliderAutocompletePreparing = false;
-    if (slBtn && !sliderInFlight) slBtn.disabled = false;
+    syncSliderBusyUI();
   }
   if (!llmCheck?.ready) return;
   if (activeSliderId !== targetSliderId || sliderEditSeq !== seqAtStart) return;
@@ -2008,6 +2024,14 @@ export async function handleStudioAction(action, el, ev) {
 }
 
 export function initStudio() {
+  subscribe((_s, patch) => {
+    if (patch.system !== undefined) {
+      syncPillBusyUI();
+      syncSliderBusyUI();
+    }
+  });
+  syncPillBusyUI();
+  syncSliderBusyUI();
   document.getElementById('pill-search')?.addEventListener('input', (e) => {
     pillSearch = e.target.value;
     selectedPillIds.clear();

@@ -45,6 +45,15 @@ let inventoryInFlight = null;
 let lastInventory = null;
 let lastQuickSetupSig = '';
 let quickSetupSessionActive = false;
+let quickSetupManualDismissed = false;
+let hadExplicitInitHash = false;
+let firstRunAutofocusEvaluated = false;
+let lastRenderedEnvSig = '';
+const serviceTransition = { comfy: null, llm: null }; // 'starting' | 'restarting' | 'stopping' | null
+
+export function setInitialUrlHadHash(flag) {
+  hadExplicitInitHash = Boolean(flag);
+}
 let customDownloadSlot = 'llm_model';
 let dlPollTimer = null;
 let dlPollMode = null; // 'poll' | 'watchdog' | null
@@ -208,19 +217,28 @@ export function renderHeaderBusyDots() {
   applyDot('hdr-llm-dot', isLlmBusy(), state.system?.llm_online);
 }
 
-function updateServiceToggleBtn(btnId, online, { ready = true, missing = '' } = {}) {
+function updateServiceToggleBtn(btnId, online, { ready = true, missing = '', busy = false, svc = 'llm' } = {}) {
   const btn = document.getElementById(btnId);
   if (!btn) return;
   btn.dataset.online = online ? '1' : '0';
   const missingReq = !online && ready === false;
-  btn.disabled = !trayIpcAvailable || missingReq;
+  btn.disabled = !trayIpcAvailable || busy || missingReq;
   if (!trayIpcAvailable) {
     btn.title = 'Requires system tray (start_studio.bat / fs_tray.py)';
+  } else if (busy) {
+    btn.title = 'Service transition in progress…';
   } else if (missingReq) {
-    btn.title =
-      missing === 'missing_engine'
-        ? 'Install llama.cpp in Engines & GPU first'
-        : 'Download LLM model & MMProj in Models first';
+    if (svc === 'comfy') {
+      btn.title =
+        missing === 'missing_engine'
+          ? 'Install ComfyUI first'
+          : 'Download required Qwen 2.1 models (UNET, CLIP, VAE) first';
+    } else {
+      btn.title =
+        missing === 'missing_engine'
+          ? 'Install llama.cpp in Engines & GPU first'
+          : 'Download LLM model & MMProj in Models first';
+    }
   } else {
     btn.title = online ? 'Stop service via system tray' : 'Start service via system tray';
   }
@@ -231,7 +249,7 @@ function updateServiceToggleBtn(btnId, online, { ready = true, missing = '' } = 
   } else {
     btn.classList.remove('btn-danger');
     btn.classList.add('btn-primary');
-    btn.innerHTML = `<svg class="w-3 h-3 shrink-0" viewBox="0 0 24 24" fill="currentColor"><polygon points="6,4 20,12 6,20"/></svg><span>Start</span>`;
+    btn.innerHTML = `<svg class="w-3 h-3 shrink-0" viewBox="0 0 24 24" fill="currentColor"><polygon points="6,4 20,12 6,20"/></svg><span>${busy ? 'Starting…' : 'Start'}</span>`;
   }
 }
 
@@ -297,12 +315,25 @@ export function renderSystemStats(stats) {
   const llmPort = extractPortLabel(stats.llm_url || currentConfig?.llm_url, '8081');
   const prevComfyOnline = state.system?.comfy_online;
 
+  if (stats.comfy_online === true && (serviceTransition.comfy === 'starting' || serviceTransition.comfy === 'restarting')) {
+    serviceTransition.comfy = null;
+  } else if (stats.comfy_online === false && serviceTransition.comfy === 'stopping') {
+    serviceTransition.comfy = null;
+  }
+  if (stats.llm_online === true && (serviceTransition.llm === 'starting' || serviceTransition.llm === 'restarting')) {
+    serviceTransition.llm = null;
+  } else if (stats.llm_online === false && serviceTransition.llm === 'stopping') {
+    serviceTransition.llm = null;
+  }
+
   if (state.system) {
     setState({
       system: {
         ...state.system,
         comfy_online: stats.comfy_online ?? state.system.comfy_online,
         llm_online: stats.llm_online ?? state.system.llm_online,
+        comfy_ready: stats.comfy_ready !== undefined ? Boolean(stats.comfy_ready) : state.system.comfy_ready,
+        comfy_missing: stats.comfy_missing !== undefined ? String(stats.comfy_missing || '') : state.system.comfy_missing,
         llm_ready: stats.llm_ready !== undefined ? Boolean(stats.llm_ready) : state.system.llm_ready,
         llm_missing: stats.llm_missing !== undefined ? String(stats.llm_missing || '') : state.system.llm_missing,
         llm_model: stats.llm_model !== undefined ? (stats.llm_model || '') : state.system.llm_model,
@@ -364,7 +395,7 @@ export function renderSystemStats(stats) {
   if (lowVramHint) {
     const vramTot = stats.vram_total_gb != null ? Number(stats.vram_total_gb) : null;
     if (vramTot != null && vramTot > 0 && vramTot < 6.5) {
-      lowVramHint.textContent = `Detected ${vramTot.toFixed(1)} GB VRAM (<8 GB recommended) — keep LLM Sidecar disabled and resolution ≤768 px to avoid out-of-memory errors.`;
+      lowVramHint.textContent = `Detected ${vramTot.toFixed(1)} GB VRAM — 4–6 GB profile keeps LLM Sidecar on CPU (0 MB VRAM); use ≤1.0 MP resolution to avoid out-of-memory errors.`;
       lowVramHint.classList.remove('hidden');
     } else {
       lowVramHint.classList.add('hidden');
@@ -394,19 +425,33 @@ export function renderSystemStats(stats) {
   setDotColor(document.getElementById('svc-llm-dot'), stats.llm_online);
 
   const comfySt = document.getElementById('svc-comfy-status');
+  const comfyStarting = serviceTransition.comfy === 'starting' || serviceTransition.comfy === 'restarting';
   if (comfySt) {
-    comfySt.textContent = stats.comfy_online ? `Online ${comfyPort}` : 'Offline';
-    comfySt.className = stats.comfy_online
-      ? 'text-[10.5px] font-mono text-emerald-400'
-      : 'text-[10.5px] font-mono text-rose-400';
+    if (stats.comfy_online) {
+      comfySt.textContent = `Online ${comfyPort}`;
+      comfySt.className = 'text-[10.5px] font-mono text-emerald-400';
+    } else if (comfyStarting) {
+      comfySt.textContent = serviceTransition.comfy === 'restarting' ? 'Restarting…' : 'Starting…';
+      comfySt.className = 'text-[10.5px] font-mono text-amber-400';
+    } else if (state.system?.comfy_ready === false) {
+      comfySt.textContent = state.system.comfy_missing === 'missing_engine' ? 'Not Installed' : 'Models Missing';
+      comfySt.className = 'text-[10.5px] font-mono text-amber-400';
+    } else {
+      comfySt.textContent = 'Offline';
+      comfySt.className = 'text-[10.5px] font-mono text-rose-400';
+    }
   }
   const llmSt = document.getElementById('svc-llm-status');
+  const llmStarting = serviceTransition.llm === 'starting' || serviceTransition.llm === 'restarting';
   if (llmSt) {
     if (stats.llm_online) {
       llmSt.textContent = `Online ${llmPort}`;
       llmSt.className = 'text-[10.5px] font-mono text-emerald-400';
-    } else if (stats.llm_ready === false) {
-      llmSt.textContent = stats.llm_missing === 'missing_engine' ? 'Not Installed' : 'Model Missing';
+    } else if (llmStarting) {
+      llmSt.textContent = serviceTransition.llm === 'restarting' ? 'Restarting…' : 'Starting…';
+      llmSt.className = 'text-[10.5px] font-mono text-amber-400';
+    } else if (state.system?.llm_ready === false) {
+      llmSt.textContent = state.system.llm_missing === 'missing_engine' ? 'Not Installed' : 'Model Missing';
       llmSt.className = 'text-[10.5px] font-mono text-amber-400';
     } else {
       llmSt.textContent = 'Offline';
@@ -414,15 +459,32 @@ export function renderSystemStats(stats) {
     }
   }
 
-  updateServiceToggleBtn('btn-svc-comfy-toggle', Boolean(stats.comfy_online));
+  updateServiceToggleBtn('btn-svc-comfy-toggle', Boolean(stats.comfy_online), {
+    ready: state.system?.comfy_ready !== false,
+    missing: state.system?.comfy_missing || '',
+    busy: Boolean(serviceTransition.comfy),
+    svc: 'comfy',
+  });
   updateServiceToggleBtn('btn-svc-llm-toggle', Boolean(stats.llm_online), {
-    ready: stats.llm_ready !== false,
-    missing: stats.llm_missing || '',
+    ready: state.system?.llm_ready !== false,
+    missing: state.system?.llm_missing || '',
+    busy: Boolean(serviceTransition.llm),
+    svc: 'llm',
   });
   document.querySelectorAll('[data-action="svc-action"]').forEach((btn) => {
-    btn.disabled = !trayIpcAvailable;
+    const svcKey = btn.dataset.svc;
+    const isComfy = svcKey === 'comfy';
+    const busy = Boolean(serviceTransition[svcKey]);
+    const ready = isComfy ? state.system?.comfy_ready !== false : state.system?.llm_ready !== false;
+    btn.disabled = !trayIpcAvailable || busy || !ready;
     if (!trayIpcAvailable) {
       btn.title = 'Requires system tray (start_studio.bat / fs_tray.py)';
+    } else if (busy) {
+      btn.title = 'Service transition in progress…';
+    } else if (!ready) {
+      btn.title = isComfy ? 'Install ComfyUI & required Qwen 2.1 models first' : 'Install llama.cpp & LLM models first';
+    } else {
+      btn.title = 'Restart service via system tray';
     }
   });
 
@@ -616,6 +678,16 @@ function setPreflightListOpen(isOpen) {
   if (toggleBtn) toggleBtn.classList.toggle('is-open', isOpen);
 }
 
+export function refreshOnboardingBannerVisibility() {
+  const banner = document.getElementById('fs-onboarding-banner');
+  if (!banner) return;
+  if (state.activeTab === 'settings' || onboardingDismissed || !lastPreflightData || lastPreflightData?.summary?.ready !== false) {
+    banner.classList.add('hidden');
+    return;
+  }
+  banner.classList.remove('hidden');
+}
+
 export function updateOnboardingBanner(preflightData) {
   const banner = document.getElementById('fs-onboarding-banner');
   if (!banner) return;
@@ -655,7 +727,7 @@ export function updateOnboardingBanner(preflightData) {
       }
       if (ctaEl) ctaEl.textContent = 'Open Setup →';
     }
-    banner.classList.remove('hidden');
+    refreshOnboardingBannerVisibility();
   } else {
     banner.classList.add('hidden');
   }
@@ -775,6 +847,19 @@ function renderPreflight(data, { autoExpandOnIssue = true } = {}) {
   }
   setPreflightListOpen(Boolean(preflightOpen));
   updateOnboardingBanner(data);
+  if (data?.summary?.ready === false && !firstRunAutofocusEvaluated) {
+    firstRunAutofocusEvaluated = true;
+    let alreadyFocused = false;
+    try {
+      alreadyFocused = sessionStorage.getItem('fs_first_run_autofocused') === '1';
+    } catch (_) {}
+    if (!hadExplicitInitHash && !alreadyFocused) {
+      try {
+        sessionStorage.setItem('fs_first_run_autofocused', '1');
+      } catch (_) {}
+      settingsNavCb?.('services');
+    }
+  }
   renderQuickSetupCard();
 }
 
@@ -1153,7 +1238,7 @@ function findDownloadForCatalogItem(catalogItem) {
   return null;
 }
 
-function renderSlotCard(slot, catalogItems) {
+function renderSlotCard(slot, catalogItems, { engineReady = true, engineMissingTitle = '' } = {}) {
   const statusCls = slot.active_exists ? 'is-ok' : slot.required ? 'is-missing' : 'is-opt';
   const statusTxt = slot.active_exists ? 'Ready' : slot.required ? 'Missing' : 'Optional';
 
@@ -1215,12 +1300,14 @@ function renderSlotCard(slot, catalogItems) {
         const cancelAttr = dl
           ? `data-action="model-download-cancel" data-dl-id="${esc(dl.id)}"`
           : `data-action="model-partial-discard" data-catalog-id="${esc(item.id)}"`;
+        const dlDisabledAttr = engineReady ? '' : ` disabled title="${esc(engineMissingTitle)}"`;
         actionHtml = `
-          <button type="button" data-action="model-download" data-catalog-id="${esc(item.id)}" class="btn btn-sm btn-primary text-xs !h-7 btn-compact">${esc(actionLabel)}</button>
+          <button type="button" data-action="model-download" data-catalog-id="${esc(item.id)}"${dlDisabledAttr} class="btn btn-sm btn-primary text-xs !h-7 btn-compact">${esc(actionLabel)}</button>
           <button type="button" ${cancelAttr} class="btn btn-sm btn-secondary fs-dl-cancel-btn text-xs !h-7 !px-2" title="Cancel & delete partial file">Cancel</button>
         `;
       } else {
-        actionHtml = `<button type="button" data-action="model-download" data-catalog-id="${esc(item.id)}" class="btn btn-sm btn-primary text-xs !h-7 btn-compact">Download</button>`;
+        const dlDisabledAttr = engineReady ? '' : ` disabled title="${esc(engineMissingTitle)}"`;
+        actionHtml = `<button type="button" data-action="model-download" data-catalog-id="${esc(item.id)}"${dlDisabledAttr} class="btn btn-sm btn-primary text-xs !h-7 btn-compact">Download</button>`;
       }
 
       let inlineProgressHtml = '';
@@ -1314,11 +1401,44 @@ function renderSlotCard(slot, catalogItems) {
   `;
 }
 
+function getEngineFlags() {
+  const comfyJob = envJobsMap.get('comfy') || lastEnvStatus?.jobs?.comfy || null;
+  const llmJob = envJobsMap.get('llm') || lastEnvStatus?.jobs?.llm || null;
+  const comfyEngineOk = Boolean(
+    lastInventory?.summary?.comfy_engine_ok ||
+      (lastEnvStatus?.comfy?.installed && lastEnvStatus?.comfy?.python_ok),
+  );
+  const comfyInstalling = comfyJob?.status === 'running';
+  const llmExeOk = Boolean(lastInventory?.summary?.llm_exe_ok || lastEnvStatus?.llm?.installed);
+  const llmInstalling = llmJob?.status === 'running';
+  return { comfyEngineOk, comfyInstalling, llmExeOk, llmInstalling };
+}
+
+function syncCustomDownloadAvailability() {
+  const btn = document.getElementById('btn-custom-dl-start');
+  if (!btn) return;
+  const { comfyEngineOk, comfyInstalling, llmExeOk, llmInstalling } = getEngineFlags();
+  const isLlmSlot = customDownloadSlot === 'llm_model' || customDownloadSlot === 'llm_mmproj';
+  const ok = isLlmSlot ? llmExeOk || llmInstalling : comfyEngineOk || comfyInstalling;
+  btn.disabled = !ok;
+  if (!ok) {
+    btn.title = isLlmSlot
+      ? 'Install llama.cpp first before downloading LLM files'
+      : 'Install ComfyUI first before downloading ComfyUI models';
+  } else {
+    btn.title = 'Download & activate model file from HuggingFace URL';
+  }
+}
+
 function renderModelsTab(inv) {
   if (!inv) return;
   lastInventory = inv;
 
   const sum = inv.summary || {};
+  const { comfyEngineOk, comfyInstalling, llmExeOk, llmInstalling } = getEngineFlags();
+  const comfyDlAllowed = comfyEngineOk || comfyInstalling;
+  const llmDlAllowed = llmExeOk || llmInstalling;
+
   const pill = document.getElementById('set-models-summary-pill');
   if (pill) {
     pill.classList.remove('is-ok', 'is-warn', 'is-missing');
@@ -1333,8 +1453,12 @@ function renderModelsTab(inv) {
 
   const llmExeEl = document.getElementById('set-models-llm-exe');
   if (llmExeEl) {
-    llmExeEl.textContent = sum.llm_exe_ok ? 'llama-server.exe OK' : 'llama-server.exe not found (optional)';
-    llmExeEl.className = sum.llm_exe_ok
+    llmExeEl.textContent = llmExeOk
+      ? 'llama-server.exe OK'
+      : llmInstalling
+        ? 'Installing llama.cpp…'
+        : 'llama-server.exe not found (optional)';
+    llmExeEl.className = llmExeOk
       ? 'text-[10.5px] font-mono text-emerald-400'
       : 'text-[10.5px] font-mono text-amber-300';
   }
@@ -1343,28 +1467,72 @@ function renderModelsTab(inv) {
   const catalog = Array.isArray(inv.catalog) ? inv.catalog : [];
   const comfyBox = document.getElementById('set-models-comfy');
   if (comfyBox) {
-    comfyBox.innerHTML = ['unet', 'clip', 'vae']
+    const comfyNotice = !comfyDlAllowed
+      ? `
+        <div class="p-3 rounded-xl bg-[var(--fs-field)] border border-[var(--fs-line-0)] flex items-center justify-between gap-2 flex-wrap">
+          <div class="min-w-0">
+            <div class="text-xs font-medium text-amber-300">ComfyUI engine is not installed yet</div>
+            <div class="text-[11px] text-[var(--fs-mut)] mt-0.5">Install ComfyUI (or select an existing ComfyUI folder) before downloading Qwen 2.1 weights.</div>
+          </div>
+          <div class="flex items-center gap-1.5 shrink-0">
+            <button type="button" data-action="env-install-comfy" class="btn btn-sm btn-primary text-xs !h-7 btn-compact">Install ComfyUI</button>
+            <button type="button" data-action="env-browse-comfy" class="btn btn-sm btn-secondary text-xs !h-7 btn-compact">Use Existing…</button>
+          </div>
+        </div>
+      `
+      : '';
+    const cardsHtml = ['unet', 'clip', 'vae']
       .filter((sid) => slots[sid])
-      .map((sid) => renderSlotCard(slots[sid], catalog.filter((c) => c.slot === sid)))
+      .map((sid) =>
+        renderSlotCard(slots[sid], catalog.filter((c) => c.slot === sid), {
+          engineReady: comfyDlAllowed,
+          engineMissingTitle: 'Install ComfyUI first before downloading Qwen 2.1 models',
+        }),
+      )
       .join('');
+    comfyBox.innerHTML = comfyNotice + cardsHtml;
   }
 
   const upscalerBox = document.getElementById('set-models-upscaler');
   if (upscalerBox) {
     upscalerBox.innerHTML = slots.upscaler
-      ? renderSlotCard(slots.upscaler, catalog.filter((c) => c.slot === 'upscaler'))
+      ? renderSlotCard(slots.upscaler, catalog.filter((c) => c.slot === 'upscaler'), {
+          engineReady: comfyDlAllowed,
+          engineMissingTitle: 'Install ComfyUI first before downloading upscaler models',
+        })
       : '';
   }
 
   const llmBox = document.getElementById('set-models-llm');
   if (llmBox) {
-    llmBox.innerHTML = ['llm_model', 'llm_mmproj']
+    const llmNotice = !llmDlAllowed
+      ? `
+        <div class="p-3 rounded-xl bg-[var(--fs-field)] border border-[var(--fs-line-0)] flex items-center justify-between gap-2 flex-wrap">
+          <div class="min-w-0">
+            <div class="text-xs font-medium text-amber-300">llama.cpp engine is not installed yet</div>
+            <div class="text-[11px] text-[var(--fs-mut)] mt-0.5">Install llama.cpp first, or install the complete AI Enhancer (llama.cpp + models) in one click.</div>
+          </div>
+          <div class="flex items-center gap-1.5 shrink-0">
+            <button type="button" data-action="setup-install-llm-bundle" class="btn btn-sm btn-primary text-xs !h-7 btn-compact">+ Install AI Enhancer</button>
+            <button type="button" data-action="env-install-llm" class="btn btn-sm btn-secondary text-xs !h-7 btn-compact">llama.cpp Only</button>
+          </div>
+        </div>
+      `
+      : '';
+    const cardsHtml = ['llm_model', 'llm_mmproj']
       .filter((sid) => slots[sid])
-      .map((sid) => renderSlotCard(slots[sid], catalog.filter((c) => c.slot === sid)))
+      .map((sid) =>
+        renderSlotCard(slots[sid], catalog.filter((c) => c.slot === sid), {
+          engineReady: llmDlAllowed,
+          engineMissingTitle: 'Install llama.cpp first before downloading LLM models',
+        }),
+      )
       .join('');
+    llmBox.innerHTML = llmNotice + cardsHtml;
   }
 
   renderSamCard(inv.sam);
+  syncCustomDownloadAvailability();
   renderDownloadsList();
   renderRestartBanner();
   syncDownloadPolling();
@@ -1732,7 +1900,7 @@ export function renderEnvStatus(status = lastEnvStatus) {
   if (lowVramHint && status.gpu?.found) {
     const mb = Number(status.gpu.vram_mb || 0);
     if (mb > 0 && mb < 6500) {
-      lowVramHint.textContent = `Detected ${(mb / 1024).toFixed(1)} GB VRAM (<8 GB recommended) — keep LLM Sidecar disabled and resolution ≤768 px to avoid out-of-memory errors.`;
+      lowVramHint.textContent = `Detected ${(mb / 1024).toFixed(1)} GB VRAM — 4–6 GB profile keeps LLM Sidecar on CPU (0 MB VRAM); use ≤1.0 MP resolution to avoid out-of-memory errors.`;
       lowVramHint.classList.remove('hidden');
     } else {
       lowVramHint.classList.add('hidden');
@@ -1800,6 +1968,19 @@ export function renderEnvStatus(status = lastEnvStatus) {
     });
   }
 
+  const envSig = [
+    Boolean(comfy.installed && comfy.python_ok),
+    Boolean(llm.installed),
+    status.jobs?.comfy?.status || 'idle',
+    status.jobs?.llm?.status || 'idle',
+  ].join(':');
+  if (lastInventory && envSig !== lastRenderedEnvSig) {
+    lastRenderedEnvSig = envSig;
+    renderModelsTab(lastInventory);
+  } else {
+    lastRenderedEnvSig = envSig;
+    syncCustomDownloadAvailability();
+  }
   syncEnvPolling();
   renderQuickSetupCard();
 }
@@ -1824,23 +2005,34 @@ function getQuickSetupState() {
   const packDownloads = Array.from(downloadsMap.values()).filter((d) =>
     ['unet', 'clip', 'vae', 'llm_model', 'llm_mmproj'].includes(d.slot),
   );
-  const activeDl =
-    packDownloads.find((d) => d.status === 'downloading') ||
-    packDownloads.find((d) => ACTIVE_DL_STATUSES.has(d.status)) ||
-    null;
-  const pausedDl = activeDl
-    ? null
-    : packDownloads.find((d) => d.status === 'paused' || d.status === 'error') || null;
-
-  const comfyOnline = Boolean(state.system?.comfy_online);
-  const runningEnvJob =
-    comfyJob?.status === 'running' ? comfyJob : llmJob?.status === 'running' ? llmJob : null;
-  const anyRunning = Boolean(runningEnvJob || activeDl);
   const reqPackDownloads = packDownloads.filter((d) => ['unet', 'clip', 'vae'].includes(d.slot));
-  const reqActiveDl = reqPackDownloads.find((d) => ACTIVE_DL_STATUSES.has(d.status)) || null;
+  const llmPackDownloads = packDownloads.filter((d) => ['llm_model', 'llm_mmproj'].includes(d.slot));
+
+  const reqActiveDl =
+    reqPackDownloads.find((d) => d.status === 'downloading') ||
+    reqPackDownloads.find((d) => ACTIVE_DL_STATUSES.has(d.status)) ||
+    null;
+  const llmActiveDl =
+    llmPackDownloads.find((d) => d.status === 'downloading') ||
+    llmPackDownloads.find((d) => ACTIVE_DL_STATUSES.has(d.status)) ||
+    null;
+  const activeDl = reqActiveDl || llmActiveDl || null;
+
   const reqPausedDl = reqActiveDl
     ? null
     : reqPackDownloads.find((d) => d.status === 'paused' || d.status === 'error') || null;
+  const llmPausedDl = llmActiveDl || !llmInstalled
+    ? null
+    : llmPackDownloads.find((d) => d.status === 'paused' || d.status === 'error') || null;
+  const pausedDl = reqPausedDl || llmPausedDl || null;
+
+  const comfyOnline = Boolean(state.system?.comfy_online);
+  const comfyStarting = serviceTransition.comfy === 'starting' || serviceTransition.comfy === 'restarting';
+  const runningEnvJob =
+    comfyJob?.status === 'running' ? comfyJob : llmJob?.status === 'running' ? llmJob : null;
+  const coreRunning = Boolean(comfyJob?.status === 'running' || reqActiveDl || comfyStarting);
+  const llmRunning = Boolean(llmJob?.status === 'running' || llmActiveDl);
+  const anyRunning = Boolean(runningEnvJob || activeDl || comfyStarting);
   const setupIncomplete = Boolean(
     !comfyInstalled ||
       reqReadyCount < 3 ||
@@ -1876,6 +2068,9 @@ function getQuickSetupState() {
     activeDl,
     pausedDl,
     comfyOnline,
+    comfyStarting,
+    coreRunning,
+    llmRunning,
     anyRunning,
     setupIncomplete,
     reqMissingGb: reqMissingGb.toFixed(1),
@@ -1935,10 +2130,11 @@ export function renderQuickSetupCard() {
   }
   if (qs.setupIncomplete) {
     quickSetupSessionActive = true;
-  } else if (qs.comfyOnline && !qs.anyRunning && !qs.pausedDl) {
+    quickSetupManualDismissed = false;
+  } else if (qs.comfyOnline && !qs.coreRunning && !qs.llmRunning) {
     quickSetupSessionActive = false;
   }
-  const shouldHide = !qs.setupIncomplete && !quickSetupSessionActive;
+  const shouldHide = quickSetupManualDismissed || (!qs.setupIncomplete && !quickSetupSessionActive);
   if (shouldHide) {
     card.classList.add('hidden');
     lastQuickSetupSig = '';
@@ -1958,6 +2154,7 @@ export function renderQuickSetupCard() {
     qs.activeDl ? `${qs.activeDl.id}:${qs.activeDl.status}` : '',
     qs.pausedDl ? `${qs.pausedDl.id}:${qs.pausedDl.status}` : '',
     qs.comfyOnline,
+    qs.comfyStarting,
     qs.reqMissingGb,
     qs.llmMissingGb,
     qs.lowVram,
@@ -2011,29 +2208,45 @@ export function renderQuickSetupCard() {
     const hintText = qs.comfyNeedsQwen21
       ? 'ComfyUI is missing native Qwen 2.1 nodes (TextEncodeQwenImage21). Update ComfyUI or browse to a newer folder.'
       : 'Installs isolated Python 3.12 + PyTorch + ComfyUI into the app directory.';
-    const btnLabel = isErr ? 'Retry Install' : qs.comfyNeedsQwen21 ? 'Update ComfyUI' : 'Install ComfyUI';
-    s1Body = `
-      <p class="fs-qs-hint">${hintText}</p>
-      ${errHtml}
-      <div class="fs-qs-actions">
-        <button type="button" data-action="env-install-comfy" ${qs.uvOk ? '' : 'disabled title="uv.exe not found — Browse to an existing folder"'} class="btn btn-sm btn-primary text-xs !h-7 !px-3">${btnLabel}</button>
-        <button type="button" data-action="env-browse-comfy" class="btn btn-sm btn-secondary text-xs !h-7 !px-2.5">Browse existing</button>
-      </div>
-    `;
+    if (!qs.comfyNeedsQwen21 && !isErr && qs.reqMissingSlots.length > 0) {
+      const totalCoreGb = (6.0 + Number(qs.reqMissingGb || 0)).toFixed(1);
+      s1Body = `
+        <p class="fs-qs-hint">Installs ComfyUI runtime and queues required Qwen 2.1 models (~${esc(totalCoreGb)} GB total).</p>
+        <div class="fs-qs-actions">
+          <button type="button" data-action="setup-install-core" ${qs.uvOk ? '' : 'disabled title="uv.exe not found — Browse to an existing folder"'} class="btn btn-sm btn-primary text-xs !h-7 !px-3">Install Core Setup (~${esc(totalCoreGb)} GB)</button>
+          <button type="button" data-action="env-install-comfy" ${qs.uvOk ? '' : 'disabled title="uv.exe not found — Browse to an existing folder"'} class="btn btn-sm btn-secondary text-xs !h-7 !px-2.5">ComfyUI Only</button>
+          <button type="button" data-action="env-browse-comfy" class="btn btn-sm btn-secondary text-xs !h-7 !px-2.5">Browse existing</button>
+        </div>
+      `;
+    } else {
+      const btnLabel = isErr ? 'Retry Install' : qs.comfyNeedsQwen21 ? 'Update ComfyUI' : 'Install ComfyUI';
+      s1Body = `
+        <p class="fs-qs-hint">${hintText}</p>
+        ${errHtml}
+        <div class="fs-qs-actions">
+          <button type="button" data-action="env-install-comfy" ${qs.uvOk ? '' : 'disabled title="uv.exe not found — Browse to an existing folder"'} class="btn btn-sm btn-primary text-xs !h-7 !px-3">${btnLabel}</button>
+          <button type="button" data-action="env-browse-comfy" class="btn btn-sm btn-secondary text-xs !h-7 !px-2.5">Browse existing</button>
+        </div>
+      `;
+    }
   } else if (!qs.llmInstalled) {
     const vramWarn = qs.lowVram
-      ? `<div class="fs-qs-vram-warn">GPU has ${(qs.vramMb / 1024).toFixed(1)} GB VRAM (&lt;6.5 GB). Optional LLM enhancer uses ~2.4 GB VRAM — skip it if ComfyUI hits OOM.</div>`
+      ? `<div class="fs-qs-vram-warn">GPU has ${(qs.vramMb / 1024).toFixed(1)} GB VRAM — 4–6 GB profile runs optional AI Enhancer on CPU (0 MB VRAM; slower prompt rewrite).</div>`
       : '';
     const isLlmErr = qs.llmJob?.status === 'error';
     const llmErrHtml = isLlmErr
       ? `<div class="text-[11px] font-mono text-rose-400">${esc(formatEnvJobProgress(qs.llmJob))}</div>`
       : '';
+    const engineEstGb = qs.vramMb > 0 && qs.vramMb < 5000 ? 0.04 : 0.6;
+    const totalLlmGb = (engineEstGb + Number(qs.llmMissingGb || 0)).toFixed(1);
+    const hasMissingLlmModels = qs.llmMissingSlots.length > 0;
     s1Body = `
-      <p class="fs-qs-hint">ComfyUI engine is installed. You can also add the optional llama.cpp prompt enhancer.</p>
+      <p class="fs-qs-hint">ComfyUI engine is installed. You can optionally add AI Prompt Enhancer (llama.cpp + Qwen3-VL 4B).</p>
       ${vramWarn}
       ${llmErrHtml}
       <div class="fs-qs-actions">
-        <button type="button" data-action="env-install-llm" class="btn btn-sm btn-secondary text-xs !h-7 !px-2.5">${isLlmErr ? 'Retry llama.cpp Install' : '+ Install llama.cpp (Optional)'}</button>
+        ${hasMissingLlmModels ? `<button type="button" data-action="setup-install-llm-bundle" class="btn btn-sm btn-secondary text-xs !h-7 !px-2.5">+ Install AI Enhancer (~${esc(totalLlmGb)} GB)</button>` : ''}
+        <button type="button" data-action="env-install-llm" class="btn btn-sm btn-secondary text-xs !h-7 !px-2.5">${isLlmErr ? 'Retry llama.cpp Install' : hasMissingLlmModels ? 'llama.cpp Only' : '+ Install llama.cpp (Optional)'}</button>
       </div>
     `;
   } else {
@@ -2105,6 +2318,16 @@ export function renderQuickSetupCard() {
         <button type="button" data-action="settings-jump" data-section="models" class="btn btn-sm btn-ghost text-xs !h-7 btn-compact">Models →</button>
       </div>
     `;
+  } else if (!qs.llmInstalled && qs.llmMissingSlots.length > 0) {
+    const engineEstGb = qs.vramMb > 0 && qs.vramMb < 5000 ? 0.04 : 0.6;
+    const totalLlmGb = (engineEstGb + Number(qs.llmMissingGb || 0)).toFixed(1);
+    s2Body = `
+      <p class="fs-qs-hint">Required Qwen 2.1 models are ready. Optional: add AI Prompt Enhancer (llama.cpp + models)?</p>
+      <div class="fs-qs-actions">
+        <button type="button" data-action="setup-install-llm-bundle" class="btn btn-sm btn-secondary text-xs !h-7 !px-2.5">+ Install AI Enhancer (~${esc(totalLlmGb)} GB)</button>
+        <button type="button" data-action="settings-jump" data-section="models" class="btn btn-sm btn-ghost text-xs !h-7 btn-compact">Models →</button>
+      </div>
+    `;
   } else {
     s2Body = `
       <p class="fs-qs-hint">All required Qwen 2.1 models are installed and active.</p>
@@ -2119,15 +2342,24 @@ export function renderQuickSetupCard() {
   const s3Cls = qs.comfyOnline ? 'is-done' : s3Ready ? 'is-active' : '';
   const s3Badge = qs.comfyOnline
     ? '<span class="fs-qs-badge is-ok">Online</span>'
-    : s3Ready
-      ? '<span class="fs-qs-badge is-active">Ready to Start</span>'
-      : '<span class="fs-qs-badge is-wait">Waiting</span>';
+    : qs.comfyStarting
+      ? '<span class="fs-qs-badge is-active">Starting…</span>'
+      : s3Ready
+        ? '<span class="fs-qs-badge is-active">Ready to Start</span>'
+        : '<span class="fs-qs-badge is-wait">Waiting</span>';
   let s3Body = '';
   if (qs.comfyOnline) {
     s3Body = `
       <p class="fs-qs-hint">ComfyUI is running and connected. You are ready to edit images.</p>
       <div class="fs-qs-actions">
         <button type="button" data-action="switch-tab" data-tab="qwen" class="btn btn-sm btn-primary text-xs !h-7 !px-3">Open Qwen Edit →</button>
+      </div>
+    `;
+  } else if (qs.comfyStarting) {
+    s3Body = `
+      <p class="fs-qs-hint">Launching ComfyUI backend — waiting for API readiness…</p>
+      <div class="fs-qs-actions">
+        <button type="button" disabled class="btn btn-sm btn-secondary text-xs !h-7 !px-3">Starting ComfyUI…</button>
       </div>
     `;
   } else if (s3Ready) {
@@ -2147,13 +2379,20 @@ export function renderQuickSetupCard() {
     `;
   }
 
+  const dismissBtn = doneCount >= 3
+    ? `<button type="button" data-action="quick-setup-dismiss" class="fs-onboarding-close" title="Dismiss Quick Setup" aria-label="Dismiss">&times;</button>`
+    : '';
+
   card.innerHTML = `
     <div class="fs-qs-head">
       <div>
         <p class="fs-sec !m-0">Quick Setup</p>
         <p class="text-[11px] text-[var(--fs-mut)] m-0 mt-0.5">Complete these 3 steps to start generating with Qwen Image 2.1</p>
       </div>
-      <span class="fs-qs-pill">${doneCount} / 3 complete</span>
+      <div class="flex items-center gap-2 shrink-0">
+        <span class="fs-qs-pill">${doneCount} / 3 complete</span>
+        ${dismissBtn}
+      </div>
     </div>
     <div class="fs-qs-steps">
       <div class="fs-qs-step ${s1Cls}">
@@ -2479,20 +2718,143 @@ export async function ensureLlmSidecarOrPrompt({
   return { ready: false, error: 'timeout' };
 }
 
+async function waitForServiceOnline(svc, { action = 'start', timeoutMs = 90000, prevError = '' } = {}) {
+  const onlineKey = svc === 'comfy' ? 'comfy_online' : 'llm_online';
+  const label = svc === 'comfy' ? 'ComfyUI' : 'LLM Sidecar';
+  const minWaitMs = action === 'restart' ? 2000 : 0;
+  const startedAt = Date.now();
+  const deadline = startedAt + timeoutMs;
+
+  while (Date.now() < deadline) {
+    await new Promise((r) => setTimeout(r, 1500));
+    try {
+      const st = await apiFetch('/api/system/status');
+      const svcErr = st?.service_errors?.[svc] || '';
+      if (svcErr && svcErr !== prevError) {
+        serviceTransition[svc] = null;
+        renderSystemStats(st);
+        renderQuickSetupCard();
+        loadPreflight({ autoExpandOnIssue: false, force: true });
+        showToast(`${label} failed to start: ${svcErr}`, 'err', 5000);
+        return { ready: false, error: svcErr };
+      }
+      if (st?.[onlineKey] && (Date.now() - startedAt) >= minWaitMs) {
+        serviceTransition[svc] = null;
+        renderSystemStats(st);
+        renderQuickSetupCard();
+        loadPreflight({ autoExpandOnIssue: false, force: true });
+        showToast(`${label} is online`, 'ok', 2400);
+        return { ready: true, status: st };
+      }
+      renderSystemStats(st);
+    } catch (_) {}
+  }
+
+  serviceTransition[svc] = null;
+  await refreshSystemStatusOnly().catch(() => {});
+  renderQuickSetupCard();
+  showToast(`${label} did not come online within ${Math.round(timeoutMs / 1000)}s — check Settings → Diagnostics & Advanced → Open Logs`, 'err', 5000);
+  return { ready: false, error: 'timeout' };
+}
+
+export async function ensureComfyBackendOrPrompt({
+  actionLabel = 'generate images',
+  confirmLabel = 'Start ComfyUI',
+  onStarting = null,
+} = {}) {
+  if (state.system?.comfy_online === true) {
+    return { ready: true };
+  }
+
+  let sysStatus = state.system;
+  try {
+    const st = await apiFetch('/api/system/status');
+    renderSystemStats(st);
+    sysStatus = st;
+    if (st?.comfy_online === true) {
+      return { ready: true };
+    }
+  } catch (_) {}
+
+  if (!sysStatus?.comfy_online && sysStatus?.comfy_ready === false) {
+    const missingEngine = sysStatus.comfy_missing === 'missing_engine';
+    const goToSetup = await showConfirmModal({
+      kicker: missingEngine ? 'ComfyUI Not Installed' : 'Qwen 2.1 Models Missing',
+      title: missingEngine ? 'ComfyUI engine is not installed' : 'Required Qwen 2.1 models are missing',
+      message: missingEngine
+        ? `Install ComfyUI runtime and required Qwen 2.1 models in Settings before you ${actionLabel}.`
+        : `Download the required Qwen 2.1 models (UNET, CLIP, VAE) in Settings before you ${actionLabel}.`,
+      confirmLabel: 'Open Setup',
+      cancelLabel: 'Cancel',
+      danger: false,
+    });
+    if (goToSetup) {
+      settingsNavCb?.(missingEngine ? 'services' : 'models');
+    }
+    return { ready: false, cancelled: true, missing: sysStatus.comfy_missing || 'missing_models' };
+  }
+
+  const confirmed = await showConfirmModal({
+    kicker: 'ComfyUI Offline',
+    title: 'Start ComfyUI?',
+    message: `ComfyUI backend is currently stopped. Start it now to ${actionLabel}?`,
+    confirmLabel,
+    cancelLabel: 'Cancel',
+    danger: false,
+  });
+  if (!confirmed) {
+    return { ready: false, cancelled: true };
+  }
+
+  serviceTransition.comfy = 'starting';
+  renderQuickSetupCard();
+  try {
+    await apiFetch('/api/system/service/comfy/start', { method: 'POST' });
+  } catch (err) {
+    serviceTransition.comfy = null;
+    renderQuickSetupCard();
+    if (err.status === 503) {
+      showToast('Tray IPC unavailable — start ComfyUI manually via start_studio.bat / Settings', 'warn', 4500);
+    } else {
+      showToast(`Failed to start ComfyUI: ${err.message}`, 'err', 4000);
+    }
+    return { ready: false, error: err.message };
+  }
+
+  onStarting?.();
+  return await waitForServiceOnline('comfy', { action: 'start', timeoutMs: 90000 });
+}
+
 async function handleServiceAction(svc, action) {
+  if (serviceTransition[svc]) return;
+  const label = svc === 'comfy' ? 'ComfyUI' : 'LLM Sidecar';
+  const prevErr = lastPreflightData?.service_errors?.[svc] || '';
+  serviceTransition[svc] = action === 'restart' ? 'restarting' : action === 'start' ? 'starting' : 'stopping';
+  if (state.system) renderSystemStats({ ...state.system });
+  renderQuickSetupCard();
+
   try {
     await apiFetch(`/api/system/service/${encodeURIComponent(svc)}/${encodeURIComponent(action)}`, { method: 'POST' });
     if (action === 'restart' && svc === 'llm') {
       pendingRestartServices.llm = false;
       renderRestartBanner();
     }
-    const label = svc === 'comfy' ? 'ComfyUI' : 'LLM Sidecar';
-    showToast(`${label}: ${action} requested via tray`, 'ok', 2500);
-    setTimeout(() => {
-      refreshSystemStatusOnly();
-      loadPreflight({ autoExpandOnIssue: false });
-    }, 1500);
+    if (action === 'start' || action === 'restart') {
+      showToast(`${label}: ${action === 'restart' ? 'restarting' : 'starting'}…`, 'info', 2500);
+      await waitForServiceOnline(svc, { action, timeoutMs: 90000, prevError: prevErr });
+    } else {
+      showToast(`${label}: stop requested via tray`, 'ok', 2200);
+      setTimeout(async () => {
+        serviceTransition[svc] = null;
+        await refreshSystemStatusOnly().catch(() => {});
+        renderQuickSetupCard();
+        loadPreflight({ autoExpandOnIssue: false });
+      }, 1500);
+    }
   } catch (err) {
+    serviceTransition[svc] = null;
+    if (state.system) renderSystemStats({ ...state.system });
+    renderQuickSetupCard();
     if (err.status === 503) {
       showToast('Tray IPC unavailable — launch via start_studio.bat / fs_tray.py', 'warn', 4500);
     } else {
@@ -2599,6 +2961,7 @@ export async function handleSettingsAction(action, el, ev) {
         customDownloadSlot = slot;
         closeAllDropdowns();
         setDropdownSelected('select-set-custom-dl-slot', slot, 'set-custom-dl-slot-val', CUSTOM_DL_SLOT_LABELS[slot]);
+        syncCustomDownloadAvailability();
       }
       return;
     }
@@ -2907,6 +3270,80 @@ export async function handleSettingsAction(action, el, ev) {
         }
       } catch (err) {
         showToast(`Resume failed: ${err.message}`, 'err', 3500);
+      } finally {
+        if (el) el.disabled = false;
+      }
+      return;
+    }
+
+    case 'quick-setup-dismiss':
+      quickSetupManualDismissed = true;
+      renderQuickSetupCard();
+      return;
+
+    case 'setup-install-core': {
+      if (el) el.disabled = true;
+      try {
+        const comfy = lastEnvStatus?.comfy || {};
+        const comfyInstalled = Boolean(comfy.installed && comfy.python_ok && comfy.has_qwen21 !== false);
+        const comfyJob = envJobsMap.get('comfy') || lastEnvStatus?.jobs?.comfy || null;
+        if (!comfyInstalled && comfyJob?.status !== 'running') {
+          const envRes = await apiFetch('/api/env/install/comfy', { method: 'POST', json: {} });
+          if (envRes?.job) onEnvInstallEvent(envRes.job);
+        }
+        const packRes = await apiFetch('/api/models/download-pack', {
+          method: 'POST',
+          json: { pack: 'required' },
+        });
+        const dls = Array.isArray(packRes?.downloads) ? packRes.downloads : [];
+        for (const dl of dls) upsertDownload(dl);
+        renderDownloadsList();
+        if (lastInventory) renderModelsTab(lastInventory);
+        syncDownloadPolling();
+        renderQuickSetupCard();
+        showToast(
+          dls.length > 0
+            ? `Started Core Setup (ComfyUI + ${dls.length} required model download(s))`
+            : 'Started ComfyUI installation',
+          'info',
+          3000,
+        );
+      } catch (err) {
+        showToast(`Core Setup failed: ${err.message}`, 'err', 4500);
+      } finally {
+        if (el) el.disabled = false;
+      }
+      return;
+    }
+
+    case 'setup-install-llm-bundle': {
+      if (el) el.disabled = true;
+      try {
+        const llm = lastEnvStatus?.llm || {};
+        const llmJob = envJobsMap.get('llm') || lastEnvStatus?.jobs?.llm || null;
+        if (!llm.installed && llmJob?.status !== 'running') {
+          const envRes = await apiFetch('/api/env/install/llm', { method: 'POST', json: {} });
+          if (envRes?.job) onEnvInstallEvent(envRes.job);
+        }
+        const packRes = await apiFetch('/api/models/download-pack', {
+          method: 'POST',
+          json: { pack: 'llm' },
+        });
+        const dls = Array.isArray(packRes?.downloads) ? packRes.downloads : [];
+        for (const dl of dls) upsertDownload(dl);
+        renderDownloadsList();
+        if (lastInventory) renderModelsTab(lastInventory);
+        syncDownloadPolling();
+        renderQuickSetupCard();
+        showToast(
+          dls.length > 0
+            ? `Started AI Enhancer install (llama.cpp + ${dls.length} model download(s))`
+            : 'Started llama.cpp installation',
+          'info',
+          3000,
+        );
+      } catch (err) {
+        showToast(`AI Enhancer install failed: ${err.message}`, 'err', 4500);
       } finally {
         if (el) el.disabled = false;
       }

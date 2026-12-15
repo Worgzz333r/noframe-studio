@@ -119,11 +119,12 @@ NoFrameStudio/
 
 | GPU VRAM | Recommended Profile | CLIP / Text Encoder | Comfortable Resolution | Notes |
 |---|---|---|---|---|
+| **4–6 GB** | `4–6 GB · Ultra-Low` | `qwen3vl_8b_w4a8.safetensors` | `768` px or lower | Passes `--cache-none --disable-cuda-malloc --disable-async-offload --reserve-vram 0.6`; LLM runs CPU-only (`-ngl 0 --no-mmproj-offload -c 4096`). Auto-selected for GPUs under 7000 MB. |
 | **8 GB** | `8 GB · Low VRAM` | `qwen3vl_8b_w4a8.safetensors` | `768` – `1024` px | Passes `--cache-none --disable-cuda-malloc --disable-async-offload --reserve-vram 2.5`; LLM `-ngl 6 -c 4096`. |
 | **12 GB** | `12 GB · Balanced` | `qwen3vl_8b_w4a8.safetensors` or `qwen3vl_8b_int8_convrot.safetensors` | `1024` – `1280` px | Passes `--reserve-vram 1.5`; LLM `-ngl 16`. |
 | **16+ GB** | `16+ GB · Full Speed` | `qwen3vl_8b_int8_convrot.safetensors` | `1280` – `1536` px / `Original` | No VRAM cap flags; LLM `-ngl 99`. |
 
-> **Note (`<8 GB` GPUs):** 4–6 GB GPUs (e.g., laptop RTX 3050 Ti) are experimental and rely heavily on RAM offload — disable the optional LLM Sidecar and keep resolution at `768` px or lower.
+> **Note (`<8 GB` GPUs):** 4–6 GB GPUs (e.g., laptop RTX 3050 Ti) use the `4–6 GB · Ultra-Low` profile (verified on a 4 GB VRAM laptop) and rely heavily on RAM offload — keep resolution at `768` px or lower. The optional LLM Sidecar runs on CPU in this profile, and its auto-start is disabled by default on `<6.5 GB` GPUs.
 
 ---
 
