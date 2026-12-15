@@ -1205,12 +1205,12 @@ class TestModelsManager(unittest.TestCase):
 
     def test_curl_limit_invocation_and_header_parsing_helpers(self) -> None:
         self.assertEqual(
-            [models_manager._compute_curl_limit_mbps(0, True, s) for s in range(5)],
-            [20.0, 12.0, 8.0, 5.0, 5.0],
+            [models_manager._compute_curl_limit_mbps(0, True, s) for s in range(6)],
+            [0.0, 30.0, 20.0, 12.0, 5.0, 5.0],
         )
         self.assertEqual(
             [models_manager._compute_curl_limit_mbps(0, False, s) for s in range(6)],
-            [0.0, 25.0, 15.0, 10.0, 5.0, 5.0],
+            [0.0, 40.0, 25.0, 15.0, 5.0, 5.0],
         )
         self.assertEqual(models_manager._compute_curl_limit_mbps(12, True, 3), 12.0)
 
@@ -1324,13 +1324,15 @@ class TestModelsManager(unittest.TestCase):
                 self.assertEqual(getattr(dns_ctx.exception, "errno", None), 11001)
             self.assertEqual(mgr._session_drop_step, 0)
 
-            # 3. Mid-transfer drop (>= 1 MB written, rc=56) DOES advance _session_drop_step
+            # 3. Mid-transfer drop (>= 1 MB written, rc=56) starts unthrottled & steps down within that download
             dest_drop = dest_dir / "drop.safetensors"
             part_drop = dest_dir / "drop.safetensors.part"
             attempts = {"n": 0}
+            drop_cmds: list[list[str]] = []
             big_chunk = b"x" * (1200 * 1024)
 
-            def _popen_drop(*_a, **_kw):
+            def _popen_drop(cmd, **_kw):
+                drop_cmds.append(list(cmd))
                 attempts["n"] += 1
                 if attempts["n"] == 1:
                     return _FakeProc(56, "Recv failure", on_run=lambda: part_drop.write_bytes(big_chunk))
@@ -1352,7 +1354,41 @@ class TestModelsManager(unittest.TestCase):
                     threading.Event(),
                 )
             self.assertEqual(st, "ok")
-            self.assertGreaterEqual(mgr._session_drop_step, 1)
+            self.assertEqual(len(drop_cmds), 2)
+            self.assertNotIn("--limit-rate", drop_cmds[0])
+            self.assertIn("--limit-rate", drop_cmds[1])
+            self.assertEqual(drop_cmds[1][drop_cmds[1].index("--limit-rate") + 1], "30720K")
+            self.assertEqual(mgr._session_drop_step, 1)
+
+            # 3b. Every new download resets drop step and probes full speed from scratch
+            dest_fresh = dest_dir / "fresh.safetensors"
+            part_fresh = dest_dir / "fresh.safetensors.part"
+            fresh_cmds: list[list[str]] = []
+            fresh_payload = b"fresh-probe-" * 32
+            fresh_sha = hashlib.sha256(fresh_payload).hexdigest()
+
+            def _popen_fresh(cmd, **_kw):
+                fresh_cmds.append(list(cmd))
+                return _FakeProc(0, on_run=lambda: part_fresh.write_bytes(fresh_payload))
+
+            with (
+                mock.patch.object(models_manager, "_is_wifi_default_route", return_value=True),
+                mock.patch.object(mgr, "_probe_download_head", return_value=(len(fresh_payload), fresh_sha)),
+                mock.patch("subprocess.Popen", side_effect=_popen_fresh),
+            ):
+                st_f, _cur_f, _tot_f = mgr._stream_http_to_part_curl(
+                    "dl_curl_fresh",
+                    "curl.exe",
+                    url,
+                    str(dest_dir),
+                    str(dest_fresh),
+                    str(part_fresh),
+                    threading.Event(),
+                )
+            self.assertEqual(st_f, "ok")
+            self.assertEqual(len(fresh_cmds), 1)
+            self.assertNotIn("--limit-rate", fresh_cmds[0])
+            self.assertEqual(mgr._session_drop_step, 0)
 
             # 4. OSError launching curl.exe falls back seamlessly to _stream_http_to_part_urllib
             dest_fb = dest_dir / "fb.safetensors"

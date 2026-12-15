@@ -38,8 +38,8 @@ _HTTP_TIMEOUT_S = 20.0
 _RETRY_DELAYS_S: tuple[float, ...] = (3.0, 5.0, 10.0, 15.0, 20.0, 30.0, 30.0, 45.0)
 _RETRYABLE_HTTP_CODES = {408, 425, 429, 500, 502, 503, 504}
 _EMIT_INTERVAL_S = 0.35
-_CURL_WIFI_AUTO_STEPS_MBPS: tuple[float, ...] = (20.0, 12.0, 8.0, 5.0)
-_CURL_ETH_AUTO_STEPS_MBPS: tuple[float, ...] = (0.0, 25.0, 15.0, 10.0, 5.0)
+_CURL_WIFI_AUTO_STEPS_MBPS: tuple[float, ...] = (0.0, 30.0, 20.0, 12.0, 5.0)
+_CURL_ETH_AUTO_STEPS_MBPS: tuple[float, ...] = (0.0, 40.0, 25.0, 15.0, 5.0)
 _CURL_RETRYABLE_CODES: frozenset[int] = frozenset({6, 7, 18, 28, 35, 52, 55, 56, 92})
 _WIN_FORBIDDEN_CHARS = set(':<>"|?*')
 _WIN_RESERVED_NAMES = {
@@ -1771,8 +1771,9 @@ class ModelDownloadManager:
         expected_sha256: str | None = None
         probe_done = False
         is_wifi = _is_wifi_default_route()
+        cur_drop_step = 0
         with self._lock:
-            cur_drop_step = self._session_drop_step
+            self._session_drop_step = 0
         _log_dl(
             f"Start {os.path.basename(dest_path)} via curl.exe "
             f"(offset={cur_bytes}, wifi={is_wifi}, mode_cfg={config.download_speed_limit_mbps()} MB/s, drop_step={cur_drop_step})"
@@ -2020,7 +2021,7 @@ class ModelDownloadManager:
                     steps = _CURL_WIFI_AUTO_STEPS_MBPS if is_wifi else _CURL_ETH_AUTO_STEPS_MBPS
                     cur_drop_step = min(len(steps) - 1, cur_drop_step + 1)
                     with self._lock:
-                        self._session_drop_step = max(self._session_drop_step, cur_drop_step)
+                        self._session_drop_step = cur_drop_step
 
                 drop_cap = _compute_curl_limit_mbps(0, is_wifi, cur_drop_step)
                 _log_dl(
@@ -2139,8 +2140,9 @@ class ModelDownloadManager:
         os.makedirs(os.path.dirname(dest_path), exist_ok=True)
         cur_bytes = os.path.getsize(part_path) if os.path.isfile(part_path) else 0
         total_bytes = 0
+        init_drop = 0
         with self._lock:
-            init_drop = self._session_drop_step
+            self._session_drop_step = 0
         governor = _AutoSpeedGovernor(initial_drop_step=init_drop)
         bucket = _TokenBucket()
         _log_dl(
@@ -2320,7 +2322,7 @@ class ModelDownloadManager:
                     if bytes_this_attempt > 0 and not _is_dns_or_offline_error(exc):
                         drop_cap = governor.on_network_drop()
                         with self._lock:
-                            self._session_drop_step = max(self._session_drop_step, governor.drop_step)
+                            self._session_drop_step = governor.drop_step
                     else:
                         drop_cap = governor._current_auto_cap()
                     _log_dl(
