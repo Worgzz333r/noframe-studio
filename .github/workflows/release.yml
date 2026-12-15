@@ -119,7 +119,7 @@ jobs:
           Get-Content $sumsPath
 
       - name: Attest installer build provenance
-        if: github.ref_type == 'tag'
+        if: github.ref_type == 'tag' && github.event.repository.private == false
         uses: actions/attest-build-provenance@v2
         with:
           subject-path: dist/NoFrameStudio-Setup-*.exe
