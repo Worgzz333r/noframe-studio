@@ -1077,7 +1077,7 @@ function updateDownloadsSummaryBar(items) {
   const pausedCnt = items.filter((d) => d.status === 'paused').length;
   const errCnt = items.filter((d) => d.status === 'error').length;
   const doneCnt = items.filter((d) => d.status === 'done').length;
-  const clearableCnt = pausedCnt + errCnt + doneCnt;
+  const clearableCnt = errCnt + doneCnt;
 
   if (barDot) {
     barDot.className = primary
@@ -3508,7 +3508,7 @@ export async function handleSettingsAction(action, el, ev) {
         dlClearSeq += 1;
         await apiFetch('/api/models/downloads/clear', { method: 'POST' });
         for (const [k, v] of downloadsMap.entries()) {
-          if (['done', 'error', 'paused'].includes(v.status)) {
+          if (['done', 'error'].includes(v.status)) {
             downloadsMap.delete(k);
           }
         }

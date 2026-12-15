@@ -13,6 +13,7 @@ import tempfile
 import threading
 import time
 import unittest
+import urllib.error
 from pathlib import Path
 from unittest import mock
 
@@ -1486,4 +1487,854 @@ class TestModelsManager(unittest.TestCase):
                 self.assertIn("Engine installation", final_dl["error"])
         finally:
             coord.mark_env_job_finished("llm")
+            mgr.stop(timeout=2.0)
+
+    def test_part_hasher_incremental_append_and_reset(self) -> None:
+        p = self._tmp / "inc.part"
+        part1 = b"alpha-chunk-" * 5
+        part2 = b"beta-chunk-" * 4
+        p.write_bytes(part1)
+        h = models_manager._PartHasher(str(p))
+        self.assertTrue(h.catch_up(max_bytes=10))
+        self.assertEqual(h.offset, 10)
+        self.assertTrue(h.catch_up(max_bytes=10))
+        self.assertEqual(h.offset, 20)
+        self.assertTrue(h.catch_up())
+        self.assertEqual(h.offset, len(part1))
+
+        with open(p, "ab") as f:
+            f.write(part2)
+        self.assertTrue(h.catch_up())
+        self.assertEqual(h.offset, len(part1) + len(part2))
+        self.assertEqual(h.hexdigest(), hashlib.sha256(part1 + part2).hexdigest())
+
+        shorter = b"reset-short"
+        p.write_bytes(shorter)
+        self.assertTrue(h.catch_up())
+        self.assertEqual(h.offset, len(shorter))
+        self.assertEqual(h.hexdigest(), hashlib.sha256(shorter).hexdigest())
+
+    def test_curl_resume_verifies_incrementally_and_reports_verifying(self) -> None:
+        mgr = models_manager.ModelDownloadManager(allow_localhost_for_tests=False)
+        dest_dir = self._tmp / "curl_inc"
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        url = "https://huggingface.co/owner/repo/resolve/main/model.safetensors"
+        prefix = b"prefix-bytes-" * 10
+        tail = b"tail-bytes-" * 12
+        full = prefix + tail
+        full_sha = hashlib.sha256(full).hexdigest()
+        dest_p = dest_dir / "inc.safetensors"
+        part_p = dest_dir / "inc.safetensors.part"
+        part_p.write_bytes(prefix)
+
+        class _FakeProc:
+            def __init__(self, rc: int, stderr_txt: str = "", on_run=None) -> None:
+                self.returncode = rc
+                self.stdin = io.BytesIO()
+                self.stderr = io.BytesIO(stderr_txt.encode("utf-8"))
+                self._on_run = on_run
+                self._ran = False
+
+            def poll(self):
+                if not self._ran:
+                    self._ran = True
+                    if self._on_run:
+                        self._on_run()
+                return self.returncode
+
+            def terminate(self) -> None:
+                pass
+
+            def kill(self) -> None:
+                pass
+
+            def wait(self, timeout=None) -> int:
+                return self.returncode
+
+        def _append_tail() -> None:
+            with open(part_p, "ab") as f:
+                f.write(tail)
+
+        msgs: list[str] = []
+        try:
+            with (
+                mock.patch.object(models_manager, "_is_wifi_default_route", return_value=True),
+                mock.patch.object(mgr, "_probe_download_head", return_value=(len(full), full_sha)),
+                mock.patch("subprocess.Popen", side_effect=lambda *a, **kw: _FakeProc(0, on_run=_append_tail)),
+            ):
+                st, cur_b, tot_b = mgr._stream_http_to_part_curl(
+                    "dl_curl_inc",
+                    "curl.exe",
+                    url,
+                    str(dest_dir),
+                    str(dest_p),
+                    str(part_p),
+                    threading.Event(),
+                    on_retry=lambda _c, _t, msg: msgs.append(msg),
+                )
+            self.assertEqual((st, cur_b, tot_b), ("ok", len(full), len(full)))
+            self.assertTrue(dest_p.is_file())
+            self.assertFalse(part_p.exists())
+            self.assertTrue(any("Verifying integrity" in m for m in msgs), msgs)
+        finally:
+            mgr.stop(timeout=2.0)
+
+    def test_curl_sha_mismatch_removes_part(self) -> None:
+        mgr = models_manager.ModelDownloadManager(allow_localhost_for_tests=False)
+        dest_dir = self._tmp / "curl_badsha"
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        url = "https://huggingface.co/owner/repo/resolve/main/model.safetensors"
+        payload = b"corrupted-model-payload-" * 16
+        bad_sha = "0" * 64
+        dest_p = dest_dir / "bad.safetensors"
+        part_p = dest_dir / "bad.safetensors.part"
+
+        class _FakeProc:
+            def __init__(self, rc: int, stderr_txt: str = "", on_run=None) -> None:
+                self.returncode = rc
+                self.stdin = io.BytesIO()
+                self.stderr = io.BytesIO(stderr_txt.encode("utf-8"))
+                self._on_run = on_run
+                self._ran = False
+
+            def poll(self):
+                if not self._ran:
+                    self._ran = True
+                    if self._on_run:
+                        self._on_run()
+                return self.returncode
+
+            def terminate(self) -> None:
+                pass
+
+            def kill(self) -> None:
+                pass
+
+            def wait(self, timeout=None) -> int:
+                return self.returncode
+
+        try:
+            with (
+                mock.patch.object(models_manager, "_is_wifi_default_route", return_value=True),
+                mock.patch.object(mgr, "_probe_download_head", return_value=(len(payload), bad_sha)),
+                mock.patch("subprocess.Popen", side_effect=lambda *a, **kw: _FakeProc(0, on_run=lambda: part_p.write_bytes(payload))),
+            ):
+                with self.assertRaises(RuntimeError):
+                    mgr._stream_http_to_part_curl(
+                        "dl_curl_badsha",
+                        "curl.exe",
+                        url,
+                        str(dest_dir),
+                        str(dest_p),
+                        str(part_p),
+                        threading.Event(),
+                    )
+            self.assertFalse(part_p.exists())
+            self.assertFalse(dest_p.exists())
+        finally:
+            mgr.stop(timeout=2.0)
+
+    def test_session_drop_step_decays_and_bump_refreshes(self) -> None:
+        mgr = models_manager.ModelDownloadManager(allow_localhost_for_tests=False)
+        try:
+            with mgr._lock:
+                mgr._session_drop_step = 3
+                mgr._session_drop_at = time.monotonic() - (2 * models_manager._SESSION_DROP_DECAY_S + 5.0)
+                self.assertEqual(mgr._session_drop_step_locked(), 1)
+                self.assertIsNotNone(mgr._session_drop_at)
+
+                bumped = mgr._bump_session_drop_locked(2)
+                self.assertEqual(bumped, 2)
+                self.assertIsNotNone(mgr._session_drop_at)
+                self.assertLess(time.monotonic() - mgr._session_drop_at, 2.0)
+
+                mgr._lower_session_drop_locked(0)
+                self.assertEqual(mgr._session_drop_step, 0)
+                self.assertIsNone(mgr._session_drop_at)
+
+            with mock.patch.object(models_manager, "get_downloader", return_value=mgr):
+                self.assertEqual(models_manager.bump_session_drop_step(2), 2)
+                self.assertEqual(models_manager.get_session_drop_step(), 2)
+                with mgr._lock:
+                    mgr._session_drop_at = time.monotonic() - (models_manager._SESSION_DROP_DECAY_S + 1.0)
+                self.assertEqual(models_manager.get_session_drop_step(), 1)
+        finally:
+            mgr.stop(timeout=2.0)
+
+    def test_curl_cpu_cut_is_local_and_not_persisted(self) -> None:
+        mgr = models_manager.ModelDownloadManager(allow_localhost_for_tests=False)
+        dest_dir = self._tmp / "curl_cpucut"
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        url = "https://huggingface.co/owner/repo/resolve/main/model.safetensors"
+        part1 = b"p" * 2048
+        part2 = b"q" * 2048
+        full = part1 + part2
+        dest_p = dest_dir / "cpucut.safetensors"
+        part_p = dest_dir / "cpucut.safetensors.part"
+
+        class _FakeProcN:
+            def __init__(self, rc: int, nones: int = 0, on_first_poll=None) -> None:
+                self.returncode = rc
+                self.stdin = io.BytesIO()
+                self.stderr = io.BytesIO(b"")
+                self._nones = nones
+                self._on_first_poll = on_first_poll
+                self._polled = False
+
+            def poll(self):
+                if not self._polled:
+                    self._polled = True
+                    if self._on_first_poll:
+                        self._on_first_poll()
+                if self._nones > 0:
+                    self._nones -= 1
+                    return None
+                return self.returncode
+
+            def terminate(self) -> None:
+                self._nones = 0
+                self.returncode = 1
+
+            def kill(self) -> None:
+                self._nones = 0
+                self.returncode = 1
+
+            def wait(self, timeout=None) -> int:
+                return self.returncode
+
+        cmds: list[list[str]] = []
+        calls = {"n": 0}
+
+        def _popen(cmd, **_kw):
+            cmds.append(list(cmd))
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return _FakeProcN(0, nones=50, on_first_poll=lambda: part_p.write_bytes(part1))
+            return _FakeProcN(
+                0,
+                nones=0,
+                on_first_poll=lambda: part_p.write_bytes(part_p.read_bytes() + part2) if part_p.exists() else part_p.write_bytes(part2),
+            )
+
+        try:
+            with (
+                mock.patch.object(models_manager, "_is_wifi_default_route", return_value=True),
+                mock.patch.object(mgr, "_probe_download_head", return_value=(len(full), None)),
+                mock.patch.object(models_manager, "_read_system_cpu_percent", return_value=95.0),
+                mock.patch.object(models_manager, "_CURL_CPU_SAMPLE_S", 0.0),
+                mock.patch.object(models_manager, "_CURL_HIGH_CPU_HOLD_S", 0.0),
+                mock.patch("subprocess.Popen", side_effect=_popen),
+            ):
+                st, cur_b, tot_b = mgr._stream_http_to_part_curl(
+                    "dl_curl_cpucut",
+                    "curl.exe",
+                    url,
+                    str(dest_dir),
+                    str(dest_p),
+                    str(part_p),
+                    threading.Event(),
+                )
+            self.assertEqual((st, cur_b, tot_b), ("ok", len(full), len(full)))
+            self.assertEqual(len(cmds), 2)
+            self.assertEqual(cmds[0][cmds[0].index("--limit-rate") + 1], "12288K")
+            self.assertEqual(cmds[1][cmds[1].index("--limit-rate") + 1], "8192K")
+            self.assertEqual(mgr._session_drop_step, 0)
+        finally:
+            mgr.stop(timeout=2.0)
+
+    def test_curl_recovers_step_after_stable_transfer(self) -> None:
+        mgr = models_manager.ModelDownloadManager(allow_localhost_for_tests=False)
+        dest_dir = self._tmp / "curl_recover"
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        url = "https://huggingface.co/owner/repo/resolve/main/model.safetensors"
+        part1 = b"a" * 2048
+        part2 = b"b" * 2048
+        full = part1 + part2
+        dest_p = dest_dir / "rec.safetensors"
+        part_p = dest_dir / "rec.safetensors.part"
+
+        class _FakeProcN:
+            def __init__(self, rc: int, nones: int = 0, on_first_poll=None) -> None:
+                self.returncode = rc
+                self.stdin = io.BytesIO()
+                self.stderr = io.BytesIO(b"")
+                self._nones = nones
+                self._on_first_poll = on_first_poll
+                self._polled = False
+
+            def poll(self):
+                if not self._polled:
+                    self._polled = True
+                    if self._on_first_poll:
+                        self._on_first_poll()
+                if self._nones > 0:
+                    self._nones -= 1
+                    return None
+                return self.returncode
+
+            def terminate(self) -> None:
+                self._nones = 0
+                self.returncode = 1
+
+            def kill(self) -> None:
+                self._nones = 0
+                self.returncode = 1
+
+            def wait(self, timeout=None) -> int:
+                return self.returncode
+
+        cmds: list[list[str]] = []
+        calls = {"n": 0}
+
+        def _popen(cmd, **_kw):
+            cmds.append(list(cmd))
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return _FakeProcN(0, nones=50, on_first_poll=lambda: part_p.write_bytes(part1))
+            return _FakeProcN(
+                0,
+                nones=0,
+                on_first_poll=lambda: part_p.write_bytes(part_p.read_bytes() + part2) if part_p.exists() else part_p.write_bytes(part2),
+            )
+
+        try:
+            with mgr._lock:
+                mgr._session_drop_step = 2
+                mgr._session_drop_at = time.monotonic()
+
+            with (
+                mock.patch.object(models_manager, "_is_wifi_default_route", return_value=True),
+                mock.patch.object(mgr, "_probe_download_head", return_value=(len(full), None)),
+                mock.patch.object(models_manager, "_read_system_cpu_percent", return_value=10.0),
+                mock.patch.object(models_manager, "_CURL_RECOVER_STABLE_S", 0.0),
+                mock.patch("subprocess.Popen", side_effect=_popen),
+            ):
+                st, cur_b, tot_b = mgr._stream_http_to_part_curl(
+                    "dl_curl_rec",
+                    "curl.exe",
+                    url,
+                    str(dest_dir),
+                    str(dest_p),
+                    str(part_p),
+                    threading.Event(),
+                )
+            self.assertEqual((st, cur_b, tot_b), ("ok", len(full), len(full)))
+            self.assertEqual(len(cmds), 2)
+            self.assertEqual(cmds[0][cmds[0].index("--limit-rate") + 1], "5120K")
+            self.assertEqual(cmds[1][cmds[1].index("--limit-rate") + 1], "8192K")
+            self.assertEqual(mgr._session_drop_step, 1)
+        finally:
+            mgr.stop(timeout=2.0)
+
+    def test_curl_skips_head_probe_network_error_and_reads_headers_from_dump(self) -> None:
+        mgr = models_manager.ModelDownloadManager(allow_localhost_for_tests=False)
+        dest_dir = self._tmp / "curl_nohead"
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        url = "https://huggingface.co/owner/repo/resolve/main/model.safetensors"
+        payload = b"head-skipped-curl-payload-" * 32
+        payload_sha = hashlib.sha256(payload).hexdigest()
+        dest_p = dest_dir / "nohead.safetensors"
+        part_p = dest_dir / "nohead.safetensors.part"
+
+        class _FakeProc:
+            def __init__(self, rc: int, stderr_txt: str = "", on_run=None) -> None:
+                self.returncode = rc
+                self.stdin = io.BytesIO()
+                self.stderr = io.BytesIO(stderr_txt.encode("utf-8"))
+                self._on_run = on_run
+                self._ran = False
+
+            def poll(self):
+                if not self._ran:
+                    self._ran = True
+                    if self._on_run:
+                        self._on_run()
+                return self.returncode
+
+            def terminate(self) -> None:
+                pass
+
+            def kill(self) -> None:
+                pass
+
+            def wait(self, timeout=None) -> int:
+                return self.returncode
+
+        def _popen(cmd, **_kw):
+            hdr_path = cmd[cmd.index("--dump-header") + 1]
+
+            def _write_all() -> None:
+                with open(hdr_path, "w", encoding="utf-8", newline="") as f:
+                    f.write(
+                        f"HTTP/1.1 302 Found\r\nX-Linked-Etag: \"{payload_sha}\"\r\n\r\n"
+                        f"HTTP/1.1 200 OK\r\nContent-Length: {len(payload)}\r\n\r\n"
+                    )
+                part_p.write_bytes(payload)
+
+            return _FakeProc(0, on_run=_write_all)
+
+        try:
+            with (
+                mock.patch.object(models_manager, "_is_wifi_default_route", return_value=True),
+                mock.patch.object(
+                    mgr, "_probe_download_head", side_effect=urllib.error.URLError("TLS proxy error")
+                ) as m_head,
+                mock.patch("subprocess.Popen", side_effect=_popen),
+            ):
+                st, cur_b, tot_b = mgr._stream_http_to_part_curl(
+                    "dl_curl_nohead",
+                    "curl.exe",
+                    url,
+                    str(dest_dir),
+                    str(dest_p),
+                    str(part_p),
+                    threading.Event(),
+                )
+            self.assertEqual((st, cur_b, tot_b), ("ok", len(payload), len(payload)))
+            self.assertTrue(dest_p.is_file())
+            self.assertFalse(part_p.exists())
+            m_head.assert_called_once()
+        finally:
+            mgr.stop(timeout=2.0)
+
+    def test_curl_head_probe_404_fails_fast_without_launching_curl(self) -> None:
+        mgr = models_manager.ModelDownloadManager(allow_localhost_for_tests=False)
+        dest_dir = self._tmp / "curl_head404"
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        url = "https://huggingface.co/owner/repo/resolve/main/missing.safetensors"
+        dest_p = dest_dir / "missing.safetensors"
+        part_p = dest_dir / "missing.safetensors.part"
+
+        try:
+            with (
+                mock.patch.object(models_manager, "_is_wifi_default_route", return_value=True),
+                mock.patch.object(
+                    mgr,
+                    "_probe_download_head",
+                    side_effect=urllib.error.HTTPError(url, 404, "Not Found", {}, None),
+                ),
+                mock.patch("subprocess.Popen") as m_popen,
+            ):
+                with self.assertRaises(urllib.error.HTTPError) as ctx:
+                    mgr._stream_http_to_part_curl(
+                        "dl_curl_404",
+                        "curl.exe",
+                        url,
+                        str(dest_dir),
+                        str(dest_p),
+                        str(part_p),
+                        threading.Event(),
+                    )
+                self.assertEqual(ctx.exception.code, 404)
+            m_popen.assert_not_called()
+        finally:
+            mgr.stop(timeout=2.0)
+
+    def test_curl_live_header_parse_populates_total_during_poll(self) -> None:
+        mgr = models_manager.ModelDownloadManager(allow_localhost_for_tests=False)
+        dest_dir = self._tmp / "curl_livehdr"
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        url = "https://huggingface.co/owner/repo/resolve/main/model.safetensors"
+        part1 = b"live-hdr-1-" * 64
+        part2 = b"live-hdr-2-" * 64
+        full = part1 + part2
+        dest_p = dest_dir / "livehdr.safetensors"
+        part_p = dest_dir / "livehdr.safetensors.part"
+
+        class _FakeProcN:
+            def __init__(self, rc: int, nones: int = 0, on_first_poll=None, on_done=None) -> None:
+                self.returncode = rc
+                self.stdin = io.BytesIO()
+                self.stderr = io.BytesIO(b"")
+                self._nones = nones
+                self._on_first_poll = on_first_poll
+                self._on_done = on_done
+                self._polled = False
+                self._done_ran = False
+
+            def poll(self):
+                if not self._polled:
+                    self._polled = True
+                    if self._on_first_poll:
+                        self._on_first_poll()
+                if self._nones > 0:
+                    self._nones -= 1
+                    return None
+                if not self._done_ran:
+                    self._done_ran = True
+                    if self._on_done:
+                        self._on_done()
+                return self.returncode
+
+            def terminate(self) -> None:
+                self._nones = 0
+                self.returncode = 1
+
+            def kill(self) -> None:
+                self._nones = 0
+                self.returncode = 1
+
+            def wait(self, timeout=None) -> int:
+                return self.returncode
+
+        def _popen(cmd, **_kw):
+            hdr_path = cmd[cmd.index("--dump-header") + 1]
+
+            def _first() -> None:
+                with open(hdr_path, "w", encoding="utf-8", newline="") as f:
+                    f.write(f"HTTP/1.1 200 OK\r\nContent-Length: {len(full)}\r\n\r\n")
+                part_p.write_bytes(part1)
+
+            def _finish() -> None:
+                with open(part_p, "ab") as f:
+                    f.write(part2)
+
+            return _FakeProcN(0, nones=3, on_first_poll=_first, on_done=_finish)
+
+        totals: list[int] = []
+        try:
+            with (
+                mock.patch.object(models_manager, "_is_wifi_default_route", return_value=True),
+                mock.patch.object(mgr, "_probe_download_head", side_effect=TimeoutError("head timed out")),
+                mock.patch("subprocess.Popen", side_effect=_popen),
+            ):
+                st, cur_b, tot_b = mgr._stream_http_to_part_curl(
+                    "dl_curl_livehdr",
+                    "curl.exe",
+                    url,
+                    str(dest_dir),
+                    str(dest_p),
+                    str(part_p),
+                    threading.Event(),
+                    on_progress=lambda _c, t, _bps: totals.append(t),
+                )
+            self.assertEqual((st, cur_b, tot_b), ("ok", len(full), len(full)))
+            self.assertIn(len(full), totals)
+            self.assertTrue(dest_p.is_file())
+        finally:
+            mgr.stop(timeout=2.0)
+
+    def test_curl_speed_changes_do_not_consume_error_attempts(self) -> None:
+        mgr = models_manager.ModelDownloadManager(allow_localhost_for_tests=False)
+        dest_dir = self._tmp / "curl_speed_attempts"
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        url = "https://huggingface.co/owner/repo/resolve/main/model.safetensors"
+        chunk = b"spd-" * 256
+        full = chunk * 5
+        dest_p = dest_dir / "spd.safetensors"
+        part_p = dest_dir / "spd.safetensors.part"
+
+        class _FakeProcN:
+            def __init__(self, rc: int, nones: int = 0, on_first_poll=None) -> None:
+                self.returncode = rc
+                self.stdin = io.BytesIO()
+                self.stderr = io.BytesIO(b"")
+                self._nones = nones
+                self._on_first_poll = on_first_poll
+                self._polled = False
+
+            def poll(self):
+                if not self._polled:
+                    self._polled = True
+                    if self._on_first_poll:
+                        self._on_first_poll()
+                if self._nones > 0:
+                    self._nones -= 1
+                    return None
+                return self.returncode
+
+            def terminate(self) -> None:
+                self._nones = 0
+                self.returncode = 1
+
+            def kill(self) -> None:
+                self._nones = 0
+                self.returncode = 1
+
+            def wait(self, timeout=None) -> int:
+                return self.returncode
+
+        state = {"limit": 5, "calls": 0}
+        cmds: list[list[str]] = []
+
+        def _popen(cmd, **_kw):
+            cmds.append(list(cmd))
+            state["calls"] += 1
+            c = state["calls"]
+            if c <= 4:
+                def _step() -> None:
+                    part_p.write_bytes(chunk * c)
+                    state["limit"] = 5 * (c + 1)
+
+                return _FakeProcN(0, nones=5, on_first_poll=_step)
+            return _FakeProcN(0, nones=0, on_first_poll=lambda: part_p.write_bytes(full))
+
+        try:
+            with (
+                mock.patch.object(models_manager, "_CURL_MAX_ERROR_ATTEMPTS", 2),
+                mock.patch.object(models_manager, "_CURL_LIMIT_DEBOUNCE_S", 0.0),
+                mock.patch.object(models_manager, "_is_wifi_default_route", return_value=True),
+                mock.patch.object(mgr, "_probe_download_head", return_value=(len(full), None)),
+                mock.patch.object(models_manager.config, "download_speed_limit_mbps", side_effect=lambda: state["limit"]),
+                mock.patch("subprocess.Popen", side_effect=_popen),
+            ):
+                st, cur_b, tot_b = mgr._stream_http_to_part_curl(
+                    "dl_curl_spd_att",
+                    "curl.exe",
+                    url,
+                    str(dest_dir),
+                    str(dest_p),
+                    str(part_p),
+                    threading.Event(),
+                )
+            self.assertEqual((st, cur_b, tot_b), ("ok", len(full), len(full)))
+            self.assertEqual(len(cmds), 5)
+            rates = [c[c.index("--limit-rate") + 1] for c in cmds]
+            self.assertEqual(rates, ["5120K", "10240K", "15360K", "20480K", "25600K"])
+        finally:
+            mgr.stop(timeout=2.0)
+
+    def test_curl_speed_limit_change_debounced(self) -> None:
+        mgr = models_manager.ModelDownloadManager(allow_localhost_for_tests=False)
+        dest_dir = self._tmp / "curl_debounce"
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        url = "https://huggingface.co/owner/repo/resolve/main/model.safetensors"
+        part1 = b"deb1-" * 128
+        full = part1 + (b"deb2-" * 128)
+        dest_p = dest_dir / "deb.safetensors"
+        part_p = dest_dir / "deb.safetensors.part"
+
+        state = {"limit": 10, "calls": 0, "polls": 0}
+        cmds: list[list[str]] = []
+
+        class _FakeProcDebounce:
+            def __init__(self, rc: int, nones: int = 0, on_poll=None) -> None:
+                self.returncode = rc
+                self.stdin = io.BytesIO()
+                self.stderr = io.BytesIO(b"")
+                self._nones = nones
+                self._on_poll = on_poll
+
+            def poll(self):
+                if self._on_poll:
+                    self._on_poll()
+                if self._nones > 0:
+                    self._nones -= 1
+                    return None
+                return self.returncode
+
+            def terminate(self) -> None:
+                self._nones = 0
+                self.returncode = 1
+
+            def kill(self) -> None:
+                self._nones = 0
+                self.returncode = 1
+
+            def wait(self, timeout=None) -> int:
+                return self.returncode
+
+        def _popen(cmd, **_kw):
+            cmds.append(list(cmd))
+            state["calls"] += 1
+            if state["calls"] == 1:
+                def _on_poll_1() -> None:
+                    state["polls"] += 1
+                    if state["polls"] == 1:
+                        part_p.write_bytes(part1)
+                        state["limit"] = 15
+                    elif state["polls"] == 2:
+                        state["limit"] = 20
+
+                return _FakeProcDebounce(0, nones=8, on_poll=_on_poll_1)
+            return _FakeProcDebounce(0, nones=0, on_poll=lambda: part_p.write_bytes(full))
+
+        try:
+            with (
+                mock.patch.object(models_manager, "_CURL_LIMIT_DEBOUNCE_S", 0.35),
+                mock.patch.object(models_manager, "_is_wifi_default_route", return_value=True),
+                mock.patch.object(mgr, "_probe_download_head", return_value=(len(full), None)),
+                mock.patch.object(models_manager.config, "download_speed_limit_mbps", side_effect=lambda: state["limit"]),
+                mock.patch("subprocess.Popen", side_effect=_popen),
+            ):
+                st, cur_b, tot_b = mgr._stream_http_to_part_curl(
+                    "dl_curl_deb",
+                    "curl.exe",
+                    url,
+                    str(dest_dir),
+                    str(dest_p),
+                    str(part_p),
+                    threading.Event(),
+                )
+            self.assertEqual((st, cur_b, tot_b), ("ok", len(full), len(full)))
+            self.assertEqual(len(cmds), 2)
+            self.assertEqual(cmds[0][cmds[0].index("--limit-rate") + 1], "10240K")
+            self.assertEqual(cmds[1][cmds[1].index("--limit-rate") + 1], "20480K")
+        finally:
+            mgr.stop(timeout=2.0)
+
+    def test_urllib_low_speed_watchdog_retries_and_resumes(self) -> None:
+        mgr = models_manager.ModelDownloadManager(allow_localhost_for_tests=True)
+        dest_dir = self._tmp / "urllib_watchdog"
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        url = "http://127.0.0.1:9999/model.safetensors"
+        full = b"watchdog-payload-" * 64
+        dest_p = dest_dir / "wd.safetensors"
+        part_p = dest_dir / "wd.safetensors.part"
+
+        class _FakeResp:
+            def __init__(self, status: int, headers: dict[str, str], data: bytes, slow: bool) -> None:
+                self.status = status
+                self.headers = headers
+                self._data = data
+                self._pos = 0
+                self._slow = slow
+
+            def read1(self, n: int) -> bytes:
+                if self._pos >= len(self._data):
+                    return b""
+                if self._slow:
+                    time.sleep(0.05)
+                    chunk = self._data[self._pos : self._pos + 10]
+                else:
+                    chunk = self._data[self._pos : self._pos + n]
+                self._pos += len(chunk)
+                return chunk
+
+            def read(self, n: int = -1) -> bytes:
+                return self.read1(len(self._data) if n < 0 else n)
+
+            def close(self) -> None:
+                pass
+
+        open_calls = {"n": 0}
+
+        class _FakeOpener:
+            def open(self, req, timeout=None):
+                open_calls["n"] += 1
+                if open_calls["n"] == 1:
+                    return _FakeResp(200, {"Content-Length": str(len(full))}, full, slow=True)
+                rng = req.get_header("Range") or ""
+                self.assertTrue_rng = rng
+                offset = int(rng.split("=", 1)[1].split("-", 1)[0])
+                rem = full[offset:]
+                return _FakeResp(
+                    206,
+                    {
+                        "Content-Range": f"bytes {offset}-{len(full) - 1}/{len(full)}",
+                        "Content-Length": str(len(rem)),
+                    },
+                    rem,
+                    slow=False,
+                )
+
+        retry_msgs: list[str] = []
+        try:
+            with (
+                mock.patch.object(models_manager, "_URLLIB_LOW_SPEED_BPS", 5000.0),
+                mock.patch.object(models_manager, "_URLLIB_LOW_SPEED_TIME_S", 0.12),
+                mock.patch.object(models_manager, "_URLLIB_LOW_SPEED_WINDOW_S", 0.04),
+                mock.patch.object(models_manager, "_RETRY_DELAYS_S", (0.01,)),
+                mock.patch("urllib.request.build_opener", return_value=_FakeOpener()),
+            ):
+                st, cur_b, tot_b = mgr._stream_http_to_part_urllib(
+                    "dl_urllib_wd",
+                    url,
+                    str(dest_dir),
+                    str(dest_p),
+                    str(part_p),
+                    threading.Event(),
+                    on_retry=lambda _c, _t, msg: retry_msgs.append(msg),
+                )
+            self.assertEqual((st, cur_b, tot_b), ("ok", len(full), len(full)))
+            self.assertEqual(dest_p.read_bytes(), full)
+            self.assertEqual(open_calls["n"], 2)
+            self.assertTrue(any("Network dropped" in m for m in retry_msgs), retry_msgs)
+        finally:
+            mgr.stop(timeout=2.0)
+
+    def test_clear_finished_preserves_paused_downloads(self) -> None:
+        mgr = models_manager.ModelDownloadManager(allow_localhost_for_tests=False)
+        try:
+            base_rec = {
+                "catalog_id": None,
+                "slot": "llm_model",
+                "label": "custom.gguf",
+                "filename": "custom.gguf",
+                "url": "https://huggingface.co/owner/repo/resolve/main/custom.gguf",
+                "downloaded_bytes": 100,
+                "total_bytes": 200,
+                "pct": 50.0,
+                "speed_mbps": 0.0,
+                "eta_s": None,
+                "detail": "",
+                "error": "",
+                "activate": False,
+                "updated_at": time.time(),
+            }
+            with mgr._lock:
+                mgr._items["dl_done"] = {**base_rec, "id": "dl_done", "status": "done", "pct": 100.0}
+                mgr._items["dl_err"] = {**base_rec, "id": "dl_err", "status": "error", "error": "boom"}
+                mgr._items["dl_paused"] = {**base_rec, "id": "dl_paused", "status": "paused"}
+            cleared = mgr.clear_finished()
+            self.assertEqual(cleared, 2)
+            remaining = mgr.list_downloads()
+            self.assertEqual([r["id"] for r in remaining], ["dl_paused"])
+        finally:
+            mgr.stop(timeout=2.0)
+
+    def test_enqueue_checks_aliases_and_decodes_custom_url_filename(self) -> None:
+        mgr = models_manager.ModelDownloadManager(allow_localhost_for_tests=False)
+        try:
+            alias_file = self._llm_dir / "models" / "Qwen3-VL-4B-Q4_K_M.gguf"
+            alias_file.write_bytes(b"alias-exists")
+            with self.assertRaises(models_manager.DownloadConflictError):
+                mgr.enqueue(catalog_id="stock_qwen3vl_4b_q4", activate=True)
+
+            with mock.patch.object(mgr, "_ensure_worker_locked"):
+                dl = mgr.enqueue(
+                    custom_url="https://huggingface.co/owner/repo/resolve/main/My%20Model%20v1.gguf",
+                    slot="llm_model",
+                    activate=False,
+                )
+            self.assertEqual(dl["filename"], "My Model v1.gguf")
+
+            with self.assertRaises(ValueError):
+                mgr.enqueue(
+                    custom_url="https://huggingface.co/owner/repo/resolve/main/..%2Fevil.gguf",
+                    slot="llm_model",
+                    activate=False,
+                )
+        finally:
+            mgr.stop(timeout=2.0)
+
+    def test_enqueue_pack_reports_slot_busy_for_other_model_in_slot(self) -> None:
+        mgr = models_manager.ModelDownloadManager(allow_localhost_for_tests=False)
+        try:
+            other_dest = str(self._comfy_dir / "models" / "diffusion_models" / "qwen_image_2.1_int8_convrot.safetensors")
+            with mgr._lock:
+                mgr._items["dl_other_unet"] = {
+                    "id": "dl_other_unet",
+                    "catalog_id": "qwen21_official_int8",
+                    "slot": "unet",
+                    "label": "Qwen 2.1 Official",
+                    "filename": "qwen_image_2.1_int8_convrot.safetensors",
+                    "url": "https://huggingface.co/Comfy-Org/Qwen-Image-2.1/resolve/main/diffusion_models/qwen_image_2.1_int8_convrot.safetensors",
+                    "dest_path": other_dest,
+                    "status": "downloading",
+                    "downloaded_bytes": 100,
+                    "total_bytes": 1000,
+                    "pct": 10.0,
+                    "speed_mbps": 1.0,
+                    "eta_s": 10,
+                    "detail": "",
+                    "error": "",
+                    "activate": True,
+                    "updated_at": time.time(),
+                }
+            with mock.patch.object(mgr, "enqueue", return_value={"id": "dl_mock", "status": "queued"}):
+                res = mgr.enqueue_pack("required")
+            reasons = {s["slot"]: s["reason"] for s in res.get("skipped", [])}
+            self.assertEqual(reasons.get("unet"), "slot_busy")
+        finally:
             mgr.stop(timeout=2.0)

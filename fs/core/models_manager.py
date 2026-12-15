@@ -22,7 +22,7 @@ import urllib.request
 import uuid
 from collections import deque
 from typing import Any, Callable
-from urllib.parse import urlparse, urlunparse
+from urllib.parse import unquote, urlparse, urlunparse
 
 from fs.core import config, sam_wand
 
@@ -36,11 +36,21 @@ _MIN_FREE_BUFFER_BYTES = 100 * 1024 * 1024  # 100 MB safety buffer
 _CHUNK_BYTES = 256 * 1024
 _WRITE_BUFFER_BYTES = 4 * 1024 * 1024
 _HTTP_TIMEOUT_S = 20.0
+_URLLIB_LOW_SPEED_BPS = 1024.0
+_URLLIB_LOW_SPEED_TIME_S = 25.0
+_URLLIB_LOW_SPEED_WINDOW_S = 1.0
 _RETRY_DELAYS_S: tuple[float, ...] = (3.0, 5.0, 10.0, 15.0, 20.0, 30.0, 30.0, 45.0)
 _RETRYABLE_HTTP_CODES = {408, 425, 429, 500, 502, 503, 504}
 _EMIT_INTERVAL_S = 0.35
 _CURL_WIFI_AUTO_STEPS_MBPS: tuple[float, ...] = (12.0, 8.0, 5.0, 3.0)
 _CURL_ETH_AUTO_STEPS_MBPS: tuple[float, ...] = (0.0, 35.0, 20.0, 12.0, 5.0)
+_SESSION_DROP_DECAY_S = 600.0   # each 10 min without new network drops -> session drop step -1
+_CURL_RECOVER_STABLE_S = 180.0  # in-download: stable transfer this long -> auto-cap step back up by 1
+_CURL_HIGH_CPU_PCT = 85.0
+_CURL_HIGH_CPU_HOLD_S = 4.0
+_CURL_CPU_SAMPLE_S = 1.0
+_CURL_MAX_ERROR_ATTEMPTS = 40
+_CURL_LIMIT_DEBOUNCE_S = 1.2
 _CURL_RETRYABLE_CODES: frozenset[int] = frozenset({6, 7, 18, 28, 35, 52, 55, 56, 92})
 _WIN_FORBIDDEN_CHARS = set(':<>"|?*')
 _WIN_RESERVED_NAMES = {
@@ -376,6 +386,58 @@ def _hash_file_sha256(
     return h.hexdigest().lower()
 
 
+_HASH_READ_BYTES = 1024 * 1024
+_HASH_TICK_MAX_BYTES = 32 * 1024 * 1024
+
+
+class _PartHasher:
+    """Incremental SHA256 of a .part file that is only ever appended to (curl --continue-at -)."""
+
+    def __init__(self, path: str) -> None:
+        self.path = path
+        self._h = hashlib.sha256()
+        self.offset = 0
+
+    def reset(self) -> None:
+        self._h = hashlib.sha256()
+        self.offset = 0
+
+    def catch_up(
+        self,
+        max_bytes: int | None = None,
+        cancel_ev: threading.Event | None = None,
+        stop_ev: threading.Event | None = None,
+        on_chunk: Callable[[int], None] | None = None,
+    ) -> bool:
+        """Hash newly appended bytes. Returns False only if cancelled/stopped. Raises OSError on read failure."""
+        try:
+            size = os.path.getsize(self.path)
+        except OSError:
+            self.reset()
+            return True
+        if size < self.offset:
+            self.reset()
+        if size == self.offset:
+            return True
+        target = size if max_bytes is None else min(size, self.offset + max_bytes)
+        with open(self.path, "rb") as f:
+            f.seek(self.offset)
+            while self.offset < target:
+                if (cancel_ev is not None and cancel_ev.is_set()) or (stop_ev is not None and stop_ev.is_set()):
+                    return False
+                chunk = f.read(min(_HASH_READ_BYTES, target - self.offset))
+                if not chunk:
+                    break
+                self._h.update(chunk)
+                self.offset += len(chunk)
+                if on_chunk is not None:
+                    on_chunk(self.offset)
+        return True
+
+    def hexdigest(self) -> str:
+        return self._h.copy().hexdigest().lower()
+
+
 class DownloadConflictError(RuntimeError):
     """Raised when the requested model file is already downloading or already exists."""
 
@@ -503,14 +565,13 @@ def is_any_transfer_active() -> bool:
 def get_session_drop_step() -> int:
     dl = get_downloader()
     with dl._lock:
-        return int(dl._session_drop_step)
+        return int(dl._session_drop_step_locked())
 
 
 def bump_session_drop_step(step: int) -> int:
     dl = get_downloader()
     with dl._lock:
-        dl._session_drop_step = max(dl._session_drop_step, int(step))
-        return int(dl._session_drop_step)
+        return int(dl._bump_session_drop_locked(step))
 
 
 def is_group_busy(group: str) -> bool:
@@ -1274,6 +1335,28 @@ class ModelDownloadManager:
         self._worker: threading.Thread | None = None
         self._allow_localhost_for_tests = allow_localhost_for_tests
         self._session_drop_step = 0
+        self._session_drop_at: float | None = None
+
+    def _session_drop_step_locked(self) -> int:
+        step = self._session_drop_step
+        if step > 0 and self._session_drop_at is not None:
+            now = time.monotonic()
+            decay = int((now - self._session_drop_at) // _SESSION_DROP_DECAY_S)
+            if decay > 0:
+                step = max(0, step - decay)
+                self._session_drop_step = step
+                self._session_drop_at = now if step > 0 else None
+        return step
+
+    def _bump_session_drop_locked(self, step: int) -> int:
+        self._session_drop_step = max(self._session_drop_step, int(step))
+        self._session_drop_at = time.monotonic() if self._session_drop_step > 0 else None
+        return self._session_drop_step
+
+    def _lower_session_drop_locked(self, step: int) -> None:
+        if self._session_drop_step > step:
+            self._session_drop_step = max(0, int(step))
+            self._session_drop_at = time.monotonic() if self._session_drop_step > 0 else None
 
     def set_emitter(self, fn: Callable[[str, dict[str, Any]], None] | None) -> None:
         with self._lock:
@@ -1516,7 +1599,7 @@ class ModelDownloadManager:
             )
             raw_fname = (filename or "").strip()
             if not raw_fname:
-                raw_fname = os.path.basename(urlparse(norm_url).path)
+                raw_fname = unquote(os.path.basename(urlparse(norm_url).path))
             safe_filename = _validate_target_filename(raw_fname, slot_id)
             label = safe_filename
 
@@ -1551,6 +1634,15 @@ class ModelDownloadManager:
 
             if os.path.isfile(dest_path) and os.path.getsize(dest_path) > 0:
                 raise DownloadConflictError(f"{safe_filename} already exists on disk")
+
+            if cat_id:
+                for alias_name in _CATALOG_BY_ID[cat_id].get("aliases", ()):
+                    for rel_dir in slot_def["scan_dirs"]:
+                        alias_path = os.path.join(base_dir, rel_dir, str(alias_name))
+                        if os.path.isfile(alias_path) and os.path.getsize(alias_path) > 0:
+                            raise DownloadConflictError(
+                                f"{alias_name} already exists on disk (alias of {safe_filename})"
+                            )
 
             for sid in stale_ids:
                 self._items.pop(sid, None)
@@ -1867,8 +1959,11 @@ class ModelDownloadManager:
                 else:
                     skipped.append({"catalog_id": cid, "slot": slot_id, "reason": "already_installed"})
                 continue
-            if self.is_dest_active(dest_path) or slot_id in active_slots:
+            if self.is_dest_active(dest_path):
                 skipped.append({"catalog_id": cid, "slot": slot_id, "reason": "already_queued"})
+                continue
+            if slot_id in active_slots:
+                skipped.append({"catalog_id": cid, "slot": slot_id, "reason": "slot_busy"})
                 continue
 
             part_bytes = os.path.getsize(part_path) if os.path.isfile(part_path) else 0
@@ -1989,7 +2084,7 @@ class ModelDownloadManager:
     def clear_finished(self) -> int:
         with self._lock:
             to_del = [
-                k for k, r in self._items.items() if r["status"] in ("done", "error", "paused")
+                k for k, r in self._items.items() if r["status"] in ("done", "error")
             ]
             for k in to_del:
                 self._items.pop(k, None)
@@ -2066,7 +2161,7 @@ class ModelDownloadManager:
         redir_handler = _HFRedirectHandler(allow_localhost=self._allow_localhost_for_tests)
         opener = urllib.request.build_opener(redir_handler)
         try:
-            with opener.open(req, timeout=15.0) as resp:
+            with opener.open(req, timeout=8.0) as resp:
                 c_len = int(resp.headers.get("Content-Length") or 0)
                 sha = redir_handler.linked_sha256 or _extract_expected_sha256(resp.headers)
                 return (max(0, c_len), sha)
@@ -2079,6 +2174,42 @@ class ModelDownloadManager:
             if code in (405, 501):
                 return (0, redir_handler.linked_sha256)
             raise
+
+    def _verify_part_sha(
+        self,
+        hasher: _PartHasher,
+        total_bytes: int,
+        cancel_ev: threading.Event,
+        on_status: Callable[[int, int, str], None] | None,
+    ) -> str | None:
+        """Finish incremental SHA256 verification and emit progress status; returns None if aborted."""
+        if on_status is not None:
+            on_status(total_bytes, total_bytes, "Verifying integrity…")
+        last_emit = time.monotonic()
+
+        def _on_chunk(off: int) -> None:
+            nonlocal last_emit
+            if on_status is None:
+                return
+            now = time.monotonic()
+            if (now - last_emit) < _EMIT_INTERVAL_S:
+                return
+            last_emit = now
+            if total_bytes > 0:
+                pct = min(100, int(off * 100 / total_bytes))
+                msg = f"Verifying integrity… {pct}%"
+            else:
+                msg = "Verifying integrity…"
+            on_status(total_bytes, total_bytes, msg)
+
+        try:
+            with _thread_background_io():
+                ok = hasher.catch_up(None, cancel_ev, self._stop_event, _on_chunk)
+        except OSError:
+            return _hash_file_sha256(hasher.path, cancel_ev=cancel_ev, stop_ev=self._stop_event)
+        if not ok:
+            return None
+        return hasher.hexdigest()
 
     def _stream_http_to_part_curl(
         self,
@@ -2096,21 +2227,23 @@ class ModelDownloadManager:
         """Native Windows curl.exe (libcurl + Schannel) resumable download; returns None to fallback to urllib."""
         os.makedirs(os.path.dirname(dest_path), exist_ok=True)
         cur_bytes = os.path.getsize(part_path) if os.path.isfile(part_path) else 0
+        hasher = _PartHasher(part_path)
         total_bytes = 0
         expected_sha256: str | None = None
         probe_done = False
         is_wifi = _is_wifi_default_route()
         with self._lock:
-            cur_drop_step = self._session_drop_step
+            cur_drop_step = self._session_drop_step_locked()
         _log_dl(
             f"Start {os.path.basename(dest_path)} via curl.exe "
             f"(offset={cur_bytes}, wifi={is_wifi}, mode_cfg={config.download_speed_limit_mbps()} MB/s, drop_step={cur_drop_step})"
         )
 
         consec_failures = 0
+        error_attempts = 0
         bytes_transferred_any = 0
 
-        for _attempt in range(40):
+        while error_attempts < _CURL_MAX_ERROR_ATTEMPTS:
             if cancel_ev.is_set() or self._stop_event.is_set():
                 return ("aborted", cur_bytes, total_bytes)
 
@@ -2122,20 +2255,35 @@ class ModelDownloadManager:
 
             try:
                 if not probe_done:
-                    probed_total, probed_sha = self._probe_download_head(url)
-                    if probed_total > 0:
-                        total_bytes = probed_total
-                    if probed_sha:
-                        expected_sha256 = probed_sha
+                    try:
+                        probed_total, probed_sha = self._probe_download_head(url)
+                        if probed_total > 0:
+                            total_bytes = probed_total
+                        if probed_sha:
+                            expected_sha256 = probed_sha
+                    except urllib.error.HTTPError as exc:
+                        if exc.code in (401, 403, 404):
+                            raise
+                        _log_dl(
+                            f"HEAD probe skipped for {os.path.basename(dest_path)} (HTTP {exc.code}) — continuing with curl.exe"
+                        )
+                    except Exception as exc:
+                        if "Refusing non-HTTPS redirect" in str(exc):
+                            raise
+                        _log_dl(
+                            f"HEAD probe skipped for {os.path.basename(dest_path)} "
+                            f"({type(exc).__name__}: {exc}) — continuing with curl.exe"
+                        )
                     probe_done = True
 
                 if total_bytes > 0 and offset == total_bytes and os.path.isfile(part_path):
                     if expected_sha256:
-                        actual_sha = _hash_file_sha256(part_path, cancel_ev=cancel_ev, stop_ev=self._stop_event)
+                        actual_sha = self._verify_part_sha(hasher, total_bytes or cur_bytes, cancel_ev, on_retry)
                         if actual_sha is None:
                             return ("aborted", cur_bytes, total_bytes)
                         if actual_sha != expected_sha256:
                             self._remove_part_file_safe(part_path)
+                            hasher.reset()
                             raise RuntimeError(
                                 "Integrity check failed (SHA256 mismatch) — corrupted partial file removed. Please retry."
                             )
@@ -2147,6 +2295,7 @@ class ModelDownloadManager:
 
                 if total_bytes > 0 and offset > total_bytes:
                     self._remove_part_file_safe(part_path)
+                    hasher.reset()
                     offset = 0
                     cur_bytes = 0
                     start_offset = 0
@@ -2214,11 +2363,15 @@ class ModelDownloadManager:
                 prev_loop_t = started_at
                 last_emit_at = started_at
                 last_cpu_sample_at = started_at
+                stable_since = started_at
                 high_cpu_since: float | None = None
                 last_pressure_cut_at = 0.0
                 last_emit_bytes = cur_bytes
                 ewma_bps = 0.0
                 speed_changed = False
+                pending_limit: float | None = None
+                pending_limit_since = 0.0
+                disk_checked_for_total = total_bytes > 0
                 _read_system_cpu_percent()
 
                 while proc.poll() is None:
@@ -2233,12 +2386,18 @@ class ModelDownloadManager:
                     new_cfg = config.download_speed_limit_mbps()
                     want_limit = _compute_curl_limit_mbps(new_cfg, is_wifi, cur_drop_step)
                     if abs(want_limit - active_limit_mbps) > 1e-6:
-                        _log_dl(
-                            f"{os.path.basename(dest_path)}: limit {active_limit_mbps:.0f} -> {want_limit:.0f} MB/s (restarting curl)"
-                        )
-                        _terminate_proc_soft(proc)
-                        speed_changed = True
-                        break
+                        if pending_limit is None or abs(want_limit - pending_limit) > 1e-6:
+                            pending_limit = want_limit
+                            pending_limit_since = now_loop
+                        elif (now_loop - pending_limit_since) >= _CURL_LIMIT_DEBOUNCE_S:
+                            _log_dl(
+                                f"{os.path.basename(dest_path)}: limit {active_limit_mbps:.0f} -> {want_limit:.0f} MB/s (restarting curl)"
+                            )
+                            _terminate_proc_soft(proc)
+                            speed_changed = True
+                            break
+                    else:
+                        pending_limit = None
 
                     if new_cfg == 0:
                         steps = _CURL_WIFI_AUTO_STEPS_MBPS if is_wifi else _CURL_ETH_AUTO_STEPS_MBPS
@@ -2246,29 +2405,46 @@ class ModelDownloadManager:
                             cut_reason = ""
                             if 2.0 <= loop_dt <= 30.0:
                                 cut_reason = f"System stall ({loop_dt:.1f}s)"
-                            elif (now_loop - last_cpu_sample_at) >= 1.0:
+                            elif (now_loop - last_cpu_sample_at) >= _CURL_CPU_SAMPLE_S:
                                 last_cpu_sample_at = now_loop
                                 cpu_pct = _read_system_cpu_percent()
-                                if cpu_pct is not None and cpu_pct >= 85.0:
+                                if cpu_pct is not None and cpu_pct >= _CURL_HIGH_CPU_PCT:
                                     if high_cpu_since is None:
                                         high_cpu_since = now_loop
-                                    elif (now_loop - high_cpu_since) >= 4.0:
+                                    elif (now_loop - high_cpu_since) >= _CURL_HIGH_CPU_HOLD_S:
                                         cut_reason = f"High CPU ({cpu_pct:.0f}%)"
                                 else:
                                     high_cpu_since = None
                             if cut_reason:
-                                cur_drop_step += 1
-                                with self._lock:
-                                    self._session_drop_step = max(self._session_drop_step, cur_drop_step)
+                                cur_drop_step += 1  # local pressure cut: this download only, NOT persisted to session
                                 last_pressure_cut_at = now_loop
                                 high_cpu_since = None
                                 next_cap = _compute_curl_limit_mbps(0, is_wifi, cur_drop_step)
                                 _log_dl(
-                                    f"{os.path.basename(dest_path)}: {cut_reason} — stepping down auto-cap to {next_cap:.0f} MB/s"
+                                    f"{os.path.basename(dest_path)}: {cut_reason} — stepping down auto-cap to {next_cap:.0f} MB/s (this download only)"
                                 )
                                 _terminate_proc_soft(proc)
                                 speed_changed = True
                                 break
+                        if high_cpu_since is not None:
+                            stable_since = now_loop
+                        if (
+                            cur_drop_step > 0
+                            and cur_bytes > start_offset
+                            and (now_loop - stable_since) >= _CURL_RECOVER_STABLE_S
+                        ):
+                            cur_drop_step -= 1
+                            with self._lock:
+                                self._lower_session_drop_locked(cur_drop_step)
+                            next_cap = _compute_curl_limit_mbps(0, is_wifi, cur_drop_step)
+                            _log_dl(
+                                f"{os.path.basename(dest_path)}: stable for {now_loop - stable_since:.0f}s — stepping auto-cap up to {next_cap:.0f} MB/s"
+                                if next_cap > 0
+                                else f"{os.path.basename(dest_path)}: stable for {now_loop - stable_since:.0f}s — removing auto-cap"
+                            )
+                            _terminate_proc_soft(proc)
+                            speed_changed = True
+                            break
 
                     if os.path.isfile(part_path):
                         try:
@@ -2278,6 +2454,30 @@ class ModelDownloadManager:
                                 cur_bytes = sz
                         except OSError:
                             pass
+
+                    t_h0 = time.monotonic()
+                    try:
+                        hasher.catch_up(_HASH_TICK_MAX_BYTES, cancel_ev, self._stop_event)
+                    except OSError:
+                        pass  # sharing violation etc. — final verification will retry/fallback
+                    prev_loop_t += time.monotonic() - t_h0  # exclude hashing time from "System stall" detection
+
+                    if (total_bytes <= 0 or not expected_sha256) and header_tmp_path:
+                        hdr_total, hdr_sha = _parse_curl_dump_headers(header_tmp_path, offset=start_offset)
+                        if total_bytes <= 0 and hdr_total > 0:
+                            total_bytes = hdr_total
+                        if not expected_sha256 and hdr_sha:
+                            expected_sha256 = hdr_sha
+
+                    if total_bytes > 0 and not disk_checked_for_total:
+                        disk_checked_for_total = True
+                        remaining = max(0, total_bytes - cur_bytes)
+                        free_bytes = shutil.disk_usage(dest_dir).free
+                        if free_bytes < remaining + _MIN_FREE_BUFFER_BYTES:
+                            need_gb = round((remaining + _MIN_FREE_BUFFER_BYTES) / (1024 ** 3), 2)
+                            free_gb = round(free_bytes / (1024 ** 3), 2)
+                            _terminate_proc_soft(proc)
+                            raise RuntimeError(f"Insufficient disk space: {free_gb} GB free, need at least {need_gb} GB")
 
                     now = time.monotonic()
                     if (now - last_emit_at) >= _EMIT_INTERVAL_S:
@@ -2327,11 +2527,12 @@ class ModelDownloadManager:
                     if total_bytes > 0 and cur_bytes < total_bytes:
                         raise OSError(f"Download interrupted early ({cur_bytes} / {total_bytes} bytes)")
                     if expected_sha256:
-                        actual_sha = _hash_file_sha256(part_path, cancel_ev=cancel_ev, stop_ev=self._stop_event)
+                        actual_sha = self._verify_part_sha(hasher, total_bytes or cur_bytes, cancel_ev, on_retry)
                         if actual_sha is None:
                             return ("aborted", cur_bytes, total_bytes)
                         if actual_sha != expected_sha256:
                             self._remove_part_file_safe(part_path)
+                            hasher.reset()
                             raise RuntimeError(
                                 "Integrity check failed (SHA256 mismatch) — corrupted partial file removed. Please retry."
                             )
@@ -2346,11 +2547,12 @@ class ModelDownloadManager:
                 if rc == 33 or (rc == 22 and http_code == 416):
                     if start_offset > 0 and total_bytes > 0 and start_offset == total_bytes and os.path.isfile(part_path):
                         if expected_sha256:
-                            actual_sha = _hash_file_sha256(part_path, cancel_ev=cancel_ev, stop_ev=self._stop_event)
+                            actual_sha = self._verify_part_sha(hasher, total_bytes or cur_bytes, cancel_ev, on_retry)
                             if actual_sha is None:
                                 return ("aborted", cur_bytes, total_bytes)
                             if actual_sha != expected_sha256:
                                 self._remove_part_file_safe(part_path)
+                                hasher.reset()
                                 raise RuntimeError(
                                     "Integrity check failed (SHA256 mismatch) — corrupted partial file removed. Please retry."
                                 )
@@ -2358,9 +2560,11 @@ class ModelDownloadManager:
                         _log_dl(f"Done {os.path.basename(dest_path)} ({total_bytes} bytes)")
                         return ("ok", total_bytes, total_bytes)
                     self._remove_part_file_safe(part_path)
+                    hasher.reset()
                     cur_bytes = 0
                     if consec_failures < len(_RETRY_DELAYS_S):
                         consec_failures += 1
+                        error_attempts += 1
                         continue
                     raise RuntimeError("Server rejected resume range — please retry download")
 
@@ -2385,12 +2589,13 @@ class ModelDownloadManager:
 
                 delay = _RETRY_DELAYS_S[consec_failures]
                 consec_failures += 1
+                error_attempts += 1
 
                 if bytes_this_attempt >= 1024 * 1024 and rc not in (6, 7):
                     steps = _CURL_WIFI_AUTO_STEPS_MBPS if is_wifi else _CURL_ETH_AUTO_STEPS_MBPS
                     cur_drop_step = min(len(steps) - 1, cur_drop_step + 1)
                     with self._lock:
-                        self._session_drop_step = max(self._session_drop_step, cur_drop_step)
+                        self._bump_session_drop_locked(cur_drop_step)
 
                 drop_cap = _compute_curl_limit_mbps(0, is_wifi, cur_drop_step)
                 _log_dl(
@@ -2417,6 +2622,7 @@ class ModelDownloadManager:
                 if _is_retryable_download_error(exc) and consec_failures < len(_RETRY_DELAYS_S):
                     delay = _RETRY_DELAYS_S[consec_failures]
                     consec_failures += 1
+                    error_attempts += 1
                     drop_cap = _compute_curl_limit_mbps(0, is_wifi, cur_drop_step)
                     _log_dl(
                         f"Retry {consec_failures}/{len(_RETRY_DELAYS_S)} {os.path.basename(dest_path)} "
@@ -2510,7 +2716,7 @@ class ModelDownloadManager:
         cur_bytes = os.path.getsize(part_path) if os.path.isfile(part_path) else 0
         total_bytes = 0
         with self._lock:
-            init_drop = self._session_drop_step
+            init_drop = self._session_drop_step_locked()
         governor = _AutoSpeedGovernor(initial_drop_step=init_drop)
         bucket = _TokenBucket()
         _log_dl(
@@ -2566,11 +2772,19 @@ class ModelDownloadManager:
                             cr_total = _parse_content_range_total(hdrs.get("Content-Range") if hdrs else None)
                             expected_416_sha = redir_handler.linked_sha256 or _extract_expected_sha256(hdrs)
                             if cr_total > 0 and offset == cr_total:
-                                if expected_416_sha and _hash_file_sha256(part_path) != expected_416_sha:
-                                    self._remove_part_file_safe(part_path)
-                                    raise RuntimeError(
-                                        "Integrity check failed (SHA256 mismatch) — corrupted partial file removed. Please retry."
+                                if expected_416_sha:
+                                    if on_retry:
+                                        on_retry(cr_total, cr_total, "Verifying integrity…")
+                                    actual_416_sha = _hash_file_sha256(
+                                        part_path, cancel_ev=cancel_ev, stop_ev=self._stop_event
                                     )
+                                    if actual_416_sha is None:
+                                        return ("aborted", offset, cr_total)
+                                    if actual_416_sha != expected_416_sha:
+                                        self._remove_part_file_safe(part_path)
+                                        raise RuntimeError(
+                                            "Integrity check failed (SHA256 mismatch) — corrupted partial file removed. Please retry."
+                                        )
                                 os.replace(part_path, dest_path)
                                 return ("ok", cr_total, cr_total)
                             offset = 0
@@ -2604,6 +2818,9 @@ class ModelDownloadManager:
                 last_limit = governor.effective_limit_mbps(config.download_speed_limit_mbps(), started_at)
                 bucket.reset(started_at)
                 incremental_hash = hashlib.sha256() if (expected_sha256 and start_offset == 0) else None
+                speed_win_t = started_at
+                speed_win_bytes = cur_bytes
+                low_speed_since: float | None = None
 
                 if on_progress:
                     on_progress(cur_bytes, total_bytes, 0.0)
@@ -2637,6 +2854,24 @@ class ModelDownloadManager:
                             incremental_hash.update(chunk)
                         cur_bytes += len(chunk)
 
+                        now_chk = time.monotonic()
+                        win_dt = now_chk - speed_win_t
+                        if win_dt >= _URLLIB_LOW_SPEED_WINDOW_S:
+                            win_bps = (cur_bytes - speed_win_bytes) / max(1e-6, win_dt)
+                            prev_win_t = speed_win_t
+                            speed_win_t = now_chk
+                            speed_win_bytes = cur_bytes
+                            if win_bps < _URLLIB_LOW_SPEED_BPS:
+                                if low_speed_since is None:
+                                    low_speed_since = prev_win_t
+                                if (now_chk - low_speed_since) >= _URLLIB_LOW_SPEED_TIME_S:
+                                    out_f.flush()
+                                    raise TimeoutError(
+                                        f"Download stalled (below {int(_URLLIB_LOW_SPEED_BPS)} B/s for {int(_URLLIB_LOW_SPEED_TIME_S)}s)"
+                                    )
+                            else:
+                                low_speed_since = None
+
                         limit_mbps = governor.effective_limit_mbps(cfg_limit, time.monotonic())
                         sleep_s = bucket.consume(len(chunk), limit_mbps, time.monotonic())
                         if sleep_s > 0.005:
@@ -2663,11 +2898,14 @@ class ModelDownloadManager:
                     raise OSError(f"Download interrupted early ({cur_bytes} / {total_bytes} bytes)")
 
                 if expected_sha256:
-                    actual_sha = (
-                        incremental_hash.hexdigest().lower()
-                        if incremental_hash is not None
-                        else _hash_file_sha256(part_path)
-                    )
+                    if incremental_hash is not None:
+                        actual_sha = incremental_hash.hexdigest().lower()
+                    else:
+                        if on_retry:
+                            on_retry(cur_bytes, total_bytes, "Verifying integrity…")
+                        actual_sha = _hash_file_sha256(part_path, cancel_ev=cancel_ev, stop_ev=self._stop_event)
+                        if actual_sha is None:
+                            return ("aborted", cur_bytes, total_bytes)
                     if actual_sha != expected_sha256:
                         self._remove_part_file_safe(part_path)
                         raise RuntimeError(
@@ -2690,7 +2928,7 @@ class ModelDownloadManager:
                     if bytes_this_attempt > 0 and not _is_dns_or_offline_error(exc):
                         drop_cap = governor.on_network_drop()
                         with self._lock:
-                            self._session_drop_step = max(self._session_drop_step, governor.drop_step)
+                            self._bump_session_drop_locked(governor.drop_step)
                     else:
                         drop_cap = governor._current_auto_cap()
                     _log_dl(
