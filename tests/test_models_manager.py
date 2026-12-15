@@ -1208,13 +1208,33 @@ class TestModelsManager(unittest.TestCase):
     def test_curl_limit_invocation_and_header_parsing_helpers(self) -> None:
         self.assertEqual(
             [models_manager._compute_curl_limit_mbps(0, True, s) for s in range(6)],
-            [0.0, 30.0, 20.0, 12.0, 5.0, 5.0],
+            [12.0, 8.0, 5.0, 3.0, 3.0, 3.0],
         )
         self.assertEqual(
             [models_manager._compute_curl_limit_mbps(0, False, s) for s in range(6)],
-            [0.0, 40.0, 25.0, 15.0, 5.0, 5.0],
+            [0.0, 35.0, 20.0, 12.0, 5.0, 5.0],
         )
         self.assertEqual(models_manager._compute_curl_limit_mbps(12, True, 3), 12.0)
+
+        self.assertTrue(models_manager._classify_wifi_from_adapters(71, "Intel Wi-Fi 6", []))
+        self.assertFalse(models_manager._classify_wifi_from_adapters(6, "Realtek PCIe GbE Family Controller", []))
+        self.assertTrue(
+            models_manager._classify_wifi_from_adapters(
+                53,
+                "WireGuard Tunnel",
+                [(53, "WireGuard Tunnel"), (71, "MediaTek Wi-Fi 6 MT7921")],
+            )
+        )
+        self.assertFalse(
+            models_manager._classify_wifi_from_adapters(
+                131,
+                "OpenVPN TAP-Windows6",
+                [(71, "Intel Wi-Fi 6"), (6, "Realtek PCIe GbE Family Controller")],
+            )
+        )
+        self.assertFalse(models_manager._set_process_low_io_priority(object()))
+        with models_manager._thread_background_io():
+            pass
 
         cmd, stdin_cfg = models_manager._build_curl_invocation(
             r"C:\Windows\System32\curl.exe",
@@ -1357,12 +1377,13 @@ class TestModelsManager(unittest.TestCase):
                 )
             self.assertEqual(st, "ok")
             self.assertEqual(len(drop_cmds), 2)
-            self.assertNotIn("--limit-rate", drop_cmds[0])
+            self.assertIn("--limit-rate", drop_cmds[0])
+            self.assertEqual(drop_cmds[0][drop_cmds[0].index("--limit-rate") + 1], "12288K")
             self.assertIn("--limit-rate", drop_cmds[1])
-            self.assertEqual(drop_cmds[1][drop_cmds[1].index("--limit-rate") + 1], "30720K")
+            self.assertEqual(drop_cmds[1][drop_cmds[1].index("--limit-rate") + 1], "8192K")
             self.assertEqual(mgr._session_drop_step, 1)
 
-            # 3b. Every new download resets drop step and probes full speed from scratch
+            # 3b. Subsequent download inherits session drop_step=1 (8 MB/s) instead of spiking back up
             dest_fresh = dest_dir / "fresh.safetensors"
             part_fresh = dest_dir / "fresh.safetensors.part"
             fresh_cmds: list[list[str]] = []
@@ -1389,8 +1410,9 @@ class TestModelsManager(unittest.TestCase):
                 )
             self.assertEqual(st_f, "ok")
             self.assertEqual(len(fresh_cmds), 1)
-            self.assertNotIn("--limit-rate", fresh_cmds[0])
-            self.assertEqual(mgr._session_drop_step, 0)
+            self.assertIn("--limit-rate", fresh_cmds[0])
+            self.assertEqual(fresh_cmds[0][fresh_cmds[0].index("--limit-rate") + 1], "8192K")
+            self.assertEqual(mgr._session_drop_step, 1)
 
             # 4. OSError launching curl.exe falls back seamlessly to _stream_http_to_part_urllib
             dest_fb = dest_dir / "fb.safetensors"

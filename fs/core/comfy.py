@@ -9,6 +9,8 @@ import os
 import re
 import subprocess
 import sys
+import threading
+import time
 import urllib.parse
 import urllib.request
 import uuid
@@ -150,6 +152,11 @@ def _vram_from_comfy(base_url: str | None = None, timeout: float = 1.5) -> dict[
         return None
 
 
+_NVIDIA_SMI_TTL_S = 60.0
+_nvidia_smi_cache: tuple[float, dict[str, Any]] | None = None
+_nvidia_smi_lock = threading.Lock()
+
+
 def _vram_from_nvidia_smi(timeout: float = 2.0) -> dict[str, Any] | None:
     try:
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
@@ -187,14 +194,32 @@ def _vram_from_nvidia_smi(timeout: float = 2.0) -> dict[str, Any] | None:
         return None
 
 
-def get_gpu_vram_stats(comfy_online: bool | None = None) -> dict[str, Any]:
+def get_gpu_vram_stats(
+    comfy_online: bool | None = None,
+    *,
+    allow_nvidia_smi_cache: bool = False,
+    skip_nvidia_smi_when_cached: bool = False,
+) -> dict[str, Any]:
     """Read GPU name & VRAM without importing torch in the UI process."""
+    global _nvidia_smi_cache
     if comfy_online is not False:
         res = _vram_from_comfy()
         if res:
+            with _nvidia_smi_lock:
+                _nvidia_smi_cache = (time.monotonic(), dict(res))
             return res
+    now = time.monotonic()
+    with _nvidia_smi_lock:
+        cached = _nvidia_smi_cache
+    if cached is not None:
+        if skip_nvidia_smi_when_cached:
+            return dict(cached[1])
+        if allow_nvidia_smi_cache and (now - cached[0]) < _NVIDIA_SMI_TTL_S:
+            return dict(cached[1])
     res = _vram_from_nvidia_smi()
     if res:
+        with _nvidia_smi_lock:
+            _nvidia_smi_cache = (time.monotonic(), dict(res))
         return res
     return {
         "gpu_name": "GPU unavailable",

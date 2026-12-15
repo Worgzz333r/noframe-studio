@@ -2,6 +2,7 @@
 """NoFrame Studio — Model registry, local inventory scanner, and resumable HF downloader."""
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import errno
 import hashlib
@@ -38,8 +39,8 @@ _HTTP_TIMEOUT_S = 20.0
 _RETRY_DELAYS_S: tuple[float, ...] = (3.0, 5.0, 10.0, 15.0, 20.0, 30.0, 30.0, 45.0)
 _RETRYABLE_HTTP_CODES = {408, 425, 429, 500, 502, 503, 504}
 _EMIT_INTERVAL_S = 0.35
-_CURL_WIFI_AUTO_STEPS_MBPS: tuple[float, ...] = (0.0, 30.0, 20.0, 12.0, 5.0)
-_CURL_ETH_AUTO_STEPS_MBPS: tuple[float, ...] = (0.0, 40.0, 25.0, 15.0, 5.0)
+_CURL_WIFI_AUTO_STEPS_MBPS: tuple[float, ...] = (12.0, 8.0, 5.0, 3.0)
+_CURL_ETH_AUTO_STEPS_MBPS: tuple[float, ...] = (0.0, 35.0, 20.0, 12.0, 5.0)
 _CURL_RETRYABLE_CODES: frozenset[int] = frozenset({6, 7, 18, 28, 35, 52, 55, 56, 92})
 _WIN_FORBIDDEN_CHARS = set(':<>"|?*')
 _WIN_RESERVED_NAMES = {
@@ -329,20 +330,49 @@ class _HFRedirectHandler(urllib.request.HTTPRedirectHandler):
         return new_req
 
 
+@contextlib.contextmanager
+def _thread_background_io() -> Any:
+    """Lower both CPU and Disk I/O priority on Windows for heavy background hashing."""
+    entered = False
+    k32 = None
+    h = None
+    if sys.platform == "win32":
+        try:
+            from ctypes import wintypes
+
+            k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            k32.GetCurrentThread.restype = wintypes.HANDLE
+            k32.SetThreadPriority.argtypes = [wintypes.HANDLE, ctypes.c_int]
+            k32.SetThreadPriority.restype = wintypes.BOOL
+            h = k32.GetCurrentThread()
+            entered = bool(k32.SetThreadPriority(h, 0x00010000))  # THREAD_MODE_BACKGROUND_BEGIN
+        except Exception:
+            entered = False
+    try:
+        yield
+    finally:
+        if entered and k32 is not None and h is not None:
+            try:
+                k32.SetThreadPriority(h, 0x00020000)  # THREAD_MODE_BACKGROUND_END
+            except Exception:
+                pass
+
+
 def _hash_file_sha256(
     path: str,
     cancel_ev: threading.Event | None = None,
     stop_ev: threading.Event | None = None,
 ) -> str | None:
     h = hashlib.sha256()
-    with open(path, "rb") as f:
-        while True:
-            if (cancel_ev is not None and cancel_ev.is_set()) or (stop_ev is not None and stop_ev.is_set()):
-                return None
-            chunk = f.read(1024 * 1024)
-            if not chunk:
-                break
-            h.update(chunk)
+    with _thread_background_io():
+        with open(path, "rb") as f:
+            while True:
+                if (cancel_ev is not None and cancel_ev.is_set()) or (stop_ev is not None and stop_ev.is_set()):
+                    return None
+                chunk = f.read(1024 * 1024)
+                if not chunk:
+                    break
+                h.update(chunk)
     return h.hexdigest().lower()
 
 
@@ -457,8 +487,30 @@ class _InstallTransferCoordinator:
                 self._active_model_transfers -= 1
             self._cond.notify_all()
 
+    def has_any_transfer_active(self) -> bool:
+        with self._cond:
+            return bool(self._active_env_targets) or self._active_model_transfers > 0
+
 
 _COORD = _InstallTransferCoordinator()
+
+
+def is_any_transfer_active() -> bool:
+    """Return True if any engine install or model download transfer is currently running."""
+    return _COORD.has_any_transfer_active()
+
+
+def get_session_drop_step() -> int:
+    dl = get_downloader()
+    with dl._lock:
+        return int(dl._session_drop_step)
+
+
+def bump_session_drop_step(step: int) -> int:
+    dl = get_downloader()
+    with dl._lock:
+        dl._session_drop_step = max(dl._session_drop_step, int(step))
+        return int(dl._session_drop_step)
 
 
 def is_group_busy(group: str) -> bool:
@@ -722,10 +774,40 @@ def _set_current_thread_below_normal() -> None:
     if sys.platform != "win32":
         return
     try:
-        kernel32 = ctypes.windll.kernel32
+        from ctypes import wintypes
+
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.GetCurrentThread.restype = wintypes.HANDLE
+        kernel32.SetThreadPriority.argtypes = [wintypes.HANDLE, ctypes.c_int]
+        kernel32.SetThreadPriority.restype = wintypes.BOOL
         kernel32.SetThreadPriority(kernel32.GetCurrentThread(), -1)  # THREAD_PRIORITY_BELOW_NORMAL
     except Exception:
         pass
+
+
+def _set_process_low_io_priority(proc: Any) -> bool:
+    """Set Windows ProcessIoPriority = IoPriorityLow (1) so heavy downloads never starve system disk I/O."""
+    if sys.platform != "win32" or proc is None:
+        return False
+    handle = getattr(proc, "_handle", None)
+    if not handle:
+        return False
+    try:
+        from ctypes import wintypes
+
+        ntdll = ctypes.WinDLL("ntdll")
+        ntdll.NtSetInformationProcess.argtypes = [wintypes.HANDLE, ctypes.c_uint, ctypes.c_void_p, ctypes.c_uint]
+        ntdll.NtSetInformationProcess.restype = ctypes.c_long
+        prio = ctypes.c_ulong(1)  # IoPriorityLow
+        status = ntdll.NtSetInformationProcess(
+            wintypes.HANDLE(int(handle)),
+            33,  # ProcessIoPriority
+            ctypes.byref(prio),
+            ctypes.sizeof(prio),
+        )
+        return status == 0
+    except Exception:
+        return False
 
 
 def _read_system_cpu_percent() -> float | None:
@@ -911,8 +993,50 @@ def _find_system_curl() -> str | None:
     return shutil.which("curl.exe")
 
 
+_WIFI_TOKENS = ("wi-fi", "wifi", "wireless", "wlan", "802.11")
+_VIRTUAL_TOKENS = (
+    "vpn",
+    "wireguard",
+    "wintun",
+    "tunnel",
+    "tap-",
+    "tap ",
+    "warp",
+    "tailscale",
+    "zerotier",
+    "radmin",
+    "miniport",
+    "virtual",
+    "loopback",
+    "filter",
+    "qos",
+    "bluetooth",
+    "hyper-v",
+    "vmware",
+    "virtualbox",
+)
+
+
+def _classify_wifi_from_adapters(best_type: int, best_descr: str, active_rows: list[tuple[int, str]]) -> bool:
+    """Classify default-route connectivity as Wi-Fi, including when routed through a VPN tunnel."""
+    low = (best_descr or "").lower()
+    if best_type == 71 or any(tok in low for tok in _WIFI_TOKENS):
+        return True
+    if best_type in (53, 131) or any(tok in low for tok in _VIRTUAL_TOKENS):
+        has_active_wifi = any(t == 71 or any(tok in d.lower() for tok in _WIFI_TOKENS) for t, d in active_rows)
+        has_active_phys_eth = any(
+            t == 6
+            and not any(tok in d.lower() for tok in _VIRTUAL_TOKENS)
+            and not any(tok in d.lower() for tok in _WIFI_TOKENS)
+            for t, d in active_rows
+        )
+        if has_active_wifi and not has_active_phys_eth:
+            return True
+    return False
+
+
 def _is_wifi_default_route() -> bool:
-    """Detect via IP Helper API whether the default internet route uses a Wi-Fi adapter."""
+    """Detect via IP Helper API whether the default internet route uses a Wi-Fi adapter (even under VPN)."""
     if sys.platform != "win32":
         return False
     try:
@@ -955,11 +1079,33 @@ def _is_wifi_default_route() -> bool:
         row.dwIndex = idx.value
         if iphlp.GetIfEntry(ctypes.byref(row)) != 0:
             return False
-        if row.dwType == 71:  # IF_TYPE_IEEE80211
-            return True
+        best_type = int(row.dwType)
         descr_len = min(int(row.dwDescrLen), 256)
-        descr = bytes(row.bDescr[:descr_len]).decode("mbcs", errors="replace").lower()
-        return any(tok in descr for tok in ("wi-fi", "wifi", "wireless", "wlan", "802.11"))
+        best_descr = bytes(row.bDescr[:descr_len]).decode("mbcs", errors="replace").rstrip("\x00")
+        if _classify_wifi_from_adapters(best_type, best_descr, []):
+            return True
+
+        low = best_descr.lower()
+        if best_type in (53, 131) or any(tok in low for tok in _VIRTUAL_TOKENS):
+            sz = wintypes.DWORD(0)
+            iphlp.GetIfTable(None, ctypes.byref(sz), False)
+            if sz.value >= 4:
+                buf = ctypes.create_string_buffer(sz.value)
+                if iphlp.GetIfTable(buf, ctypes.byref(sz), False) == 0:
+                    cnt = struct.unpack_from("<I", buf, 0)[0]
+                    row_sz = ctypes.sizeof(_MIB_IFROW)
+                    active_rows: list[tuple[int, str]] = []
+                    for i in range(cnt):
+                        off = 4 + i * row_sz
+                        if off + row_sz > len(buf):
+                            break
+                        r = _MIB_IFROW.from_buffer_copy(buf, off)
+                        if r.dwOperStatus in (4, 5) and r.dwType != 24:
+                            d_len = min(int(r.dwDescrLen), 256)
+                            d_txt = bytes(r.bDescr[:d_len]).decode("mbcs", errors="replace").rstrip("\x00")
+                            active_rows.append((int(r.dwType), d_txt))
+                    return _classify_wifi_from_adapters(best_type, best_descr, active_rows)
+        return False
     except Exception:
         return False
 
@@ -1954,9 +2100,8 @@ class ModelDownloadManager:
         expected_sha256: str | None = None
         probe_done = False
         is_wifi = _is_wifi_default_route()
-        cur_drop_step = 0
         with self._lock:
-            self._session_drop_step = 0
+            cur_drop_step = self._session_drop_step
         _log_dl(
             f"Start {os.path.basename(dest_path)} via curl.exe "
             f"(offset={cur_bytes}, wifi={is_wifi}, mode_cfg={config.download_speed_limit_mbps()} MB/s, drop_step={cur_drop_step})"
@@ -2045,6 +2190,8 @@ class ModelDownloadManager:
                         return None
                     raise
 
+                _set_process_low_io_priority(proc)
+
                 with self._lock:
                     self._active_procs[dl_id] = proc
 
@@ -2064,15 +2211,24 @@ class ModelDownloadManager:
                     on_progress(cur_bytes, total_bytes, 0.0)
 
                 started_at = time.monotonic()
+                prev_loop_t = started_at
                 last_emit_at = started_at
+                last_cpu_sample_at = started_at
+                high_cpu_since: float | None = None
+                last_pressure_cut_at = 0.0
                 last_emit_bytes = cur_bytes
                 ewma_bps = 0.0
                 speed_changed = False
+                _read_system_cpu_percent()
 
                 while proc.poll() is None:
                     if cancel_ev.is_set() or self._stop_event.is_set():
                         _terminate_proc_soft(proc)
                         return ("aborted", cur_bytes, total_bytes)
+
+                    now_loop = time.monotonic()
+                    loop_dt = now_loop - prev_loop_t
+                    prev_loop_t = now_loop
 
                     new_cfg = config.download_speed_limit_mbps()
                     want_limit = _compute_curl_limit_mbps(new_cfg, is_wifi, cur_drop_step)
@@ -2083,6 +2239,36 @@ class ModelDownloadManager:
                         _terminate_proc_soft(proc)
                         speed_changed = True
                         break
+
+                    if new_cfg == 0:
+                        steps = _CURL_WIFI_AUTO_STEPS_MBPS if is_wifi else _CURL_ETH_AUTO_STEPS_MBPS
+                        if cur_drop_step < len(steps) - 1 and (now_loop - last_pressure_cut_at) >= 15.0:
+                            cut_reason = ""
+                            if 2.0 <= loop_dt <= 30.0:
+                                cut_reason = f"System stall ({loop_dt:.1f}s)"
+                            elif (now_loop - last_cpu_sample_at) >= 1.0:
+                                last_cpu_sample_at = now_loop
+                                cpu_pct = _read_system_cpu_percent()
+                                if cpu_pct is not None and cpu_pct >= 85.0:
+                                    if high_cpu_since is None:
+                                        high_cpu_since = now_loop
+                                    elif (now_loop - high_cpu_since) >= 4.0:
+                                        cut_reason = f"High CPU ({cpu_pct:.0f}%)"
+                                else:
+                                    high_cpu_since = None
+                            if cut_reason:
+                                cur_drop_step += 1
+                                with self._lock:
+                                    self._session_drop_step = max(self._session_drop_step, cur_drop_step)
+                                last_pressure_cut_at = now_loop
+                                high_cpu_since = None
+                                next_cap = _compute_curl_limit_mbps(0, is_wifi, cur_drop_step)
+                                _log_dl(
+                                    f"{os.path.basename(dest_path)}: {cut_reason} — stepping down auto-cap to {next_cap:.0f} MB/s"
+                                )
+                                _terminate_proc_soft(proc)
+                                speed_changed = True
+                                break
 
                     if os.path.isfile(part_path):
                         try:
@@ -2204,7 +2390,7 @@ class ModelDownloadManager:
                     steps = _CURL_WIFI_AUTO_STEPS_MBPS if is_wifi else _CURL_ETH_AUTO_STEPS_MBPS
                     cur_drop_step = min(len(steps) - 1, cur_drop_step + 1)
                     with self._lock:
-                        self._session_drop_step = cur_drop_step
+                        self._session_drop_step = max(self._session_drop_step, cur_drop_step)
 
                 drop_cap = _compute_curl_limit_mbps(0, is_wifi, cur_drop_step)
                 _log_dl(
@@ -2323,9 +2509,8 @@ class ModelDownloadManager:
         os.makedirs(os.path.dirname(dest_path), exist_ok=True)
         cur_bytes = os.path.getsize(part_path) if os.path.isfile(part_path) else 0
         total_bytes = 0
-        init_drop = 0
         with self._lock:
-            self._session_drop_step = 0
+            init_drop = self._session_drop_step
         governor = _AutoSpeedGovernor(initial_drop_step=init_drop)
         bucket = _TokenBucket()
         _log_dl(
@@ -2505,7 +2690,7 @@ class ModelDownloadManager:
                     if bytes_this_attempt > 0 and not _is_dns_or_offline_error(exc):
                         drop_cap = governor.on_network_drop()
                         with self._lock:
-                            self._session_drop_step = governor.drop_step
+                            self._session_drop_step = max(self._session_drop_step, governor.drop_step)
                     else:
                         drop_cap = governor._current_auto_cap()
                     _log_dl(

@@ -1231,6 +1231,39 @@ class TestAuditRegressions(unittest.TestCase):
         ):
             self.assertTrue(fs_tray._comfy_models_ready(str(self._tmp)))
 
+    def test_gpu_vram_stats_nvidia_smi_cache_and_transfer_skip(self) -> None:
+        from fs.core import comfy
+
+        comfy._nvidia_smi_cache = None
+        self.addCleanup(setattr, comfy, "_nvidia_smi_cache", None)
+        sample = {"gpu_name": "Test GPU", "vram_used_gb": 0.5, "vram_total_gb": 4.0, "vram_pct": 12}
+
+        with mock.patch.object(comfy, "_vram_from_nvidia_smi", return_value=sample) as m_smi:
+            r1 = comfy.get_gpu_vram_stats(comfy_online=False, allow_nvidia_smi_cache=True)
+            self.assertEqual(r1["gpu_name"], "Test GPU")
+            self.assertEqual(m_smi.call_count, 1)
+
+            # Within TTL: uses cached reading without spawning nvidia-smi again
+            r2 = comfy.get_gpu_vram_stats(comfy_online=False, allow_nvidia_smi_cache=True)
+            self.assertEqual(r2["gpu_name"], "Test GPU")
+            self.assertEqual(m_smi.call_count, 1)
+
+            # Even after TTL expires, skip_nvidia_smi_when_cached=True returns cached value
+            with comfy._nvidia_smi_lock:
+                comfy._nvidia_smi_cache = (0.0, dict(sample))
+            r3 = comfy.get_gpu_vram_stats(
+                comfy_online=False,
+                allow_nvidia_smi_cache=True,
+                skip_nvidia_smi_when_cached=True,
+            )
+            self.assertEqual(r3["gpu_name"], "Test GPU")
+            self.assertEqual(m_smi.call_count, 1)
+
+            # Uncached call refreshes when TTL expired and skip flag is False
+            r4 = comfy.get_gpu_vram_stats(comfy_online=False, allow_nvidia_smi_cache=True)
+            self.assertEqual(r4["gpu_name"], "Test GPU")
+            self.assertEqual(m_smi.call_count, 2)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -35,7 +35,10 @@ from fs.core.models_manager import (
     _parse_curl_dump_headers,
     _parse_curl_http_error_code,
     _set_current_thread_below_normal,
+    _set_process_low_io_priority,
     _terminate_proc_soft,
+    bump_session_drop_step,
+    get_session_drop_step,
 )
 
 _ALLOWED_HOSTS = {
@@ -310,7 +313,7 @@ def _download_file_resumable_curl(
     """Native Windows curl.exe resumable download; returns False if launch fails at 0 bytes to fall back to urllib."""
     part_path = dest_path.with_suffix(dest_path.suffix + ".part")
     is_wifi = _is_wifi_default_route()
-    cur_drop_step = 0
+    cur_drop_step = get_session_drop_step()
     total = 0
     bytes_transferred_any = 0
     consec_failures = 0
@@ -354,6 +357,8 @@ def _download_file_resumable_curl(
                 if bytes_transferred_any == 0:
                     return False
                 raise
+
+            _set_process_low_io_priority(proc)
 
             with _ACTIVE_RESPS_LOCK:
                 _ACTIVE_PROCS_BY_EVENT[ev_key] = proc
@@ -468,6 +473,7 @@ def _download_file_resumable_curl(
             if bytes_this_attempt >= 1024 * 1024 and rc not in (6, 7):
                 steps = _CURL_WIFI_AUTO_STEPS_MBPS if is_wifi else _CURL_ETH_AUTO_STEPS_MBPS
                 cur_drop_step = min(len(steps) - 1, cur_drop_step + 1)
+                bump_session_drop_step(cur_drop_step)
 
             if cancel_ev.wait(delay):
                 raise InterruptedError("Cancelled")
