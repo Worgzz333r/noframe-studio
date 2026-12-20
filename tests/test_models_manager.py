@@ -1209,7 +1209,7 @@ class TestModelsManager(unittest.TestCase):
     def test_curl_limit_invocation_and_header_parsing_helpers(self) -> None:
         self.assertEqual(
             [models_manager._compute_curl_limit_mbps(0, True, s) for s in range(6)],
-            [12.0, 8.0, 5.0, 3.0, 3.0, 3.0],
+            [0.0, 25.0, 12.0, 8.0, 5.0, 3.0],
         )
         self.assertEqual(
             [models_manager._compute_curl_limit_mbps(0, False, s) for s in range(6)],
@@ -1378,13 +1378,12 @@ class TestModelsManager(unittest.TestCase):
                 )
             self.assertEqual(st, "ok")
             self.assertEqual(len(drop_cmds), 2)
-            self.assertIn("--limit-rate", drop_cmds[0])
-            self.assertEqual(drop_cmds[0][drop_cmds[0].index("--limit-rate") + 1], "12288K")
+            self.assertNotIn("--limit-rate", drop_cmds[0])
             self.assertIn("--limit-rate", drop_cmds[1])
-            self.assertEqual(drop_cmds[1][drop_cmds[1].index("--limit-rate") + 1], "8192K")
+            self.assertEqual(drop_cmds[1][drop_cmds[1].index("--limit-rate") + 1], "25600K")
             self.assertEqual(mgr._session_drop_step, 1)
 
-            # 3b. Subsequent download inherits session drop_step=1 (8 MB/s) instead of spiking back up
+            # 3b. Subsequent download inherits session drop_step=1 (25 MB/s) instead of spiking back up
             dest_fresh = dest_dir / "fresh.safetensors"
             part_fresh = dest_dir / "fresh.safetensors.part"
             fresh_cmds: list[list[str]] = []
@@ -1412,7 +1411,7 @@ class TestModelsManager(unittest.TestCase):
             self.assertEqual(st_f, "ok")
             self.assertEqual(len(fresh_cmds), 1)
             self.assertIn("--limit-rate", fresh_cmds[0])
-            self.assertEqual(fresh_cmds[0][fresh_cmds[0].index("--limit-rate") + 1], "8192K")
+            self.assertEqual(fresh_cmds[0][fresh_cmds[0].index("--limit-rate") + 1], "25600K")
             self.assertEqual(mgr._session_drop_step, 1)
 
             # 4. OSError launching curl.exe falls back seamlessly to _stream_http_to_part_urllib
@@ -1420,6 +1419,7 @@ class TestModelsManager(unittest.TestCase):
             part_fb = dest_dir / "fb.safetensors.part"
             with (
                 mock.patch("fs.core.models_manager.sys.platform", "win32"),
+                mock.patch.object(mgr, "_stream_http_to_part_chunked", return_value=None),
                 mock.patch.object(models_manager, "_find_system_curl", return_value="curl.exe"),
                 mock.patch.object(mgr, "_probe_download_head", return_value=(100, None)),
                 mock.patch("subprocess.Popen", side_effect=OSError("blocked by policy")),
@@ -1736,8 +1736,9 @@ class TestModelsManager(unittest.TestCase):
                 )
             self.assertEqual((st, cur_b, tot_b), ("ok", len(full), len(full)))
             self.assertEqual(len(cmds), 2)
-            self.assertEqual(cmds[0][cmds[0].index("--limit-rate") + 1], "12288K")
-            self.assertEqual(cmds[1][cmds[1].index("--limit-rate") + 1], "8192K")
+            self.assertNotIn("--limit-rate", cmds[0])
+            self.assertIn("--limit-rate", cmds[1])
+            self.assertEqual(cmds[1][cmds[1].index("--limit-rate") + 1], "25600K")
             self.assertEqual(mgr._session_drop_step, 0)
         finally:
             mgr.stop(timeout=2.0)
@@ -1820,8 +1821,8 @@ class TestModelsManager(unittest.TestCase):
                 )
             self.assertEqual((st, cur_b, tot_b), ("ok", len(full), len(full)))
             self.assertEqual(len(cmds), 2)
-            self.assertEqual(cmds[0][cmds[0].index("--limit-rate") + 1], "5120K")
-            self.assertEqual(cmds[1][cmds[1].index("--limit-rate") + 1], "8192K")
+            self.assertEqual(cmds[0][cmds[0].index("--limit-rate") + 1], "12288K")
+            self.assertEqual(cmds[1][cmds[1].index("--limit-rate") + 1], "25600K")
             self.assertEqual(mgr._session_drop_step, 1)
         finally:
             mgr.stop(timeout=2.0)
@@ -2338,3 +2339,607 @@ class TestModelsManager(unittest.TestCase):
             self.assertEqual(reasons.get("unet"), "slot_busy")
         finally:
             mgr.stop(timeout=2.0)
+
+    def _start_chunked_server(
+        self,
+        payload: bytes,
+        *,
+        accept_ranges: bool = True,
+        etag_sha: str = "",
+        fail_range_once: str | None = None,
+        delay_ranges: dict[str, float] | None = None,
+        trickle_range_once: tuple[str, int, float] | None = None,
+    ) -> tuple[_ThreadingHTTPServer, threading.Thread, list[str], str]:
+        requests_ranges: list[str] = []
+        fail_state = {"done": False}
+        trickle_state = {"done": False}
+        lock = threading.Lock()
+
+        class _ChunkedHandler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, _format: str, *_args) -> None:
+                return
+
+            def do_HEAD(self) -> None:
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(payload)))
+                if accept_ranges:
+                    self.send_header("Accept-Ranges", "bytes")
+                if etag_sha:
+                    self.send_header("X-Linked-Etag", f'"{etag_sha}"')
+                self.end_headers()
+
+            def do_GET(self) -> None:
+                rng = self.headers.get("Range") or ""
+                do_trickle = False
+                with lock:
+                    requests_ranges.append(rng)
+                    if fail_range_once and rng == fail_range_once and not fail_state["done"]:
+                        fail_state["done"] = True
+                        self.send_response(503)
+                        self.send_header("Content-Length", "0")
+                        self.end_headers()
+                        return
+                    if trickle_range_once and rng == trickle_range_once[0] and not trickle_state["done"]:
+                        trickle_state["done"] = True
+                        do_trickle = True
+                if not rng.startswith("bytes="):
+                    self.send_response(200)
+                    self.send_header("Content-Length", str(len(payload)))
+                    self.end_headers()
+                    self.wfile.write(payload)
+                    return
+                spec = rng.split("=", 1)[1]
+                start_s, end_s = spec.split("-", 1)
+                start = int(start_s)
+                end = int(end_s) if end_s else len(payload) - 1
+                end = min(end, len(payload) - 1)
+                chunk = payload[start : end + 1]
+                if delay_ranges and rng in delay_ranges:
+                    time.sleep(delay_ranges[rng])
+                self.send_response(206)
+                self.send_header("Content-Range", f"bytes {start}-{end}/{len(payload)}")
+                self.send_header("Content-Length", str(len(chunk)))
+                self.end_headers()
+                if do_trickle and trickle_range_once is not None:
+                    _, step_bytes, step_sleep = trickle_range_once
+                    pos = 0
+                    iters = 0
+                    while pos < len(chunk) and iters < 30:
+                        part = chunk[pos : pos + step_bytes]
+                        try:
+                            self.wfile.write(part)
+                            self.wfile.flush()
+                        except (BrokenPipeError, ConnectionResetError, OSError):
+                            return
+                        pos += len(part)
+                        iters += 1
+                        time.sleep(step_sleep)
+                    return
+                try:
+                    self.wfile.write(chunk)
+                except (BrokenPipeError, ConnectionResetError, OSError):
+                    return
+
+        srv = _ThreadingHTTPServer(("127.0.0.1", 0), _ChunkedHandler)
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        port = srv.server_address[1]
+        return srv, t, requests_ranges, f"http://127.0.0.1:{port}/model.safetensors"
+
+    def test_chunked_downloader_parallel_range_in_ram_sha256(self) -> None:
+        payload = os.urandom(30 * 1024)
+        sha = hashlib.sha256(payload).hexdigest()
+        srv, th, rngs, url = self._start_chunked_server(payload, accept_ranges=True, etag_sha=sha)
+        mgr = models_manager.ModelDownloadManager(allow_localhost_for_tests=True)
+        dest_dir = self._tmp / "chunked_ok"
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        dest_p = dest_dir / "model.safetensors"
+        part_p = dest_dir / "model.safetensors.part"
+        try:
+            with (
+                mock.patch.object(models_manager, "_CHUNKED_MIN_BYTES", 1024),
+                mock.patch.object(models_manager, "_CHUNKED_CHUNK_BYTES", 4096),
+                mock.patch.object(models_manager, "_CHUNKED_WORKERS", 4),
+                mock.patch.object(models_manager, "_hash_file_sha256") as m_disk_hash,
+            ):
+                res = mgr._stream_http_to_part_chunked(
+                    "dl_chunked_ok",
+                    url,
+                    str(dest_dir),
+                    str(dest_p),
+                    str(part_p),
+                    threading.Event(),
+                )
+            self.assertEqual(res, ("ok", len(payload), len(payload)))
+            self.assertEqual(dest_p.read_bytes(), payload)
+            self.assertFalse(part_p.exists())
+            self.assertGreaterEqual(len(rngs), 8)
+            m_disk_hash.assert_not_called()
+        finally:
+            mgr.stop(timeout=2.0)
+            srv.shutdown()
+            srv.server_close()
+            th.join(timeout=2.0)
+
+    def test_chunked_downloader_resumes_from_partial_and_verifies_sha(self) -> None:
+        payload = os.urandom(25 * 1024)
+        sha = hashlib.sha256(payload).hexdigest()
+        prefix_len = 6 * 1024
+        srv, th, rngs, url = self._start_chunked_server(payload, accept_ranges=True, etag_sha=sha)
+        mgr = models_manager.ModelDownloadManager(allow_localhost_for_tests=True)
+        dest_dir = self._tmp / "chunked_res"
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        dest_p = dest_dir / "res.safetensors"
+        part_p = dest_dir / "res.safetensors.part"
+        part_p.write_bytes(payload[:prefix_len])
+        msgs: list[str] = []
+        try:
+            with (
+                mock.patch.object(models_manager, "_CHUNKED_MIN_BYTES", 1024),
+                mock.patch.object(models_manager, "_CHUNKED_CHUNK_BYTES", 4096),
+                mock.patch.object(models_manager, "_CHUNKED_WORKERS", 4),
+            ):
+                res = mgr._stream_http_to_part_chunked(
+                    "dl_chunked_res",
+                    url,
+                    str(dest_dir),
+                    str(dest_p),
+                    str(part_p),
+                    threading.Event(),
+                    on_retry=lambda _c, _t, m: msgs.append(m),
+                )
+            self.assertEqual(res, ("ok", len(payload), len(payload)))
+            self.assertEqual(dest_p.read_bytes(), payload)
+            self.assertTrue(any("Verifying integrity" in m for m in msgs))
+            self.assertTrue(any(r.startswith(f"bytes={prefix_len}-") for r in rngs), rngs)
+            self.assertTrue(
+                all(int(r.split("=", 1)[1].split("-", 1)[0]) >= prefix_len for r in rngs),
+                rngs,
+            )
+        finally:
+            mgr.stop(timeout=2.0)
+            srv.shutdown()
+            srv.server_close()
+            th.join(timeout=2.0)
+
+    def test_chunked_downloader_retries_failed_chunk_and_completes(self) -> None:
+        payload = os.urandom(20 * 1024)
+        sha = hashlib.sha256(payload).hexdigest()
+        srv, th, _rngs, url = self._start_chunked_server(
+            payload, accept_ranges=True, etag_sha=sha, fail_range_once="bytes=8192-12287"
+        )
+        mgr = models_manager.ModelDownloadManager(allow_localhost_for_tests=True)
+        dest_dir = self._tmp / "chunked_retry"
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        dest_p = dest_dir / "retry.safetensors"
+        part_p = dest_dir / "retry.safetensors.part"
+        msgs: list[str] = []
+        try:
+            with (
+                mock.patch.object(models_manager, "_CHUNKED_MIN_BYTES", 1024),
+                mock.patch.object(models_manager, "_CHUNKED_CHUNK_BYTES", 4096),
+                mock.patch.object(models_manager, "_CHUNKED_WORKERS", 4),
+                mock.patch.object(models_manager, "_RETRY_DELAYS_S", (0.01,)),
+            ):
+                res = mgr._stream_http_to_part_chunked(
+                    "dl_chunked_retry",
+                    url,
+                    str(dest_dir),
+                    str(dest_p),
+                    str(part_p),
+                    threading.Event(),
+                    on_retry=lambda _c, _t, m: msgs.append(m),
+                )
+            self.assertEqual(res, ("ok", len(payload), len(payload)))
+            self.assertEqual(dest_p.read_bytes(), payload)
+            self.assertTrue(any("Chunk retry" in m for m in msgs))
+        finally:
+            mgr.stop(timeout=2.0)
+            srv.shutdown()
+            srv.server_close()
+            th.join(timeout=2.0)
+
+    def test_chunked_downloader_falls_back_when_no_accept_ranges(self) -> None:
+        payload = os.urandom(20 * 1024)
+        srv, th, _rngs, url = self._start_chunked_server(payload, accept_ranges=False)
+        mgr = models_manager.ModelDownloadManager(allow_localhost_for_tests=True)
+        dest_dir = self._tmp / "chunked_no_rng"
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        dest_p = dest_dir / "norng.safetensors"
+        part_p = dest_dir / "norng.safetensors.part"
+        try:
+            with mock.patch.object(models_manager, "_CHUNKED_MIN_BYTES", 1024):
+                res = mgr._stream_http_to_part_chunked(
+                    "dl_chunked_norng",
+                    url,
+                    str(dest_dir),
+                    str(dest_p),
+                    str(part_p),
+                    threading.Event(),
+                )
+            self.assertIsNone(res)
+        finally:
+            mgr.stop(timeout=2.0)
+            srv.shutdown()
+            srv.server_close()
+            th.join(timeout=2.0)
+
+    def test_collect_system_stats_caches_nvidia_smi_during_transfer(self) -> None:
+        with (
+            mock.patch.object(comfy, "check_comfy_online", return_value=False),
+            mock.patch.object(comfy, "check_llm_online", return_value=False),
+            mock.patch.object(models_manager, "is_any_transfer_active", return_value=True),
+            mock.patch.object(
+                comfy,
+                "get_gpu_vram_stats",
+                return_value={"gpu_name": "GPU", "vram_used_gb": 0.0, "vram_total_gb": 8.0, "vram_pct": 0},
+            ) as m_vram,
+        ):
+            routes_system.collect_system_stats(cache_readiness=False)
+        m_vram.assert_called_once_with(
+            comfy_online=False,
+            allow_nvidia_smi_cache=True,
+            skip_nvidia_smi_when_cached=True,
+        )
+
+    def test_chunked_downloader_progress_monotonic_when_chunks_finish_out_of_order(self) -> None:
+        payload = os.urandom(16 * 1024)
+        sha = hashlib.sha256(payload).hexdigest()
+        srv, th, _rngs, url = self._start_chunked_server(
+            payload,
+            accept_ranges=True,
+            etag_sha=sha,
+            delay_ranges={"bytes=0-4095": 0.45},
+        )
+        mgr = models_manager.ModelDownloadManager(allow_localhost_for_tests=True)
+        dest_dir = self._tmp / "chunked_ooo"
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        dest_p = dest_dir / "ooo.safetensors"
+        part_p = dest_dir / "ooo.safetensors.part"
+        progress_bytes: list[int] = []
+        try:
+            with (
+                mock.patch.object(models_manager, "_CHUNKED_MIN_BYTES", 1024),
+                mock.patch.object(models_manager, "_CHUNKED_CHUNK_BYTES", 4096),
+                mock.patch.object(models_manager, "_CHUNKED_WORKERS", 4),
+                mock.patch.object(models_manager, "_EMIT_INTERVAL_S", 0.02),
+            ):
+                res = mgr._stream_http_to_part_chunked(
+                    "dl_chunked_ooo",
+                    url,
+                    str(dest_dir),
+                    str(dest_p),
+                    str(part_p),
+                    threading.Event(),
+                    on_progress=lambda cur, _tot, _bps: progress_bytes.append(cur),
+                )
+            self.assertEqual(res, ("ok", len(payload), len(payload)))
+            self.assertEqual(dest_p.read_bytes(), payload)
+            self.assertGreaterEqual(len(progress_bytes), 3)
+            for prev_b, cur_b in zip(progress_bytes, progress_bytes[1:]):
+                self.assertGreaterEqual(cur_b, prev_b, progress_bytes)
+        finally:
+            mgr.stop(timeout=2.0)
+            srv.shutdown()
+            srv.server_close()
+            th.join(timeout=2.0)
+
+    def test_chunked_downloader_resumes_emits_verify_pct_and_uses_background_io(self) -> None:
+        payload = os.urandom(24 * 1024)
+        sha = hashlib.sha256(payload).hexdigest()
+        prefix_len = 8 * 1024
+        srv, th, _rngs, url = self._start_chunked_server(payload, accept_ranges=True, etag_sha=sha)
+        mgr = models_manager.ModelDownloadManager(allow_localhost_for_tests=True)
+        dest_dir = self._tmp / "chunked_res_pct"
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        dest_p = dest_dir / "respct.safetensors"
+        part_p = dest_dir / "respct.safetensors.part"
+        part_p.write_bytes(payload[:prefix_len])
+        msgs: list[str] = []
+        bg_calls = 0
+        real_bg = models_manager._thread_background_io
+
+        def _counting_bg():
+            nonlocal bg_calls
+            bg_calls += 1
+            return real_bg()
+
+        try:
+            with (
+                mock.patch.object(models_manager, "_CHUNKED_MIN_BYTES", 1024),
+                mock.patch.object(models_manager, "_CHUNKED_CHUNK_BYTES", 4096),
+                mock.patch.object(models_manager, "_CHUNKED_WORKERS", 4),
+                mock.patch.object(models_manager, "_EMIT_INTERVAL_S", 0.0),
+                mock.patch.object(models_manager, "_HASH_READ_BYTES", 4096),
+                mock.patch.object(models_manager, "_thread_background_io", side_effect=_counting_bg),
+            ):
+                res = mgr._stream_http_to_part_chunked(
+                    "dl_chunked_respct",
+                    url,
+                    str(dest_dir),
+                    str(dest_p),
+                    str(part_p),
+                    threading.Event(),
+                    on_retry=lambda _c, _t, m: msgs.append(m),
+                )
+            self.assertEqual(res, ("ok", len(payload), len(payload)))
+            self.assertEqual(dest_p.read_bytes(), payload)
+            self.assertTrue(any("Verifying integrity…" in m and "%" in m for m in msgs), msgs)
+            self.assertGreaterEqual(bg_calls, 2)
+        finally:
+            mgr.stop(timeout=2.0)
+            srv.shutdown()
+            srv.server_close()
+            th.join(timeout=2.0)
+
+    def test_chunked_downloader_low_speed_watchdog_retries_stalled_chunk(self) -> None:
+        payload = os.urandom(16 * 1024)
+        sha = hashlib.sha256(payload).hexdigest()
+        srv, th, _rngs, url = self._start_chunked_server(
+            payload,
+            accept_ranges=True,
+            etag_sha=sha,
+            trickle_range_once=("bytes=0-4095", 16, 0.04),
+        )
+        mgr = models_manager.ModelDownloadManager(allow_localhost_for_tests=True)
+        dest_dir = self._tmp / "chunked_trickle"
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        dest_p = dest_dir / "trickle.safetensors"
+        part_p = dest_dir / "trickle.safetensors.part"
+        msgs: list[str] = []
+        try:
+            with (
+                mock.patch.object(models_manager, "_CHUNKED_MIN_BYTES", 1024),
+                mock.patch.object(models_manager, "_CHUNKED_CHUNK_BYTES", 4096),
+                mock.patch.object(models_manager, "_CHUNKED_WORKERS", 4),
+                mock.patch.object(models_manager, "_CHUNKED_LOW_SPEED_WINDOW_S", 0.05),
+                mock.patch.object(models_manager, "_CHUNKED_LOW_SPEED_TIME_S", 0.15),
+                mock.patch.object(models_manager, "_RETRY_DELAYS_S", (0.01,)),
+            ):
+                res = mgr._stream_http_to_part_chunked(
+                    "dl_chunked_trickle",
+                    url,
+                    str(dest_dir),
+                    str(dest_p),
+                    str(part_p),
+                    threading.Event(),
+                    on_retry=lambda _c, _t, m: msgs.append(m),
+                )
+            self.assertEqual(res, ("ok", len(payload), len(payload)))
+            self.assertEqual(dest_p.read_bytes(), payload)
+            self.assertTrue(any("Chunk retry" in m for m in msgs), msgs)
+        finally:
+            mgr.stop(timeout=2.0)
+            srv.shutdown()
+            srv.server_close()
+            th.join(timeout=2.0)
+
+    def test_total_estimated_clears_when_real_content_length_arrives(self) -> None:
+        mgr = models_manager.ModelDownloadManager(allow_localhost_for_tests=True)
+        cat_item = models_manager.MODEL_CATALOG[0]
+        try:
+            with mock.patch.object(mgr, "_ensure_worker_locked"):
+                snap = mgr.enqueue(catalog_id=cat_item["id"], activate=False)
+            dl_id = snap["id"]
+            self.assertTrue(snap["total_estimated"])
+            self.assertGreater(snap["total_bytes"], 0)
+
+            with mgr._lock:
+                mgr._items[dl_id]["status"] = "downloading"
+
+            mgr._update_progress(dl_id, 1024, 0, 512.0)
+            rec = next(d for d in mgr.list_downloads() if d["id"] == dl_id)
+            self.assertTrue(rec["total_estimated"])
+            self.assertEqual(rec["pct"], 0.0)
+            self.assertIsNone(rec["eta_s"])
+
+            mgr._update_progress(dl_id, 250, 1000, 250.0)
+            rec = next(d for d in mgr.list_downloads() if d["id"] == dl_id)
+            self.assertFalse(rec["total_estimated"])
+            self.assertEqual(rec["total_bytes"], 1000)
+            self.assertEqual(rec["pct"], 25.0)
+            self.assertEqual(rec["eta_s"], 3)
+        finally:
+            mgr.stop(timeout=2.0)
+
+    def test_chunked_downloader_403_transient_refresh_failure_retries_and_recovers(self) -> None:
+        payload = os.urandom(16 * 1024)
+        sha = hashlib.sha256(payload).hexdigest()
+        state = {"sent_403": False}
+        lock = threading.Lock()
+
+        class _AuthRefreshHandler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, _format: str, *_args) -> None:
+                return
+
+            def do_GET(self) -> None:
+                rng = self.headers.get("Range") or ""
+                with lock:
+                    if rng == "bytes=0-4095" and not state["sent_403"]:
+                        state["sent_403"] = True
+                        self.send_response(403)
+                        self.send_header("Content-Length", "0")
+                        self.end_headers()
+                        return
+                spec = rng.split("=", 1)[1]
+                start_s, end_s = spec.split("-", 1)
+                start = int(start_s)
+                end = min(int(end_s), len(payload) - 1)
+                chunk = payload[start : end + 1]
+                self.send_response(206)
+                self.send_header("Content-Range", f"bytes {start}-{end}/{len(payload)}")
+                self.send_header("Content-Length", str(len(chunk)))
+                self.end_headers()
+                self.wfile.write(chunk)
+
+        srv = _ThreadingHTTPServer(("127.0.0.1", 0), _AuthRefreshHandler)
+        th = threading.Thread(target=srv.serve_forever, daemon=True)
+        th.start()
+        port = srv.server_address[1]
+        url = f"http://127.0.0.1:{port}/model.safetensors"
+        mgr = models_manager.ModelDownloadManager(allow_localhost_for_tests=True)
+        dest_dir = self._tmp / "chunked_403"
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        dest_p = dest_dir / "auth403.safetensors"
+        part_p = dest_dir / "auth403.safetensors.part"
+        msgs: list[str] = []
+        try:
+            # Transient refresh failure (returns None once) -> retries chunk and completes
+            with (
+                mock.patch.object(models_manager, "_CHUNKED_MIN_BYTES", 1024),
+                mock.patch.object(models_manager, "_CHUNKED_CHUNK_BYTES", 4096),
+                mock.patch.object(models_manager, "_CHUNKED_WORKERS", 4),
+                mock.patch.object(models_manager, "_RETRY_DELAYS_S", (0.01,)),
+                mock.patch.object(
+                    mgr,
+                    "_resolve_chunked_meta",
+                    side_effect=[
+                        (url, len(payload), sha),
+                        None,
+                        (url, len(payload), sha),
+                    ],
+                ),
+            ):
+                res = mgr._stream_http_to_part_chunked(
+                    "dl_chunked_403_transient",
+                    url,
+                    str(dest_dir),
+                    str(dest_p),
+                    str(part_p),
+                    threading.Event(),
+                    on_retry=lambda _c, _t, m: msgs.append(m),
+                )
+            self.assertEqual(res, ("ok", len(payload), len(payload)))
+            self.assertEqual(dest_p.read_bytes(), payload)
+            self.assertTrue(any("Chunk retry" in m for m in msgs), msgs)
+
+            # Real origin 403 on refresh -> fails immediately with HTTPError (no retry backoff)
+            state["sent_403"] = False
+            dest_p2 = dest_dir / "auth403_fatal.safetensors"
+            part_p2 = dest_dir / "auth403_fatal.safetensors.part"
+            msgs2: list[str] = []
+            with (
+                mock.patch.object(models_manager, "_CHUNKED_MIN_BYTES", 1024),
+                mock.patch.object(models_manager, "_CHUNKED_CHUNK_BYTES", 4096),
+                mock.patch.object(models_manager, "_CHUNKED_WORKERS", 4),
+                mock.patch.object(models_manager, "_RETRY_DELAYS_S", (0.01,)),
+                mock.patch.object(
+                    mgr,
+                    "_resolve_chunked_meta",
+                    side_effect=[
+                        (url, len(payload), sha),
+                        urllib.error.HTTPError(url, 403, "HTTP 403", {}, None),  # type: ignore[arg-type]
+                    ],
+                ),
+            ):
+                with self.assertRaises(urllib.error.HTTPError) as ctx:
+                    mgr._stream_http_to_part_chunked(
+                        "dl_chunked_403_fatal",
+                        url,
+                        str(dest_dir),
+                        str(dest_p2),
+                        str(part_p2),
+                        threading.Event(),
+                        on_retry=lambda _c, _t, m: msgs2.append(m),
+                    )
+            self.assertEqual(ctx.exception.code, 403)
+            self.assertEqual(msgs2, [])
+        finally:
+            mgr.stop(timeout=2.0)
+            srv.shutdown()
+            srv.server_close()
+            th.join(timeout=2.0)
+
+    def test_chunked_downloader_cancel_during_head_leaves_no_part_file(self) -> None:
+        mgr = models_manager.ModelDownloadManager(allow_localhost_for_tests=True)
+        dest_dir = self._tmp / "chunked_cancel_head"
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        dest_p = dest_dir / "cancelhead.safetensors"
+        part_p = dest_dir / "cancelhead.safetensors.part"
+        cancel_ev = threading.Event()
+
+        def _fake_probe(_url: str):
+            cancel_ev.set()
+            return ("http://127.0.0.1:9/model.safetensors", 16 * 1024, None)
+
+        try:
+            with mock.patch.object(mgr, "_resolve_chunked_meta", side_effect=_fake_probe):
+                res = mgr._stream_http_to_part_chunked(
+                    "dl_cancel_head",
+                    "http://127.0.0.1:9/model.safetensors",
+                    str(dest_dir),
+                    str(dest_p),
+                    str(part_p),
+                    cancel_ev,
+                )
+            self.assertEqual(res, ("aborted", 0, 16 * 1024))
+            self.assertFalse(part_p.exists())
+            self.assertFalse(dest_p.exists())
+        finally:
+            mgr.stop(timeout=2.0)
+
+    def test_chunked_downloader_follows_redirect_on_range_get(self) -> None:
+        payload = os.urandom(16 * 1024)
+        sha = hashlib.sha256(payload).hexdigest()
+
+        class _RedirectRangeHandler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, _format: str, *_args) -> None:
+                return
+
+            def do_HEAD(self) -> None:
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(payload)))
+                self.send_header("Accept-Ranges", "bytes")
+                self.send_header("X-Linked-Etag", f'"{sha}"')
+                self.end_headers()
+
+            def do_GET(self) -> None:
+                if self.path == "/model.safetensors":
+                    self.send_response(302)
+                    self.send_header("Location", "/edge/model.safetensors")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                rng = self.headers.get("Range") or ""
+                spec = rng.split("=", 1)[1]
+                start_s, end_s = spec.split("-", 1)
+                start = int(start_s)
+                end = min(int(end_s), len(payload) - 1)
+                chunk = payload[start : end + 1]
+                self.send_response(206)
+                self.send_header("Content-Range", f"bytes {start}-{end}/{len(payload)}")
+                self.send_header("Content-Length", str(len(chunk)))
+                self.end_headers()
+                self.wfile.write(chunk)
+
+        srv = _ThreadingHTTPServer(("127.0.0.1", 0), _RedirectRangeHandler)
+        th = threading.Thread(target=srv.serve_forever, daemon=True)
+        th.start()
+        port = srv.server_address[1]
+        url = f"http://127.0.0.1:{port}/model.safetensors"
+        mgr = models_manager.ModelDownloadManager(allow_localhost_for_tests=True)
+        dest_dir = self._tmp / "chunked_redir"
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        dest_p = dest_dir / "redir.safetensors"
+        part_p = dest_dir / "redir.safetensors.part"
+        try:
+            with (
+                mock.patch.object(models_manager, "_CHUNKED_MIN_BYTES", 1024),
+                mock.patch.object(models_manager, "_CHUNKED_CHUNK_BYTES", 4096),
+                mock.patch.object(models_manager, "_CHUNKED_WORKERS", 4),
+            ):
+                res = mgr._stream_http_to_part_chunked(
+                    "dl_chunked_redir",
+                    url,
+                    str(dest_dir),
+                    str(dest_p),
+                    str(part_p),
+                    threading.Event(),
+                )
+            self.assertEqual(res, ("ok", len(payload), len(payload)))
+            self.assertEqual(dest_p.read_bytes(), payload)
+        finally:
+            mgr.stop(timeout=2.0)
+            srv.shutdown()
+            srv.server_close()
+            th.join(timeout=2.0)

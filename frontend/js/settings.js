@@ -1042,17 +1042,28 @@ function syncDownloadPolling() {
   }, intervalMs);
 }
 
+function formatDownloadBytes(dl) {
+  if (!dl.total_bytes) return formatBytesShort(dl.downloaded_bytes);
+  const prefix = dl.total_estimated ? '~' : '';
+  return `${formatBytesShort(dl.downloaded_bytes)} / ${prefix}${formatBytesShort(dl.total_bytes)}`;
+}
+
 function formatDownloadMeta(dl) {
   const pct = Math.max(0, Math.min(100, Number(dl.pct || 0)));
   const st = dl.status || 'queued';
   if (st === 'downloading') {
     if (dl.detail) return dl.detail;
+    if (!dl.total_bytes || dl.total_estimated) return `${dl.speed_mbps || 0} MB/s`;
     return `${pct.toFixed(1)}% · ${dl.speed_mbps || 0} MB/s · ETA ${formatEta(dl.eta_s)}`;
   }
   if (st === 'cancelling') return 'Cancelling…';
   if (st === 'pausing') return 'Pausing…';
   if (st === 'queued') return 'Queued…';
-  if (st === 'paused') return `Paused at ${pct.toFixed(1)}%`;
+  if (st === 'paused') {
+    if (dl.total_estimated && dl.total_bytes) return `Paused (~${pct.toFixed(1)}%)`;
+    if (!dl.total_bytes) return 'Paused';
+    return `Paused at ${pct.toFixed(1)}%`;
+  }
   if (st === 'done') return dl.activate ? 'Completed · Active' : 'Completed';
   if (st === 'error') return dl.error || 'Download failed';
   return '';
@@ -1093,6 +1104,7 @@ function updateDownloadsSummaryBar(items) {
     if (primary) {
       const pct = Math.round(Number(primary.pct || 0));
       const extra = active.length > 1 ? ` (+${active.length - 1} queued)` : '';
+      const hasExactTotal = Boolean(primary.total_bytes && !primary.total_estimated);
       if (primary.status === 'cancelling') {
         barSummary.textContent = `Cancelling ${primary.label || primary.filename}…${extra}`;
       } else if (primary.status === 'pausing') {
@@ -1100,10 +1112,14 @@ function updateDownloadsSummaryBar(items) {
       } else if (primary.status === 'queued') {
         barSummary.textContent = `Queued: ${primary.label || primary.filename}${extra}`;
       } else if (primary.detail) {
-        barSummary.textContent = `${primary.label || primary.filename} · ${pct}% · ${primary.detail}${extra}`;
+        barSummary.textContent = hasExactTotal
+          ? `${primary.label || primary.filename} · ${pct}% · ${primary.detail}${extra}`
+          : `${primary.label || primary.filename} · ${primary.detail}${extra}`;
       } else {
         const eta = primary.eta_s ? ` · ETA ${formatEta(primary.eta_s)}` : '';
-        barSummary.textContent = `${primary.label || primary.filename} · ${pct}% · ${primary.speed_mbps || 0} MB/s${eta}${extra}`;
+        barSummary.textContent = hasExactTotal
+          ? `${primary.label || primary.filename} · ${pct}% · ${primary.speed_mbps || 0} MB/s${eta}${extra}`
+          : `${primary.label || primary.filename} · ${primary.speed_mbps || 0} MB/s${extra}`;
       }
     } else {
       const parts = [];
@@ -1176,9 +1192,7 @@ function renderDownloadsList() {
             : st === 'done'
               ? 'is-done'
               : '';
-      const bytesTxt = dl.total_bytes
-        ? `${formatBytesShort(dl.downloaded_bytes)} / ${formatBytesShort(dl.total_bytes)}`
-        : formatBytesShort(dl.downloaded_bytes);
+      const bytesTxt = formatDownloadBytes(dl);
       const metaTxt = formatDownloadMeta(dl);
 
       let actionBtns = '';
@@ -1315,9 +1329,7 @@ function renderSlotCard(slot, catalogItems, { engineReady = true, engineMissingT
         const pct = Math.max(0, Math.min(100, Number(dl.pct || 0)));
         const fillClass =
           dl.status === 'error' ? 'is-error' : dl.status === 'paused' || dl.status === 'pausing' ? 'is-paused' : '';
-        const bytesTxt = dl.total_bytes
-          ? `${formatBytesShort(dl.downloaded_bytes)} / ${formatBytesShort(dl.total_bytes)}`
-          : formatBytesShort(dl.downloaded_bytes);
+        const bytesTxt = formatDownloadBytes(dl);
         inlineProgressHtml = `
           <div class="fs-cat-dl-progress">
             <div class="flex items-center justify-between gap-2 text-[10.5px] font-mono">
@@ -1634,9 +1646,7 @@ function renderSamCard(sam) {
         const pct = Math.max(0, Math.min(100, Number(dl.pct || 0)));
         const fillClass =
           dl.status === 'error' ? 'is-error' : dl.status === 'paused' || dl.status === 'pausing' ? 'is-paused' : '';
-        const bytesTxt = dl.total_bytes
-          ? `${formatBytesShort(dl.downloaded_bytes)} / ${formatBytesShort(dl.total_bytes)}`
-          : formatBytesShort(dl.downloaded_bytes);
+        const bytesTxt = formatDownloadBytes(dl);
         inlineProgressHtml = `
           <div class="fs-cat-dl-progress">
             <div class="flex items-center justify-between gap-2 text-[10.5px] font-mono">
@@ -1743,9 +1753,7 @@ function applyDownloadEvent(ev) {
   const card = document.getElementById(`dl-card-${ev.id}`);
   if (card && prev && prev.status === ev.status && ev.status === 'downloading') {
     const pct = Math.max(0, Math.min(100, Number(ev.pct || 0)));
-    const bytesTxt = ev.total_bytes
-      ? `${formatBytesShort(ev.downloaded_bytes)} / ${formatBytesShort(ev.total_bytes)}`
-      : formatBytesShort(ev.downloaded_bytes);
+    const bytesTxt = formatDownloadBytes(ev);
     const metaTxt = formatDownloadMeta(ev);
 
     const fill = document.getElementById(`dl-fill-${ev.id}`);
@@ -2110,9 +2118,7 @@ function patchQuickSetupProgress(qs = getQuickSetupState()) {
     if (fileEl) fileEl.textContent = dl.label || dl.filename || 'Downloading…';
     if (metaEl) metaEl.textContent = formatDownloadMeta(dl);
     if (statsEl) {
-      statsEl.textContent = dl.total_bytes
-        ? `${formatBytesShort(dl.downloaded_bytes)} / ${formatBytesShort(dl.total_bytes)}`
-        : formatBytesShort(dl.downloaded_bytes);
+      statsEl.textContent = formatDownloadBytes(dl);
     }
     if (fillEl) fillEl.style.width = `${pct}%`;
   }
@@ -2272,9 +2278,7 @@ export function renderQuickSetupCard() {
   } else if (qs.activeDl) {
     const dl = qs.activeDl;
     const pct = Math.max(0, Math.min(100, Number(dl.pct || 0)));
-    const bytesTxt = dl.total_bytes
-      ? `${formatBytesShort(dl.downloaded_bytes)} / ${formatBytesShort(dl.total_bytes)}`
-      : formatBytesShort(dl.downloaded_bytes);
+    const bytesTxt = formatDownloadBytes(dl);
     const fillClass = dl.status === 'pausing' ? 'is-paused' : dl.status === 'cancelling' ? 'is-error' : '';
     const canAct = dl.status === 'downloading' || dl.status === 'queued';
     s2Body = `

@@ -22,9 +22,14 @@ import urllib.request
 import uuid
 from collections import deque
 from typing import Any, Callable
-from urllib.parse import unquote, urlparse, urlunparse
+from urllib.parse import unquote, urljoin, urlparse, urlunparse
 
 from fs.core import config, sam_wand
+
+try:
+    import httpx
+except Exception:  # pragma: no cover
+    httpx = None  # type: ignore[assignment]
 
 try:
     import psutil
@@ -42,7 +47,7 @@ _URLLIB_LOW_SPEED_WINDOW_S = 1.0
 _RETRY_DELAYS_S: tuple[float, ...] = (3.0, 5.0, 10.0, 15.0, 20.0, 30.0, 30.0, 45.0)
 _RETRYABLE_HTTP_CODES = {408, 425, 429, 500, 502, 503, 504}
 _EMIT_INTERVAL_S = 0.35
-_CURL_WIFI_AUTO_STEPS_MBPS: tuple[float, ...] = (12.0, 8.0, 5.0, 3.0)
+_CURL_WIFI_AUTO_STEPS_MBPS: tuple[float, ...] = (0.0, 25.0, 12.0, 8.0, 5.0, 3.0)
 _CURL_ETH_AUTO_STEPS_MBPS: tuple[float, ...] = (0.0, 35.0, 20.0, 12.0, 5.0)
 _SESSION_DROP_DECAY_S = 600.0   # each 10 min without new network drops -> session drop step -1
 _CURL_RECOVER_STABLE_S = 180.0  # in-download: stable transfer this long -> auto-cap step back up by 1
@@ -51,6 +56,16 @@ _CURL_HIGH_CPU_HOLD_S = 4.0
 _CURL_CPU_SAMPLE_S = 1.0
 _CURL_MAX_ERROR_ATTEMPTS = 40
 _CURL_LIMIT_DEBOUNCE_S = 1.2
+_CHUNKED_WORKERS = 4
+_CHUNKED_CHUNK_BYTES = 8 * 1024 * 1024      # 8 MB per Range chunk
+_CHUNKED_MIN_BYTES = 16 * 1024 * 1024       # use multi-chunk downloader for files >= 16 MB
+_CHUNKED_MAX_PENDING_CHUNKS = 6             # cap reorder RAM buffer at ~48 MB
+_CHUNKED_READ_SIZE = 256 * 1024             # 256 KB stream read slices
+_CHUNKED_CONNECT_TIMEOUT_S = 15.0
+_CHUNKED_READ_TIMEOUT_S = 25.0
+_CHUNKED_LOW_SPEED_BPS = 1024.0
+_CHUNKED_LOW_SPEED_TIME_S = 25.0
+_CHUNKED_LOW_SPEED_WINDOW_S = 1.0
 _CURL_RETRYABLE_CODES: frozenset[int] = frozenset({6, 7, 18, 28, 35, 52, 55, 56, 92})
 _WIN_FORBIDDEN_CHARS = set(':<>"|?*')
 _WIN_RESERVED_NAMES = {
@@ -372,8 +387,10 @@ def _hash_file_sha256(
     path: str,
     cancel_ev: threading.Event | None = None,
     stop_ev: threading.Event | None = None,
+    on_progress: Callable[[int], None] | None = None,
 ) -> str | None:
     h = hashlib.sha256()
+    hashed = 0
     with _thread_background_io():
         with open(path, "rb") as f:
             while True:
@@ -383,6 +400,9 @@ def _hash_file_sha256(
                 if not chunk:
                     break
                 h.update(chunk)
+                hashed += len(chunk)
+                if on_progress is not None:
+                    on_progress(hashed)
     return h.hexdigest().lower()
 
 
@@ -1383,6 +1403,7 @@ class ModelDownloadManager:
             "status": rec["status"],
             "downloaded_bytes": rec["downloaded_bytes"],
             "total_bytes": rec["total_bytes"],
+            "total_estimated": bool(rec.get("total_estimated", False)),
             "pct": rec["pct"],
             "speed_mbps": rec["speed_mbps"],
             "eta_s": rec["eta_s"],
@@ -1488,6 +1509,7 @@ class ModelDownloadManager:
                     "status": "paused",
                     "downloaded_bytes": part_bytes,
                     "total_bytes": expected_total,
+                    "total_estimated": expected_total > 0,
                     "pct": min(99.9, pct),
                     "speed_mbps": 0.0,
                     "eta_s": None,
@@ -1548,6 +1570,7 @@ class ModelDownloadManager:
                     "status": "paused",
                     "downloaded_bytes": dl_bytes,
                     "total_bytes": total_bytes,
+                    "total_estimated": False,
                     "pct": min(99.9, pct),
                     "speed_mbps": 0.0,
                     "eta_s": None,
@@ -1666,6 +1689,7 @@ class ModelDownloadManager:
                 "status": "queued",
                 "downloaded_bytes": part_bytes,
                 "total_bytes": expected_total,
+                "total_estimated": expected_total > 0,
                 "pct": min(99.9, pct),
                 "speed_mbps": 0.0,
                 "eta_s": None,
@@ -1864,6 +1888,7 @@ class ModelDownloadManager:
                 "status": "queued",
                 "downloaded_bytes": 0,
                 "total_bytes": total_bytes,
+                "total_estimated": False,
                 "pct": 0.0,
                 "speed_mbps": 0.0,
                 "eta_s": None,
@@ -2206,7 +2231,12 @@ class ModelDownloadManager:
             with _thread_background_io():
                 ok = hasher.catch_up(None, cancel_ev, self._stop_event, _on_chunk)
         except OSError:
-            return _hash_file_sha256(hasher.path, cancel_ev=cancel_ev, stop_ev=self._stop_event)
+            return _hash_file_sha256(
+                hasher.path,
+                cancel_ev=cancel_ev,
+                stop_ev=self._stop_event,
+                on_progress=_on_chunk,
+            )
         if not ok:
             return None
         return hasher.hexdigest()
@@ -2659,6 +2689,518 @@ class ModelDownloadManager:
 
         raise RuntimeError("Download failed after retries")
 
+    def _resolve_chunked_meta(
+        self, url: str, *, raise_auth_errors: bool = False
+    ) -> tuple[str, int, str | None] | None:
+        """Probe final CDN URL, total size, Accept-Ranges, and SHA256 using httpx HTTP/1.1."""
+        if httpx is None:
+            return None
+        cur_url = url
+        expected_sha: str | None = None
+        try:
+            with httpx.Client(http2=False, follow_redirects=False, timeout=httpx.Timeout(10.0)) as client:
+                for _ in range(11):
+                    resp = client.head(cur_url, headers=_hf_auth_headers(cur_url))
+                    if resp.status_code in (301, 302, 303, 307, 308):
+                        loc = resp.headers.get("location")
+                        if not loc:
+                            return None
+                        if expected_sha is None:
+                            expected_sha = _extract_expected_sha256(resp.headers)
+                        next_url = urljoin(cur_url, loc)
+                        parsed = urlparse(next_url)
+                        scheme = (parsed.scheme or "").lower()
+                        host = (parsed.hostname or "").lower()
+                        is_allowed_local = (
+                            self._allow_localhost_for_tests
+                            and scheme == "http"
+                            and host in ("127.0.0.1", "localhost")
+                        )
+                        if scheme != "https" and not is_allowed_local:
+                            raise urllib.error.URLError(f"Refusing non-HTTPS redirect to {scheme}://{host}")
+                        cur_url = next_url
+                        continue
+                    if resp.status_code in (401, 403) and raise_auth_errors:
+                        raise urllib.error.HTTPError(
+                            url, resp.status_code, f"HTTP {resp.status_code}", {}, None  # type: ignore[arg-type]
+                        )
+                    if resp.status_code != 200:
+                        return None
+                    c_len_hdr = resp.headers.get("content-length") or "0"
+                    total_bytes = int(c_len_hdr) if c_len_hdr.isdigit() else 0
+                    accept_ranges = (resp.headers.get("accept-ranges") or "").lower()
+                    expected_sha = expected_sha or _extract_expected_sha256(resp.headers)
+                    if total_bytes < _CHUNKED_MIN_BYTES or "bytes" not in accept_ranges:
+                        return None
+                    return (str(resp.url), total_bytes, expected_sha)
+        except Exception as exc:
+            if isinstance(exc, urllib.error.HTTPError) and raise_auth_errors:
+                raise
+            if "Refusing non-HTTPS redirect" in str(exc):
+                raise
+            _log_dl(f"Chunked probe skipped ({type(exc).__name__}: {exc})")
+            return None
+        return None
+
+    def _stream_http_to_part_chunked(
+        self,
+        dl_id: str,
+        url: str,
+        dest_dir: str,
+        dest_path: str,
+        part_path: str,
+        cancel_ev: threading.Event,
+        *,
+        on_progress: Callable[[int, int, float], None] | None = None,
+        on_retry: Callable[[int, int, str], None] | None = None,
+    ) -> tuple[str, int, int] | None:
+        """Parallel HTTP/1.1 Range chunked downloader (Steam-style): sequential writes + in-RAM SHA256."""
+        if cancel_ev.is_set() or self._stop_event.is_set():
+            cur_b = os.path.getsize(part_path) if os.path.isfile(part_path) else 0
+            return ("aborted", cur_b, 0)
+        meta = self._resolve_chunked_meta(url)
+        if meta is None:
+            return None
+        final_url, total_bytes, expected_sha256 = meta
+
+        os.makedirs(os.path.dirname(dest_path), exist_ok=True)
+        offset = os.path.getsize(part_path) if os.path.isfile(part_path) else 0
+        if cancel_ev.is_set() or self._stop_event.is_set():
+            return ("aborted", offset, total_bytes)
+
+        if offset == total_bytes and os.path.isfile(part_path):
+            if expected_sha256:
+                actual_sha = self._verify_part_sha(_PartHasher(part_path), total_bytes, cancel_ev, on_retry)
+                if actual_sha is None:
+                    return ("aborted", offset, total_bytes)
+                if actual_sha != expected_sha256:
+                    self._remove_part_file_safe(part_path)
+                    raise RuntimeError(
+                        "Integrity check failed (SHA256 mismatch) — corrupted partial file removed. Please retry."
+                    )
+            if cancel_ev.is_set() or self._stop_event.is_set():
+                return ("aborted", offset, total_bytes)
+            os.replace(part_path, dest_path)
+            _log_dl(f"Done {os.path.basename(dest_path)} ({total_bytes} bytes)")
+            return ("ok", total_bytes, total_bytes)
+
+        if offset > total_bytes:
+            self._remove_part_file_safe(part_path)
+            offset = 0
+
+        remaining = max(0, total_bytes - offset)
+        free_bytes = shutil.disk_usage(dest_dir).free
+        if free_bytes < remaining + _MIN_FREE_BUFFER_BYTES:
+            need_gb = round((remaining + _MIN_FREE_BUFFER_BYTES) / (1024 ** 3), 2)
+            free_gb = round(free_bytes / (1024 ** 3), 2)
+            raise RuntimeError(f"Insufficient disk space: {free_gb} GB free, need at least {need_gb} GB")
+
+        chunks: list[tuple[int, int]] = []
+        pos = offset
+        while pos < total_bytes:
+            end = min(total_bytes - 1, pos + _CHUNKED_CHUNK_BYTES - 1)
+            chunks.append((pos, end))
+            pos = end + 1
+        num_chunks = len(chunks)
+        if num_chunks <= 0:
+            return None
+
+        _log_dl(
+            f"Start {os.path.basename(dest_path)} via httpx-chunked "
+            f"({_CHUNKED_WORKERS}x{_CHUNKED_CHUNK_BYTES // (1024 * 1024)}MB, offset={offset}, total={total_bytes}, mode_cfg={config.download_speed_limit_mbps()} MB/s)"
+        )
+
+        ram_hash = hashlib.sha256() if (expected_sha256 and offset == 0) else None
+        state_lock = threading.Lock()
+        state_cond = threading.Condition(state_lock)
+        next_assign_idx = 0
+        next_write_idx = 0
+        completed_buf: dict[int, bytes] = {}
+        retry_queue: deque[int] = deque()
+        chunk_retries: dict[int, int] = {}
+        auth_retries: dict[int, int] = {}
+        bytes_in_flight = 0
+        written_bytes = offset
+        fatal_error: list[BaseException | None] = [None]
+        abort_ev = threading.Event()
+        url_lock = threading.Lock()
+        url_state: dict[str, Any] = {"url": final_url, "gen": 0}
+        bucket = _TokenBucket()
+        bucket_lock = threading.Lock()
+        active_clients: list[Any] = []
+        clients_lock = threading.Lock()
+
+        def _is_aborted() -> bool:
+            return abort_ev.is_set() or cancel_ev.is_set() or self._stop_event.is_set()
+
+        def _wait_slice(delay_s: float) -> bool:
+            deadline = time.monotonic() + max(0.0, delay_s)
+            while True:
+                if _is_aborted():
+                    return True
+                rem = deadline - time.monotonic()
+                if rem <= 0.0:
+                    return False
+                abort_ev.wait(min(0.2, rem))
+
+        def _close_all_clients() -> None:
+            with clients_lock:
+                clients = list(active_clients)
+            for c in clients:
+                try:
+                    c.close()
+                except Exception:
+                    pass
+
+        def _refresh_cdn_url(seen_gen: int) -> tuple[str, int] | None:
+            with url_lock:
+                if int(url_state["gen"]) > seen_gen:
+                    return (str(url_state["url"]), int(url_state["gen"]))
+                refreshed = self._resolve_chunked_meta(url, raise_auth_errors=True)
+                if refreshed is None:
+                    return None
+                url_state["url"] = refreshed[0]
+                url_state["gen"] = int(url_state["gen"]) + 1
+                return (str(url_state["url"]), int(url_state["gen"]))
+
+        def _worker() -> None:
+            nonlocal next_assign_idx, bytes_in_flight
+            client = httpx.Client(
+                http2=False,
+                follow_redirects=False,
+                timeout=httpx.Timeout(
+                    connect=_CHUNKED_CONNECT_TIMEOUT_S,
+                    read=_CHUNKED_READ_TIMEOUT_S,
+                    write=15.0,
+                    pool=15.0,
+                ),
+            )
+            with clients_lock:
+                active_clients.append(client)
+            try:
+                while not _is_aborted():
+                    idx: int | None = None
+                    with state_cond:
+                        if _is_aborted() or fatal_error[0] is not None:
+                            break
+                        if retry_queue:
+                            idx = retry_queue.popleft()
+                        elif (
+                            next_assign_idx < num_chunks
+                            and (next_assign_idx - next_write_idx) < _CHUNKED_MAX_PENDING_CHUNKS
+                        ):
+                            idx = next_assign_idx
+                            next_assign_idx += 1
+                        elif next_write_idx >= num_chunks:
+                            break
+                        else:
+                            state_cond.wait(timeout=0.2)
+                            continue
+
+                    c_start, c_end = chunks[idx]
+                    expected_len = c_end - c_start + 1
+                    added_in_flight = 0
+                    requeued_auth = False
+                    try:
+                        with url_lock:
+                            target_url = str(url_state["url"])
+                            url_gen = int(url_state["gen"])
+                        buf = bytearray()
+                        req_url = target_url
+                        chunk_done = False
+                        for _redir in range(6):
+                            headers = _hf_auth_headers(req_url)
+                            headers["Range"] = f"bytes={c_start}-{c_end}"
+                            follow_next = False
+                            with client.stream("GET", req_url, headers=headers) as resp:
+                                if resp.status_code in (301, 302, 303, 307, 308):
+                                    loc = resp.headers.get("location")
+                                    if not loc:
+                                        raise OSError(f"HTTP {resp.status_code} redirect missing Location header")
+                                    next_url = urljoin(req_url, loc)
+                                    parsed = urlparse(next_url)
+                                    scheme = (parsed.scheme or "").lower()
+                                    host = (parsed.hostname or "").lower()
+                                    is_allowed_local = (
+                                        self._allow_localhost_for_tests
+                                        and scheme == "http"
+                                        and host in ("127.0.0.1", "localhost")
+                                    )
+                                    if scheme != "https" and not is_allowed_local:
+                                        raise urllib.error.URLError(
+                                            f"Refusing non-HTTPS redirect to {scheme}://{host}"
+                                        )
+                                    req_url = next_url
+                                    follow_next = True
+                                elif resp.status_code in (401, 403):
+                                    with state_lock:
+                                        a_cnt = auth_retries.get(idx, 0)
+                                        can_auth_retry = a_cnt < 2
+                                    if can_auth_retry:
+                                        refreshed = _refresh_cdn_url(url_gen)
+                                        if refreshed is not None:
+                                            requeued_auth = True
+                                            with state_cond:
+                                                auth_retries[idx] = auth_retries.get(idx, 0) + 1
+                                                retry_queue.appendleft(idx)
+                                                state_cond.notify_all()
+                                            break
+                                        raise OSError(
+                                            f"Transient CDN refresh failure after HTTP {resp.status_code}"
+                                        )
+                                    raise urllib.error.HTTPError(
+                                        url, resp.status_code, f"HTTP {resp.status_code}", {}, None  # type: ignore[arg-type]
+                                    )
+                                elif resp.status_code == 404:
+                                    raise urllib.error.HTTPError(
+                                        url, 404, "HTTP 404", {}, None  # type: ignore[arg-type]
+                                    )
+                                elif resp.status_code != 206:
+                                    raise OSError(f"Unexpected HTTP {resp.status_code} for range {c_start}-{c_end}")
+                                else:
+                                    speed_win_t = time.monotonic()
+                                    speed_win_bytes = 0
+                                    low_speed_since: float | None = None
+                                    for piece in resp.iter_bytes():
+                                        if _is_aborted():
+                                            break
+                                        if not piece:
+                                            continue
+                                        buf.extend(piece)
+                                        n_piece = len(piece)
+                                        with state_lock:
+                                            bytes_in_flight += n_piece
+                                        added_in_flight += n_piece
+                                        speed_win_bytes += n_piece
+                                        now_chk = time.monotonic()
+                                        win_dt = now_chk - speed_win_t
+                                        if win_dt >= _CHUNKED_LOW_SPEED_WINDOW_S:
+                                            win_bps = speed_win_bytes / max(1e-6, win_dt)
+                                            prev_win_t = speed_win_t
+                                            speed_win_t = now_chk
+                                            speed_win_bytes = 0
+                                            if win_bps < _CHUNKED_LOW_SPEED_BPS:
+                                                if low_speed_since is None:
+                                                    low_speed_since = prev_win_t
+                                                if (now_chk - low_speed_since) >= _CHUNKED_LOW_SPEED_TIME_S:
+                                                    raise TimeoutError(
+                                                        f"Chunk {idx} stalled (below {int(_CHUNKED_LOW_SPEED_BPS)} B/s for {int(_CHUNKED_LOW_SPEED_TIME_S)}s)"
+                                                    )
+                                            else:
+                                                low_speed_since = None
+                                        cfg_limit = config.download_speed_limit_mbps()
+                                        if cfg_limit > 0:
+                                            with bucket_lock:
+                                                sleep_s = bucket.consume(n_piece, float(cfg_limit))
+                                            if sleep_s > 0.005:
+                                                t_slp = time.monotonic()
+                                                if _wait_slice(sleep_s):
+                                                    break
+                                                slept = max(0.0, time.monotonic() - t_slp)
+                                                speed_win_t += slept
+                                                if low_speed_since is not None:
+                                                    low_speed_since += slept
+                                    chunk_done = True
+                                    break
+                            if not follow_next:
+                                break
+                        if requeued_auth:
+                            continue
+                        if not chunk_done and not _is_aborted():
+                            raise OSError(f"Too many redirects for chunk {idx}")
+                        if _is_aborted():
+                            with state_lock:
+                                bytes_in_flight = max(0, bytes_in_flight - added_in_flight)
+                            break
+                        if len(buf) != expected_len:
+                            raise OSError(f"Short chunk {idx}: {len(buf)}/{expected_len}")
+                        with state_cond:
+                            completed_buf[idx] = bytes(buf)
+                            bytes_in_flight = max(0, bytes_in_flight - added_in_flight)
+                            added_in_flight = 0
+                            state_cond.notify_all()
+                    except Exception as exc:
+                        with state_lock:
+                            bytes_in_flight = max(0, bytes_in_flight - added_in_flight)
+                        if requeued_auth or _is_aborted():
+                            break
+                        is_retryable = not isinstance(exc, urllib.error.HTTPError) and isinstance(
+                            exc, (httpx.HTTPError, OSError, TimeoutError)
+                        )
+                        with state_lock:
+                            r_num = chunk_retries.get(idx, 0)
+                            can_retry = is_retryable and r_num < len(_RETRY_DELAYS_S)
+                            if can_retry:
+                                chunk_retries[idx] = r_num + 1
+                        if can_retry:
+                            delay = _RETRY_DELAYS_S[r_num]
+                            _log_dl(
+                                f"Chunk {idx} retry {r_num + 1}/{len(_RETRY_DELAYS_S)} "
+                                f"{os.path.basename(dest_path)} in {int(round(delay))}s: {type(exc).__name__}: {exc}"
+                            )
+                            if on_retry is not None:
+                                with state_lock:
+                                    cur_w = min(
+                                        total_bytes,
+                                        written_bytes
+                                        + sum(len(v) for v in completed_buf.values())
+                                        + bytes_in_flight,
+                                    )
+                                on_retry(
+                                    cur_w,
+                                    total_bytes,
+                                    f"Chunk retry ({r_num + 1}/{len(_RETRY_DELAYS_S)}) in {int(round(delay))}s…",
+                                )
+                            if _wait_slice(delay):
+                                break
+                            with state_cond:
+                                retry_queue.appendleft(idx)
+                                state_cond.notify_all()
+                        else:
+                            with state_cond:
+                                if fatal_error[0] is None:
+                                    fatal_error[0] = exc
+                                abort_ev.set()
+                                state_cond.notify_all()
+                            break
+            except Exception as outer_exc:
+                with state_cond:
+                    if fatal_error[0] is None:
+                        fatal_error[0] = outer_exc
+                    abort_ev.set()
+                    state_cond.notify_all()
+            finally:
+                with clients_lock:
+                    try:
+                        active_clients.remove(client)
+                    except ValueError:
+                        pass
+                try:
+                    client.close()
+                except Exception:
+                    pass
+
+        class _ChunkedCancelAdapter:
+            def close(self) -> None:
+                abort_ev.set()
+                with state_cond:
+                    state_cond.notify_all()
+                _close_all_clients()
+
+        cancel_adapter = _ChunkedCancelAdapter()
+        with self._lock:
+            self._active_resps[dl_id] = cancel_adapter
+
+        n_workers = min(_CHUNKED_WORKERS, num_chunks)
+        threads = [
+            threading.Thread(target=_worker, name=f"fs-chunk-{i}", daemon=True)
+            for i in range(n_workers)
+        ]
+        for t in threads:
+            t.start()
+
+        if on_progress is not None:
+            on_progress(offset, total_bytes, 0.0)
+
+        started_at = time.monotonic()
+        last_emit_at = started_at
+        last_emit_bytes = offset
+        ewma_bps = 0.0
+        mode = "ab" if offset > 0 else "wb"
+
+        try:
+            with _thread_background_io(), open(part_path, mode, buffering=_WRITE_BUFFER_BYTES) as out_f:
+                while next_write_idx < num_chunks:
+                    if cancel_ev.is_set() or self._stop_event.is_set():
+                        abort_ev.set()
+                        _close_all_clients()
+                        out_f.flush()
+                        break
+
+                    batch: list[bytes] = []
+                    err_now: BaseException | None = None
+                    cur_live = written_bytes
+                    with state_cond:
+                        if (
+                            next_write_idx not in completed_buf
+                            and fatal_error[0] is None
+                            and not abort_ev.is_set()
+                        ):
+                            state_cond.wait(timeout=0.2)
+                        while next_write_idx in completed_buf:
+                            batch.append(completed_buf.pop(next_write_idx))
+                            next_write_idx += 1
+                        buffered_b = sum(len(v) for v in completed_buf.values())
+                        pending_b = sum(len(b) for b in batch)
+                        cur_live = min(total_bytes, written_bytes + pending_b + buffered_b + bytes_in_flight)
+                        err_now = fatal_error[0]
+                        if batch:
+                            state_cond.notify_all()
+
+                    wrote_now = 0
+                    for chunk_data in batch:
+                        out_f.write(chunk_data)
+                        if ram_hash is not None:
+                            ram_hash.update(chunk_data)
+                        wrote_now += len(chunk_data)
+                    if wrote_now:
+                        with state_lock:
+                            written_bytes += wrote_now
+
+                    if err_now is not None:
+                        out_f.flush()
+                        break
+
+                    now = time.monotonic()
+                    if (now - last_emit_at) >= _EMIT_INTERVAL_S:
+                        dt = max(0.05, now - last_emit_at)
+                        inst_bps = max(0.0, (cur_live - last_emit_bytes) / dt)
+                        ewma_bps = inst_bps if ewma_bps <= 0.0 else (0.35 * inst_bps + 0.65 * ewma_bps)
+                        if on_progress is not None:
+                            on_progress(cur_live, total_bytes, ewma_bps)
+                        last_emit_at = now
+                        last_emit_bytes = cur_live
+                out_f.flush()
+        finally:
+            abort_ev.set()
+            with state_cond:
+                state_cond.notify_all()
+            _close_all_clients()
+            with self._lock:
+                if self._active_resps.get(dl_id) is cancel_adapter:
+                    self._active_resps.pop(dl_id, None)
+            for t in threads:
+                t.join(timeout=3.0)
+
+        if cancel_ev.is_set() or self._stop_event.is_set():
+            return ("aborted", written_bytes, total_bytes)
+
+        if fatal_error[0] is not None:
+            raise fatal_error[0]
+
+        if written_bytes != total_bytes:
+            raise OSError(f"Download interrupted early ({written_bytes} / {total_bytes} bytes)")
+
+        if expected_sha256:
+            if ram_hash is not None:
+                actual_sha = ram_hash.hexdigest().lower()
+            else:
+                actual_sha = self._verify_part_sha(_PartHasher(part_path), total_bytes, cancel_ev, on_retry)
+                if actual_sha is None:
+                    return ("aborted", written_bytes, total_bytes)
+            if actual_sha != expected_sha256:
+                self._remove_part_file_safe(part_path)
+                raise RuntimeError(
+                    "Integrity check failed (SHA256 mismatch) — corrupted partial file removed. Please retry."
+                )
+
+        if cancel_ev.is_set() or self._stop_event.is_set():
+            return ("aborted", written_bytes, total_bytes)
+
+        os.replace(part_path, dest_path)
+        _log_dl(f"Done {os.path.basename(dest_path)} ({total_bytes} bytes)")
+        return ("ok", total_bytes, total_bytes)
+
     def _stream_http_to_part(
         self,
         dl_id: str,
@@ -2671,7 +3213,20 @@ class ModelDownloadManager:
         on_progress: Callable[[int, int, float], None] | None = None,
         on_retry: Callable[[int, int, str], None] | None = None,
     ) -> tuple[str, int, int]:
-        """Dispatch to native curl.exe on Windows HTTPS downloads, falling back to Python urllib."""
+        """Dispatch to httpx chunked downloader or native curl.exe on Windows HTTPS downloads, falling back to Python urllib."""
+        if httpx is not None and not self._allow_localhost_for_tests and url.lower().startswith("https://"):
+            res = self._stream_http_to_part_chunked(
+                dl_id,
+                url,
+                dest_dir,
+                dest_path,
+                part_path,
+                cancel_ev,
+                on_progress=on_progress,
+                on_retry=on_retry,
+            )
+            if res is not None:
+                return res
         if sys.platform == "win32" and not self._allow_localhost_for_tests and url.lower().startswith("https://"):
             curl_exe = _find_system_curl()
             if curl_exe:
@@ -2901,9 +3456,9 @@ class ModelDownloadManager:
                     if incremental_hash is not None:
                         actual_sha = incremental_hash.hexdigest().lower()
                     else:
-                        if on_retry:
-                            on_retry(cur_bytes, total_bytes, "Verifying integrity…")
-                        actual_sha = _hash_file_sha256(part_path, cancel_ev=cancel_ev, stop_ev=self._stop_event)
+                        actual_sha = self._verify_part_sha(
+                            _PartHasher(part_path), total_bytes or cur_bytes, cancel_ev, on_retry
+                        )
                         if actual_sha is None:
                             return ("aborted", cur_bytes, total_bytes)
                     if actual_sha != expected_sha256:
@@ -3147,10 +3702,13 @@ class ModelDownloadManager:
             rec["downloaded_bytes"] = cur_bytes
             if total_bytes > 0:
                 rec["total_bytes"] = total_bytes
+                rec["total_estimated"] = False
                 rec["pct"] = round(min(99.9, (cur_bytes / total_bytes) * 100.0), 1)
                 rec["eta_s"] = max(0, round((total_bytes - cur_bytes) / bps)) if bps > 1.0 else None
             else:
                 rec["eta_s"] = None
+                if rec.get("total_estimated"):
+                    rec["pct"] = 0.0
             rec["speed_mbps"] = round(bps / (1024 * 1024), 2)
             rec["detail"] = detail
             rec["updated_at"] = time.time()
@@ -3166,6 +3724,7 @@ class ModelDownloadManager:
             eff_total = total_bytes if total_bytes > 0 else int(rec.get("total_bytes") or 0)
             if total_bytes > 0:
                 rec["total_bytes"] = total_bytes
+                rec["total_estimated"] = False
             if eff_total > 0:
                 rec["pct"] = round(min(99.9, (cur_bytes / eff_total) * 100.0), 1)
             rec["speed_mbps"] = 0.0
@@ -3191,6 +3750,7 @@ class ModelDownloadManager:
             rec["status"] = "done"
             rec["downloaded_bytes"] = final_bytes
             rec["total_bytes"] = final_bytes
+            rec["total_estimated"] = False
             rec["pct"] = 100.0
             rec["speed_mbps"] = 0.0
             rec["eta_s"] = 0
@@ -3216,6 +3776,7 @@ class rec_update_ctx:
                 rec["downloaded_bytes"] = self._cur
                 if self._tot > 0:
                     rec["total_bytes"] = self._tot
+                    rec["total_estimated"] = False
                     rec["pct"] = round(min(99.9, (self._cur / self._tot) * 100.0), 1)
                 rec["detail"] = ""
                 rec["updated_at"] = time.time()

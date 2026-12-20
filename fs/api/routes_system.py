@@ -144,10 +144,10 @@ def collect_system_stats(cache_readiness: bool = False) -> dict[str, Any]:
     comfy_ready, comfy_missing = _comfy_readiness(comfy_on, use_cache=cache_readiness)
     llm_ready, llm_missing = _llm_readiness(llm_on)
     llm_model = comfy.get_llm_model_name() if llm_on else ""
-    transfer_busy = cache_readiness and models_manager.is_any_transfer_active()
+    transfer_busy = models_manager.is_any_transfer_active()
     vram = comfy.get_gpu_vram_stats(
         comfy_online=comfy_on,
-        allow_nvidia_smi_cache=cache_readiness,
+        allow_nvidia_smi_cache=True,
         skip_nvidia_smi_when_cached=transfer_busy,
     )
     return {
