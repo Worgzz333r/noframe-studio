@@ -3253,25 +3253,27 @@ class ModelDownloadManager:
         with self._lock:
             self._active_resps[dl_id] = cancel_adapter
 
-        threads = [
-            threading.Thread(target=_worker, name=f"fs-chunk-{i}", daemon=True)
-            for i in range(n_workers)
-        ]
-        for t in threads:
-            t.start()
-
-        if on_progress is not None:
-            on_progress(offset, total_bytes, 0.0)
-
-        started_at = time.monotonic()
-        last_emit_at = started_at
-        last_emit_bytes = offset
-        last_ping_at = started_at
-        ewma_bps = 0.0
+        threads: list[threading.Thread] = []
         mode = "ab" if offset > 0 else "wb"
 
         try:
             with _thread_background_io(), open(part_path, mode, buffering=_WRITE_BUFFER_BYTES) as out_f:
+                if on_progress is not None:
+                    on_progress(offset, total_bytes, 0.0)
+
+                started_at = time.monotonic()
+                last_emit_at = started_at
+                last_emit_bytes = offset
+                last_ping_at = started_at
+                ewma_bps = 0.0
+
+                threads = [
+                    threading.Thread(target=_worker, name=f"fs-chunk-{i}", daemon=True)
+                    for i in range(n_workers)
+                ]
+                for t in threads:
+                    t.start()
+
                 while next_write_idx < num_chunks:
                     if cancel_ev.is_set() or self._stop_event.is_set():
                         abort_ev.set()
@@ -3288,7 +3290,7 @@ class ModelDownloadManager:
                             and fatal_error[0] is None
                             and not abort_ev.is_set()
                         ):
-                            state_cond.wait(timeout=0.2)
+                            state_cond.wait(timeout=min(0.2, max(0.01, float(_EMIT_INTERVAL_S))))
                         while next_write_idx in completed_buf:
                             batch.append(completed_buf.pop(next_write_idx))
                             next_write_idx += 1
@@ -3354,7 +3356,8 @@ class ModelDownloadManager:
                         if step_msg:
                             _log_dl(f"{os.path.basename(dest_path)}: {step_msg}")
 
-                    if (now - last_emit_at) >= _EMIT_INTERVAL_S:
+                    finished_loop = next_write_idx >= num_chunks
+                    if (now - last_emit_at) >= _EMIT_INTERVAL_S or (finished_loop and cur_live > last_emit_bytes):
                         dt = max(0.05, now - last_emit_at)
                         inst_bps = max(0.0, (cur_live - last_emit_bytes) / dt)
                         ewma_bps = inst_bps if ewma_bps <= 0.0 else (0.35 * inst_bps + 0.65 * ewma_bps)

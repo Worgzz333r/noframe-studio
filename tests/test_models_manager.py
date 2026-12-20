@@ -2350,6 +2350,7 @@ class TestModelsManager(unittest.TestCase):
         etag_sha: str = "",
         fail_range_once: str | None = None,
         delay_ranges: dict[str, float] | None = None,
+        gate_ranges: dict[str, threading.Event] | None = None,
         trickle_range_once: tuple[str, int, float] | None = None,
     ) -> tuple[_ThreadingHTTPServer, threading.Thread, list[str], str]:
         requests_ranges: list[str] = []
@@ -2398,6 +2399,8 @@ class TestModelsManager(unittest.TestCase):
                 chunk = payload[start : end + 1]
                 if delay_ranges and rng in delay_ranges:
                     time.sleep(delay_ranges[rng])
+                if gate_ranges and rng in gate_ranges:
+                    gate_ranges[rng].wait(timeout=3.0)
                 self.send_response(206)
                 self.send_header("Content-Range", f"bytes {start}-{end}/{len(payload)}")
                 self.send_header("Content-Length", str(len(chunk)))
@@ -2587,11 +2590,12 @@ class TestModelsManager(unittest.TestCase):
     def test_chunked_downloader_progress_monotonic_when_chunks_finish_out_of_order(self) -> None:
         payload = os.urandom(16 * 1024)
         sha = hashlib.sha256(payload).hexdigest()
+        chunk0_release = threading.Event()
         srv, th, _rngs, url = self._start_chunked_server(
             payload,
             accept_ranges=True,
             etag_sha=sha,
-            delay_ranges={"bytes=0-4095": 0.45},
+            gate_ranges={"bytes=0-4095": chunk0_release},
         )
         mgr = models_manager.ModelDownloadManager(allow_localhost_for_tests=True)
         dest_dir = self._tmp / "chunked_ooo"
@@ -2599,6 +2603,12 @@ class TestModelsManager(unittest.TestCase):
         dest_p = dest_dir / "ooo.safetensors"
         part_p = dest_dir / "ooo.safetensors.part"
         progress_bytes: list[int] = []
+
+        def _on_progress(cur: int, _tot: int, _bps: float) -> None:
+            progress_bytes.append(cur)
+            if cur >= 4096:
+                chunk0_release.set()
+
         try:
             with (
                 mock.patch.object(models_manager, "_CHUNKED_MIN_BYTES", 1024),
@@ -2613,14 +2623,17 @@ class TestModelsManager(unittest.TestCase):
                     str(dest_p),
                     str(part_p),
                     threading.Event(),
-                    on_progress=lambda cur, _tot, _bps: progress_bytes.append(cur),
+                    on_progress=_on_progress,
                 )
             self.assertEqual(res, ("ok", len(payload), len(payload)))
             self.assertEqual(dest_p.read_bytes(), payload)
             self.assertGreaterEqual(len(progress_bytes), 3)
+            self.assertTrue(any(0 < b < len(payload) for b in progress_bytes), progress_bytes)
+            self.assertEqual(progress_bytes[-1], len(payload))
             for prev_b, cur_b in zip(progress_bytes, progress_bytes[1:]):
                 self.assertGreaterEqual(cur_b, prev_b, progress_bytes)
         finally:
+            chunk0_release.set()
             mgr.stop(timeout=2.0)
             srv.shutdown()
             srv.server_close()
