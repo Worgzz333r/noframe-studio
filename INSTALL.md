@@ -9,6 +9,8 @@ NoFrame Studio is a local **Windows** image generation and masked editing studio
 - **OS:** Windows 10 / Windows 11 (64-bit)
 - **Runtime:** [Microsoft Visual C++ 2015–2022 Redistributable (x64)](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist) (already present on most PCs; checked in **Settings → Diagnostics & Advanced**)
 - **GPU:** NVIDIA GPU with **8 GB+ VRAM** (12 GB+ recommended for higher resolutions). GPUs under 8 GB VRAM (e.g., 4–6 GB laptops) use the `4–6 GB · Ultra-Low` VRAM profile (verified on a 4 GB VRAM laptop) and rely heavily on RAM offload — the optional LLM Sidecar runs CPU-only in this profile, and on `<6.5 GB` GPUs its auto-start is disabled by default.
+- **RAM:** **16 GB+** system RAM (`32 GB` recommended when offloading on 4–6 GB VRAM GPUs).
+- **Disk Space:** **~25–30 GB** free for ComfyUI + required Qwen Image 2.1 models (`+3.5 GB` if you also install the optional LLM sidecar and SAM 2.1).
 - **Python:** Not required for the Windows installer (bundles `uv` and an isolated Python 3.12 runtime). Only needed for manual source/ZIP installs (Python **3.10+** in `PATH`).
 - **ComfyUI:** **ComfyUI 0.43+** (or a recent `main` checkout) with native **Qwen Image 2.1** nodes (`TextEncodeQwenImage21` and `QwenImage21Cache` in `comfy_extras/nodes_qwen.py`). You can install ComfyUI in 1 click directly from **Settings → Engines & GPU** inside NoFrame Studio.
 
@@ -51,6 +53,7 @@ NoFrame Studio is a local **Windows** image generation and masked editing studio
 2. In **Engines & GPU**, install **ComfyUI** (and optionally **`llama.cpp`**) in 1 click, or click **Use Existing…** / **Change Folder** to link existing directories.
    - If you use a custom Python environment or URL/extra flags, set them under **Settings → Diagnostics & Advanced → Advanced Launch & Path Overrides**.
 3. Verify the **VRAM Profile** (auto-detected from GPU memory on first install; changeable anytime):
+   - `4–6 GB · Ultra-Low` (`--cache-none --disable-cuda-malloc --disable-async-offload --reserve-vram 0.6`, CPU-only LLM `-ngl 0 --no-mmproj-offload -c 4096`)
    - `8 GB · Low VRAM` (`--cache-none --disable-cuda-malloc --disable-async-offload --reserve-vram 2.5`, LLM `-ngl 6 -c 4096`)
    - `12 GB · Balanced` (`--reserve-vram 1.5`, LLM `-ngl 16`)
    - `16+ GB · Full Speed` (no VRAM cap flags, LLM `-ngl 99`)
@@ -64,7 +67,7 @@ NoFrame Studio is a local **Windows** image generation and masked editing studio
 You do **not** need to place files manually unless you already have them:
 
 1. Use **Download Required Pack** in the **Quick Setup** card (**Settings → Engines & GPU**), or open **Settings → Models** and click **Download** next to each required slot (**Diffusion UNET**, **Text / Vision Encoder**, **VAE**) and optional slots (**Upscaler**, **LLM**, **SAM 2.1**).
-   - Downloads support **Pause / Resume** (`.part` files), adaptive slow-start bandwidth pacing with an optional **`Speed`** cap (`Auto` or `1–500 MB/s`), automatic HuggingFace **`X-Linked-Etag` SHA256** verification, and clean UI deletion.
+   - Downloads use a Steam-style **`httpx` multi-stream chunked downloader** with adaptive Wi-Fi gateway-RTT pacing, automatic fallback to native Windows `curl.exe` / Python `urllib`, **Pause / Resume** (`.part` files), a live **`Speed`** cap (`Auto` or `1–500 MB/s`), automatic HuggingFace **`X-Linked-Etag` SHA256** integrity verification, and clean UI deletion.
    - If you hit HuggingFace rate limits (HTTP 429) or use gated repos, set the `HF_TOKEN` (or `HUGGINGFACE_HUB_TOKEN`) environment variable before launching.
 
 ### Manual Model Paths (if you already downloaded files)
@@ -122,5 +125,5 @@ For AI object selection with Magic Wand (`W`), download **SAM 2.1 Hiera Tiny** (
 - **Port `7870` conflict:** If another app uses port `7870`, the tray shows a **Port Conflict** warning and logs the error under **Settings → Engines & GPU**. Close the conflicting app or set `FS_PORT` (e.g. `set FS_PORT=7875`) before launching.
 - **Missing Qwen 2.1 nodes:** Update ComfyUI to `0.43+` so `TextEncodeQwenImage21` and `QwenImage21Cache` are present.
 - **Service fails to start:** Look directly inside the engine card in **Settings → Engines & GPU** for the startup error, or click **Open Logs** (`logs/ui_log.txt`, `logs/comfy_log.txt`, `logs/llm_log.txt`).
-- **Out of VRAM:** Click **Free VRAM** in **Settings → Engines & GPU**, lower Resolution in **Qwen Edit**, or switch **VRAM Profile** to `8 GB · Low VRAM`.
+- **Out of VRAM:** Click **Free VRAM** in **Settings → Engines & GPU**, lower Resolution in **Qwen Edit**, switch **VRAM Profile** to `8 GB · Low VRAM` or `4–6 GB · Ultra-Low`, and turn off **Auto-enhance** on 4–6 GB GPUs.
 - **Sharing a bug report:** Click **Copy Diagnostics** in **Settings → Diagnostics & Advanced** and paste the report (usernames in local paths and prompt payloads in logs are automatically masked).

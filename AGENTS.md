@@ -113,7 +113,7 @@ Get-ChildItem frontend/js/*.js, frontend/js/locales/*.js | ForEach-Object { node
 * **Мета:** справжній нейромережевий inpainting без артефактів і з точним продовженням текстури/патерну шкіри (тон, бруд, піт, засмага, світло) на межі маски замість простого pixel-composite після декодування.
 * **Модель:** `Qwen-Image-InstantX-ControlNet-Inpainting` (~2–3 ГБ на диску + додаткова VRAM під час семплінгу; при нестачі VRAM ComfyUI робитиме offload у RAM зі сповільненням ~30–60%).
 * **Що треба перевірити й продумати перед впровадженням:**
-  1. Сумісність обраного ControlNet із `qwen-image-2.1-UC-Q6_K-int8` та наявність потрібних нод у локальному `D:\AI\ComfyUI`.
+  1. Сумісність обраного ControlNet із `qwen-image-2.1-UC-Q6_K-int8` та наявність потрібних нод у локальному `ComfyUI/`.
   2. Інтерфейс у `Qwen Edit` / `Advanced Settings`: перемикач режиму маски (`Standard` vs `ControlNet Inpaint`), слайдер сили (`strength`), fallback на стандартний режим, якщо файл ControlNet не встановлено.
   3. Відображення статусу моделі в `Settings` (чи знайдено файл у `ComfyUI/models/controlnet/`).
 
@@ -122,11 +122,10 @@ Get-ChildItem frontend/js/*.js, frontend/js/locales/*.js | ForEach-Object { node
 * **Технічна примітка:** на Windows WDDM `nvidia-smi` повертає `[N/A]` для пам'яті окремих процесів, тому для точного списку споживачів варто використовувати Windows PDH (`\GPU Process Memory(*)\Dedicated Usage`).
 
 ### План після тестування бети (2026-11-26)
-* **Uncensored / Abliterated LLM Sidecar GGUF:** замінити стоковий `Qwen3-VL-4B-Q4_K_M.gguf` на abliterated-збірку (наприклад `Huihui-Qwen3-VL-4B-Instruct-abliterated` + сумісний `mmproj`) через `Settings → Advanced Launch Options → LLM Model` (короткий текст помилки відмови в `fs/core/enhancer.py` вже зроблено).
+* **[x] Uncensored / Abliterated LLM Sidecar GGUF:** реалізовано у `v0.1.0-beta.1` (`Huihui-Qwen3-VL-4B-Instruct-abliterated-Q4_K_M.gguf` + `mmproj-F16.gguf`).
 * **[x] Переривання `Enhance Prompt` (Cancel / Abort):** кнопка `Cancel Enhance` через `AbortController` у `frontend/js/edit.js` + переривання HTTP-з'єднання до `llama-server` у `fs/core/enhancer.py` та `fs/api/routes_edit.py` (`499`).
-* **Magic Wand по контуру (edge-aware / сегментація):** поточний Wand робить лише колірний flood-fill і криво виділяє складні межі; дослідити edge-aware бар'єр (градієнт/контраст) або легку клік-сегментацію (GrabCut / MobileSAM).
+* **[x] Magic Wand по контуру (сегментація):** реалізовано **SAM 2.1 Smart Magic Wand** (CPU ONNX, `Base+` / `Tiny`, 0 МБ GPU VRAM) з фолбеком на Color Wand Web Worker.
 * **Стабільність результатів Masked Edit:** виправлено композитинг при `Upscale` (спочатку апскейлиться рендер, потім маска накладається на недоторканий оригінал `["10", 0]`), прибрано подвійний композитинг і надмірне роздування маски в `mask_crop`; за потреби додатково перевірити вплив `QwenImage21Cache` (`int8` vs `default`/`off`) на серійні запуски.
-* **Дотестити наступного разу (залишок чеклиста бети):**
-  * [x] генерація без LLM Sidecar (`Stop` sidecar + вимкнений `Auto-enhance`);
-  * [x] `Library` (`Bookmark`, `Load in Editor`, `Regenerate`);
-  * чистий smoke-тест у новій теці без `.venv` та конфігів (`setup.bat` автоматично перевірено; лишився опціональний живий запуск `start_studio.bat` → `Environment Check` → `Load Starter Demo Pack` → 1 генерація → `Quit`).
+* **Подальший backlog (`v0.2`):**
+  * Нативний тонкий лаунчер `NoFrameStudio.exe` замість `noframe_studio.vbs` / `start_studio.bat` (Microsoft оголосила VBScript deprecated у Windows 11).
+  * Завершити живий smoke-тест чистого інсталу `NoFrameStudio-Setup-0.1.0-beta.1.exe` на чистій Windows-машині.

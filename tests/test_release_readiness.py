@@ -323,7 +323,7 @@ console.log(JSON.stringify({ missingUk, missingEn, missingUsedEn, missingUsedUk,
         self.assertIn(f"## [{APP_VERSION}]", changelog_txt)
 
         secret_rx = re.compile(
-            r"(hf_[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{20,}|C:\\Users\\<USER>\\|C:/Users/<USER>/)",
+            r"(hf_[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|[A-Za-z]:[\\/]Users[\\/](?!<USER>|Demo\b|SecretUserName\b)[A-Za-z0-9._-]+[\\/]|d:[\\/]AI[\\/]imagegen)",
             re.IGNORECASE,
         )
         hits: list[str] = []
@@ -334,7 +334,7 @@ console.log(JSON.stringify({ missingUk, missingEn, missingUsedEn, missingUsedUk,
                 p = dp / fn
                 if p.suffix.lower() not in {".py", ".js", ".css", ".html", ".json", ".md", ".iss", ".ps1", ".bat", ".vbs", ".yml"}:
                     continue
-                if p.name in ("app_config.json", "ui_settings_v2.json", "fs_jobs.json", "BETA_RELEASE_PLAN.md", "AGENTS.md", "test_release_readiness.py"):
+                if p.name in ("app_config.json", "ui_settings_v2.json", "fs_jobs.json", "AGENTS.md", "test_release_readiness.py"):
                     continue
                 txt = p.read_text(encoding="utf-8", errors="replace")
                 for i, line in enumerate(txt.splitlines(), 1):
