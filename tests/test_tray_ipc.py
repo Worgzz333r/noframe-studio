@@ -529,6 +529,60 @@ class TestTrayIPC(unittest.TestCase):
             self.assertFalse(comfy.free_vram_if_low_headroom())
             m_free_busy.assert_not_called()
 
+    def test_comfy_splash_state_and_ui_health_identity(self):
+        import io
+        import shutil
+        import tempfile
+
+        tmp = tempfile.mkdtemp(prefix="fs_splash_state_")
+        try:
+            missing_dir = os.path.join(tmp, "missing")
+            comfy_dir = os.path.join(tmp, "ComfyUI")
+            os.makedirs(comfy_dir, exist_ok=True)
+            with open(os.path.join(comfy_dir, "main.py"), "w", encoding="utf-8") as f:
+                f.write("# stub\n")
+
+            with mock.patch.object(fs_tray, "_get_comfy_dir", return_value=missing_dir), mock.patch.object(
+                fs_tray._cfg, "auto_start_comfy", return_value=True
+            ):
+                self.assertEqual(fs_tray._comfy_splash_state(), "not_installed")
+
+            with mock.patch.object(fs_tray, "_get_comfy_dir", return_value=comfy_dir), mock.patch.object(
+                fs_tray._cfg, "auto_start_comfy", return_value=False
+            ):
+                self.assertEqual(fs_tray._comfy_splash_state(), "manual")
+
+            with mock.patch.object(fs_tray, "_get_comfy_dir", return_value=comfy_dir), mock.patch.object(
+                fs_tray._cfg, "auto_start_comfy", return_value=True
+            ), mock.patch.object(fs_tray, "_comfy_models_ready", return_value=False):
+                self.assertEqual(fs_tray._comfy_splash_state(), "missing_models")
+
+            with mock.patch.object(fs_tray, "_get_comfy_dir", return_value=comfy_dir), mock.patch.object(
+                fs_tray._cfg, "auto_start_comfy", return_value=True
+            ), mock.patch.object(fs_tray, "_comfy_models_ready", return_value=True):
+                self.assertEqual(fs_tray._comfy_splash_state(), "starting")
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+        class _FakeResp(io.BytesIO):
+            status = 200
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        for payload, expected in (
+            ({"status": "ok", "app": "noframe_studio", "build_id": "123"}, True),
+            ({"status": "ok", "app": "other_app", "build_id": "123"}, False),
+            ({"status": "ok", "build_id": "123"}, True),
+            ({"status": "ok"}, False),
+        ):
+            raw = json.dumps(payload).encode("utf-8")
+            with mock.patch.object(fs_tray, "urlopen", return_value=_FakeResp(raw)):
+                self.assertEqual(fs_tray._is_noframe_ui_alive(7870), expected, payload)
+
 
 if __name__ == "__main__":
     unittest.main()

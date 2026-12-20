@@ -837,9 +837,14 @@ class TestAuditRegressions(unittest.TestCase):
             r_a = self.client.put("/api/config", headers=HEADERS, json={"comfy_extra_args": bad_args})
             self.assertEqual(r_a.status_code, 400, bad_args)
 
-        # 4. Security headers present on responses
+        # 4. Security headers and /api/health identity contract
         r_health = self.client.get("/api/health", headers=HEADERS)
         self.assertEqual(r_health.status_code, 200)
+        health_body = r_health.json()
+        self.assertEqual(health_body.get("status"), "ok")
+        self.assertEqual(health_body.get("app"), "noframe_studio")
+        self.assertTrue(str(health_body.get("build_id") or "").strip())
+        self.assertEqual(r_health.headers.get("access-control-allow-origin"), "*")
         self.assertEqual(r_health.headers.get("x-frame-options"), "DENY")
         self.assertEqual(r_health.headers.get("x-content-type-options"), "nosniff")
         self.assertEqual(r_health.headers.get("content-security-policy"), "frame-ancestors 'none'")

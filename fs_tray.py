@@ -453,13 +453,18 @@ def _tcp_port_in_use(port: int, timeout: float = 0.4) -> bool:
 
 
 def _is_noframe_ui_alive(port: int, timeout: float = 1.2) -> bool:
-    """Verify port is served specifically by NoFrame Studio (status=='ok' and non-empty build_id)."""
+    """Verify port is served specifically by NoFrame Studio (status=='ok' and app/build_id match)."""
     try:
         with urlopen(f"http://127.0.0.1:{port}/api/health", timeout=timeout) as r:
             if getattr(r, "status", 200) != 200:
                 return False
             data = json.loads(r.read(4096).decode("utf-8"))
-        return isinstance(data, dict) and data.get("status") == "ok" and bool(str(data.get("build_id") or "").strip())
+        if not isinstance(data, dict) or data.get("status") != "ok":
+            return False
+        app_id = data.get("app")
+        if app_id is not None and app_id != "noframe_studio":
+            return False
+        return app_id == "noframe_studio" or bool(str(data.get("build_id") or "").strip())
     except Exception:
         return False
 
@@ -921,6 +926,25 @@ def _comfy_models_ready(cdir: str) -> bool:
         if note:
             print(f"[FS] comfy: auto-start skipped ({note})", flush=True)
     return not missing
+
+
+def _comfy_splash_state() -> str:
+    """Fast local-only ComfyUI state hint for startup.html query string."""
+    auto_comfy = True
+    if _cfg and hasattr(_cfg, "auto_start_comfy"):
+        try:
+            _maybe_reload_cfg()
+            auto_comfy = _cfg.auto_start_comfy()
+        except Exception:
+            pass
+    cdir = _get_comfy_dir()
+    if not cdir or not os.path.isfile(os.path.join(cdir, "main.py")):
+        return "not_installed"
+    if not auto_comfy:
+        return "manual"
+    if not _comfy_models_ready(cdir):
+        return "missing_models"
+    return "starting"
 
 
 def _start_comfy() -> bool:
@@ -1546,8 +1570,9 @@ _STOP_SECS = 15   # скільки після кліку «Зупинити» г
 
 # ── Головний клас ────────────────────────────────────────────────────────────
 class FSTray:
-    def __init__(self, root: tk.Tk):
+    def __init__(self, root: tk.Tk, *, open_browser_on_start: bool = False):
         self.root      = root
+        self._open_browser_on_start = bool(open_browser_on_start)
         self._state_lock = threading.RLock()
         self._tk_queue: "queue.Queue" = queue.Queue()
         self.states    = ["off"] * len(SERVICES)
@@ -2057,7 +2082,7 @@ class FSTray:
         # трея — нема проги» діє і для них
         _adopt_orphans()
         # Початковий знімок, потім ДОСПАВНИТИ МЕРТВІ з урахуванням auto_start_*
-        self._ensure_services_running(open_browser=False)
+        self._ensure_services_running(open_browser=self._open_browser_on_start)
         # Моніторинг
         threading.Thread(target=self._monitor, daemon=True).start()
 
@@ -2144,17 +2169,27 @@ if __name__ == "__main__":
                 sys.exit(1)
         else:
             sys.exit(0)
-    if want_splash and os.environ.get("FS_NO_POPUP") != "1":
-        splash_path = os.path.join(APP_DIR, "startup.html")
-        if os.path.isfile(splash_path):
-            os.environ["FS_STARTUP_BROWSER"] = "1"
-            try:
-                from pathlib import Path as _Path
-                splash_uri = _Path(splash_path).resolve().as_uri()
-                eff_cport = _get_service_port("comfy", COMFY_PORT)
-                webbrowser.open(f"{splash_uri}?port={UI_PORT}&comfy_port={eff_cport}")
-            except Exception:
-                pass
+    splash_opened = False
+    if want_splash:
+        os.environ.pop("FS_STARTUP_BROWSER", None)
+        if os.environ.get("FS_NO_POPUP") != "1":
+            splash_path = os.path.join(APP_DIR, "startup.html")
+            if os.path.isfile(splash_path):
+                try:
+                    from pathlib import Path as _Path
+                    splash_uri = _Path(splash_path).resolve().as_uri()
+                    eff_uport = _get_service_port("ui", UI_PORT)
+                    eff_cport = _get_service_port("comfy", COMFY_PORT)
+                    comfy_st = _comfy_splash_state()
+                    splash_opened = bool(
+                        webbrowser.open(
+                            f"{splash_uri}?port={eff_uport}&comfy_port={eff_cport}&comfy_state={comfy_st}"
+                        )
+                    )
+                    if splash_opened:
+                        os.environ["FS_STARTUP_BROWSER"] = "1"
+                except Exception:
+                    splash_opened = False
     _job_create()                        # «нема трея — нема проги» на рівні ОС
     os.makedirs(os.path.join(APP_DIR, "logs"), exist_ok=True)
     if sys.platform == "win32":
@@ -2168,4 +2203,5 @@ if __name__ == "__main__":
     root.withdraw()       # сховати головне вікно — лише трей
     FF = _pick_font_family(root)   # Segoe UI Variable / Inter / Roboto / Segoe UI
     SCALE = max(1.0, root.winfo_fpixels("1i") / 96.0)   # DPI-скейл макета
-    FSTray(root).run()
+    open_browser_on_start = not (splash_opened or restarting or os.environ.get("FS_NO_POPUP") == "1")
+    FSTray(root, open_browser_on_start=open_browser_on_start).run()

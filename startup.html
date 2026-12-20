@@ -228,6 +228,15 @@
     border-color: rgba(224, 82, 82, 0.45);
   }
 
+  .svc-row.idle .dot {
+    background: var(--fs-mut);
+    animation: none;
+  }
+
+  .svc-row.idle .svc-pill {
+    color: var(--fs-mut);
+  }
+
   @keyframes pulse {
     0%, 100% { opacity: 1; }
     50% { opacity: 0.35; }
@@ -291,7 +300,7 @@
     </div>
 
     <div class="footer">
-      <span id="hint">Opening interface automatically once ready…</span>
+      <span id="hint">Opening interface automatically once NoFrame UI is ready…</span>
       <a id="open-now" class="open-link" href="http://127.0.0.1:7870">Open now ↗</a>
     </div>
   </main>
@@ -304,6 +313,7 @@ function parsePort(raw, fallback) {
 const params = new URLSearchParams(location.search);
 const uiPort = parsePort(params.get('port'), 7870);
 const comfyPort = parsePort(params.get('comfy_port'), 8188);
+const comfyState = (params.get('comfy_state') || 'starting').toLowerCase();
 const appUrl = `http://127.0.0.1:${uiPort}`;
 const appHealthUrl = `${appUrl}/api/health`;
 const comfyUrl = `http://127.0.0.1:${comfyPort}/queue`;
@@ -345,7 +355,9 @@ async function probeUiHealth(url, timeoutMs = 1500) {
     });
     if (!res.ok) return false;
     const data = await res.json();
-    return Boolean(data && data.app === 'noframe_studio');
+    if (!data || data.status !== 'ok') return false;
+    if (data.app !== undefined) return data.app === 'noframe_studio';
+    return typeof data.build_id === 'string' && data.build_id.trim().length > 0;
   } catch (_) {
     return false;
   } finally {
@@ -353,14 +365,34 @@ async function probeUiHealth(url, timeoutMs = 1500) {
   }
 }
 
+const comfyStaticState =
+  comfyState === 'not_installed'
+    ? 'Not installed'
+    : comfyState === 'missing_models'
+      ? 'Models needed'
+      : null;
+
+if (comfyStaticState) {
+  document.getElementById('comfy').textContent = comfyStaticState;
+  document.getElementById('comfyrow').className = 'svc-row idle';
+}
+
 async function pollComfy() {
-  if (comfyProbing || redirecting) return;
+  if (comfyStaticState || comfyProbing || redirecting) return;
   comfyProbing = true;
   try {
     const comfyUp = await probe(comfyUrl, 1500);
     if (redirecting) return;
-    document.getElementById('comfy').textContent = comfyUp ? 'Online' : 'Waiting…';
-    document.getElementById('comfyrow').className = 'svc-row ' + (comfyUp ? 'ready' : '');
+    if (comfyUp) {
+      document.getElementById('comfy').textContent = 'Online';
+      document.getElementById('comfyrow').className = 'svc-row ready';
+    } else if (comfyState === 'manual') {
+      document.getElementById('comfy').textContent = 'Manual start';
+      document.getElementById('comfyrow').className = 'svc-row idle';
+    } else {
+      document.getElementById('comfy').textContent = 'Starting…';
+      document.getElementById('comfyrow').className = 'svc-row';
+    }
   } finally {
     comfyProbing = false;
   }

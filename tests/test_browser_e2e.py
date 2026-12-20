@@ -153,6 +153,7 @@ class TestBrowserE2E(unittest.TestCase):
         app_mod.ALLOWED_ORIGINS.add(f"http://127.0.0.1:{self._app_port}")
 
         self._patches = [
+            mock.patch.object(app_mod, "_shutdown_event", None),
             mock.patch.object(config, "APP_CONFIG_PATH", self._cfg_file),
             mock.patch.object(config, "UI_SETTINGS_V2_PATH", self._ui_file),
             mock.patch.object(pills, "PILLS_FILE", str(self._tmp / "pills.json")),
@@ -414,6 +415,35 @@ class TestBrowserE2E(unittest.TestCase):
         self.assertEqual(cdp.exceptions, [], f"Uncaught JS exceptions: {cdp.exceptions}")
         self.assertEqual(cdp.http_errors, [], f"HTTP >= 400 asset/API errors: {cdp.http_errors}")
         self.assertEqual(cdp.failed_loads, [], f"Failed network loads: {cdp.failed_loads}")
+
+    def test_startup_splash_redirects_without_comfy(self) -> None:
+        cdp = self._connect_cdp()
+        splash_uri = (Path(__file__).resolve().parents[1] / "startup.html").resolve().as_uri()
+        target_prefix = f"http://127.0.0.1:{self._app_port}/"
+        cdp.call(
+            "Page.navigate",
+            {"url": f"{splash_uri}?port={self._app_port}&comfy_port=1&comfy_state=not_installed"},
+        )
+
+        deadline = time.monotonic() + 5.0
+        final_url = ""
+        while time.monotonic() < deadline:
+            try:
+                cur = cdp.eval_js("location.href", await_promise=False)
+                if isinstance(cur, str):
+                    final_url = cur
+                    if final_url.startswith(target_prefix):
+                        break
+            except Exception:
+                pass
+            time.sleep(0.1)
+
+        self.assertTrue(
+            final_url.startswith(target_prefix),
+            f"Expected startup.html to redirect to {target_prefix}, got {final_url!r}",
+        )
+        cdp.drain_events()
+        self.assertEqual(cdp.exceptions, [], f"Uncaught JS exceptions: {cdp.exceptions}")
 
 
 if __name__ == "__main__":

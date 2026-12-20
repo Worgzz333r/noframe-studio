@@ -186,7 +186,7 @@ def serve_favicon():
 
 @app.get("/api/health")
 def api_health():
-    return {"status": "ok", "version": APP_VERSION, "build_id": BUILD_ID}
+    return {"status": "ok", "app": "noframe_studio", "version": APP_VERSION, "build_id": BUILD_ID}
 
 
 @app.get("/api/events")
