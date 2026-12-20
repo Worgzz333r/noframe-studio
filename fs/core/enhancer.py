@@ -468,7 +468,7 @@ def complete_slider(
         "seed": random.randint(1, 2**31 - 1),
         "stream": False,
     }
-    parsed: dict[str, Any] = {}
+    parsed: dict[str, Any] | None = None
     refused = False
     for attempt in range(2):
         body["seed"] = random.randint(1, 2**31 - 1)

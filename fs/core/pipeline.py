@@ -107,18 +107,19 @@ def format_comfy_error(raw: Any) -> str:
         return "Missing required ComfyUI node for Qwen Image 2.1. Update ComfyUI and check Settings -> Environment Check."
     if "4x-ultrasharp.pth" in low:
         return "4x-UltraSharp.pth not found in ComfyUI/models/upscale_models. Disable UltraSharp upscale or install the model."
-    for model_file in dict.fromkeys(
-        (
-            config.comfy_unet(),
-            config.comfy_clip(),
-            config.comfy_vae(),
-            comfy.QWEN_UNET_UC_INT8,
-            comfy.QWEN_CLIP,
-            comfy.QWEN_VAE,
-        )
-    ):
-        if model_file and model_file.lower() in low:
-            return f"Missing model file in ComfyUI ({model_file}). Check Settings -> Environment Check."
+    if any(tok in low for tok in ("not in list", "not found", "no such file", "does not exist", "cannot find")):
+        for model_file in dict.fromkeys(
+            (
+                config.comfy_unet(),
+                config.comfy_clip(),
+                config.comfy_vae(),
+                comfy.QWEN_UNET_UC_INT8,
+                comfy.QWEN_CLIP,
+                comfy.QWEN_VAE,
+            )
+        ):
+            if model_file and model_file.lower() in low:
+                return f"Missing model file in ComfyUI ({model_file}). Check Settings -> Environment Check."
     if "not in list" in low:
         m = re.search(r"['\"]([^'\"]+\.(?:safetensors|ckpt|pth|pt|gguf))['\"]", text, re.IGNORECASE)
         name = m.group(1) if m else "required model"
@@ -1173,8 +1174,18 @@ def build_regenerate_spec(gen_id: str) -> tuple[dict[str, Any], dict[str, str | 
         "mask_crop": bool(norm.get("mask_crop", False)),
         "upscale": bool(norm.get("upscale", False)),
         "upscale_method": norm.get("upscale_method") if norm.get("upscale") else "lanczos",
-        "pills": list(norm.get("pill_ids") or []),
-        "sliders": dict(norm.get("sliders") or {}),
+        "pills": list(norm.get("pill_ids") or norm.get("pills") or []),
+        "sliders": (
+            dict(norm["sliders"])
+            if isinstance(norm.get("sliders"), dict)
+            else {
+                str(sl["id"]): val
+                for sl, val in zip(sliders_mod.load(), norm.get("sliders") or [])
+                if isinstance(sl, dict) and sl.get("id")
+            }
+            if isinstance(norm.get("sliders"), list)
+            else {}
+        ),
         "model": norm.get("model") or "uc_int8",
         "lora": norm.get("lora"),
         "lora_strength": _safe_float(norm.get("lora_strength", 1.0), 1.0, 0.0, 2.0),

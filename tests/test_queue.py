@@ -1253,6 +1253,54 @@ class TestJobQueue(_SandboxMixin, unittest.TestCase):
         self.assertEqual(len(set(submits)), 1)
         self.assertEqual(logged_enhance_flags, [True, True, True])
 
+    def test_recovered_job_http_error_does_not_wedge_queue(self) -> None:
+        import urllib.error
+
+        q = self._make_queue()
+        q._poll_interval = 0.01
+        job = {
+            "job_id": "rec_http_err",
+            "status": "running",
+            "prompt_id": "pid_rec_404",
+            "ctx": {"prompt_id": "pid_rec_404", "prompt_raw": "x"},
+            "params": {},
+        }
+        q._current = job
+        err_404 = urllib.error.HTTPError("http://127.0.0.1:8188/view", 404, "Not Found", {}, None)  # type: ignore[arg-type]
+        with (
+            mock.patch.object(pipeline, "check_and_finish", side_effect=err_404),
+            mock.patch.object(comfy, "get_comfy_queue", return_value={"queue_running": [["1", "pid_rec_404"]], "queue_pending": []}),
+        ):
+            with self.assertRaises(RuntimeError) as ctx:
+                q._monitor_until_done(job["ctx"], None, was_recovered=True)
+        self.assertIn("404", str(ctx.exception))
+
+    def test_recover_on_start_respects_stop_requested(self) -> None:
+        q = self._make_queue()
+        q._current = {
+            "job_id": "rec_stop_race",
+            "status": "running",
+            "prompt_id": "pid_stop_race",
+            "ctx": {"prompt_id": "pid_stop_race", "prompt_raw": "test"},
+            "params": {},
+        }
+        q._save_unlocked()
+
+        def _fake_hist(_pid: str, timeout: float = 5.0):
+            with q._lock:
+                q._stop_requested = True
+            return {}
+
+        with (
+            mock.patch.object(comfy, "get_history", side_effect=_fake_hist),
+            mock.patch.object(comfy, "get_comfy_queue", return_value={"queue_running": [], "queue_pending": []}),
+        ):
+            res = q.recover_on_start(already_loaded=True)
+        self.assertEqual(res["dropped"], 1)
+        self.assertEqual(res["requeued"], 0)
+        self.assertIsNone(q._current)
+        self.assertEqual(q._items, [])
+
 
 if __name__ == "__main__":
     unittest.main()

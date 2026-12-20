@@ -14,6 +14,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+import uuid
 import zipfile
 from pathlib import Path
 from typing import Any, Callable
@@ -303,6 +304,72 @@ def _http_get_json(
     return data if isinstance(data, dict) else {}
 
 
+def _kill_proc_tree(proc: Any) -> None:
+    """Terminate a process and all its descendant subprocesses (Windows-safe)."""
+    if proc is None:
+        return
+    try:
+        import psutil  # type: ignore[import-untyped]
+
+        parent = psutil.Process(proc.pid)
+        children = parent.children(recursive=True)
+        for ch in children:
+            try:
+                ch.terminate()
+            except Exception:
+                pass
+        try:
+            parent.terminate()
+        except Exception:
+            pass
+        _, alive = psutil.wait_procs(children + [parent], timeout=3.0)
+        for p in alive:
+            try:
+                p.kill()
+            except Exception:
+                pass
+        return
+    except Exception:
+        pass
+    if sys.platform == "win32":
+        try:
+            subprocess.run(
+                ["taskkill", "/T", "/F", "/PID", str(proc.pid)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                creationflags=_NO_WINDOW,
+                timeout=5.0,
+            )
+            return
+        except Exception:
+            pass
+    try:
+        proc.terminate()
+    except Exception:
+        pass
+
+
+def _resolve_allowed_download_url(url: str, timeout: float = 15.0) -> str:
+    """Resolve redirects through _SafeRedirectHandler so curl.exe only connects to _ALLOWED_HOSTS."""
+    _validate_https_url(url)
+    try:
+        req = urllib.request.Request(url, method="HEAD", headers={"User-Agent": _USER_AGENT})
+        with _OPENER.open(req, timeout=timeout) as resp:
+            final = str(resp.geturl() or url)
+            _validate_https_url(final)
+            return final
+    except urllib.error.HTTPError as exc:
+        if exc.code in (400, 405, 501):
+            return url
+        if "Redirect" in str(exc) or "Disallowed" in str(exc):
+            raise
+        return url
+    except ValueError:
+        raise
+    except Exception:
+        return url
+
+
 def _download_file_resumable_curl(
     curl_exe: str,
     url: str,
@@ -317,9 +384,12 @@ def _download_file_resumable_curl(
     total = 0
     bytes_transferred_any = 0
     consec_failures = 0
+    error_attempts = 0
+    max_error_attempts = 40
     ev_key = id(cancel_ev)
+    target_url = _resolve_allowed_download_url(url)
 
-    for _attempt in range(len(_DOWNLOAD_RETRY_DELAYS) + 1):
+    while error_attempts < max_error_attempts:
         if cancel_ev.is_set():
             raise InterruptedError("Cancelled")
 
@@ -338,7 +408,7 @@ def _download_file_resumable_curl(
             active_limit_mbps = _compute_curl_limit_mbps(cfg_limit, is_wifi, cur_drop_step)
             cmd, stdin_cfg = _build_curl_invocation(
                 curl_exe,
-                url,
+                target_url,
                 str(part_path),
                 header_tmp_path,
                 offset=offset,
@@ -438,7 +508,14 @@ def _download_file_resumable_curl(
 
             if rc == 0:
                 if total > 0 and cur_bytes < total:
-                    raise OSError(f"Incomplete download ({cur_bytes}/{total} bytes)")
+                    error_attempts += 1
+                    if consec_failures >= len(_DOWNLOAD_RETRY_DELAYS):
+                        raise OSError(f"Incomplete download ({cur_bytes}/{total} bytes)")
+                    delay = _DOWNLOAD_RETRY_DELAYS[consec_failures]
+                    consec_failures += 1
+                    if cancel_ev.wait(delay):
+                        raise InterruptedError("Cancelled")
+                    continue
                 on_progress(cur_bytes, total)
                 os.replace(part_path, dest_path)
                 return True
@@ -450,6 +527,7 @@ def _download_file_resumable_curl(
                     os.replace(part_path, dest_path)
                     return True
                 part_path.unlink(missing_ok=True)
+                error_attempts += 1
                 if consec_failures < len(_DOWNLOAD_RETRY_DELAYS):
                     consec_failures += 1
                     continue
@@ -463,6 +541,7 @@ def _download_file_resumable_curl(
             if bytes_this_attempt >= 5 * 1024 * 1024:
                 consec_failures = 0
 
+            error_attempts += 1
             if consec_failures >= len(_DOWNLOAD_RETRY_DELAYS):
                 if rc == 6:
                     raise OSError(11001, "getaddrinfo failed")
@@ -711,20 +790,27 @@ def safe_extract_zip(
 
             target.parent.mkdir(parents=True, exist_ok=True)
             file_written = 0
-            with zf.open(info, "r") as src, open(target, "wb") as dst:
-                while True:
-                    if cancel_ev is not None and cancel_ev.is_set():
-                        raise InterruptedError("Cancelled")
-                    chunk = src.read(256 * 1024)
-                    if not chunk:
-                        break
-                    file_written += len(chunk)
-                    total_written += len(chunk)
-                    if file_written > _MAX_ZIP_SINGLE_FILE:
-                        raise ValueError(f"Zip member exceeds max uncompressed size: {info.filename}")
-                    if total_written > _MAX_ZIP_TOTAL_BYTES:
-                        raise ValueError("Zip archive exceeds total uncompressed size limit")
-                    dst.write(chunk)
+            try:
+                with zf.open(info, "r") as src, open(target, "wb") as dst:
+                    while True:
+                        if cancel_ev is not None and cancel_ev.is_set():
+                            raise InterruptedError("Cancelled")
+                        chunk = src.read(256 * 1024)
+                        if not chunk:
+                            break
+                        file_written += len(chunk)
+                        total_written += len(chunk)
+                        if file_written > _MAX_ZIP_SINGLE_FILE:
+                            raise ValueError(f"Zip member exceeds max uncompressed size: {info.filename}")
+                        if total_written > _MAX_ZIP_TOTAL_BYTES:
+                            raise ValueError("Zip archive exceeds total uncompressed size limit")
+                        dst.write(chunk)
+            except BaseException:
+                try:
+                    target.unlink(missing_ok=True)
+                except OSError:
+                    pass
+                raise
 
 
 def _safe_asset_filename(name: str) -> str:
@@ -851,8 +937,17 @@ class EnvInstaller:
 
     def detect_gpu(self, force: bool = False) -> dict[str, Any]:
         with self._lock:
-            if not force and self._gpu_cache and (time.monotonic() - self._gpu_cache[0]) < 30.0:
-                return dict(self._gpu_cache[1])
+            cached = self._gpu_cache
+        if not force and cached is not None:
+            if (time.monotonic() - cached[0]) < 30.0:
+                return dict(cached[1])
+            try:
+                from fs.core.models_manager import is_any_transfer_active
+
+                if is_any_transfer_active():
+                    return dict(cached[1])
+            except Exception:
+                pass
         try:
             out = subprocess.check_output(
                 [
@@ -968,7 +1063,7 @@ class EnvInstaller:
             assert proc.stdout is not None
             for raw in proc.stdout:
                 if cancel_ev.is_set():
-                    proc.terminate()
+                    _kill_proc_tree(proc)
                     raise InterruptedError("Cancelled")
                 line = raw.strip()
                 if line:
@@ -980,21 +1075,17 @@ class EnvInstaller:
                     self._update_job(target, job_gen=job_gen, pct=round(pct, 1), detail=last_line)
             rc = proc.wait()
         finally:
+            if proc.poll() is None:
+                _kill_proc_tree(proc)
+                try:
+                    proc.wait(timeout=3.0)
+                except Exception:
+                    pass
             if proc.stdout is not None:
                 try:
                     proc.stdout.close()
                 except Exception:
                     pass
-            if proc.poll() is None:
-                try:
-                    proc.terminate()
-                    proc.wait(timeout=3.0)
-                except Exception:
-                    try:
-                        proc.kill()
-                        proc.wait(timeout=2.0)
-                    except Exception:
-                        pass
             with self._lock:
                 if self._procs.get(target) is proc:
                     self._procs[target] = None
@@ -1153,7 +1244,16 @@ class EnvInstaller:
             )
 
             self._update_job("comfy", force_emit=True, job_gen=job_gen, phase="Extracting ComfyUI", pct=22.0, detail=str(dest))
-            safe_extract_zip(zip_path, dest, strip_top_dir=True, cancel_ev=cancel_ev)
+            staging_dir = cache_dir / f"_staging_{uuid.uuid4().hex[:8]}"
+            try:
+                staging_dir.mkdir(parents=True, exist_ok=True)
+                safe_extract_zip(zip_path, staging_dir, strip_top_dir=True, cancel_ev=cancel_ev)
+                if not (staging_dir / "main.py").is_file():
+                    raise RuntimeError("main.py was not found after extracting ComfyUI archive")
+                dest.mkdir(parents=True, exist_ok=True)
+                shutil.copytree(staging_dir, dest, dirs_exist_ok=True)
+            finally:
+                shutil.rmtree(staging_dir, ignore_errors=True)
 
             venv_dir = dest / ".venv"
             venv_py = venv_dir / "Scripts" / "python.exe"
@@ -1285,9 +1385,12 @@ class EnvInstaller:
                 m_url = config.llm_url().rstrip("/") + "/v1/models"
                 with urllib.request.urlopen(m_url, timeout=1.5) as resp:
                     if 200 <= getattr(resp, "status", 0) < 400:
-                        raise RuntimeError("LLM server is currently running; stop it before updating")
-            except RuntimeError:
+                        raise InstallConflictError("LLM server is currently running; stop it before updating")
+            except InstallConflictError:
                 raise
+            except urllib.error.HTTPError as exc:
+                if exc.code == 503:
+                    raise InstallConflictError("LLM server is currently loading a model; stop it before updating")
             except Exception:
                 pass
         _check_free_space(Path(resolved_dir), 512 * 1024 * 1024)
@@ -1390,13 +1493,28 @@ class EnvInstaller:
                 )
                 downloaded_zips.append(zip_path)
 
-            for idx, zip_path in enumerate(downloaded_zips):
-                pct = 80.0 + (14.0 * idx / max(1, len(downloaded_zips)))
-                self._update_job("llm", force_emit=True, job_gen=job_gen, phase=f"Extracting {zip_path.name}", pct=round(pct, 1), detail=str(dest))
-                safe_extract_zip(zip_path, dest, strip_top_dir=False, cancel_ev=cancel_ev)
+            staging_dir = cache_dir / f"_staging_{uuid.uuid4().hex[:8]}"
+            try:
+                staging_dir.mkdir(parents=True, exist_ok=True)
+                for idx, zip_path in enumerate(downloaded_zips):
+                    pct = 80.0 + (14.0 * idx / max(1, len(downloaded_zips)))
+                    self._update_job("llm", force_emit=True, job_gen=job_gen, phase=f"Extracting {zip_path.name}", pct=round(pct, 1), detail=str(dest))
+                    safe_extract_zip(zip_path, staging_dir, strip_top_dir=False, cancel_ev=cancel_ev)
 
-            if not (dest / "llama-server.exe").is_file():
-                raise RuntimeError("llama-server.exe was not found after extracting llama.cpp archive")
+                if not (staging_dir / "llama-server.exe").is_file():
+                    raise RuntimeError("llama-server.exe was not found after extracting llama.cpp archive")
+
+                dest.mkdir(parents=True, exist_ok=True)
+                # Remove stale backend DLLs before copying so CUDA->CPU switches never load mismatched DLLs.
+                for pat in ("ggml-*.dll", "cudart64_*.dll", "cublas*.dll", "llama.dll"):
+                    for old_dll in dest.glob(pat):
+                        try:
+                            old_dll.unlink(missing_ok=True)
+                        except OSError:
+                            pass
+                shutil.copytree(staging_dir, dest, dirs_exist_ok=True)
+            finally:
+                shutil.rmtree(staging_dir, ignore_errors=True)
 
             self._update_job("llm", force_emit=True, job_gen=job_gen, phase="Finalizing configuration", pct=96.0, detail="Saving app_config.json")
             config.save_app_config({"llm_dir": str(dest)})
@@ -1428,10 +1546,7 @@ class EnvInstaller:
                     proc_to_kill = _ACTIVE_PROCS_BY_EVENT.pop(id(ev), None)
             proc = self._procs.get(key)
             if proc and proc.poll() is None:
-                try:
-                    proc.terminate()
-                except Exception:
-                    pass
+                _kill_proc_tree(proc)
             if job.get("status") == "running":
                 t = self._threads.get(key)
                 if t is not None and t.is_alive():

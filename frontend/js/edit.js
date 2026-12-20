@@ -313,14 +313,16 @@ function schedulePromptPersist() {
 
 function flushPromptPersistSync() {
   if (!promptPersistDirty && !promptPersistTimer) return;
-  clearTimeout(promptPersistTimer);
-  promptPersistTimer = null;
-  promptPersistSeq++;
   const rec = buildPromptPersistRecord();
   const ok = rec
     ? sessionIdbPutSync(IDB_EDIT_PROMPTS_KEY, rec)
     : sessionIdbDeleteSync(IDB_EDIT_PROMPTS_KEY);
   if (ok) {
+    if (promptPersistTimer) {
+      clearTimeout(promptPersistTimer);
+      promptPersistTimer = null;
+    }
+    promptPersistSeq++;
     promptPersistDirty = false;
   }
 }
@@ -1045,8 +1047,9 @@ function syncSettingsToDOM() {
     else mTxt.textContent = mObj.label.split('—')[0].trim() + (mObj.installed === false ? ' (missing)' : '');
   }
   const hdrModelSub = document.getElementById('hdr-model-subtitle');
-  if (hdrModelSub && mObj) {
-    hdrModelSub.textContent = mObj.installed === false ? 'No diffusion model installed' : mObj.label.split('—')[0].trim();
+  if (hdrModelSub) {
+    if (!mObj) hdrModelSub.textContent = 'No model installed';
+    else hdrModelSub.textContent = mObj.installed === false ? 'No diffusion model installed' : mObj.label.split('—')[0].trim();
   }
 
   // LoRA label & strength visibility
@@ -1382,6 +1385,7 @@ function renderResultPreview() {
 function clearResultPreview({ showFeedback = true } = {}) {
   lastResult = null;
   lastUsedPrompt = '';
+  clearResultCanvasUndo();
   persistLastResult();
   renderResultPreview();
   renderLastPromptBox();
@@ -1705,10 +1709,17 @@ export async function onEditSseReconnected() {
     if (q?.running && q?.current_job?.job_id === expectedJobId) {
       return;
     }
+    if (Array.isArray(q?.items) && q.items.some((it) => it?.job_id === expectedJobId)) {
+      return;
+    }
+    const lastDoneId = q?.last_done?.job_id === expectedJobId ? q?.last_done?.gen_id : null;
     const lib = await apiFetch('/api/library?limit=1');
     const latest = lib?.items?.[0];
-    if (latest && latest.id && latest.id !== lastResult?.genId) {
-      const detail = await apiFetch(`/api/library/${encodeURIComponent(latest.id)}`);
+    const latestTs = latest?.ts ? Date.parse(String(latest.ts).replace(' ', 'T')) : NaN;
+    const isFreshAfterStart = Number.isFinite(latestTs) && typeof genStartedAt === 'number' && latestTs >= genStartedAt - 5000;
+    const targetId = lastDoneId || (latest?.id && latest.id !== lastResult?.genId && isFreshAfterStart ? latest.id : null);
+    if (targetId) {
+      const detail = await apiFetch(`/api/library/${encodeURIComponent(targetId)}`);
       const outUrl = detail?.urls?.out || detail?.out_url;
       if (detail && outUrl) {
         onEditJobDone({
@@ -2110,7 +2121,7 @@ export async function sendImageToCanvas(url, { sourceId = null, toastMsg = null,
     return;
   }
   tabSwitchFn?.('qwen');
-  const myLoadSeq = editorLoadSeq;
+  const myLoadSeq = ++editorLoadSeq;
   let snapshot = null;
   if (enableResultUndo) {
     const cv = getCanvasState();
@@ -2131,7 +2142,7 @@ export async function sendImageToCanvas(url, { sourceId = null, toastMsg = null,
     const loaded = await loadCanvasImage(url, { resetMask: true, persist: true });
     if (!loaded || editorLoadSeq !== myLoadSeq) return;
     if (enableResultUndo) {
-      prevCanvasSnapshot = snapshot;
+      prevCanvasSnapshot = { ...snapshot, appliedLoadSeq: getCanvasState().loadSeq };
       syncResultToCanvasBtn();
     } else {
       clearResultCanvasUndo();
@@ -2155,7 +2166,7 @@ export async function sendMaskToCanvas(
   }
   const cv = getCanvasState();
   tabSwitchFn?.('qwen');
-  const myLoadSeq = editorLoadSeq;
+  const myLoadSeq = ++editorLoadSeq;
   try {
     if (cv.hasImage) {
       const ok = await loadCanvasMask(maskUrl, { persist: true });
@@ -2240,7 +2251,7 @@ function applyParamsToEditor(params, { promptRaw = '', finalPrompt = '', preserv
 export async function loadRecordInEditor(detail) {
   if (!detail) return;
   const mySeq = ++editorLoadSeq;
-  tabSwitchFn?.('qwen');
+  tabSwitchFn?.('qwen', { skipSettingsReload: true });
   clearResultCanvasUndo();
 
   const urls = detail.urls || {};
@@ -2280,7 +2291,7 @@ export async function loadQueueJobInEditor(jobId) {
   try {
     const data = await apiFetch(`/api/queue/${encodeURIComponent(jobId)}`);
     if (mySeq !== editorLoadSeq) return;
-    tabSwitchFn?.('qwen');
+    tabSwitchFn?.('qwen', { skipSettingsReload: true });
     clearResultCanvasUndo();
 
     const params = data.params || {};
@@ -2717,7 +2728,10 @@ function bindStaticInputs() {
     });
   }
 
-  onCanvasChange(() => {
+  onCanvasChange((snap) => {
+    if (prevCanvasSnapshot && snap?.loadSeq !== prevCanvasSnapshot.appliedLoadSeq) {
+      clearResultCanvasUndo();
+    }
     updateAccordionSummaries();
     updateResolutionPreview();
     syncWorkspaceClearBtn();

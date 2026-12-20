@@ -141,6 +141,17 @@ function setGridDensity(cols) {
         ? 'px-2 py-0.5 rounded bg-[var(--fs-card-2)] text-[var(--fs-acc)] font-bold transition-all shadow-sm'
         : 'px-2 py-0.5 rounded text-[var(--fs-mut)] hover:text-white transition-all';
   }
+  if (changed) maybeLoadMoreIfUnderfilled();
+}
+
+function maybeLoadMoreIfUnderfilled() {
+  requestAnimationFrame(() => {
+    const grid = document.getElementById('lib-gallery-grid');
+    if (!grid || loadingPage || items.length === 0 || items.length >= totalFiltered) return;
+    if (grid.scrollHeight <= grid.clientHeight + 160) {
+      fetchLibraryPage(false);
+    }
+  });
 }
 
 function updateModeButtons() {
@@ -253,6 +264,7 @@ function renderGalleryGrid() {
     spinEl.classList.toggle('flex', loadingPage);
   }
   updateModeButtons();
+  maybeLoadMoreIfUnderfilled();
 }
 
 function syncCardSelectionStates() {

@@ -39,10 +39,7 @@ For i = 0 To WScript.Arguments.Count - 1
 Next
 
 If showSplash Then
-    sh.Environment("PROCESS")("FS_STARTUP_BROWSER") = "1"
-    If fso.FileExists(splash) Then
-        sh.Run """" & splash & """", 1, False
-    End If
+    sh.Run """" & py & """ """ & script & """ --splash", 0, False
+Else
+    sh.Run """" & py & """ """ & script & """", 0, False
 End If
-
-sh.Run """" & py & """ """ & script & """", 0, False

@@ -286,15 +286,17 @@ def clear_comfy_queue(timeout: float = 5.0) -> bool:
 
 
 def list_loras() -> list[str]:
-    """Scan ComfyUI/models/loras dynamically and return sorted filenames (without fake placeholder)."""
+    """Scan ComfyUI/models/loras recursively and return sorted relative POSIX filenames."""
     folder = os.path.join(cfg.comfy_dir(), "models", "loras")
     if not os.path.isdir(folder):
         return []
-    files = [
-        f
-        for f in os.listdir(folder)
-        if f.endswith((".safetensors", ".ckpt", ".pt"))
-    ]
+    files: list[str] = []
+    for root, _dirs, fnames in os.walk(folder):
+        for fname in fnames:
+            full = os.path.join(root, fname)
+            if os.path.isfile(full) and fname.lower().endswith((".safetensors", ".ckpt", ".pt")):
+                rel = os.path.relpath(full, folder).replace("\\", "/")
+                files.append(rel)
     return sorted(files)
 
 

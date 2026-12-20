@@ -135,10 +135,24 @@ def sanitize(raw: Any) -> list[dict[str, Any]]:
         except (TypeError, ValueError, OverflowError):
             default = vals[0]
         raw_steps = row.get("steps") if isinstance(row.get("steps"), dict) else {}
+        norm_steps: dict[str, str] = {}
+        for rk, rv in raw_steps.items():
+            txt = str(rv or "").strip()
+            if not txt:
+                continue
+            rk_str = str(rk)
+            try:
+                rf = float(rk_str)
+                if math.isfinite(rf):
+                    norm_steps.setdefault(_key(rf), txt)
+                    continue
+            except (TypeError, ValueError, OverflowError):
+                pass
+            norm_steps.setdefault(rk_str, txt)
         steps: dict[str, str] = {}
         for v in vals:
             k = _key(v)
-            text = str(raw_steps.get(k, "") or "").strip()
+            text = norm_steps.get(k, str(raw_steps.get(k, "") or "").strip())
             if text:
                 steps[k] = text
         out.append(

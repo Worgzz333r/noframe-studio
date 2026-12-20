@@ -1060,10 +1060,12 @@
 /* Guide modal: solid opaque card + segmented tabs + clean responsive grids */
 #guide-modal {
   background: rgba(5, 5, 7, 0.84);
+  visibility: hidden;
 }
 #guide-modal.is-open {
   opacity: 1 !important;
   pointer-events: auto !important;
+  visibility: visible;
 }
 #guide-modal.is-open #guide-modal-card {
   transform: scale(1) !important;

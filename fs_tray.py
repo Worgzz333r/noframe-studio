@@ -658,12 +658,14 @@ def _focus_ui_window(exact_only: bool = False) -> bool:
         hits = []
 
         def _on_win(hwnd, _lparam):
+            if not user32.IsWindowVisible(hwnd):
+                return True
             n = user32.GetWindowTextLengthW(hwnd)
             if n > 0:
                 buf = ctypes.create_unicode_buffer(n + 1)
                 user32.GetWindowTextW(hwnd, buf, n + 1)
                 t = buf.value.lower()
-                if "noframe studio" in t:
+                if "noframe studio" in t and "starting noframe studio" not in t:
                     hits.append((0 if "qwen edit" in t else 1, hwnd))
             return True
 
@@ -995,7 +997,11 @@ def _service_procs(key: str) -> list:
                     if any(os.path.normcase(a) == ui_target for a in args):
                         out.append(p)
                 elif key == "comfy" and name.startswith("python"):
-                    if any(os.path.basename(a).lower() == "main.py" for a in args) and _has_port_arg(args, comfy_port):
+                    comfy_norm = os.path.normcase(_get_comfy_dir()).lower()
+                    cl = " ".join(args).lower()
+                    if any(os.path.basename(a).lower() == "main.py" for a in args) and (
+                        _has_port_arg(args, comfy_port) or (comfy_norm and comfy_norm in cl)
+                    ):
                         out.append(p)
                 elif key == "llm" and name == "llama-server.exe":
                     cl = " ".join(args).lower()
@@ -1659,7 +1665,12 @@ class FSTray:
                     break
                 time.sleep(0.25)
         with self._state_lock:
+            if getattr(self, "_shutting_down", False):
+                return
             self._last_start[key] = time.time()
+            if not hasattr(self, "_started_ports"):
+                self._started_ports = {}
+            self._started_ports[key] = eff_port
         try:
             ok = fn()
         except Exception as exc:
@@ -1685,6 +1696,7 @@ class FSTray:
     def _cb_stop(self, i):
         key, _, port, _, _ = SERVICES[i]
         eff_port = _get_service_port(key, port)
+        tracked_port = getattr(self, "_started_ports", {}).get(key)
         with self._state_lock:
             self._last_start[key] = 0.0
             self._last_stop[key] = time.time()
@@ -1695,7 +1707,11 @@ class FSTray:
             if svc_lock:
                 svc_lock.acquire()
             try:
-                _kill_service(key, eff_port)
+                ports = {eff_port}
+                if tracked_port:
+                    ports.add(tracked_port)
+                for p_kill in ports:
+                    _kill_service(key, p_kill)
             finally:
                 if svc_lock:
                     svc_lock.release()
@@ -1706,6 +1722,7 @@ class FSTray:
     def _cb_restart(self, i):
         key, _, port, _, _ = SERVICES[i]
         eff_port = _get_service_port(key, port)
+        tracked_port = getattr(self, "_started_ports", {}).get(key)
         with self._state_lock:
             now = time.time()
             self._last_start[key] = now
@@ -1717,7 +1734,11 @@ class FSTray:
             if svc_lock:
                 svc_lock.acquire()
             try:
-                _kill_service(key, eff_port)
+                ports = {eff_port}
+                if tracked_port:
+                    ports.add(tracked_port)
+                for p_kill in ports:
+                    _kill_service(key, p_kill)
                 with self._state_lock:
                     self._last_stop[key] = 0.0
                     self._last_start[key] = time.time()
@@ -1770,6 +1791,7 @@ class FSTray:
             if getattr(self, "_quitting", False):
                 return
             self._quitting = True
+            self._shutting_down = True
         self._popup.hide()
         self._running = False
         _cleanup_ipc_file()
@@ -1785,10 +1807,21 @@ class FSTray:
                 except Exception: pass
             kill_threads = []
             for key, _, port, _, _ in SERVICES:
-                eff_port = _get_service_port(key, port)
-                def _k(k=key, p=eff_port):
-                    try: _kill_service(k, p)
-                    except Exception: pass
+                ports = {_get_service_port(key, port)}
+                tp = getattr(self, "_started_ports", {}).get(key)
+                if tp:
+                    ports.add(tp)
+                def _k(k=key, ps=ports):
+                    svc_lock = _SERVICE_LOCKS.get(k)
+                    if svc_lock:
+                        svc_lock.acquire()
+                    try:
+                        for p in ps:
+                            try: _kill_service(k, p)
+                            except Exception: pass
+                    finally:
+                        if svc_lock:
+                            svc_lock.release()
                 kt = threading.Thread(target=_k, daemon=True)
                 kt.start()
                 kill_threads.append(kt)
@@ -1806,21 +1839,34 @@ class FSTray:
             if getattr(self, "_quitting", False):
                 return
             self._quitting = True
+            self._shutting_down = True
         self._popup.hide()
         self._running = False
-        _cleanup_ipc_file()
         if self._icon:
             try: self._icon.stop()
             except Exception: pass
         def _do_restart():
+            for key, _, port, _, _ in SERVICES:
+                svc_lock = _SERVICE_LOCKS.get(key)
+                if svc_lock:
+                    svc_lock.acquire()
+                try:
+                    ports = {_get_service_port(key, port)}
+                    tp = getattr(self, "_started_ports", {}).get(key)
+                    if tp:
+                        ports.add(tp)
+                    for p in ports:
+                        try: _kill_service(key, p)
+                        except Exception: pass
+                finally:
+                    if svc_lock:
+                        svc_lock.release()
+            _cleanup_ipc_file()
             srv = getattr(self, "_ipc_server", None)
             if srv is not None:
                 try: srv.shutdown()
                 except Exception: pass
                 try: srv.server_close()
-                except Exception: pass
-            for key, _, port, _, _ in SERVICES:
-                try: _kill_service(key, _get_service_port(key, port))
                 except Exception: pass
             _release_os_handles()
             env = dict(os.environ, FS_RESTARTING="1")
@@ -1998,6 +2044,8 @@ class FSTray:
                     self.states[i] = "wait"
             self._refresh_ui_now()
             for i in dead:
+                if SERVICES[i][0] == "ui" and not open_browser and not os.environ.get("FS_STARTUP_BROWSER"):
+                    os.environ["FS_STARTUP_BROWSER"] = "1"
                 threading.Thread(target=self._spawn_clean, args=(i,), daemon=True).start()
         if open_browser and not ui_was_dead:
             threading.Thread(target=_open_ui_in_browser, daemon=True).start()
@@ -2042,6 +2090,7 @@ class FSTray:
 
 # ── Точка входу ─────────────────────────────────────────────────────────────
 if __name__ == "__main__":
+    want_splash = "--splash" in sys.argv[1:]
     restarting = os.environ.pop("FS_RESTARTING", "") == "1"
     # Atomic single-instance: acquire named mutex once without TOCTOU race
     _tray_mutex = tray_mutex_acquire()
@@ -2053,7 +2102,7 @@ if __name__ == "__main__":
                 break
     _TRAY_MUTEX_HANDLE = _tray_mutex
     if _k32 and not _tray_mutex:
-        from_bat = os.environ.get("FS_STARTUP_BROWSER") == "1"
+        from_bat = os.environ.get("FS_STARTUP_BROWSER") == "1" and not want_splash
         # 1. If NoFrame UI is already serving on UI_PORT — focus it without duplicating tabs.
         if _is_noframe_ui_alive(UI_PORT):
             if not from_bat:
@@ -2095,6 +2144,17 @@ if __name__ == "__main__":
                 sys.exit(1)
         else:
             sys.exit(0)
+    if want_splash and os.environ.get("FS_NO_POPUP") != "1":
+        splash_path = os.path.join(APP_DIR, "startup.html")
+        if os.path.isfile(splash_path):
+            os.environ["FS_STARTUP_BROWSER"] = "1"
+            try:
+                from pathlib import Path as _Path
+                splash_uri = _Path(splash_path).resolve().as_uri()
+                eff_cport = _get_service_port("comfy", COMFY_PORT)
+                webbrowser.open(f"{splash_uri}?port={UI_PORT}&comfy_port={eff_cport}")
+            except Exception:
+                pass
     _job_create()                        # «нема трея — нема проги» на рівні ОС
     os.makedirs(os.path.join(APP_DIR, "logs"), exist_ok=True)
     if sys.platform == "win32":

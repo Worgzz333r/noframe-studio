@@ -30,5 +30,4 @@ if not defined DEPS_OK (
   exit /b 1
 )
 
-start "" "%~dp0startup.html"
-start "" /b "%~dp0.venv\Scripts\pythonw.exe" "%~dp0fs_tray.py"
+start "" /b "%~dp0.venv\Scripts\pythonw.exe" "%~dp0fs_tray.py" --splash

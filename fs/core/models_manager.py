@@ -47,7 +47,7 @@ _URLLIB_LOW_SPEED_WINDOW_S = 1.0
 _RETRY_DELAYS_S: tuple[float, ...] = (3.0, 5.0, 10.0, 15.0, 20.0, 30.0, 30.0, 45.0)
 _RETRYABLE_HTTP_CODES = {408, 425, 429, 500, 502, 503, 504}
 _EMIT_INTERVAL_S = 0.35
-_CURL_WIFI_AUTO_STEPS_MBPS: tuple[float, ...] = (0.0, 25.0, 12.0, 8.0, 5.0, 3.0)
+_CURL_WIFI_AUTO_STEPS_MBPS: tuple[float, ...] = (18.0, 12.0, 8.0, 5.0, 3.0)
 _CURL_ETH_AUTO_STEPS_MBPS: tuple[float, ...] = (0.0, 35.0, 20.0, 12.0, 5.0)
 _SESSION_DROP_DECAY_S = 600.0   # each 10 min without new network drops -> session drop step -1
 _CURL_RECOVER_STABLE_S = 180.0  # in-download: stable transfer this long -> auto-cap step back up by 1
@@ -57,6 +57,15 @@ _CURL_CPU_SAMPLE_S = 1.0
 _CURL_MAX_ERROR_ATTEMPTS = 40
 _CURL_LIMIT_DEBOUNCE_S = 1.2
 _CHUNKED_WORKERS = 4
+_CHUNKED_WIFI_WORKERS = 2
+_CHUNKED_WIFI_STEPS_MBPS: tuple[float, ...] = (6.0, 10.0, 14.0, 18.0, 24.0, 30.0)
+_CHUNKED_WIFI_START_IDX = 3  # 18.0 MB/s
+_CHUNKED_ETH_BACKOFF_STEPS_MBPS: tuple[float, ...] = (0.0, 35.0, 20.0, 12.0, 5.0)
+_CHUNKED_PING_INTERVAL_S = 5.0
+_CHUNKED_PING_HIGH_MS = 80.0
+_CHUNKED_PING_HEALTHY_MS = 40.0
+_CHUNKED_RAMP_STABLE_S = 20.0
+_CHUNKED_DROP_COOLDOWN_S = 15.0
 _CHUNKED_CHUNK_BYTES = 8 * 1024 * 1024      # 8 MB per Range chunk
 _CHUNKED_MIN_BYTES = 16 * 1024 * 1024       # use multi-chunk downloader for files >= 16 MB
 _CHUNKED_MAX_PENDING_CHUNKS = 6             # cap reorder RAM buffer at ~48 MB
@@ -1189,6 +1198,100 @@ def _is_wifi_default_route() -> bool:
         return False
     except Exception:
         return False
+
+
+def _get_default_gateway_ipv4() -> int | None:
+    """Return the default IPv4 gateway address in network byte order via IP Helper API (Windows only)."""
+    if sys.platform != "win32":
+        return None
+    try:
+        from ctypes import wintypes
+
+        class _MIB_IPFORWARDROW(ctypes.Structure):
+            _fields_ = [
+                ("dwForwardDest", wintypes.DWORD),
+                ("dwForwardMask", wintypes.DWORD),
+                ("dwForwardPolicy", wintypes.DWORD),
+                ("dwForwardNextHop", wintypes.DWORD),
+                ("dwForwardIfIndex", wintypes.DWORD),
+                ("dwForwardType", wintypes.DWORD),
+                ("dwForwardProto", wintypes.DWORD),
+                ("dwForwardAge", wintypes.DWORD),
+                ("dwForwardNextHopAS", wintypes.DWORD),
+                ("dwForwardMetric1", wintypes.DWORD),
+                ("dwForwardMetric2", wintypes.DWORD),
+                ("dwForwardMetric3", wintypes.DWORD),
+                ("dwForwardMetric4", wintypes.DWORD),
+                ("dwForwardMetric5", wintypes.DWORD),
+            ]
+
+        iphlp = ctypes.windll.iphlpapi
+        dest = struct.unpack("<I", socket.inet_aton("1.1.1.1"))[0]
+        row = _MIB_IPFORWARDROW()
+        if iphlp.GetBestRoute(wintypes.DWORD(dest), wintypes.DWORD(0), ctypes.byref(row)) != 0:
+            return None
+        hop = int(row.dwForwardNextHop)
+        return hop if hop != 0 else None
+    except Exception:
+        return None
+
+
+def _ping_ipv4_rtt_ms(ipv4_addr: int, timeout_ms: int = 400) -> float | None:
+    """Send a single ICMP echo via Windows iphlpapi (zero subprocesses); returns RTT in ms or None."""
+    if sys.platform != "win32" or not ipv4_addr:
+        return None
+    handle = None
+    iphlp = None
+    try:
+        from ctypes import wintypes
+
+        iphlp = ctypes.windll.iphlpapi
+        iphlp.IcmpCreateFile.restype = wintypes.HANDLE
+        iphlp.IcmpCloseHandle.argtypes = [wintypes.HANDLE]
+        iphlp.IcmpCloseHandle.restype = wintypes.BOOL
+        iphlp.IcmpSendEcho.argtypes = [
+            wintypes.HANDLE,
+            wintypes.DWORD,
+            ctypes.c_void_p,
+            wintypes.WORD,
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+            wintypes.DWORD,
+            wintypes.DWORD,
+        ]
+        iphlp.IcmpSendEcho.restype = wintypes.DWORD
+
+        handle = iphlp.IcmpCreateFile()
+        if not handle or handle == wintypes.HANDLE(-1).value:
+            handle = None
+            return None
+        payload = b"ns"
+        reply_buf = ctypes.create_string_buffer(64)
+        cnt = iphlp.IcmpSendEcho(
+            handle,
+            wintypes.DWORD(int(ipv4_addr)),
+            payload,
+            wintypes.WORD(len(payload)),
+            None,
+            reply_buf,
+            wintypes.DWORD(len(reply_buf)),
+            wintypes.DWORD(max(50, int(timeout_ms))),
+        )
+        if cnt < 1:
+            return None
+        # ICMP_ECHO_REPLY: Address (4), Status (4), RoundTripTime (4)
+        _addr, status, rtt_ms = struct.unpack_from("<III", reply_buf, 0)
+        if status != 0:
+            return None
+        return float(rtt_ms)
+    except Exception:
+        return None
+    finally:
+        if handle is not None and iphlp is not None:
+            try:
+                iphlp.IcmpCloseHandle(handle)
+            except Exception:
+                pass
 
 
 def _compute_curl_limit_mbps(configured_mbps: int, is_wifi: bool, drop_step: int) -> float:
@@ -2805,14 +2908,72 @@ class ModelDownloadManager:
         if num_chunks <= 0:
             return None
 
-        _log_dl(
-            f"Start {os.path.basename(dest_path)} via httpx-chunked "
-            f"({_CHUNKED_WORKERS}x{_CHUNKED_CHUNK_BYTES // (1024 * 1024)}MB, offset={offset}, total={total_bytes}, mode_cfg={config.download_speed_limit_mbps()} MB/s)"
-        )
+        is_wifi = _is_wifi_default_route()
+        with self._lock:
+            cur_drop_step = self._session_drop_step_locked()
+        n_workers = min(_CHUNKED_WIFI_WORKERS if is_wifi else _CHUNKED_WORKERS, num_chunks)
+        gw_ip = _get_default_gateway_ipv4() if is_wifi else None
+        base_rtt = _ping_ipv4_rtt_ms(gw_ip) if gw_ip is not None else None
 
         ram_hash = hashlib.sha256() if (expected_sha256 and offset == 0) else None
         state_lock = threading.Lock()
         state_cond = threading.Condition(state_lock)
+        wifi_step_idx = max(0, _CHUNKED_WIFI_START_IDX - cur_drop_step)
+        wifi_max_idx = wifi_step_idx if cur_drop_step > 0 else (len(_CHUNKED_WIFI_STEPS_MBPS) - 1)
+        eth_drop_step = cur_drop_step
+        last_drop_bump_at = 0.0
+        healthy_since: float | None = None
+
+        def _effective_limit_mbps() -> float:
+            cfg_limit = config.download_speed_limit_mbps()
+            if cfg_limit > 0:
+                return float(cfg_limit)
+            with state_lock:
+                if is_wifi:
+                    return _CHUNKED_WIFI_STEPS_MBPS[wifi_step_idx]
+                idx_e = max(0, min(len(_CHUNKED_ETH_BACKOFF_STEPS_MBPS) - 1, eth_drop_step))
+                return _CHUNKED_ETH_BACKOFF_STEPS_MBPS[idx_e]
+
+        def _on_network_drop(reason: str) -> None:
+            nonlocal wifi_step_idx, wifi_max_idx, eth_drop_step, last_drop_bump_at, healthy_since
+            if config.download_speed_limit_mbps() > 0:
+                return
+            now_d = time.monotonic()
+            new_cap: float | None = None
+            new_sess_step: int | None = None
+            with state_lock:
+                if last_drop_bump_at > 0.0 and (now_d - last_drop_bump_at) < _CHUNKED_DROP_COOLDOWN_S:
+                    return
+                last_drop_bump_at = now_d
+                healthy_since = None
+                if is_wifi:
+                    prev_idx = wifi_step_idx
+                    wifi_step_idx = max(0, wifi_step_idx - 1)
+                    wifi_max_idx = min(wifi_max_idx, wifi_step_idx)
+                    new_cap = _CHUNKED_WIFI_STEPS_MBPS[wifi_step_idx]
+                    new_sess_step = max(1, _CHUNKED_WIFI_START_IDX - wifi_step_idx)
+                    if wifi_step_idx == prev_idx and cur_drop_step >= new_sess_step:
+                        new_cap = None
+                else:
+                    eth_drop_step = min(len(_CHUNKED_ETH_BACKOFF_STEPS_MBPS) - 1, eth_drop_step + 1)
+                    new_cap = _CHUNKED_ETH_BACKOFF_STEPS_MBPS[eth_drop_step]
+                    new_sess_step = eth_drop_step
+            if new_sess_step is not None:
+                with self._lock:
+                    self._bump_session_drop_locked(new_sess_step)
+            if new_cap is not None:
+                _log_dl(
+                    f"{os.path.basename(dest_path)}: {reason} — stepping auto-cap down to {new_cap:.0f} MB/s"
+                )
+
+        init_cap = _effective_limit_mbps()
+        rtt_txt = f"{base_rtt:.0f}ms" if base_rtt is not None else "n/a"
+        _log_dl(
+            f"Start {os.path.basename(dest_path)} via httpx-chunked "
+            f"({n_workers}x{_CHUNKED_CHUNK_BYTES // (1024 * 1024)}MB, wifi={is_wifi}, cap={init_cap:.0f} MB/s, "
+            f"gw_rtt={rtt_txt}, offset={offset}, total={total_bytes}, mode_cfg={config.download_speed_limit_mbps()} MB/s)"
+        )
+
         next_assign_idx = 0
         next_write_idx = 0
         completed_buf: dict[int, bytes] = {}
@@ -2988,10 +3149,10 @@ class ModelDownloadManager:
                                                     )
                                             else:
                                                 low_speed_since = None
-                                        cfg_limit = config.download_speed_limit_mbps()
-                                        if cfg_limit > 0:
+                                        eff_limit = _effective_limit_mbps()
+                                        if eff_limit > 0:
                                             with bucket_lock:
-                                                sleep_s = bucket.consume(n_piece, float(cfg_limit))
+                                                sleep_s = bucket.consume(n_piece, eff_limit)
                                             if sleep_s > 0.005:
                                                 t_slp = time.monotonic()
                                                 if _wait_slice(sleep_s):
@@ -3033,6 +3194,7 @@ class ModelDownloadManager:
                             if can_retry:
                                 chunk_retries[idx] = r_num + 1
                         if can_retry:
+                            _on_network_drop(f"chunk {idx} {type(exc).__name__}")
                             delay = _RETRY_DELAYS_S[r_num]
                             _log_dl(
                                 f"Chunk {idx} retry {r_num + 1}/{len(_RETRY_DELAYS_S)} "
@@ -3091,7 +3253,6 @@ class ModelDownloadManager:
         with self._lock:
             self._active_resps[dl_id] = cancel_adapter
 
-        n_workers = min(_CHUNKED_WORKERS, num_chunks)
         threads = [
             threading.Thread(target=_worker, name=f"fs-chunk-{i}", daemon=True)
             for i in range(n_workers)
@@ -3105,6 +3266,7 @@ class ModelDownloadManager:
         started_at = time.monotonic()
         last_emit_at = started_at
         last_emit_bytes = offset
+        last_ping_at = started_at
         ewma_bps = 0.0
         mode = "ab" if offset > 0 else "wb"
 
@@ -3152,6 +3314,46 @@ class ModelDownloadManager:
                         break
 
                     now = time.monotonic()
+                    if (
+                        is_wifi
+                        and config.download_speed_limit_mbps() == 0
+                        and gw_ip is not None
+                        and base_rtt is not None
+                        and (now - last_ping_at) >= _CHUNKED_PING_INTERVAL_S
+                    ):
+                        last_ping_at = now
+                        rtt = _ping_ipv4_rtt_ms(gw_ip, timeout_ms=400)
+                        high_ms = max(_CHUNKED_PING_HIGH_MS, base_rtt + 60.0)
+                        healthy_ms = max(_CHUNKED_PING_HEALTHY_MS, base_rtt + 20.0)
+                        step_msg: str | None = None
+                        if rtt is None or rtt >= high_ms:
+                            with state_lock:
+                                healthy_since = None
+                                if wifi_step_idx > 0:
+                                    wifi_step_idx -= 1
+                                    wifi_max_idx = min(wifi_max_idx, wifi_step_idx)
+                                    new_cap = _CHUNKED_WIFI_STEPS_MBPS[wifi_step_idx]
+                                    rtt_desc = "timeout" if rtt is None else f"{rtt:.0f}ms"
+                                    step_msg = f"gateway RTT {rtt_desc} — stepping Wi-Fi cap down to {new_cap:.0f} MB/s"
+                        elif rtt <= healthy_ms:
+                            with state_lock:
+                                if healthy_since is None:
+                                    healthy_since = now
+                                elif (
+                                    (now - healthy_since) >= _CHUNKED_RAMP_STABLE_S
+                                    and wifi_step_idx < wifi_max_idx
+                                    and ewma_bps >= 0.75 * (_CHUNKED_WIFI_STEPS_MBPS[wifi_step_idx] * 1024 * 1024)
+                                ):
+                                    wifi_step_idx += 1
+                                    healthy_since = now
+                                    new_cap = _CHUNKED_WIFI_STEPS_MBPS[wifi_step_idx]
+                                    step_msg = f"gateway RTT {rtt:.0f}ms healthy — stepping Wi-Fi cap up to {new_cap:.0f} MB/s"
+                        else:
+                            with state_lock:
+                                healthy_since = None
+                        if step_msg:
+                            _log_dl(f"{os.path.basename(dest_path)}: {step_msg}")
+
                     if (now - last_emit_at) >= _EMIT_INTERVAL_S:
                         dt = max(0.05, now - last_emit_at)
                         inst_bps = max(0.0, (cur_live - last_emit_bytes) / dt)

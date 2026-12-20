@@ -89,10 +89,15 @@ def _list_available_models() -> tuple[list[dict[str, Any]], str]:
         {"id": f["name"], "label": _label_for_unet(f["name"]), "installed": True}
         for f in files
     ]
-    if active_unet and not any(
-        models_manager._matches_active(f["name"], f["path"], active_unet) for f in files
-    ):
-        models.insert(0, {"id": active_unet, "label": _label_for_unet(active_unet), "installed": False})
+    matched_active = ""
+    if active_unet:
+        for f in files:
+            if models_manager._matches_active(f["name"], f["path"], active_unet):
+                matched_active = f["name"]
+                break
+        if not matched_active:
+            models.insert(0, {"id": active_unet, "label": _label_for_unet(active_unet), "installed": False})
+            matched_active = active_unet
 
     # Guarantee unique display labels when multiple UNET files exist
     counts: dict[str, int] = {}
@@ -101,7 +106,7 @@ def _list_available_models() -> tuple[list[dict[str, Any]], str]:
     for m in models:
         if counts.get(m["label"], 0) > 1:
             m["label"] = f"{m['label']} ({_stem(m['id'])})"
-    return models, active_unet
+    return models, matched_active
 
 
 def _list_available_upscalers() -> tuple[list[dict[str, str]], str]:
@@ -164,6 +169,8 @@ def _validate_and_normalize_image_bytes(raw: bytes, slot: str) -> bytes:
             if fmt == "PNG" and orientation in (None, 1):
                 return raw
             oriented = ImageOps.exif_transpose(im)
+            if oriented.mode not in ("1", "L", "LA", "P", "RGB", "RGBA", "I", "I;16"):
+                oriented = oriented.convert("RGB")
             buf = io.BytesIO()
             oriented.save(buf, format="PNG")
             return buf.getvalue()
@@ -277,12 +284,12 @@ async def post_enhance(
             "ref3": await _read_upload_bytes(ref3, "ref3"),
         }
         task = asyncio.create_task(asyncio.to_thread(_run_enhance_sync, p, file_bytes, cancel_event))
-        while not task.done():
-            if await request.is_disconnected():
-                cancel_event.set()
-                break
-            await asyncio.sleep(0.12)
         try:
+            while not task.done():
+                if await request.is_disconnected():
+                    cancel_event.set()
+                    break
+                await asyncio.sleep(0.12)
             res = await task
         except asyncio.CancelledError:
             cancel_event.set()

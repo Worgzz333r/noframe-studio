@@ -108,28 +108,48 @@ def _atomic_write_json(path: Path, data: dict[str, Any]) -> None:
     atomic_write_text(path, json.dumps(data, ensure_ascii=False, indent=2))
 
 
+_CONFIG_LOAD_OK = False
+
+
+def _read_json_checked(path: Path) -> tuple[dict[str, Any], bool]:
+    if not path.is_file():
+        return {}, True
+    for attempt in range(5):
+        try:
+            with open(path, "r", encoding="utf-8-sig") as f:
+                data = json.load(f)
+                return (data if isinstance(data, dict) else {}), isinstance(data, dict)
+        except PermissionError:
+            if attempt < 4:
+                time.sleep(0.03 * (attempt + 1))
+                continue
+            return {}, False
+        except Exception:
+            return {}, False
+    return {}, False
+
+
 def _read_json(path: Path) -> dict[str, Any]:
-    try:
-        with open(path, "r", encoding="utf-8-sig") as f:
-            data = json.load(f)
-            return data if isinstance(data, dict) else {}
-    except Exception:
-        return {}
+    return _read_json_checked(path)[0]
 
 
 def reload_config() -> dict[str, Any]:
     """Force-reload app_config.json from disk."""
-    global _CONFIG_CACHE
+    global _CONFIG_CACHE, _CONFIG_LOAD_OK
     with _LOCK:
-        _CONFIG_CACHE = _read_json(APP_CONFIG_PATH)
+        data, ok = _read_json_checked(APP_CONFIG_PATH)
+        _CONFIG_CACHE = data
+        _CONFIG_LOAD_OK = ok
         return dict(_CONFIG_CACHE)
 
 
 def _load() -> dict[str, Any]:
-    global _CONFIG_CACHE
+    global _CONFIG_CACHE, _CONFIG_LOAD_OK
     with _LOCK:
         if _CONFIG_CACHE is None:
-            _CONFIG_CACHE = _read_json(APP_CONFIG_PATH)
+            data, ok = _read_json_checked(APP_CONFIG_PATH)
+            _CONFIG_CACHE = data
+            _CONFIG_LOAD_OK = ok
         return _CONFIG_CACHE
 
 
@@ -364,11 +384,11 @@ def _read_existing_app_config() -> dict[str, Any]:
             if attempt < 4:
                 time.sleep(0.03 * (attempt + 1))
                 continue
-            if _CONFIG_CACHE is not None:
+            if _CONFIG_CACHE is not None and _CONFIG_LOAD_OK:
                 return dict(_CONFIG_CACHE)
             raise
         except Exception as exc:
-            if _CONFIG_CACHE is not None:
+            if _CONFIG_CACHE is not None and _CONFIG_LOAD_OK:
                 return dict(_CONFIG_CACHE)
             raise ValueError(f"Existing {APP_CONFIG_PATH.name} could not be parsed: {exc}") from exc
     return {}
@@ -376,7 +396,7 @@ def _read_existing_app_config() -> dict[str, Any]:
 
 def save_app_config(patch: dict[str, Any]) -> dict[str, Any]:
     """Validate, atomically save app_config.json, and refresh in-memory cache."""
-    global _CONFIG_CACHE
+    global _CONFIG_CACHE, _CONFIG_LOAD_OK
     with _LOCK:
         cur = _read_existing_app_config()
         allowed = set(DEFAULT_APP_CONFIG.keys())
@@ -418,7 +438,7 @@ def save_app_config(patch: dict[str, Any]) -> dict[str, Any]:
                     raise ValueError("history_limit must be a non-negative integer")
                 try:
                     iv = int(v)
-                except (TypeError, ValueError):
+                except (TypeError, ValueError, OverflowError):
                     raise ValueError("history_limit must be a non-negative integer")
                 if iv < 0:
                     raise ValueError("history_limit must be a non-negative integer")
@@ -437,13 +457,14 @@ def save_app_config(patch: dict[str, Any]) -> dict[str, Any]:
                 else:
                     try:
                         iv = int(v)
-                    except (TypeError, ValueError):
+                    except (TypeError, ValueError, OverflowError):
                         raise ValueError("download_speed_limit_mbps must be an integer between 0 and 500")
                 if iv < 0 or iv > 500:
                     raise ValueError("download_speed_limit_mbps must be an integer between 0 and 500")
                 cur[k] = iv
         _atomic_write_json(APP_CONFIG_PATH, cur)
         _CONFIG_CACHE = cur
+        _CONFIG_LOAD_OK = True
         return get_app_config()
 
 

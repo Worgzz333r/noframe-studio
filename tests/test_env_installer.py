@@ -609,3 +609,16 @@ class TestEnvInstaller(unittest.TestCase):
             mgr.stop(timeout=2.0)
             srv.shutdown()
             srv.server_close()
+
+    def test_detect_gpu_uses_cache_during_active_transfer(self) -> None:
+        import time
+
+        inst = env_installer.EnvInstaller()
+        cached = {"gpu_name": "Cached GPU", "vram_total_mb": 4096, "driver_version": "560.0", "recommended_llama_backend": "cuda-12.4"}
+        inst._gpu_cache = (time.monotonic() - 60.0, dict(cached))
+        with (
+            mock.patch("fs.core.models_manager.is_any_transfer_active", return_value=True),
+            mock.patch("subprocess.check_output", side_effect=AssertionError("nvidia-smi should not be called")),
+        ):
+            res = inst.detect_gpu(force=False)
+        self.assertEqual(res["gpu_name"], "Cached GPU")

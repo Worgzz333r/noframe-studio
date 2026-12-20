@@ -239,12 +239,14 @@ export function sessionIdbDeleteSync(key) {
 
 export async function sessionIdbClearAll() {
   try {
-    const db = await openDB();
+    const db = await openSessionDB();
+    if (!db) return;
     await new Promise((resolve) => {
       const tx = db.transaction(IDB_STORE, 'readwrite');
       tx.objectStore(IDB_STORE).clear();
       tx.oncomplete = () => resolve();
       tx.onerror = () => resolve();
+      tx.onabort = () => resolve();
     });
   } catch (err) {
     console.warn('[IDB clear]', err);
@@ -2137,10 +2139,16 @@ export function invertMask() {
 
 /* ---------------- Image & Mask Loading ---------------- */
 
-async function applyMaskImageToLayer(maskSource, expectedSeq = null) {
+async function applyMaskImageToLayer(maskSource, expectedSeq = null, expectedEpoch = null) {
   if (!maskSource || !S.hasImg || !S.w || !S.h) return false;
   const im = await loadHtmlImage(maskSource);
-  if ((expectedSeq !== null && expectedSeq !== S.loadSeq) || !S.hasImg || !S.w || !S.h) {
+  if (
+    (expectedSeq !== null && expectedSeq !== S.loadSeq) ||
+    (expectedEpoch !== null && expectedEpoch !== S.maskEpoch) ||
+    !S.hasImg ||
+    !S.w ||
+    !S.h
+  ) {
     return false;
   }
   const tmp = document.createElement('canvas');
@@ -2289,6 +2297,7 @@ export async function loadCanvasImage(
 
 export async function loadCanvasMask(maskSource, { persist = true } = {}) {
   if (!S.hasImg || !S.w || !S.h || !S.alpha || !maskSource) return false;
+  if (samSession.active) cancelSamSession();
   if (S.drawing || S.pan || S.strokeRaf || S.lassoRaf || S.pendingSegs.length) {
     cancelActiveStroke();
     S.pan = null;
@@ -2300,7 +2309,7 @@ export async function loadCanvasMask(maskSource, { persist = true } = {}) {
   const w0 = S.w;
   const h0 = S.h;
   const before = S.alpha.slice();
-  const applied = await applyMaskImageToLayer(maskSource, seq);
+  const applied = await applyMaskImageToLayer(maskSource, seq, epoch0);
   if (
     !applied ||
     seq !== S.loadSeq ||
@@ -2621,6 +2630,7 @@ export function getCanvasState() {
     brushSize: S.size,
     wandTolerance: S.tolerance,
     zoom: S.s,
+    loadSeq: S.loadSeq,
   };
 }
 
@@ -3372,18 +3382,22 @@ function bindEvents() {
     const hasPendingImg = Boolean(S.imgPersistTimer);
     const hasPendingMask = Boolean(S.maskPersistTimer || S.maskPersistIdleId);
     if (!hasPendingImg && !hasPendingMask) return;
-    if (S.imgPersistTimer) {
+    if (!cachedDb) return;
+    const imgBlobToSave = S.persistBlob || S.baseBlob;
+    const canSaveImg = hasPendingImg && (!S.hasImg || !S.w || !S.h || Boolean(imgBlobToSave));
+    const canSaveMask = hasPendingMask && (!S.hasImg || !S.w || !S.h || !hasPendingImg || Boolean(imgBlobToSave));
+    if (!canSaveImg && !canSaveMask) return;
+    if (canSaveImg) {
       clearTimeout(S.imgPersistTimer);
       S.imgPersistTimer = null;
       S.imgPersistSeq++;
     }
-    if (hasPendingMask) {
+    if (canSaveMask) {
       clearTimeout(S.maskPersistTimer);
       S.maskPersistTimer = null;
       cancelIdleSave();
       S.maskPersistSeq++;
     }
-    if (!cachedDb) return;
     try {
       const tx = cachedDb.transaction(IDB_STORE, 'readwrite');
       const store = tx.objectStore(IDB_STORE);
@@ -3394,12 +3408,11 @@ function bindEvents() {
         tx.commit?.();
         return;
       }
-      const imgBlobToSave = S.persistBlob || S.baseBlob;
-      if (hasPendingImg && imgBlobToSave) {
+      if (canSaveImg && imgBlobToSave) {
         store.put({ imageBlob: imgBlobToSave, w: S.w, h: S.h, updatedAt: Date.now() }, IDB_IMG_KEY);
         store.delete(IDB_KEY);
       }
-      if (hasPendingMask && (!hasPendingImg || imgBlobToSave)) {
+      if (canSaveMask && (!hasPendingImg || imgBlobToSave)) {
         store.put(buildMaskPersistRecord(), IDB_MASK_KEY);
       }
       tx.commit?.();

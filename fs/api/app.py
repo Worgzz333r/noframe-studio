@@ -164,6 +164,11 @@ async def host_and_csrf_guard(request: Request, call_next):
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("X-Frame-Options", "DENY")
     response.headers.setdefault("Content-Security-Policy", "frame-ancestors 'none'")
+    if request.method.upper() == "GET" and request.url.path == "/api/health":
+        response.headers.setdefault("Access-Control-Allow-Origin", "*")
+        response.headers.setdefault("Cross-Origin-Resource-Policy", "cross-origin")
+    else:
+        response.headers.setdefault("Cross-Origin-Resource-Policy", "same-origin")
     if request.url.path == "/" or request.url.path.startswith(("/js/", "/css/")):
         response.headers.setdefault("Cache-Control", "no-cache")
     return response

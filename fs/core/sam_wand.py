@@ -93,8 +93,8 @@ def reset_sessions() -> None:
         _decoder_sess = None
         _active_model_name = None
         _session_gen += 1
-    with _cache_lock:
-        _emb_cache.clear()
+        with _cache_lock:
+            _emb_cache.clear()
 
 
 def active_model_name() -> str | None:
@@ -200,11 +200,11 @@ def encode_image(image_bytes: bytes, image_key: str, orig_w: int = 0, orig_h: in
     with _session_lock:
         if _session_gen != gen:
             raise RuntimeError("SAM model changed during encoding — please retry")
-    with _cache_lock:
-        _emb_cache[image_key] = (target_w, target_h, gen, emb_tuple)
-        _emb_cache.move_to_end(image_key)
-        while len(_emb_cache) > _MAX_CACHED_IMAGES:
-            _emb_cache.popitem(last=False)
+        with _cache_lock:
+            _emb_cache[image_key] = (target_w, target_h, gen, emb_tuple)
+            _emb_cache.move_to_end(image_key)
+            while len(_emb_cache) > _MAX_CACHED_IMAGES:
+                _emb_cache.popitem(last=False)
 
     return {"ok": True, "image_key": image_key, "w": target_w, "h": target_h, "cached": False}
 
@@ -338,7 +338,9 @@ def segment_prompt(
     _, dec, cur_gen = _ensure_sessions()
     if emb_gen != cur_gen:
         with _cache_lock:
-            _emb_cache.pop(image_key, None)
+            cur_entry = _emb_cache.get(image_key)
+            if cur_entry is not None and cur_entry[2] == emb_gen:
+                _emb_cache.pop(image_key, None)
         raise KeyError(image_key)
     iou_scores, pred_masks, _ = dec.run(
         None,

@@ -41,7 +41,7 @@ async def post_env_install_comfy(body: ComfyInstallBody | None = Body(default=No
         return {"ok": True, "job": job}
     except env_installer.InstallConflictError as exc:
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=409)
-    except (ValueError, RuntimeError) as exc:
+    except (ValueError, RuntimeError, OSError) as exc:
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
 
 
@@ -56,7 +56,7 @@ async def post_env_install_llm(body: LlmInstallBody | None = Body(default=None))
         return {"ok": True, "job": job}
     except env_installer.InstallConflictError as exc:
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=409)
-    except (ValueError, RuntimeError) as exc:
+    except (ValueError, RuntimeError, OSError) as exc:
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
 
 

@@ -702,7 +702,8 @@ def post_service_action(svc: str, action: str):
     if svc not in ("comfy", "llm") or action not in ("start", "stop", "restart"):
         return JSONResponse({"error": "invalid_service_or_action"}, status_code=400)
     if svc == "comfy" and action in ("start", "restart"):
-        comfy_ready, comfy_missing = _comfy_readiness(comfy.check_comfy_online())
+        comfy_online_check = False if action == "restart" else comfy.check_comfy_online()
+        comfy_ready, comfy_missing = _comfy_readiness(comfy_online_check)
         if not comfy_ready:
             msg = (
                 "ComfyUI engine is not installed or Python runtime is missing — install ComfyUI in Settings first."
@@ -711,7 +712,8 @@ def post_service_action(svc: str, action: str):
             )
             return JSONResponse({"ok": False, "error": comfy_missing, "message": msg}, status_code=409)
     if svc == "llm" and action in ("start", "restart"):
-        llm_ready, llm_missing = _llm_readiness(comfy.check_llm_online())
+        llm_online_check = False if action == "restart" else comfy.check_llm_online()
+        llm_ready, llm_missing = _llm_readiness(llm_online_check)
         if not llm_ready:
             msg = (
                 "llama.cpp (llama-server.exe) is not installed — install it in Settings first."
@@ -827,8 +829,8 @@ def put_config(body: ConfigUpdateBody):
                     },
                     status_code=409,
                 )
-    if "history_limit" in patch:
-        new_lim = int(patch["history_limit"])
+    if "history_limit" in patch or output_dir_changing:
+        new_lim = int(patch["history_limit"]) if "history_limit" in patch else config.history_limit()
         if new_lim < 0:
             return JSONResponse({"ok": False, "error": "history_limit must be >= 0"}, status_code=400)
         non_bm_count = (

@@ -41,10 +41,13 @@ if exist "%~dp0tools\uv.exe" (
       echo [1/3] Existing .venv is broken - recreating via uv ...
       rmdir /s /q ".venv"
     )
+  ) else if exist ".venv" (
+    echo [1/3] Existing .venv is incomplete - recreating via uv ...
+    rmdir /s /q ".venv"
   )
   if not exist ".venv\Scripts\python.exe" (
     echo [1/3] Creating isolated Python 3.12 runtime via uv ...
-    "%~dp0tools\uv.exe" venv "%~dp0.venv" --python 3.12 --seed --python-preference only-managed
+    "%~dp0tools\uv.exe" venv "%~dp0.venv" --clear --python 3.12 --seed --python-preference only-managed
     if errorlevel 1 (
       echo [ERROR] Failed to create .venv via uv.
       goto fail
@@ -84,6 +87,16 @@ if not defined SYS_PY (
   goto fail
 )
 
+if exist ".venv\Scripts\python.exe" (
+  ".venv\Scripts\python.exe" -c "import sys" >nul 2>&1
+  if errorlevel 1 (
+    echo [1/3] Existing .venv is broken - recreating ...
+    rmdir /s /q ".venv"
+  )
+) else if exist ".venv" (
+  echo [1/3] Existing .venv is incomplete - recreating ...
+  rmdir /s /q ".venv"
+)
 if not exist ".venv\Scripts\python.exe" (
   echo [1/3] Creating virtual environment in .venv ...
   %SYS_PY% -m venv .venv

@@ -18,9 +18,13 @@ let pillDirty = false;
 let sliderDirty = false;
 let pillEditSeq = 0;
 let sliderEditSeq = 0;
+let pillDraftSessionSeq = 0;
+let sliderDraftSessionSeq = 0;
 let pillSaveInFlight = null;
+let pillCreateInFlight = false;
 let pillSaveSeq = 0;
 let sliderSaveInFlight = null;
+let sliderCreateInFlight = false;
 let sliderSaveSeq = 0;
 let pillAutocompletePreparing = false;
 let sliderAutocompletePreparing = false;
@@ -201,6 +205,7 @@ function computeScaleVals(minV, maxV, stepV) {
   }
   const n = Math.round((hi - lo) / st) + 1;
   if (n < 1 || n > 9) return [];
+  if (Math.abs((hi - lo) / st - Math.round((hi - lo) / st)) > 1e-6) return [];
   const out = [];
   for (let i = 0; i < n; i++) {
     out.push(Math.round((lo + i * st) * 1e6) / 1e6);
@@ -393,6 +398,7 @@ function renderPillsList() {
 }
 
 function populatePillForm(pill) {
+  pillDraftSessionSeq += 1;
   const badge = document.getElementById('pill-editor-badge');
   const saveLbl = document.getElementById('btn-save-pill-label');
   const delOneBtn = document.getElementById('btn-pill-delete-one');
@@ -555,12 +561,16 @@ async function autoSavePillDraft({ keepalive = false } = {}) {
   const url = activePillId ? `/api/pills/${encodeURIComponent(activePillId)}` : '/api/pills';
   const method = activePillId ? 'PUT' : 'POST';
   if (keepalive) {
+    if (!activePillId && pillCreateInFlight) return null;
+    if (!activePillId) pillCreateInFlight = true;
     // Page is unloading: fire-and-forget keepalive request, no response handling
     try {
       fetch(url, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload), keepalive: true }).catch(() => {});
     } catch (_) {}
     return null;
   }
+  const isCreate = !activePillId;
+  if (isCreate) pillCreateInFlight = true;
   // Snapshot target and edit sequence so an in-flight request never clobbers
   // a newly switched or newly edited form
   const wasTarget = activePillId;
@@ -585,6 +595,7 @@ async function autoSavePillDraft({ keepalive = false } = {}) {
       console.warn('[studio auto-save pill]', err);
       return null;
     } finally {
+      if (isCreate) pillCreateInFlight = false;
       if (pillSaveInFlight === run) pillSaveInFlight = null;
     }
   })();
@@ -638,6 +649,7 @@ async function autocompletePillForm() {
 
   const targetPillId = activePillId;
   const seqAtStart = pillEditSeq;
+  const sessionAtStart = pillDraftSessionSeq;
   pillAutocompletePreparing = true;
   const pillBtn = document.getElementById('btn-pill-complete');
   if (pillBtn) pillBtn.disabled = true;
@@ -652,7 +664,7 @@ async function autocompletePillForm() {
     syncPillBusyUI();
   }
   if (!llmCheck?.ready) return;
-  if (activePillId !== targetPillId || pillEditSeq !== seqAtStart) return;
+  if (activePillId !== targetPillId || pillDraftSessionSeq !== sessionAtStart) return;
 
   const job = { id: targetPillId, seq: seqAtStart, updateLabel, updateText, updateTip, llmName };
   pillInFlight = job;
@@ -669,7 +681,7 @@ async function autocompletePillForm() {
     prev_text: prevText,
   };
   const applyPillAutocompleteResult = async (res) => {
-    const stillViewing = activePillId === targetPillId && (targetPillId !== null || pillEditSeq === seqAtStart);
+    const stillViewing = activePillId === targetPillId && (targetPillId !== null || pillDraftSessionSeq === sessionAtStart);
     if (stillViewing) {
       if (updateLabel && res.label && nameEl) {
         nameEl.value = res.label;
@@ -902,6 +914,7 @@ function updateDriftBadge() {
 }
 
 function populateSliderForm(sl) {
+  sliderDraftSessionSeq += 1;
   const badge = document.getElementById('slider-editor-badge');
   const saveLbl = document.getElementById('btn-save-slider-label');
   const delOneBtn = document.getElementById('btn-slider-delete-one');
@@ -1083,11 +1096,15 @@ async function autoSaveSliderDraft({ keepalive = false } = {}) {
   const url = activeSliderId ? `/api/sliders/${encodeURIComponent(activeSliderId)}` : '/api/sliders';
   const method = activeSliderId ? 'PUT' : 'POST';
   if (keepalive) {
+    if (!activeSliderId && sliderCreateInFlight) return null;
+    if (!activeSliderId) sliderCreateInFlight = true;
     try {
       fetch(url, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload), keepalive: true }).catch(() => {});
     } catch (_) {}
     return null;
   }
+  const isCreate = !activeSliderId;
+  if (isCreate) sliderCreateInFlight = true;
   const wasTarget = activeSliderId;
   const seqAtStart = sliderEditSeq;
   const mySaveSeq = ++sliderSaveSeq;
@@ -1108,6 +1125,7 @@ async function autoSaveSliderDraft({ keepalive = false } = {}) {
       console.warn('[studio auto-save slider]', err);
       return null;
     } finally {
+      if (isCreate) sliderCreateInFlight = false;
       if (sliderSaveInFlight === run) sliderSaveInFlight = null;
     }
   })();
@@ -1189,6 +1207,7 @@ async function autocompleteSliderForm() {
 
   const targetSliderId = activeSliderId;
   const seqAtStart = sliderEditSeq;
+  const sessionAtStart = sliderDraftSessionSeq;
   sliderAutocompletePreparing = true;
   const slBtn = document.getElementById('btn-slider-complete');
   if (slBtn) slBtn.disabled = true;
@@ -1203,7 +1222,7 @@ async function autocompleteSliderForm() {
     syncSliderBusyUI();
   }
   if (!llmCheck?.ready) return;
-  if (activeSliderId !== targetSliderId || sliderEditSeq !== seqAtStart) return;
+  if (activeSliderId !== targetSliderId || sliderDraftSessionSeq !== sessionAtStart) return;
 
   const llmName = getLlmDisplayName();
   const slDefKey = stepKey(slVals.reduce((best, cur) => (Math.abs(cur - payload.default) < Math.abs(best - payload.default) ? cur : best), slVals[0] ?? 0));
@@ -1224,7 +1243,7 @@ async function autocompleteSliderForm() {
       showToast('All unlocked steps and fields are already filled', 'info', 2500);
       return;
     }
-    const stillViewing = activeSliderId === targetSliderId && (targetSliderId !== null || sliderEditSeq === seqAtStart);
+    const stillViewing = activeSliderId === targetSliderId && (targetSliderId !== null || sliderDraftSessionSeq === sessionAtStart);
     if (stillViewing) {
       if (updateTip && res.tip && tipEl) {
         tipEl.value = res.tip;
@@ -1716,11 +1735,14 @@ export async function handleStudioAction(action, el, ev) {
         const res = await apiFetch('/api/pills/delete', { method: 'POST', json: { ids } });
         selectedPillIds.clear();
         pillsData = res.items || [];
-        if (!pillsData.some((p) => p.id === activePillId)) {
+        const deletedActive = activePillId !== null && ids.includes(activePillId);
+        if (deletedActive) {
           activePillId = pillsData[0]?.id || null;
         }
         renderPillsList();
-        populatePillForm(pillsData.find((p) => p.id === activePillId) || null);
+        if (deletedActive) {
+          populatePillForm(pillsData.find((p) => p.id === activePillId) || null);
+        }
         showToast(`Deleted ${res.deleted} prompt pill(s)`, 'ok', 2200);
       } catch (err) {
         showToast(`Bulk delete failed: ${err.message}`, 'err', 3000);
@@ -1877,11 +1899,14 @@ export async function handleStudioAction(action, el, ev) {
         const res = await apiFetch('/api/sliders/delete', { method: 'POST', json: { ids } });
         selectedSliderIds.clear();
         slidersData = res.items || [];
-        if (!slidersData.some((s) => s.id === activeSliderId)) {
+        const deletedActive = activeSliderId !== null && ids.includes(activeSliderId);
+        if (deletedActive) {
           activeSliderId = slidersData[0]?.id || null;
         }
         renderSlidersList();
-        populateSliderForm(slidersData.find((s) => s.id === activeSliderId) || null);
+        if (deletedActive) {
+          populateSliderForm(slidersData.find((s) => s.id === activeSliderId) || null);
+        }
         showToast(`Deleted ${res.deleted} slider(s)`, 'ok', 2200);
       } catch (err) {
         showToast(`Bulk delete failed: ${err.message}`, 'err', 3000);

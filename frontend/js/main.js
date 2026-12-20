@@ -73,7 +73,7 @@ function updateTabSlider(btnEl) {
   slider.style.width = `${btnEl.offsetWidth}px`;
 }
 
-export function switchTab(tabKey, { animate = true } = {}) {
+export function switchTab(tabKey, { animate = true, skipSettingsReload = false } = {}) {
   if (!TAB_PAGES[tabKey]) return;
   closeAllDropdowns();
   delete document.documentElement.dataset.initTab;
@@ -130,8 +130,8 @@ export function switchTab(tabKey, { animate = true } = {}) {
     }
   } catch (_) {}
   if (tabKey === 'qwen' && prevTab !== 'qwen') {
-    const shouldReloadSettings = prevTab === 'settings' || state.settingsResetPending;
-    if (state.settingsResetPending) setState({ settingsResetPending: false });
+    const shouldReloadSettings = !skipSettingsReload && (prevTab === 'settings' || state.settingsResetPending);
+    if (state.settingsResetPending && !skipSettingsReload) setState({ settingsResetPending: false });
     flushPromise
       .catch(() => {})
       .then(() => refreshEditCatalogs({ reloadSettings: shouldReloadSettings }));

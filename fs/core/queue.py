@@ -465,7 +465,14 @@ class JobQueue:
                     }
                 cur = self._current
                 if cur is not None and str(cur.get("job_id")) == probe_job_id:
-                    if outcome == "done" and finish_res is not None:
+                    if self._stop_requested:
+                        to_cleanup = cur
+                        self._current = None
+                        self._progress_pct = 0
+                        self._phase = ""
+                        self._stop_requested = False
+                        dropped += 1
+                    elif outcome == "done" and finish_res is not None:
                         recovered_done += 1
                         payload = self._make_job_done_payload(cur, finish_res)
                         self._last_done = payload
@@ -519,13 +526,18 @@ class JobQueue:
         }
 
     def start(self, *, recover_async: bool = True) -> None:
+        need_sync_recover = False
         with self._lock:
             if self._thread is not None and self._thread.is_alive():
                 return
             self._stop_event.clear()
             self._load_unlocked()
-            if not recover_async:
-                self.recover_on_start(already_loaded=True)
+            need_sync_recover = not recover_async
+        if need_sync_recover:
+            self.recover_on_start(already_loaded=True)
+        with self._lock:
+            if self._stop_event.is_set() or (self._thread is not None and self._thread.is_alive()):
+                return
             self._thread = threading.Thread(
                 target=self._worker_entry,
                 args=(recover_async,),
@@ -553,7 +565,8 @@ class JobQueue:
         th = self._thread
         if th is not None and th.is_alive():
             th.join(timeout=timeout)
-        self._thread = None
+        if th is None or not th.is_alive():
+            self._thread = None
 
     # ---------------- Queue Mutations ----------------
 
@@ -1052,6 +1065,7 @@ class JobQueue:
                     # Distinguish offline/connection-refused ComfyUI on recovered jobs vs repeated errors
                     is_conn_err = (
                         isinstance(exc, (urllib.error.URLError, ConnectionRefusedError, ConnectionResetError))
+                        and not isinstance(exc, urllib.error.HTTPError)
                         and not isinstance(exc, TimeoutError)
                         and "timed out" not in str(exc).lower()
                     )
@@ -1107,6 +1121,11 @@ class JobQueue:
                                     )
                     except (RuntimeError, pipeline.JobInterruptedError):
                         raise
+                    except urllib.error.HTTPError as exc:
+                        consecutive_finish_errors += 1
+                        print(f"[QUEUE] final check_and_finish HTTP error ({consecutive_finish_errors}): {exc}", flush=True)
+                        if consecutive_finish_errors >= 4:
+                            raise RuntimeError(f"Failed to finish generation: {exc}")
                     except Exception:
                         # ComfyUI offline or unreachable — keep waiting
                         pass

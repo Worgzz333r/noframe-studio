@@ -1270,6 +1270,100 @@ class TestAuditRegressions(unittest.TestCase):
             self.assertEqual(r4["gpu_name"], "Test GPU")
             self.assertEqual(m_smi.call_count, 2)
 
+    def test_dec20_audit_regressions(self) -> None:
+        import io
+        from PIL import Image
+        from fs.api import routes_edit, routes_system
+        from fs.core import comfy, config, enhancer, history, sliders
+
+        # 1. enhancer.complete_slider raises RuntimeError when both attempts return CJK
+        cjk_resp = {"choices": [{"message": {"content": '{"tip":"ok","lock":"中文","uc":"bad","steps":{"1":"a"}}'}}]}
+        with mock.patch.object(comfy, "api", return_value=cjk_resp):
+            with self.assertRaises(RuntimeError):
+                enhancer.complete_slider(
+                    label="Mood",
+                    tip="",
+                    min_val=0.0,
+                    max_val=1.0,
+                    step=1.0,
+                    default=0.0,
+                    steps={},
+                    lock="",
+                    uc="",
+                )
+
+        # 2. config refuses to wipe corrupted app_config.json and rejects float('inf')
+        with tempfile.TemporaryDirectory() as tmp:
+            bad_cfg = Path(tmp) / "app_config.json"
+            bad_cfg.write_text("{broken json", encoding="utf-8")
+            with (
+                mock.patch.object(config, "APP_CONFIG_PATH", bad_cfg),
+                mock.patch.object(config, "_CONFIG_CACHE", None),
+                mock.patch.object(config, "_CONFIG_LOAD_OK", False),
+            ):
+                config._load()
+                with self.assertRaises(ValueError):
+                    config.save_app_config({"history_limit": 5})
+                self.assertEqual(bad_cfg.read_text(encoding="utf-8"), "{broken json")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            good_cfg = Path(tmp) / "app_config.json"
+            good_cfg.write_text("{}", encoding="utf-8")
+            with (
+                mock.patch.object(config, "APP_CONFIG_PATH", good_cfg),
+                mock.patch.object(config, "_CONFIG_CACHE", {}),
+                mock.patch.object(config, "_CONFIG_LOAD_OK", True),
+            ):
+                with self.assertRaises(ValueError):
+                    config.save_app_config({"download_speed_limit_mbps": float("inf")})
+
+        # 3. put_config requires confirmation when changing output_dir with history_limit > 0
+        with tempfile.TemporaryDirectory() as tmp:
+            target_dir = Path(tmp) / "new_hist"
+            target_dir.mkdir(parents=True, exist_ok=True)
+            body = routes_system.ConfigUpdateBody(output_dir=str(target_dir), confirm=False)
+            with (
+                mock.patch.object(config, "history_dir", return_value=str(Path(tmp) / "old_hist")),
+                mock.patch.object(config, "history_limit", return_value=10),
+                mock.patch.object(history, "count_non_bookmarked_in_dir", return_value=25),
+            ):
+                res = routes_system.put_config(body)
+            self.assertTrue(res["requires_confirm"])
+            self.assertEqual(res["will_delete_count"], 15)
+
+        # 4. CMYK JPEG upload converts cleanly to valid PNG
+        cmyk_buf = io.BytesIO()
+        Image.new("CMYK", (16, 16), (0, 255, 255, 0)).save(cmyk_buf, format="JPEG")
+        out_png = routes_edit._validate_and_normalize_image_bytes(cmyk_buf.getvalue(), "image")
+        with Image.open(io.BytesIO(out_png)) as im:
+            self.assertEqual(im.format, "PNG")
+            self.assertEqual(im.mode, "RGB")
+
+        # 5. sliders.sanitize preserves non-canonical numeric step keys
+        sanitized = sliders.sanitize(
+            [
+                {
+                    "id": "sl_test",
+                    "label": "Temp",
+                    "min": -2,
+                    "max": 2,
+                    "step": 1,
+                    "default": 0,
+                    "steps": {"-2.0": "very cool", "1.0": "warm", "+2": "hot"},
+                }
+            ]
+        )
+        self.assertEqual(sanitized[0]["steps"], {"-2": "very cool", "1": "warm", "2": "hot"})
+
+        # 6. history._save_image_copy transcodes JPEG to valid PNG bytes when fmt="png"
+        with tempfile.TemporaryDirectory() as tmp:
+            src_jpg = Path(tmp) / "src.jpg"
+            Image.new("RGB", (12, 12), (10, 20, 30)).save(src_jpg, format="JPEG")
+            saved = history._save_image_copy(str(src_jpg), Path(tmp) / "out", "item1", fmt="png")
+            self.assertIsNotNone(saved)
+            with Image.open(saved) as im:
+                self.assertEqual(im.format, "PNG")
+
 
 if __name__ == "__main__":
     unittest.main()

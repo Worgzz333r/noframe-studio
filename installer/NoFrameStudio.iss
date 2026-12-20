@@ -353,7 +353,7 @@ begin
     UpdateEngineHints;
   if CurPageID = wpFinished then
   begin
-    if not HasVenvReady then
+    if (not HasVenvReady) and (not WizardSilent) then
     begin
       MsgBox(
         'Python runtime setup did not complete (internet connection or antivirus may have blocked uv/PyPI).' + #13#10 + #13#10 +
@@ -373,6 +373,11 @@ begin
   Result := True;
   while CheckForMutexes('NoFrameStudioTrayMutex') or CheckForMutexes('FilthyStudiosTrayMutex') do
   begin
+    if WizardSilent then
+    begin
+      Result := False;
+      Exit;
+    end;
     if MsgBox(
       'NoFrame Studio is currently running in the background.' + #13#10 + #13#10 +
       'Please right-click the NoFrame Studio tray icon and select Quit, then click Retry.',
@@ -445,6 +450,11 @@ begin
   Result := True;
   while CheckForMutexes('NoFrameStudioTrayMutex') or CheckForMutexes('FilthyStudiosTrayMutex') do
   begin
+    if UninstallSilent then
+    begin
+      Result := False;
+      Exit;
+    end;
     if MsgBox(
       'NoFrame Studio is currently running in the background.' + #13#10 + #13#10 +
       'Please right-click the NoFrame Studio tray icon and select Quit, then click Retry.',

@@ -321,7 +321,14 @@ def _save_image_copy(src: str | None, folder: Path, base: str, suffix: str = "",
         with Image.open(src) as im:
             im.save(dst, format="WEBP", quality=95)
     else:
-        shutil.copyfile(src, dst)
+        from PIL import Image
+
+        with Image.open(src) as im:
+            if (im.format or "").upper() == "PNG":
+                shutil.copyfile(src, dst)
+            else:
+                out_im = im if im.mode in ("1", "L", "LA", "P", "RGB", "RGBA", "I", "I;16") else im.convert("RGB")
+                out_im.save(dst, format="PNG")
     return str(dst)
 
 
@@ -534,7 +541,10 @@ def get_record_detail(gen_id: str) -> dict[str, Any] | None:
         return None
 
     p = normalize_params(rec.get("params") or {})
-    refs_files = [rf for rf in (rec.get("refs_files") or []) if rf and os.path.isfile(str(rf))]
+    raw_refs = list(rec.get("refs_files") or [])
+    has_ref2 = len(raw_refs) >= 1 and bool(raw_refs[0]) and os.path.isfile(str(raw_refs[0]))
+    has_ref3 = len(raw_refs) >= 2 and bool(raw_refs[1]) and os.path.isfile(str(raw_refs[1]))
+    refs_files = [rf for rf in raw_refs if rf and os.path.isfile(str(rf))]
     has_out = bool(rec.get("out") and os.path.isfile(str(rec["out"])))
     has_raw = bool(rec.get("raw") and os.path.isfile(str(rec["raw"])))
     has_ref = bool(rec.get("ref") and os.path.isfile(str(rec["ref"])))
@@ -553,9 +563,13 @@ def get_record_detail(gen_id: str) -> dict[str, Any] | None:
     src_id = rec.get("source_gen_id")
     source_gen_seq = None
     if src_id:
+        vis_src_idx = 0
         for idx, r in enumerate(all_recs):
+            is_vis_r = bool(r.get("out") and os.path.isfile(str(r["out"])))
+            if is_vis_r:
+                vis_src_idx += 1
             if r.get("id") == src_id:
-                source_gen_seq = idx + 1
+                source_gen_seq = vis_src_idx if is_vis_r else (idx + 1)
                 break
 
     return {
@@ -581,8 +595,8 @@ def get_record_detail(gen_id: str) -> dict[str, Any] | None:
             "raw": f"/media/history/{rec['id']}/raw" if has_raw else None,
             "ref": f"/media/history/{rec['id']}/ref" if has_ref else None,
             "mask": f"/media/history/{rec['id']}/mask" if has_mask else None,
-            "ref2": f"/media/history/{rec['id']}/ref2" if len(refs_files) >= 1 else None,
-            "ref3": f"/media/history/{rec['id']}/ref3" if len(refs_files) >= 2 else None,
+            "ref2": f"/media/history/{rec['id']}/ref2" if has_ref2 else None,
+            "ref3": f"/media/history/{rec['id']}/ref3" if has_ref3 else None,
             "thumb": f"/media/history/{rec['id']}/thumb" if has_out else None,
         },
     }

@@ -50,6 +50,7 @@ let hadExplicitInitHash = false;
 let firstRunAutofocusEvaluated = false;
 let lastRenderedEnvSig = '';
 const serviceTransition = { comfy: null, llm: null }; // 'starting' | 'restarting' | 'stopping' | null
+const serviceTransitionSawDown = { comfy: false, llm: false };
 
 export function setInitialUrlHadHash(flag) {
   hadExplicitInitHash = Boolean(flag);
@@ -315,15 +316,31 @@ export function renderSystemStats(stats) {
   const llmPort = extractPortLabel(stats.llm_url || currentConfig?.llm_url, '8081');
   const prevComfyOnline = state.system?.comfy_online;
 
-  if (stats.comfy_online === true && (serviceTransition.comfy === 'starting' || serviceTransition.comfy === 'restarting')) {
+  if (serviceTransition.comfy === 'restarting' && stats.comfy_online === false) {
+    serviceTransitionSawDown.comfy = true;
+  }
+  if (
+    stats.comfy_online === true &&
+    (serviceTransition.comfy === 'starting' || (serviceTransition.comfy === 'restarting' && serviceTransitionSawDown.comfy))
+  ) {
     serviceTransition.comfy = null;
+    serviceTransitionSawDown.comfy = false;
   } else if (stats.comfy_online === false && serviceTransition.comfy === 'stopping') {
     serviceTransition.comfy = null;
+    serviceTransitionSawDown.comfy = false;
   }
-  if (stats.llm_online === true && (serviceTransition.llm === 'starting' || serviceTransition.llm === 'restarting')) {
+  if (serviceTransition.llm === 'restarting' && stats.llm_online === false) {
+    serviceTransitionSawDown.llm = true;
+  }
+  if (
+    stats.llm_online === true &&
+    (serviceTransition.llm === 'starting' || (serviceTransition.llm === 'restarting' && serviceTransitionSawDown.llm))
+  ) {
     serviceTransition.llm = null;
+    serviceTransitionSawDown.llm = false;
   } else if (stats.llm_online === false && serviceTransition.llm === 'stopping') {
     serviceTransition.llm = null;
+    serviceTransitionSawDown.llm = false;
   }
 
   if (state.system) {
@@ -2137,8 +2154,6 @@ export function renderQuickSetupCard() {
   if (qs.setupIncomplete) {
     quickSetupSessionActive = true;
     quickSetupManualDismissed = false;
-  } else if (qs.comfyOnline && !qs.coreRunning && !qs.llmRunning) {
-    quickSetupSessionActive = false;
   }
   const shouldHide = quickSetupManualDismissed || (!qs.setupIncomplete && !quickSetupSessionActive);
   if (shouldHide) {
@@ -2267,15 +2282,7 @@ export function renderQuickSetupCard() {
       ? '<span class="fs-qs-badge is-ok">3 / 3 Ready</span>'
       : `<span class="fs-qs-badge ${qs.comfyInstalled ? 'is-missing' : 'is-wait'}">${qs.reqReadyCount} / 3 Ready</span>`;
   let s2Body = '';
-  if (!qs.comfyInstalled) {
-    s2Body = `
-      <p class="fs-qs-hint">Requires Qwen 2.1 UNET, Qwen3-VL CLIP, and VAE (~${esc(qs.reqMissingGb)} GB).</p>
-      <div class="fs-qs-actions">
-        <button type="button" disabled title="Install ComfyUI in Step 1 first" class="btn btn-sm btn-secondary text-xs !h-7 !px-3">Download Required Pack (~${esc(qs.reqMissingGb)} GB)</button>
-        <button type="button" data-action="settings-jump" data-section="models" class="btn btn-sm btn-ghost text-xs !h-7 btn-compact">Customize →</button>
-      </div>
-    `;
-  } else if (qs.activeDl) {
+  if (qs.activeDl) {
     const dl = qs.activeDl;
     const pct = Math.max(0, Math.min(100, Number(dl.pct || 0)));
     const bytesTxt = formatDownloadBytes(dl);
@@ -2294,6 +2301,14 @@ export function renderQuickSetupCard() {
         ${canAct ? `<button type="button" data-action="model-download-pause" data-dl-id="${esc(dl.id)}" class="btn btn-sm btn-secondary text-xs !h-7 !px-2.5">Pause</button>` : ''}
         ${dl.status !== 'cancelling' ? `<button type="button" data-action="model-download-cancel" data-dl-id="${esc(dl.id)}" class="btn btn-sm btn-secondary fs-dl-cancel-btn text-xs !h-7 !px-2.5">Cancel</button>` : ''}
         <button type="button" data-action="settings-jump" data-section="models" class="btn btn-sm btn-ghost text-xs !h-7 btn-compact">Details →</button>
+      </div>
+    `;
+  } else if (!qs.comfyInstalled && !qs.pausedDl) {
+    s2Body = `
+      <p class="fs-qs-hint">Requires Qwen 2.1 UNET, Qwen3-VL CLIP, and VAE (~${esc(qs.reqMissingGb)} GB).</p>
+      <div class="fs-qs-actions">
+        <button type="button" disabled title="Install ComfyUI in Step 1 first" class="btn btn-sm btn-secondary text-xs !h-7 !px-3">Download Required Pack (~${esc(qs.reqMissingGb)} GB)</button>
+        <button type="button" data-action="settings-jump" data-section="models" class="btn btn-sm btn-ghost text-xs !h-7 btn-compact">Customize →</button>
       </div>
     `;
   } else if (qs.pausedDl) {
@@ -2572,6 +2587,10 @@ function syncNonTextControlsFromConfig(cfg) {
   setSegmentedSelected('set-retention-seg', lim);
   const fmt = (cfg.save_format || 'png').toLowerCase();
   setSegmentedSelected('set-format-seg', fmt);
+  const autoComfyEl = document.getElementById('cfg-auto-comfy');
+  if (autoComfyEl) autoComfyEl.checked = Boolean(cfg.auto_start_comfy);
+  const autoLlmEl = document.getElementById('cfg-auto-llm');
+  if (autoLlmEl) autoLlmEl.checked = Boolean(cfg.auto_start_llm);
   updateVramProfileUI(String(cfg.vram_profile || '8gb').toLowerCase());
   updateDownloadSpeedUI(cfg.download_speed_limit_mbps);
 }
@@ -2608,8 +2627,25 @@ async function saveConfigPatch(patch, confirm = false) {
       return false;
     }
     if (res.config) {
-      if (!state.settingsDirty || 'comfy_dir' in patch || 'llm_dir' in patch || 'output_dir' in patch) {
+      const onlyDirPatch = Object.keys(patch || {}).every((k) =>
+        ['comfy_dir', 'llm_dir', 'output_dir', 'confirm'].includes(k),
+      );
+      if (!state.settingsDirty) {
         applyConfigToForm(res.config);
+      } else if (onlyDirPatch) {
+        currentConfig = { ...res.config };
+        if ('comfy_dir' in patch) {
+          const el = document.getElementById('cfg-comfy-dir');
+          if (el) el.value = res.config.comfy_dir || '';
+        }
+        if ('llm_dir' in patch) {
+          const el = document.getElementById('cfg-llm-dir');
+          if (el) el.value = res.config.llm_dir || '';
+        }
+        if ('output_dir' in patch) {
+          const el = document.getElementById('cfg-output-dir');
+          if (el) el.value = res.config.output_dir || '';
+        }
       } else {
         currentConfig = { ...res.config };
         syncNonTextControlsFromConfig(res.config);
@@ -2834,6 +2870,7 @@ async function handleServiceAction(svc, action) {
   const label = svc === 'comfy' ? 'ComfyUI' : 'LLM Sidecar';
   const prevErr = lastPreflightData?.service_errors?.[svc] || '';
   serviceTransition[svc] = action === 'restart' ? 'restarting' : action === 'start' ? 'starting' : 'stopping';
+  serviceTransitionSawDown[svc] = false;
   if (state.system) renderSystemStats({ ...state.system });
   renderQuickSetupCard();
 

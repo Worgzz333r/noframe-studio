@@ -150,6 +150,7 @@ export function connectSSE(handlers = {}) {
   });
 
   es.onerror = () => {
+    const isClosed = es.readyState === EventSource.CLOSED;
     const shouldToast = state.sseConnected || !hadInitialError;
     if (state.sseConnected) {
       hadDisconnect = true;
@@ -162,6 +163,13 @@ export function connectSSE(handlers = {}) {
         lastDisconnectToastAt = now;
         showToast(t('sse.disconnected'), 'warn', 2800);
       }
+    }
+    if (isClosed && sseSource === es) {
+      es.close();
+      sseSource = null;
+      setTimeout(() => {
+        if (!sseSource) connectSSE(handlers);
+      }, 2500);
     }
   };
 

@@ -1209,7 +1209,7 @@ class TestModelsManager(unittest.TestCase):
     def test_curl_limit_invocation_and_header_parsing_helpers(self) -> None:
         self.assertEqual(
             [models_manager._compute_curl_limit_mbps(0, True, s) for s in range(6)],
-            [0.0, 25.0, 12.0, 8.0, 5.0, 3.0],
+            [18.0, 12.0, 8.0, 5.0, 3.0, 3.0],
         )
         self.assertEqual(
             [models_manager._compute_curl_limit_mbps(0, False, s) for s in range(6)],
@@ -1378,12 +1378,13 @@ class TestModelsManager(unittest.TestCase):
                 )
             self.assertEqual(st, "ok")
             self.assertEqual(len(drop_cmds), 2)
-            self.assertNotIn("--limit-rate", drop_cmds[0])
+            self.assertIn("--limit-rate", drop_cmds[0])
+            self.assertEqual(drop_cmds[0][drop_cmds[0].index("--limit-rate") + 1], "18432K")
             self.assertIn("--limit-rate", drop_cmds[1])
-            self.assertEqual(drop_cmds[1][drop_cmds[1].index("--limit-rate") + 1], "25600K")
+            self.assertEqual(drop_cmds[1][drop_cmds[1].index("--limit-rate") + 1], "12288K")
             self.assertEqual(mgr._session_drop_step, 1)
 
-            # 3b. Subsequent download inherits session drop_step=1 (25 MB/s) instead of spiking back up
+            # 3b. Subsequent download inherits session drop_step=1 (12 MB/s) instead of spiking back up
             dest_fresh = dest_dir / "fresh.safetensors"
             part_fresh = dest_dir / "fresh.safetensors.part"
             fresh_cmds: list[list[str]] = []
@@ -1411,7 +1412,7 @@ class TestModelsManager(unittest.TestCase):
             self.assertEqual(st_f, "ok")
             self.assertEqual(len(fresh_cmds), 1)
             self.assertIn("--limit-rate", fresh_cmds[0])
-            self.assertEqual(fresh_cmds[0][fresh_cmds[0].index("--limit-rate") + 1], "25600K")
+            self.assertEqual(fresh_cmds[0][fresh_cmds[0].index("--limit-rate") + 1], "12288K")
             self.assertEqual(mgr._session_drop_step, 1)
 
             # 4. OSError launching curl.exe falls back seamlessly to _stream_http_to_part_urllib
@@ -1736,9 +1737,10 @@ class TestModelsManager(unittest.TestCase):
                 )
             self.assertEqual((st, cur_b, tot_b), ("ok", len(full), len(full)))
             self.assertEqual(len(cmds), 2)
-            self.assertNotIn("--limit-rate", cmds[0])
+            self.assertIn("--limit-rate", cmds[0])
+            self.assertEqual(cmds[0][cmds[0].index("--limit-rate") + 1], "18432K")
             self.assertIn("--limit-rate", cmds[1])
-            self.assertEqual(cmds[1][cmds[1].index("--limit-rate") + 1], "25600K")
+            self.assertEqual(cmds[1][cmds[1].index("--limit-rate") + 1], "12288K")
             self.assertEqual(mgr._session_drop_step, 0)
         finally:
             mgr.stop(timeout=2.0)
@@ -1821,8 +1823,8 @@ class TestModelsManager(unittest.TestCase):
                 )
             self.assertEqual((st, cur_b, tot_b), ("ok", len(full), len(full)))
             self.assertEqual(len(cmds), 2)
-            self.assertEqual(cmds[0][cmds[0].index("--limit-rate") + 1], "12288K")
-            self.assertEqual(cmds[1][cmds[1].index("--limit-rate") + 1], "25600K")
+            self.assertEqual(cmds[0][cmds[0].index("--limit-rate") + 1], "8192K")
+            self.assertEqual(cmds[1][cmds[1].index("--limit-rate") + 1], "12288K")
             self.assertEqual(mgr._session_drop_step, 1)
         finally:
             mgr.stop(timeout=2.0)
@@ -2938,6 +2940,62 @@ class TestModelsManager(unittest.TestCase):
                 )
             self.assertEqual(res, ("ok", len(payload), len(payload)))
             self.assertEqual(dest_p.read_bytes(), payload)
+        finally:
+            mgr.stop(timeout=2.0)
+            srv.shutdown()
+            srv.server_close()
+            th.join(timeout=2.0)
+
+    def test_chunked_downloader_wifi_adaptive_pacing_and_drop_backoff(self) -> None:
+        payload = os.urandom(20 * 1024)
+        sha = hashlib.sha256(payload).hexdigest()
+        srv, th, _rngs, url = self._start_chunked_server(
+            payload,
+            accept_ranges=True,
+            etag_sha=sha,
+            fail_range_once="bytes=8192-12287",
+        )
+        mgr = models_manager.ModelDownloadManager(allow_localhost_for_tests=True)
+        dest_dir = self._tmp / "chunked_wifi"
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        dest_p = dest_dir / "wifi.safetensors"
+        part_p = dest_dir / "wifi.safetensors.part"
+        rtt_vals = iter([2.0, 120.0, 120.0])
+        worker_names: list[str] = []
+        real_thread = threading.Thread
+
+        def _track_thread(*args, **kwargs):
+            name = kwargs.get("name") or ""
+            if name.startswith("fs-chunk-"):
+                worker_names.append(name)
+            return real_thread(*args, **kwargs)
+
+        try:
+            with (
+                mock.patch.object(models_manager, "_CHUNKED_MIN_BYTES", 1024),
+                mock.patch.object(models_manager, "_CHUNKED_CHUNK_BYTES", 4096),
+                mock.patch.object(models_manager, "_CHUNKED_WORKERS", 4),
+                mock.patch.object(models_manager, "_CHUNKED_WIFI_WORKERS", 2),
+                mock.patch.object(models_manager, "_RETRY_DELAYS_S", (0.01,)),
+                mock.patch.object(models_manager, "_is_wifi_default_route", return_value=True),
+                mock.patch.object(models_manager, "_get_default_gateway_ipv4", return_value=0x0101A8C0),
+                mock.patch.object(
+                    models_manager, "_ping_ipv4_rtt_ms", side_effect=lambda *_a, **_kw: next(rtt_vals, 120.0)
+                ),
+                mock.patch.object(models_manager.threading, "Thread", side_effect=_track_thread),
+            ):
+                res = mgr._stream_http_to_part_chunked(
+                    "dl_chunked_wifi",
+                    url,
+                    str(dest_dir),
+                    str(dest_p),
+                    str(part_p),
+                    threading.Event(),
+                )
+            self.assertEqual(res, ("ok", len(payload), len(payload)))
+            self.assertEqual(dest_p.read_bytes(), payload)
+            self.assertEqual(len(worker_names), 2)
+            self.assertGreaterEqual(mgr._session_drop_step, 1)
         finally:
             mgr.stop(timeout=2.0)
             srv.shutdown()

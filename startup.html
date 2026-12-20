@@ -334,6 +334,25 @@ async function probe(url, timeoutMs = 1500) {
   }
 }
 
+async function probeUiHealth(url, timeoutMs = 1500) {
+  const ctrl = new AbortController();
+  const tid = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const res = await fetch(url + '?_=' + Date.now(), {
+      mode: 'cors',
+      cache: 'no-store',
+      signal: ctrl.signal,
+    });
+    if (!res.ok) return false;
+    const data = await res.json();
+    return Boolean(data && data.app === 'noframe_studio');
+  } catch (_) {
+    return false;
+  } finally {
+    clearTimeout(tid);
+  }
+}
+
 async function pollComfy() {
   if (comfyProbing || redirecting) return;
   comfyProbing = true;
@@ -351,7 +370,7 @@ async function pollUi() {
   if (uiProbing || redirecting) return;
   uiProbing = true;
   try {
-    const uiUp = await probe(appHealthUrl, 1500);
+    const uiUp = await probeUiHealth(appHealthUrl, 1500);
     if (uiUp) {
       redirecting = true;
       if (timerId) clearInterval(timerId);
