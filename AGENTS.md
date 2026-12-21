@@ -65,8 +65,8 @@
    - **НЕ використовуй** у `frontend/index.html` або в JS нові arbitrary/opacity Tailwind-класи на кшталт `hover:bg-white/[0.06]`, `bg-[var(--fs-card)]/95`, `border-amber-400/25` тощо — їх немає у `frontend/css/tailwind.min.css`, і стилі просто не застосуються.
    - Усі нові візуальні стани, кольори, бейджі, ховери й анімації пиши звичайним CSS у `frontend/css/components.css` або `frontend/css/pages.css` через змінні `var(--fs-*)` з `tokens.css`.
 2. **Синхронізація пігулок/слайдерів із `Final Prompt` (`frontend/js/edit.js` та `fs/core/enhancer.py`):**
-   - Коли `Final Prompt` (`#final-prompt`) заповнений, вмикання/вимикання пігулок і рух слайдерів у `edit.js` викликають `syncAddonsInFinalPrompt()`, яка спочатку вичищає (`stripAddonsFromText`) усі відомі сніпети пігулок і фрази/lock слайдерів, а потім додає активні (`applyActiveAddonsToText`).
-   - На бекенді `enhancer.strip_addons()` обов'язково викликається перед передачею тексту в `Qwen3-VL 4B`, щоб вимкнені пігулки не «запікалися» повторно у відповіді LLM.
+   - `prompt.js` зберігає базовий текст окремо від `Final Prompt` з автоматично доданими фразами. При зміні модифікатора `syncAddonsInFinalPrompt()` збирає текст заново з відомої бази.
+   - Після правки всередині автоматичного суфікса редактор зберігає неоднозначний текст як авторський. Старі записи без `base_prompt` також зберігаються дослівно. Збіг із каталогом не дає підстав вирізати фразу.
    - `enhancer.enhance_prompt()` працює ізольовано лише з базовою інструкцією (системний промпт забороняє фіксувати нецільовий одяг, гладкість/чистоту шкіри, зачіску чи пропорції тіла), а активні пігулки й слайдери завжди додаються детерміновано після LLM через `assemble_prompt()` (`apply_pills()` та `apply_sliders()`).
 3. **`Load in Editor` з Library (`applyParamsToEditor` у `frontend/js/edit.js`):**
    - Заповнює обидва поля: `#prompt-input` (`detail.prompt_raw || ''`) і `#final-prompt` (`detail.prompt || ''`, через `preserveFinal: true`) зі скиданням `finalPromptManuallyEdited = false`. Щоб повернутися до перегенерації через `Auto-enhance`, користувач очищає `#final-prompt` кнопкою `Clear`.

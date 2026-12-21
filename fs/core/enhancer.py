@@ -106,46 +106,6 @@ def slider_uc(defs: list[dict[str, Any]], vals: dict[str, Any] | list[Any]) -> l
     return out
 
 
-def strip_addons(
-    prompt: str,
-    pill_defs: list[dict[str, Any]] | None = None,
-    slider_defs: list[dict[str, Any]] | None = None,
-) -> str:
-    """Strip any known pill snippets and slider step/lock phrases from prompt."""
-    text = (prompt or "").strip()
-    if not text:
-        return ""
-    addons: list[str] = []
-    for p in pill_defs or []:
-        t = str(p.get("text") or "").strip().strip(" ,.")
-        if t and t not in addons:
-            addons.append(t)
-    for sl in slider_defs or []:
-        for st in (sl.get("steps") or {}).values():
-            t = str(st or "").strip().strip(" ,.")
-            if t and t not in addons:
-                addons.append(t)
-        lk = str(sl.get("lock") or "").strip().strip(" ,.")
-        if lk and lk not in addons:
-            addons.append(lk)
-    addons.sort(key=len, reverse=True)
-    if not addons:
-        return text
-
-    for ad in addons:
-        pat = re.compile(
-            r"(?:^|[,;]\s*|(?<=\.)\s+)" + re.escape(ad) + r"(?=$|[,;.])",
-            re.IGNORECASE,
-        )
-        while True:
-            new_text, n = pat.subn("", text)
-            if n == 0:
-                break
-            text = new_text
-    text = re.sub(r"\s*,\s*,\s*", ", ", text)
-    return text.strip(" ,;")
-
-
 def assemble_prompt(
     base_prompt: str,
     pill_texts: list[str] | None,

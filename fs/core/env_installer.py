@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlparse
 
+from fs import APP_VERSION
 from fs.core import config
 from fs.core.models_manager import (
     _COORD,
@@ -49,7 +50,7 @@ _ALLOWED_HOSTS = {
     "release-assets.githubusercontent.com",
     "codeload.github.com",
 }
-_USER_AGENT = "NoFrameStudio/0.1.0-beta.1"
+_USER_AGENT = f"NoFrameStudio/{APP_VERSION}"
 _CHUNK_BYTES = 256 * 1024
 _WRITE_BUFFER_BYTES = 4 * 1024 * 1024
 _DOWNLOAD_RETRY_DELAYS: tuple[float, ...] = (3.0, 5.0, 10.0, 15.0, 20.0, 30.0, 30.0, 45.0)

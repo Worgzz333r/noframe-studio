@@ -727,8 +727,7 @@ def enhance_edit_prompt(
     active_pill_texts = pills_mod.active_texts(p_defs, clean_pill_ids)
 
     try:
-        clean_final = enhancer.strip_addons((final_prompt or "").strip(), p_defs, s_defs)
-        src_text = clean_final or enhancer.strip_addons((prompt or "").strip(), p_defs, s_defs)
+        src_text = (final_prompt or "").strip() or (prompt or "").strip()
         src_text = expand_ref_tokens(
             src_text,
             image_path=image_path,
@@ -741,14 +740,13 @@ def enhance_edit_prompt(
                 "keep_style": bool(keep_style),
                 "mask_path": bin_mask,
                 "mode": enhancer_mode,
-                "infer_breast_size": not _has_active_breast_slider(s_defs, slider_vals),
+                "infer_breast_size": not _has_active_breast_slider(s_defs, slider_vals or {}),
             }
             if cancel_event is not None:
                 enh_kwargs["cancel_event"] = cancel_event
             if meta_out is not None:
                 enh_kwargs["meta_out"] = meta_out
             enhanced = enhancer.enhance_prompt(src_text, **enh_kwargs)
-            enhanced = enhancer.strip_addons(enhanced, p_defs, s_defs)
         else:
             enhanced = ""
     finally:
@@ -758,6 +756,8 @@ def enhance_edit_prompt(
             except OSError:
                 pass
 
+    if meta_out is not None:
+        meta_out["base_prompt"] = enhanced
     return enhancer.assemble_prompt(
         enhanced,
         active_pill_texts,
@@ -793,7 +793,9 @@ def prepare_and_submit(
     )
 
     original_ref_path = image_paths[0] if image_paths else None
-    orig_ref_files = list(image_paths[1:]) if len(image_paths) > 1 else []
+    orig_ref_files: list[str | None] = list(image_paths[1:])
+    if original_ref_path == files.get("image") and orig_ref_files and orig_ref_files[0] != files.get("ref2"):
+        orig_ref_files.insert(0, None)
 
     # Binarize mask (validating matching size if base image exists)
     mask_path: str | None = None
@@ -890,21 +892,22 @@ def prepare_and_submit(
         ref2_path=files.get("ref2"),
         ref3_path=files.get("ref3"),
     )
-    final_prompt_in = expand_ref_tokens(
-        str(params.get("final_prompt") or ""),
-        image_path=files.get("image"),
-        ref2_path=files.get("ref2"),
-        ref3_path=files.get("ref3"),
-    )
-    if final_prompt_in.strip():
-        base_prompt = enhancer.strip_addons(final_prompt_in.strip(), p_defs, s_defs)
+    final_prompt_in = str(params.get("final_prompt") or "").strip()
+    recorded_base = params.get("base_prompt")
+    if final_prompt_in:
+        base_prompt = expand_ref_tokens(
+            recorded_base.strip() if isinstance(recorded_base, str) else final_prompt_in,
+            image_path=files.get("image"),
+            ref2_path=files.get("ref2"),
+            ref3_path=files.get("ref3"),
+        )
     elif auto_enhance and prompt_raw.strip():
         if on_phase:
             on_phase("Enhancing prompt")
         _check_abort()
         try:
             base_prompt = enhancer.enhance_prompt(
-                enhancer.strip_addons(prompt_raw.strip(), p_defs, s_defs) or prompt_raw.strip(),
+                prompt_raw.strip(),
                 image_path=image_paths or None,
                 mask_path=mask_path,
                 mode=enhancer_mode,
@@ -914,17 +917,23 @@ def prepare_and_submit(
         except enhancer.EnhanceCancelledError as exc:
             raise JobInterruptedError("Generation stopped") from exc
         _check_abort()
-        base_prompt = enhancer.strip_addons(base_prompt, p_defs, s_defs)
     else:
-        base_prompt = enhancer.strip_addons(prompt_raw.strip(), p_defs, s_defs)
+        base_prompt = prompt_raw.strip()
 
-    prompt = enhancer.assemble_prompt(
-        base_prompt,
-        active_pill_texts,
-        s_defs,
-        slider_vals,
-        has_image=bool(work_paths),
-    )
+    if final_prompt_in and isinstance(recorded_base, str) and (
+        recorded_base.strip() != final_prompt_in or params.get("preserve_final") is True
+    ):
+        # A saved Final Prompt may outlive the catalog entries used to compose it.
+        prompt = expand_ref_tokens(
+            final_prompt_in,
+            image_path=files.get("image"),
+            ref2_path=files.get("ref2"),
+            ref3_path=files.get("ref3"),
+        )
+    else:
+        prompt = enhancer.assemble_prompt(
+            base_prompt, active_pill_texts, s_defs, slider_vals, has_image=bool(work_paths)
+        )
     negative_prompt = ", ".join(enhancer.slider_uc(s_defs, slider_vals))
 
     active_slider_map = {sl["id"]: v for sl, v in sliders_mod.active_sliders(s_defs, slider_vals)}
@@ -1007,6 +1016,7 @@ def prepare_and_submit(
         "orig_ref_files": orig_ref_files,
         "source_gen_id": source_gen_id,
         "log": {
+            "base_prompt": base_prompt,
             "steps": steps,
             "cfg": cfg_scale,
             "seed": seed,
@@ -1026,6 +1036,7 @@ def prepare_and_submit(
             "upscale_method": upscale_method if up_size else "off",
             "model": model,
             "refs": max(0, len(image_paths) - 1),
+            "ref_slots": [i for i, path in enumerate(orig_ref_files, start=2) if path],
         },
     }
 
@@ -1043,6 +1054,9 @@ def check_and_finish(
     prompt_id = str(ctx.get("prompt_id") or "")
     if not prompt_id:
         raise RuntimeError("Missing prompt_id in execution context")
+    finalized = finalized_result(ctx)
+    if finalized is not None:
+        return finalized
 
     if history_entry is None:
         hist = comfy.get_history(prompt_id, timeout=timeout)
@@ -1127,6 +1141,7 @@ def check_and_finish(
             mask_path=ctx.get("orig_mask_path"),
             ref_files=ctx.get("orig_ref_files"),
             source_gen_id=ctx.get("source_gen_id"),
+            finalization_key=(str(ctx["job_id"]), prompt_id) if ctx.get("job_id") else None,
         )
     finally:
         for tmp_p in (out_dl, raw_dl, stitched_path, stitched_raw_path):
@@ -1136,6 +1151,17 @@ def check_and_finish(
                 except OSError:
                     pass
 
+    return _generation_result(ctx, rec)
+
+
+def finalized_result(ctx: dict[str, Any]) -> dict[str, Any] | None:
+    if not ctx.get("job_id") or not ctx.get("prompt_id"):
+        return None
+    rec = history_core.get_finalized_generation(str(ctx["job_id"]), str(ctx["prompt_id"]))
+    return _generation_result(ctx, rec) if rec is not None else None
+
+
+def _generation_result(ctx: dict[str, Any], rec: dict[str, Any]) -> dict[str, Any]:
     return {
         "gen_id": rec["id"],
         "rec": rec,
@@ -1159,12 +1185,24 @@ def build_regenerate_spec(gen_id: str) -> tuple[dict[str, Any], dict[str, str | 
     if ref_path is not None and not os.path.isfile(str(ref_path)):
         raise FileNotFoundError("source_missing")
 
-    mask_path = rec.get("mask_file")
-    if mask_path and not os.path.isfile(str(mask_path)):
-        mask_path = None
-
-    refs_files = [p for p in (rec.get("refs_files") or []) if p and os.path.isfile(str(p))]
     norm = history_core.normalize_params(rec.get("params") or {})
+    mask_path = rec.get("mask_file")
+    if (mask_path or norm.get("mask") is True or norm.get("mask_crop") is True) and not (
+        mask_path and os.path.isfile(str(mask_path))
+    ):
+        raise FileNotFoundError("mask_missing")
+
+    refs_files = list(rec.get("refs_files") or [])[:2]
+    refs_files.extend([None] * (2 - len(refs_files)))
+    expected_slots = set(norm.get("ref_slots") or [])
+    count = _safe_int(norm.get("refs"), 0, 0, 2)
+    if count == 2:
+        expected_slots.update((2, 3))
+    elif count == 1 and not expected_slots and not any(refs_files):
+        expected_slots.add(2)
+    for index, ref_file in enumerate(refs_files, start=2):
+        if (ref_file or index in expected_slots) and not (ref_file and os.path.isfile(str(ref_file))):
+            raise FileNotFoundError(f"ref{index}_missing")
 
     params: dict[str, Any] = {
         "prompt": rec.get("prompt_raw") or rec.get("prompt") or "",
@@ -1197,10 +1235,13 @@ def build_regenerate_spec(gen_id: str) -> tuple[dict[str, Any], dict[str, str | 
         "feathering": _safe_float(norm.get("feathering", 4.0), 4.0, 1.0, 6.0),
         "source_gen_id": rec["id"],
     }
+    if isinstance(norm.get("base_prompt"), str):
+        params["base_prompt"] = norm["base_prompt"]
+        params["preserve_final"] = True
     files: dict[str, str | None] = {
         "image": str(ref_path) if ref_path else None,
         "mask": str(mask_path) if mask_path else None,
-        "ref2": str(refs_files[0]) if len(refs_files) > 0 else None,
-        "ref3": str(refs_files[1]) if len(refs_files) > 1 else None,
+        "ref2": str(refs_files[0]) if refs_files[0] else None,
+        "ref3": str(refs_files[1]) if refs_files[1] else None,
     }
     return params, files

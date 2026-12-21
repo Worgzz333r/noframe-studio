@@ -7,6 +7,7 @@
  * Result Preview / Compare / Result -> Canvas, and Load from Library / Queue.
  */
 import { state, setState, subscribe, getLlmDisplayName } from './state.js';
+import { composePrompt, editComposition, promptBase, sliderKey } from './prompt.js';
 import { apiFetch } from './api.js';
 import { esc, showToast, showConfirmModal, closeAllDropdowns, formatDuration, copyImageUrlToClipboard } from './dom.js';
 import { renderHeaderBusyDots, ensureLlmSidecarOrPrompt, ensureComfyBackendOrPrompt } from './settings.js';
@@ -15,6 +16,7 @@ import {
   loadCanvasImage,
   loadCanvasMask,
   clearCanvasAll,
+  undoCanvasReplacement,
   getCanvasState,
   onCanvasChange,
   sessionIdbGet,
@@ -94,11 +96,9 @@ const refs = {
   ref3: { blob: null, url: null, w: 0, h: 0 },
 };
 
-let sourceGenId = null;
 let pendingActiveJobId = null;
 let lastResult = null; // { genId, outUrl, rawUrl, refUrl, seed, elapsedS }
 let lastUsedPrompt = '';
-let prevCanvasSnapshot = null; // { hadImage, imageBlob, maskBlob, sourceGenId } for Undo Result -> Canvas
 let enhancing = false;
 let enhancePreparing = false;
 let enhanceCancelled = false;
@@ -127,11 +127,6 @@ export function registerEditNavCallbacks({ onSwitchTab, onStudioSubtab } = {}) {
 
 /* ---------------- Helpers ---------------- */
 
-function sliderKey(v) {
-  const f = Number(v);
-  return Math.abs(f - Math.round(f)) < 1e-6 ? String(Math.round(f)) : String(Number(f.toFixed(4)));
-}
-
 function sliderScaleVals(sl) {
   const mn = Number(sl.min);
   const mx = Number(sl.max);
@@ -159,85 +154,17 @@ function updateAdvSliderFill(inputEl) {
   inputEl.style.setProperty('--p', `${Math.max(0, Math.min(100, pct))}%`);
 }
 
-function escapeRegex(s) {
-  return String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
+let finalComposition = null;
 
-function stripAddonsFromText(rawText) {
-  let text = String(rawText || '').trim();
-  if (!text) return '';
-  const addons = [];
-  for (const p of pillDefs) {
-    const t = String(p.text || '').trim();
-    if (t && !addons.includes(t)) addons.push(t);
-  }
-  for (const sl of sliderDefs) {
-    for (const st of Object.values(sl.steps || {})) {
-      const t = String(st || '').trim();
-      if (t && !addons.includes(t)) addons.push(t);
-    }
-    const lk = String(sl.lock || '').trim();
-    if (lk && !addons.includes(lk)) addons.push(lk);
-  }
-  addons.sort((a, b) => b.length - a.length);
-  if (!addons.length) return text;
-
-  for (const ad of addons) {
-    const pat = new RegExp(`(?:^|[,;.]\\s*)${escapeRegex(ad)}(?=$|[,;.])`, 'gi');
-    let next = text.replace(pat, '');
-    while (next !== text) {
-      text = next;
-      next = text.replace(pat, '');
-    }
-  }
-  return text.replace(/\s*,\s*,\s*/g, ', ').replace(/^[\s,;]+|[\s,;]+$/g, '');
-}
-
-function applyActiveAddonsToText(baseText) {
-  const prompt = String(baseText || '').trim();
-  const promptLow = prompt.toLowerCase();
-  const seen = new Set();
-  const parts = [];
-
-  for (const p of pillDefs) {
-    if (p.hidden || !activePillIds.has(p.id)) continue;
-    const s = String(p.text || '').trim();
-    const sLow = s.toLowerCase();
-    if (!s || seen.has(sLow) || promptLow.includes(sLow)) continue;
-    seen.add(sLow);
-    parts.push(s);
-  }
-
-  for (const sl of sliderDefs) {
-    if (sl.hidden) continue;
-    const defVal = Number(sl.default ?? 0);
-    const curVal = sliderValues[sl.id] !== undefined ? Number(sliderValues[sl.id]) : defVal;
-    if (Math.abs(curVal - defVal) < 1e-6) continue;
-    const stepText = String((sl.steps || {})[sliderKey(curVal)] || '').trim();
-    const stepLow = stepText.toLowerCase();
-    if (stepText && !seen.has(stepLow) && !promptLow.includes(stepLow)) {
-      seen.add(stepLow);
-      parts.push(stepText);
-    }
-    const lockText = String(sl.lock || '').trim();
-    const lockLow = lockText.toLowerCase();
-    if (lockText && !seen.has(lockLow) && !promptLow.includes(lockLow)) {
-      seen.add(lockLow);
-      parts.push(lockText);
-    }
-  }
-
-  if (!parts.length) return prompt;
-  const base = prompt.replace(/[\s,.]+$/g, '');
-  if (!base) return parts.join(', ');
-  return `${base}, ${parts.join(', ')}`;
+function renderFinalPrompt(input, base) {
+  finalComposition = composePrompt(base, pillDefs, activePillIds, sliderDefs, sliderValues);
+  input.value = finalComposition.rendered;
 }
 
 function syncAddonsInFinalPrompt() {
   const fIn = document.getElementById('final-prompt');
   if (!fIn || !fIn.value.trim()) return;
-  const cleanBase = stripAddonsFromText(fIn.value);
-  fIn.value = applyActiveAddonsToText(cleanBase);
+  renderFinalPrompt(fIn, promptBase(fIn.value, finalComposition));
   syncClearButtons();
   schedulePromptPersist();
 }
@@ -292,6 +219,7 @@ function buildPromptPersistRecord() {
   return {
     prompt,
     finalPrompt,
+    finalBase: promptBase(finalPrompt, finalComposition),
     finalPromptManuallyEdited: Boolean(finalPromptManuallyEdited && finalPrompt.trim()),
     updatedAt: Date.now(),
   };
@@ -367,6 +295,9 @@ async function restoreEditSessionFromIDB() {
       const fIn = document.getElementById('final-prompt');
       if (pIn) pIn.value = typeof promptRec.prompt === 'string' ? promptRec.prompt : '';
       if (fIn) fIn.value = typeof promptRec.finalPrompt === 'string' ? promptRec.finalPrompt : '';
+      finalComposition = typeof promptRec.finalBase === 'string'
+        ? { base: promptRec.finalBase, rendered: fIn?.value.trim() || '' }
+        : null;
       finalPromptManuallyEdited = Boolean(
         promptRec.finalPromptManuallyEdited && (fIn?.value || '').trim()
       );
@@ -514,7 +445,7 @@ function syncSeedRowUI() {
 function getEffectiveEnhanceFinal(promptText, finalRaw) {
   const pTrim = (promptText || '').trim();
   if (finalPromptManuallyEdited || !pTrim) {
-    return stripAddonsFromText(finalRaw || '').trim();
+    return promptBase(finalRaw, finalComposition);
   }
   return '';
 }
@@ -1385,7 +1316,6 @@ function renderResultPreview() {
 function clearResultPreview({ showFeedback = true } = {}) {
   lastResult = null;
   lastUsedPrompt = '';
-  clearResultCanvasUndo();
   persistLastResult();
   renderResultPreview();
   renderLastPromptBox();
@@ -1421,6 +1351,7 @@ async function clearWorkspace() {
   const fIn = document.getElementById('final-prompt');
   if (pIn) pIn.value = '';
   if (fIn) fIn.value = '';
+  finalComposition = null;
   setEnhanceObserved('');
   finalPromptManuallyEdited = false;
   promptUserTouched = true;
@@ -1430,10 +1361,8 @@ async function clearWorkspace() {
   promptPersistSeq++;
   sessionIdbDelete(IDB_EDIT_PROMPTS_KEY).catch(() => {});
 
-  sourceGenId = null;
   batchCount = 1;
   syncGenerateButtonState();
-  clearResultCanvasUndo();
   clearResultPreview({ showFeedback: false });
 
   syncClearButtons();
@@ -1665,7 +1594,6 @@ export function onEditJobDone(ev) {
   if (!ev || !ev.out_url) return;
   clearLivePreview();
   pendingActiveJobId = null;
-  prevCanvasSnapshot = null;
   lastResult = {
     genId: ev.gen_id,
     outUrl: ev.out_url,
@@ -1784,7 +1712,7 @@ function setEnhanceObserved(text) {
 function applyEnhancedPromptResponse(res) {
   const fIn = document.getElementById('final-prompt');
   if (fIn && res?.final_prompt !== undefined) {
-    fIn.value = applyActiveAddonsToText(stripAddonsFromText(res.final_prompt));
+    renderFinalPrompt(fIn, res.base_prompt ?? res.final_prompt);
     finalPromptManuallyEdited = false;
     promptUserTouched = true;
     syncClearButtons();
@@ -2020,6 +1948,7 @@ export async function triggerGenerate() {
     const params = {
       prompt: promptText,
       final_prompt: finalText,
+      base_prompt: promptBase(finalText, finalComposition),
       auto_enhance: effectiveAutoEnhance,
       enhancer_mode: currentSettings.enhancer_mode || 'balanced',
       mask_crop: Boolean(currentSettings.mask_crop),
@@ -2036,7 +1965,7 @@ export async function triggerGenerate() {
       cfg: Number(currentSettings.cfg ?? 1.0),
       denoise: Number(currentSettings.denoise ?? 0.9),
       feathering: Number(currentSettings.feathering ?? 4.0),
-      source_gen_id: sourceGenId,
+      source_gen_id: getCanvasState().sourceGenId,
       batch_count: batchCount,
     };
 
@@ -2068,51 +1997,33 @@ const ICON_RESULT_TO_CANVAS =
 const ICON_UNDO_CANVAS =
   '<svg class="w-3.5 h-3.5 text-amber-300 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7v6h6"/><path d="M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13"/></svg><span class="truncate">Undo</span>';
 
+function canUndoResultToCanvas() {
+  const frame = getCanvasState();
+  return Boolean(lastResult && frame.resultToCanvas && frame.sourceGenId === lastResult.genId);
+}
+
 function syncResultToCanvasBtn() {
   const btn = document.getElementById('btn-result-to-canvas');
   if (!btn) return;
-  if (prevCanvasSnapshot) {
+  if (canUndoResultToCanvas()) {
     btn.disabled = false;
-    btn.title = 'Undo Result → Canvas (restore previous canvas & mask)';
-    btn.innerHTML = ICON_UNDO_CANVAS;
+    const title = 'Undo Result → Canvas (restore previous canvas & mask)';
+    if (btn.title !== title) {
+      btn.title = title;
+      btn.innerHTML = ICON_UNDO_CANVAS;
+    }
   } else {
     btn.disabled = !(lastResult && lastResult.outUrl);
-    btn.title = 'Send Result to Canvas';
-    btn.innerHTML = ICON_RESULT_TO_CANVAS;
-  }
-}
-
-export async function undoSendImageToCanvas() {
-  if (!prevCanvasSnapshot) return;
-  const snap = prevCanvasSnapshot;
-  prevCanvasSnapshot = null;
-  syncResultToCanvasBtn();
-  try {
-    if (snap.hadImage && snap.imageBlob) {
-      await loadCanvasImage(snap.imageBlob, {
-        maskSource: snap.maskBlob || null,
-        resetMask: true,
-        persist: true,
-      });
-    } else {
-      clearCanvasAll({ persist: true });
+    const title = 'Send Result to Canvas';
+    if (btn.title !== title) {
+      btn.title = title;
+      btn.innerHTML = ICON_RESULT_TO_CANVAS;
     }
-    sourceGenId = snap.sourceGenId ?? null;
-    updateAccordionSummaries();
-    updateResolutionPreview();
-    showToast('Previous canvas restored', 'ok', 2000);
-  } catch (err) {
-    prevCanvasSnapshot = snap;
-    syncResultToCanvasBtn();
-    showToast(`Failed to restore previous canvas: ${err.message}`, 'err', 3200);
   }
 }
 
-function clearResultCanvasUndo() {
-  if (prevCanvasSnapshot) {
-    prevCanvasSnapshot = null;
-    syncResultToCanvasBtn();
-  }
+function undoSendImageToCanvas() {
+  if (undoCanvasReplacement()) showToast('Previous canvas restored', 'ok', 2000);
 }
 
 export async function sendImageToCanvas(url, { sourceId = null, toastMsg = null, enableResultUndo = false } = {}) {
@@ -2122,34 +2033,9 @@ export async function sendImageToCanvas(url, { sourceId = null, toastMsg = null,
   }
   tabSwitchFn?.('qwen');
   const myLoadSeq = ++editorLoadSeq;
-  let snapshot = null;
-  if (enableResultUndo) {
-    const cv = getCanvasState();
-    snapshot = { hadImage: false, imageBlob: null, maskBlob: null, sourceGenId };
-    if (cv.hasImage) {
-      try {
-        const { image, mask } = await exportCanvasBlobs();
-        if (editorLoadSeq !== myLoadSeq) return;
-        if (image) {
-          snapshot = { hadImage: true, imageBlob: image, maskBlob: mask || null, sourceGenId };
-        }
-      } catch (err) {
-        console.warn('[canvas snapshot before sendImageToCanvas]', err);
-      }
-    }
-  }
   try {
-    const loaded = await loadCanvasImage(url, { resetMask: true, persist: true });
+    const loaded = await loadCanvasImage(url, { sourceGenId: sourceId, resultToCanvas: enableResultUndo });
     if (!loaded || editorLoadSeq !== myLoadSeq) return;
-    if (enableResultUndo) {
-      prevCanvasSnapshot = { ...snapshot, appliedLoadSeq: getCanvasState().loadSeq };
-      syncResultToCanvasBtn();
-    } else {
-      clearResultCanvasUndo();
-    }
-    sourceGenId = sourceId;
-    updateAccordionSummaries();
-    updateResolutionPreview();
     if (toastMsg) showToast(toastMsg, 'ok', 2000);
   } catch (err) {
     showToast(`Failed to load image on canvas: ${err.message}`, 'err', 3200);
@@ -2173,9 +2059,8 @@ export async function sendMaskToCanvas(
       if (!ok || editorLoadSeq !== myLoadSeq) return;
       if (toastMsg) showToast(toastMsg, 'ok', 2200);
     } else if (fallbackImageUrl) {
-      const loaded = await loadCanvasImage(fallbackImageUrl, { maskSource: maskUrl, resetMask: true, persist: true });
+      const loaded = await loadCanvasImage(fallbackImageUrl, { maskSource: maskUrl, sourceGenId: sourceId });
       if (!loaded || editorLoadSeq !== myLoadSeq) return;
-      sourceGenId = sourceId;
       updateAccordionSummaries();
       updateResolutionPreview();
       showToast('Canvas was empty — loaded image + mask', 'ok', 2400);
@@ -2193,6 +2078,9 @@ function applyParamsToEditor(params, { promptRaw = '', finalPrompt = '', preserv
   const fIn = document.getElementById('final-prompt');
   const trimmedRaw = (promptRaw || '').trim();
   const trimmedFinal = (finalPrompt || '').trim();
+  finalComposition = preserveFinal && trimmedFinal && typeof params?.base_prompt === 'string'
+    ? { base: params.base_prompt, rendered: trimmedFinal }
+    : null;
   if (pIn) pIn.value = trimmedRaw || (preserveFinal ? '' : trimmedFinal);
   if (fIn) {
     fIn.value = preserveFinal ? trimmedFinal : (!trimmedRaw && trimmedFinal ? trimmedFinal : '');
@@ -2252,10 +2140,8 @@ export async function loadRecordInEditor(detail) {
   if (!detail) return;
   const mySeq = ++editorLoadSeq;
   tabSwitchFn?.('qwen', { skipSettingsReload: true });
-  clearResultCanvasUndo();
 
   const urls = detail.urls || {};
-  sourceGenId = detail.id || null;
 
   applyParamsToEditor(detail.params || {}, {
     promptRaw: detail.prompt_raw || '',
@@ -2267,6 +2153,7 @@ export async function loadRecordInEditor(detail) {
     try {
       await loadCanvasImage(urls.ref, {
         maskSource: urls.mask || null,
+        sourceGenId: detail.id || null,
         resetMask: true,
         persist: true,
       });
@@ -2274,7 +2161,7 @@ export async function loadRecordInEditor(detail) {
       showToast(`Could not load source photo: ${err.message}`, 'warn', 3000);
     }
   } else {
-    clearCanvasAll({ persist: true });
+    clearCanvasAll({ history: 'record', sourceGenId: detail.id || null });
   }
   if (mySeq !== editorLoadSeq) return;
 
@@ -2292,26 +2179,25 @@ export async function loadQueueJobInEditor(jobId) {
     const data = await apiFetch(`/api/queue/${encodeURIComponent(jobId)}`);
     if (mySeq !== editorLoadSeq) return;
     tabSwitchFn?.('qwen', { skipSettingsReload: true });
-    clearResultCanvasUndo();
 
     const params = data.params || {};
     const urls = data.urls || {};
-    sourceGenId = params.source_gen_id || null;
 
-    applyParamsToEditor(params, {
+    applyParamsToEditor(data.ctx_prompt ? { ...params, base_prompt: data.ctx_base_prompt } : params, {
       promptRaw: params.prompt || '',
-      finalPrompt: params.final_prompt || data.ctx_prompt || '',
+      finalPrompt: data.ctx_prompt || params.final_prompt || '',
       preserveFinal: true,
     });
 
     if (urls.image) {
       await loadCanvasImage(urls.image, {
         maskSource: urls.mask || null,
+        sourceGenId: params.source_gen_id || null,
         resetMask: true,
         persist: true,
       });
     } else {
-      clearCanvasAll({ persist: true });
+      clearCanvasAll({ history: 'record', sourceGenId: params.source_gen_id || null });
     }
     if (mySeq !== editorLoadSeq) return;
 
@@ -2345,6 +2231,7 @@ export async function handleEditAction(action, el, ev) {
       return;
     }
     case 'edit-clear-final-prompt': {
+      finalComposition = null;
       const inp = document.getElementById('final-prompt');
       if (inp) {
         inp.value = '';
@@ -2453,8 +2340,8 @@ export async function handleEditAction(action, el, ev) {
       return;
     }
     case 'edit-result-to-canvas':
-      if (prevCanvasSnapshot) {
-        await undoSendImageToCanvas();
+      if (canUndoResultToCanvas()) {
+        undoSendImageToCanvas();
       } else if (lastResult?.outUrl) {
         await sendImageToCanvas(lastResult.outUrl, {
           sourceId: lastResult.genId,
@@ -2579,6 +2466,7 @@ export async function handleEditAction(action, el, ev) {
       if (lastUsedPrompt && lastUsedPrompt.trim()) {
         const fIn = document.getElementById('final-prompt');
         if (fIn) {
+          finalComposition = null;
           fIn.value = lastUsedPrompt;
           finalPromptManuallyEdited = true;
           promptUserTouched = true;
@@ -2615,6 +2503,13 @@ function bindStaticInputs() {
   });
   document.getElementById('final-prompt')?.addEventListener('input', () => {
     const val = document.getElementById('final-prompt')?.value || '';
+    const previousCount = activePillIds.size + Object.keys(sliderValues).length;
+    finalComposition = editComposition(val, finalComposition, pillDefs, activePillIds, sliderDefs, sliderValues);
+    if (activePillIds.size + Object.keys(sliderValues).length !== previousCount) {
+      renderPills();
+      renderSliders();
+      scheduleSettingsSave();
+    }
     finalPromptManuallyEdited = Boolean(val.trim());
     promptUserTouched = true;
     syncClearButtons();
@@ -2728,10 +2623,8 @@ function bindStaticInputs() {
     });
   }
 
-  onCanvasChange((snap) => {
-    if (prevCanvasSnapshot && snap?.loadSeq !== prevCanvasSnapshot.appliedLoadSeq) {
-      clearResultCanvasUndo();
-    }
+  onCanvasChange(() => {
+    syncResultToCanvasBtn();
     updateAccordionSummaries();
     updateResolutionPreview();
     syncWorkspaceClearBtn();

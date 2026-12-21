@@ -163,19 +163,22 @@ jobs:
             )
             ($notesLines -join "`n") | gh release create "$tag" $exe.FullName "dist\SHA256SUMS.txt" --draft @preFlag --title "NoFrame Studio $tag" --notes-file - --generate-notes
           } else {
+            $isDraft = ((gh release view "$tag" --json isDraft --jq .isDraft) -join "").Trim()
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            if ($isDraft -ne "true") {
+              Write-Host "Release $tag is already published. Keeping its existing assets."
+              exit 0
+            }
             gh release upload "$tag" $exe.FullName "dist\SHA256SUMS.txt" --clobber
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            $isDraft = ((gh release view "$tag" --json isDraft --jq .isDraft) -join "").Trim()
-            if ($isDraft -eq "true") {
-              $sumsText = (Get-Content "dist\SHA256SUMS.txt" -Raw).Trim()
-              $sizeMb = [Math]::Round($exe.Length / 1MB, 1)
-              $body = (gh release view "$tag" --json body --jq .body) -join "`n"
-              if ($LASTEXITCODE -eq 0 -and $body) {
-                $exeEsc = [regex]::Escape($exe.Name)
-                $updated = [regex]::Replace($body, "(?m)^[0-9a-fA-F]{64}\s+$exeEsc\s*$", $sumsText)
-                $updated = [regex]::Replace($updated, "($exeEsc[^\r\n]*?\()\d+(?:\.\d+)?(\s*MB\))", "`${1}$sizeMb`${2}")
-                $updated | gh release edit "$tag" --notes-file -
-              }
+            $sumsText = (Get-Content "dist\SHA256SUMS.txt" -Raw).Trim()
+            $sizeMb = [Math]::Round($exe.Length / 1MB, 1)
+            $body = (gh release view "$tag" --json body --jq .body) -join "`n"
+            if ($LASTEXITCODE -eq 0 -and $body) {
+              $exeEsc = [regex]::Escape($exe.Name)
+              $updated = [regex]::Replace($body, "(?m)^[0-9a-fA-F]{64}\s+$exeEsc\s*$", $sumsText)
+              $updated = [regex]::Replace($updated, "($exeEsc[^\r\n]*?\()\d+(?:\.\d+)?(\s*MB\))", "`${1}$sizeMb`${2}")
+              $updated | gh release edit "$tag" --notes-file -
             }
           }
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

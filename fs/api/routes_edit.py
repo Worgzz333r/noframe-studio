@@ -201,7 +201,7 @@ def _run_enhance_sync(
     p: dict[str, Any],
     file_bytes: dict[str, bytes | None],
     cancel_event: threading.Event | None = None,
-) -> tuple[str, str]:
+) -> dict[str, str]:
     raw_pills = p.get("pills")
     if raw_pills is None:
         pill_ids: list[str] = []
@@ -247,7 +247,11 @@ def _run_enhance_sync(
         if not queue_core.get_queue().snapshot().get("running"):
             comfy.free_vram_if_low_headroom()
         final_prompt = pipeline.enhance_edit_prompt(**enh_kwargs)
-        return final_prompt, meta_out.get("observed", "")
+        return {
+            "final_prompt": final_prompt,
+            "base_prompt": meta_out.get("base_prompt", final_prompt),
+            "observed": meta_out.get("observed", ""),
+        }
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
@@ -294,11 +298,7 @@ async def post_enhance(
         except asyncio.CancelledError:
             cancel_event.set()
             raise
-        if isinstance(res, tuple):
-            final_prompt, observed = res
-        else:
-            final_prompt, observed = res, ""
-        return {"final_prompt": final_prompt, "observed": observed}
+        return res
     except enhancer.EnhanceCancelledError:
         return JSONResponse({"cancelled": True, "error": "Enhance cancelled"}, status_code=499)
     except enhancer.SidecarOfflineError as exc:
@@ -355,7 +355,7 @@ async def post_generate(
         }
 
         batch_id = f"b_{uuid.uuid4().hex[:8]}" if batch_count > 1 else ""
-        results: list[dict[str, Any]] = []
+        batch: list[dict[str, Any]] = []
         q = queue_core.get_queue()
         for idx in range(batch_count):
             job_p = dict(p)
@@ -363,8 +363,8 @@ async def post_generate(
             job_p["seed"] = (base_seed + idx) if base_seed >= 0 else -1
             if batch_id:
                 job_p["_batch_id"] = batch_id
-            q_res = await asyncio.to_thread(q.enqueue, job_p, file_bytes=file_bytes)
-            results.append(q_res)
+            batch.append(job_p)
+        results = await asyncio.to_thread(q.enqueue_batch, batch, file_bytes=file_bytes)
 
         return {
             "job_id": results[0]["job_id"],
@@ -409,11 +409,13 @@ def get_queue_job(job_id: str):
         slot: (f"/media/queue/{job_id}/{slot}" if files.get(slot) else None)
         for slot in ("image", "mask", "ref2", "ref3")
     }
+    ctx = detail.get("ctx") or {}
     return {
         "job_id": detail["job_id"],
         "status": detail["status"],
         "params": detail["params"],
-        "ctx_prompt": (detail.get("ctx") or {}).get("prompt") or "",
+        "ctx_prompt": ctx.get("prompt") or "",
+        "ctx_base_prompt": (ctx.get("log") or {}).get("base_prompt"),
         "urls": urls,
     }
 

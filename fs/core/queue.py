@@ -217,6 +217,7 @@ class JobQueue:
         self._progress_pct: int = 0
         self._phase: str = ""
         self._stop_requested: bool = False
+        self._checkpoint_pending = False
         self._active_ws: Any = None
         self._job_cancel_event: threading.Event | None = None
         self._inflight_staging_ids: set[str] = set()
@@ -250,10 +251,12 @@ class JobQueue:
         payload = {
             "version": 1,
             "paused": self._paused,
+            "stop_requested": self._stop_requested and self._current is not None,
             "current_job": self._current,
             "items": self._items,
         }
         config.atomic_write_text(self._jobs_file, json.dumps(payload, ensure_ascii=False, indent=2))
+        self._checkpoint_pending = False
 
     def _load_unlocked(self) -> None:
         if not self._jobs_file.is_file():
@@ -266,6 +269,7 @@ class JobQueue:
             self._paused = bool(data.get("paused", False))
             cur = data.get("current_job")
             self._current = cur if isinstance(cur, dict) else None
+            self._stop_requested = bool(self._current and data.get("stop_requested"))
             raw_items = data.get("items")
             self._items = [it for it in (raw_items or []) if isinstance(it, dict)]
         except Exception as exc:
@@ -389,18 +393,21 @@ class JobQueue:
             if cur is not None:
                 ctx = cur.get("ctx")
                 if not isinstance(ctx, dict) or not ctx.get("prompt_id"):
-                    # Crashed before submission -> re-queue at front
-                    cur["status"] = "queued"
-                    cur["started_at"] = None
-                    cur["ctx"] = None
-                    self._items.insert(0, cur)
+                    if self._stop_requested:
+                        self._stop_requested = False
+                        dropped += 1
+                    else:
+                        cur["status"] = "queued"
+                        cur["started_at"] = None
+                        cur["ctx"] = None
+                        self._items.insert(0, cur)
+                        requeued += 1
                     self._current = None
-                    requeued += 1
-                    self._cleanup_orphan_staging_unlocked()
                     self._save_unlocked()
+                    self._cleanup_orphan_staging_unlocked()
                 else:
                     probe_job_id = str(cur["job_id"])
-                    probe_ctx = dict(ctx)
+                    probe_ctx = {**ctx, "job_id": probe_job_id}
             else:
                 self._cleanup_orphan_staging_unlocked()
                 self._save_unlocked()
@@ -412,9 +419,10 @@ class JobQueue:
             err_msg: str | None = None
 
             try:
-                hist = comfy.get_history(pid, timeout=5.0)
-                entry = hist.get(pid)
-                if entry:
+                finish_res = pipeline.finalized_result(probe_ctx)
+                if finish_res is not None:
+                    outcome = "done"
+                elif entry := comfy.get_history(pid, timeout=5.0).get(pid):
                     try:
                         finish_res = pipeline.check_and_finish(probe_ctx, history_entry=entry)
                         outcome = "done" if finish_res is not None else "resumed"
@@ -465,7 +473,7 @@ class JobQueue:
                     }
                 cur = self._current
                 if cur is not None and str(cur.get("job_id")) == probe_job_id:
-                    if self._stop_requested:
+                    if self._stop_requested and outcome == "requeued":
                         to_cleanup = cur
                         self._current = None
                         self._progress_pct = 0
@@ -576,81 +584,105 @@ class JobQueue:
         file_bytes: dict[str, bytes | None] | None = None,
         file_paths: dict[str, str | None] | None = None,
     ) -> dict[str, Any]:
-        """Stage input files into history/queue_staging/{job_id}/ and append job to local queue."""
-        clean_params = _sanitize_job_params(params)
-        job_id = f"job_{int(time.time())}_{uuid.uuid4().hex[:6]}"
-        staging_dir = self._staging_root / job_id
-        with self._lock:
-            self._inflight_staging_ids.add(job_id)
+        """Stage and enqueue one job."""
+        return self.enqueue_batch([params], file_bytes=file_bytes, file_paths=file_paths)[0]
 
-        try:
-            staging_dir.mkdir(parents=True, exist_ok=True)
-            staged_files: dict[str, str | None] = {"image": None, "mask": None, "ref2": None, "ref3": None}
-
-            try:
-                for slot in ("image", "mask", "ref2", "ref3"):
-                    raw_b = (file_bytes or {}).get(slot)
-                    src_p = (file_paths or {}).get(slot)
-                    if raw_b:
-                        dst = staging_dir / f"{slot}.png"
-                        dst.write_bytes(raw_b)
-                        staged_files[slot] = str(dst)
-                    elif src_p and os.path.isfile(src_p):
-                        ext = os.path.splitext(src_p)[1] or ".png"
-                        dst = staging_dir / f"{slot}{ext}"
-                        shutil.copyfile(src_p, dst)
-                        staged_files[slot] = str(dst)
-
-                # Enforce mask.size == image.size upfront before queuing
-                if staged_files["image"] and staged_files["mask"]:
-                    pipeline.validate_mask_dimensions(staged_files["image"], staged_files["mask"])
-            except Exception:
-                shutil.rmtree(staging_dir, ignore_errors=True)
-                raise
-
-            job = {
+    def enqueue_batch(
+        self,
+        params_batch: list[dict[str, Any]],
+        file_bytes: dict[str, bytes | None] | None = None,
+        file_paths: dict[str, str | None] | None = None,
+    ) -> list[dict[str, Any]]:
+        """Stage all inputs before publishing the batch in one queue write."""
+        jobs: list[dict[str, Any]] = []
+        staging_root = self._staging_root
+        for params in params_batch:
+            job_id = f"job_{int(time.time())}_{uuid.uuid4().hex[:6]}"
+            jobs.append({
                 "job_id": job_id,
                 "created_at": time.time(),
                 "started_at": None,
                 "status": "queued",
-                "params": clean_params,
-                "staging_dir": str(staging_dir),
-                "files": staged_files,
+                "params": _sanitize_job_params(params),
+                "staging_dir": str(staging_root / job_id),
+                "files": {},
                 "ctx": None,
-            }
-
-            try:
-                with self._cond:
-                    self._items.append(job)
-                    position = len(self._items) + (1 if self._current is not None else 0)
-                    try:
-                        self._save_unlocked()
-                    except Exception:
-                        self._items.pop()
-                        raise
-                    self._cond.notify_all()
-            except Exception:
+            })
+        if not jobs:
+            return []
+        job_ids = {job["job_id"] for job in jobs}
+        with self._lock:
+            self._inflight_staging_ids.update(job_ids)
+        staged_dirs = []
+        try:
+            for job in jobs:
+                staging_dir = Path(job["staging_dir"])
+                staging_dir.mkdir(parents=True, exist_ok=False)
+                staged_dirs.append(staging_dir)
+                job["files"] = self._stage_inputs(staging_dir, file_bytes or {}, file_paths or {})
+            with self._cond:
+                first_position = len(self._items) + (1 if self._current is not None else 0) + 1
+                self._persist_pending_unlocked(self._items + jobs, self._paused)
+                self._cond.notify_all()
+        except Exception:
+            for staging_dir in staged_dirs:
                 shutil.rmtree(staging_dir, ignore_errors=True)
-                raise
+            raise
         finally:
             with self._lock:
-                self._inflight_staging_ids.discard(job_id)
+                self._inflight_staging_ids.difference_update(job_ids)
 
         self._emit("queue_state", self.snapshot())
-        return {"job_id": job_id, "position": position}
+        return [
+            {"job_id": job["job_id"], "position": first_position + index}
+            for index, job in enumerate(jobs)
+        ]
+
+    def _stage_inputs(
+        self, staging_dir: Path, file_bytes: dict[str, bytes | None], file_paths: dict[str, str | None]
+    ) -> dict[str, str | None]:
+        staged: dict[str, str | None] = dict.fromkeys(("image", "mask", "ref2", "ref3"))
+        for slot in staged:
+            raw = file_bytes.get(slot)
+            source = file_paths.get(slot)
+            if raw:
+                dst = staging_dir / f"{slot}.png"
+                dst.write_bytes(raw)
+                staged[slot] = str(dst)
+            elif source:
+                ext = os.path.splitext(source)[1] or ".png"
+                dst = staging_dir / f"{slot}{ext}"
+                try:
+                    shutil.copyfile(source, dst)
+                except FileNotFoundError as exc:
+                    if os.path.isfile(source):
+                        raise
+                    error = "source_missing" if slot == "image" else f"{slot}_missing"
+                    raise FileNotFoundError(error) from exc
+                staged[slot] = str(dst)
+        if staged["image"] and staged["mask"]:
+            pipeline.validate_mask_dimensions(staged["image"], staged["mask"])
+        return staged
+
+    def _persist_pending_unlocked(self, items: list[dict[str, Any]], paused: bool) -> None:
+        previous_items, previous_paused = self._items, self._paused
+        self._items, self._paused = items, paused
+        try:
+            self._save_unlocked()
+        except Exception:
+            self._items, self._paused = previous_items, previous_paused
+            raise
 
     def pause(self) -> dict[str, Any]:
         with self._cond:
-            self._paused = True
-            self._save_unlocked()
+            self._persist_pending_unlocked(self._items, True)
         snap = self.snapshot()
         self._emit("queue_state", snap)
         return snap
 
     def resume(self) -> dict[str, Any]:
         with self._cond:
-            self._paused = False
-            self._save_unlocked()
+            self._persist_pending_unlocked(self._items, False)
             self._cond.notify_all()
         snap = self.snapshot()
         self._emit("queue_state", snap)
@@ -668,8 +700,7 @@ class JobQueue:
             for it in self._items:
                 if it["job_id"] not in seen:
                     new_items.append(it)
-            self._items = new_items
-            self._save_unlocked()
+            self._persist_pending_unlocked(new_items, self._paused)
         snap = self.snapshot()
         self._emit("queue_state", snap)
         return snap
@@ -679,65 +710,62 @@ class JobQueue:
         with self._cond:
             for idx, it in enumerate(self._items):
                 if it.get("job_id") == job_id:
-                    removed_job = self._items.pop(idx)
+                    removed_job = it
+                    self._persist_pending_unlocked(self._items[:idx] + self._items[idx + 1:], self._paused)
                     break
-            if removed_job is not None:
-                self._save_unlocked()
         if removed_job is None:
             return False
         self._cleanup_staging(removed_job)
         self._emit("queue_state", self.snapshot())
         return True
 
+    def _persist_stop_unlocked(self, *, all_jobs: bool) -> str | None:
+        previous_stop = self._stop_requested
+        self._stop_requested = self._current is not None
+        try:
+            self._persist_pending_unlocked(
+                [] if all_jobs else self._items, False if all_jobs else self._paused
+            )
+        except Exception:
+            self._stop_requested = previous_stop
+            raise
+        if self._current is None:
+            return None
+        if self._job_cancel_event is not None:
+            self._job_cancel_event.set()
+        self._phase = "Stopping…"
+        return (self._current.get("ctx") or {}).get("prompt_id")
+
     def stop_current(self) -> bool:
         with self._cond:
             if self._current is None:
                 return False
-            self._stop_requested = True
-            if self._job_cancel_event is not None:
-                self._job_cancel_event.set()
-            has_pid = bool((self._current.get("ctx") or {}).get("prompt_id"))
-            self._phase = "Stopping…"
+            prompt_id = self._persist_stop_unlocked(all_jobs=False)
             self._cond.notify_all()
 
         self._emit("queue_state", self.snapshot())
-        if has_pid:
-            try:
-                comfy.interrupt(timeout=5.0)
-            except Exception as exc:
-                print(f"[QUEUE] ComfyUI /interrupt warning: {exc}", flush=True)
+        if prompt_id:
+            self._cancel_comfy_prompt(prompt_id)
         return True
 
+    def _cancel_comfy_prompt(self, prompt_id: str) -> bool | None:
+        try:
+            return comfy.cancel_prompt(prompt_id, timeout=3.0)
+        except Exception as exc:
+            print(f"[QUEUE] ComfyUI cancel warning: {exc}", flush=True)
+            return None
+
     def stop_all(self) -> dict[str, Any]:
-        dropped: list[dict[str, Any]] = []
-        had_current = False
-        has_pid = False
         with self._cond:
-            dropped = list(self._items)
-            self._items = []
-            self._paused = False
-            if self._current is not None:
-                had_current = True
-                self._stop_requested = True
-                if self._job_cancel_event is not None:
-                    self._job_cancel_event.set()
-                has_pid = bool((self._current.get("ctx") or {}).get("prompt_id"))
-                self._phase = "Stopping…"
-            self._save_unlocked()
+            dropped = self._items
+            prompt_id = self._persist_stop_unlocked(all_jobs=True)
             self._cond.notify_all()
         snap = self.snapshot()
         self._emit("queue_state", snap)
         for job in dropped:
             self._cleanup_staging(job)
-        try:
-            comfy.clear_comfy_queue(timeout=3.0)
-        except Exception as exc:
-            print(f"[QUEUE] ComfyUI /queue clear warning: {exc}", flush=True)
-        if had_current and has_pid:
-            try:
-                comfy.interrupt(timeout=5.0)
-            except Exception as exc:
-                print(f"[QUEUE] ComfyUI /interrupt warning: {exc}", flush=True)
+        if prompt_id:
+            self._cancel_comfy_prompt(prompt_id)
         return snap
 
     # ---------------- Worker Execution ----------------
@@ -803,7 +831,14 @@ class JobQueue:
                         self._progress_pct = 0
                         self._phase = "Preparing"
                         self._stop_requested = False
-                        self._save_unlocked()
+                        try:
+                            self._save_unlocked()
+                        except Exception:
+                            job.update(status="queued", started_at=None)
+                            self._items.insert(0, job)
+                            self._current = None
+                            self._phase = ""
+                            raise
                     else:
                         job = self._current
                         if not job.get("started_at"):
@@ -851,6 +886,7 @@ class JobQueue:
                         "params": {
                             **job_params,
                             "final_prompt": cached_batch_prompt,
+                            "base_prompt": cached_batch_prompt,
                         },
                     }
                     if cached_batch_prompt
@@ -867,33 +903,29 @@ class JobQueue:
                 )
                 if batch_id and batch_auto and not has_manual_final and not cached_batch_prompt and ctx.get("prompt"):
                     with self._lock:
-                        self._batch_prompts[batch_id] = str(ctx["prompt"])
+                        base = (ctx.get("log") or {}).get("base_prompt")
+                        self._batch_prompts[batch_id] = str(base or ctx["prompt"])
                         while len(self._batch_prompts) > 24:
                             self._batch_prompts.pop(next(iter(self._batch_prompts)))
                 # Total generation time (Preparing/Enhance/Submit/Sampling) for the history record
+                ctx["job_id"] = job["job_id"]
                 ctx["generation_started_at"] = job.get("started_at") or time.time()
                 aborted_mid_submit = False
                 with self._lock:
                     job["ctx"] = ctx
                     aborted_mid_submit = bool(self._stop_requested)
                     self._phase = "Stopping…" if aborted_mid_submit else "Queued in ComfyUI"
-                    self._save_unlocked()
+                    # ComfyUI has accepted the job. Keep ownership even if the checkpoint fails.
+                    self._checkpoint_submission_unlocked()
                 if aborted_mid_submit:
-                    try:
-                        comfy.clear_comfy_queue(timeout=3.0)
-                    except Exception:
-                        pass
-                    try:
-                        comfy.interrupt(timeout=5.0)
-                    except Exception as exc:
-                        print(f"[QUEUE] post-submit ComfyUI /interrupt warning: {exc}", flush=True)
-                    raise pipeline.JobInterruptedError("Generation stopped")
+                    self._cancel_comfy_prompt(ctx["prompt_id"])
                 self._emit("queue_state", self.snapshot())
             else:
                 was_recovered = True
                 # Reset the timer at recovery so the downtime between restarts is not counted into the render time
                 now_ts = time.time()
                 with self._lock:
+                    ctx["job_id"] = job["job_id"]
                     ctx["generation_started_at"] = now_ts
                     job["started_at"] = now_ts
                 self._emit("queue_state", self.snapshot())
@@ -907,52 +939,24 @@ class JobQueue:
                 raise RuntimeError("Generation finished without output")
 
             done_payload = self._make_job_done_payload(job, result)
-            with self._lock:
-                self._last_done = done_payload
-                self._current = None
-                self._progress_pct = 0
-                self._phase = ""
-                self._stop_requested = False
-                self._save_unlocked()
+            if not self._persist_terminal_state(done_payload):
+                return
             self._cleanup_staging(job)
             self._emit("job_done", done_payload)
             self._emit("queue_state", self.snapshot())
 
-        except pipeline.JobInterruptedError as exc:
-            if self._stop_event.is_set():
-                return
-            with self._lock:
-                self._current = None
-                self._progress_pct = 0
-                self._phase = ""
-                self._stop_requested = False
-                try:
-                    self._save_unlocked()
-                except Exception as save_exc:
-                    print(f"[QUEUE] failed to persist interrupt state: {save_exc}", flush=True)
-            self._cleanup_staging(job)
-            self._emit(
-                "job_error",
-                {"job_id": job["job_id"], "interrupted": True, "message": str(exc) or "Generation stopped"},
-            )
-            self._emit("queue_state", self.snapshot())
-
         except Exception as exc:
-            if self._stop_event.is_set():
+            if self._stop_event.is_set() or not self._persist_terminal_state():
                 return
-            with self._lock:
-                self._current = None
-                self._progress_pct = 0
-                self._phase = ""
-                self._stop_requested = False
-                try:
-                    self._save_unlocked()
-                except Exception as save_exc:
-                    print(f"[QUEUE] failed to persist error state: {save_exc}", flush=True)
             self._cleanup_staging(job)
+            interrupted = isinstance(exc, pipeline.JobInterruptedError)
             self._emit(
                 "job_error",
-                {"job_id": job["job_id"], "interrupted": False, "message": str(exc)},
+                {
+                    "job_id": job["job_id"],
+                    "interrupted": interrupted,
+                    "message": str(exc) or ("Generation stopped" if interrupted else "Generation failed"),
+                },
             )
             self._emit("queue_state", self.snapshot())
         finally:
@@ -960,6 +964,35 @@ class JobQueue:
                 self._job_cancel_event = None
                 self._preview_data = None
             self._close_active_ws()
+
+    def _persist_terminal_state(self, done_payload: dict[str, Any] | None = None) -> bool:
+        """Keep staging and the current job until its removal is durable."""
+        while True:
+            with self._lock:
+                current = self._current
+                self._current = None
+                try:
+                    self._save_unlocked()
+                except OSError:
+                    self._current = current
+                    self._phase = "Waiting to save queue"
+                else:
+                    if done_payload is not None:
+                        self._last_done = done_payload
+                    self._progress_pct = 0
+                    self._phase = ""
+                    self._stop_requested = False
+                    return True
+            self._emit("queue_state", self.snapshot())
+            if self._stop_event.wait(1.0):
+                return False
+
+    def _checkpoint_submission_unlocked(self) -> None:
+        try:
+            self._save_unlocked()
+        except OSError as exc:
+            self._checkpoint_pending = True
+            print(f"[QUEUE] Retrying submitted job checkpoint: {exc}", flush=True)
 
     def _monitor_until_done(
         self, ctx: dict[str, Any], ws: Any, *, was_recovered: bool = False, job_id: str = ""
@@ -1052,6 +1085,9 @@ class JobQueue:
             now = time.monotonic()
             if should_poll_now or (now - last_poll >= self._poll_interval):
                 last_poll = now
+                if self._checkpoint_pending:
+                    with self._lock:
+                        self._checkpoint_submission_unlocked()
                 try:
                     res = pipeline.check_and_finish(ctx, timeout=8.0)
                     consecutive_finish_errors = 0
@@ -1085,22 +1121,22 @@ class JobQueue:
                 if self._stop_requested:
                     try:
                         cq = comfy.get_comfy_queue(timeout=3.0)
+                        if not isinstance(cq, dict) or not {"queue_running", "queue_pending"} <= cq.keys():
+                            continue
                         if not _is_prompt_in_comfy_queue(cq, prompt_id):
                             missing_after_stop += 1
                             if missing_after_stop >= 2:
                                 raise pipeline.JobInterruptedError("Generation stopped")
-                        elif now - last_interrupt_retry >= 2.0:
-                            last_interrupt_retry = now
-                            try:
-                                comfy.interrupt(timeout=3.0)
-                            except Exception:
-                                pass
+                        else:
+                            missing_after_stop = 0
+                            if now - last_interrupt_retry >= 2.0:
+                                last_interrupt_retry = now
+                                if self._cancel_comfy_prompt(prompt_id) is False:
+                                    self._set_progress(phase="Waiting for older ComfyUI to finish")
                     except pipeline.JobInterruptedError:
                         raise
                     except Exception:
-                        missing_after_stop += 1
-                        if missing_after_stop >= 3:
-                            raise pipeline.JobInterruptedError("Generation stopped")
+                        missing_after_stop = 0
                 elif was_recovered or (now - monitor_started >= max(5.0, self._poll_interval * 5)):
                     try:
                         cq = comfy.get_comfy_queue(timeout=3.0)

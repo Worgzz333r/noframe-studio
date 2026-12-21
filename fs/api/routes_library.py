@@ -77,16 +77,25 @@ def post_library_bookmark(gen_id: str):
 def post_library_regenerate(gen_id: str):
     try:
         params, files = pipeline.build_regenerate_spec(gen_id)
+        res = queue_core.get_queue().enqueue(params, file_paths=files)
+        return {"ok": True, **res}
     except KeyError:
         return JSONResponse({"error": "not_found"}, status_code=404)
     except FileNotFoundError as exc:
+        error = str(exc) or "source_missing"
+        missing_slots = {
+            "source_missing": "Base image",
+            "mask_missing": "Mask",
+            "ref2_missing": "Ref 2",
+            "ref3_missing": "Ref 3",
+        }
+        slot = missing_slots.get(error)
+        if slot is None:
+            return JSONResponse({"error": error}, status_code=500)
         return JSONResponse(
-            {"error": str(exc) or "source_missing", "message": "Original reference image was deleted from disk"},
+            {"error": error, "slot": slot, "message": f"{slot} is missing from disk"},
             status_code=409,
         )
-    try:
-        res = queue_core.get_queue().enqueue(params, file_paths=files)
-        return {"ok": True, **res}
     except ValueError as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
     except Exception as exc:

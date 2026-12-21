@@ -44,7 +44,7 @@ class _CdpClient:
     """Minimal synchronous Chrome DevTools Protocol client over websocket-client."""
 
     def __init__(self, ws_url: str) -> None:
-        self.ws = websocket.create_connection(ws_url, timeout=10.0)
+        self.ws = websocket.create_connection(ws_url, timeout=10.0, suppress_origin=True)
         self._seq = 0
         self.exceptions: list[str] = []
         self.http_errors: list[str] = []
@@ -258,6 +258,145 @@ class TestBrowserE2E(unittest.TestCase):
         client.call("Page.enable")
         self._cdp = client
         return client
+
+    def test_canvas_replacement_undo_restores_mask_dimensions_and_source(self) -> None:
+        cdp = self._connect_cdp()
+        cdp.call("Page.navigate", {"url": f"http://127.0.0.1:{self._app_port}/"})
+        result = cdp.eval_js(
+            """
+            (async () => {
+              if (document.readyState !== 'complete') {
+                await new Promise(resolve => window.addEventListener('load', resolve, { once: true }));
+              }
+              const canvas = await import('/js/canvas.js');
+              const edit = await import('/js/edit.js');
+              const read = () => {
+                const { w, h, hasMask, sourceGenId } = canvas.getCanvasState();
+                const base = document.getElementById('mc-base');
+                const pixel = w ? Array.from(base.getContext('2d').getImageData(0, 0, 1, 1).data) : [];
+                return { w, h, hasMask, sourceGenId, pixel };
+              };
+              const png = (w, h, color) => {
+                const scratch = document.createElement('canvas');
+                scratch.width = w;
+                scratch.height = h;
+                const ctx = scratch.getContext('2d');
+                ctx.fillStyle = color;
+                ctx.fillRect(0, 0, w, h);
+                return scratch.toDataURL();
+              };
+              const red = png(32, 24, 'red');
+              const blue = png(40, 32, 'blue');
+              const whiteMask = png(32, 24, 'white');
+              await edit.loadRecordInEditor({
+                id: 'gen_1', urls: { ref: red, mask: whiteMask }, params: {},
+              });
+              const first = read();
+              canvas.clearCanvasMask();
+              canvas.handleCanvasAction('mc-undo');
+              const maskUndone = read();
+              edit.onEditJobDone({ gen_id: 'gen_2', out_url: blue });
+              await edit.handleEditAction('edit-result-to-canvas');
+              const resultOnCanvas = read();
+              await edit.handleEditAction('edit-result-to-canvas');
+              const resultUndone = read();
+              canvas.handleCanvasAction('mc-redo');
+              const resultRedone = read();
+              const invalid = await canvas.loadCanvasImage('data:image/png;base64,AAAA').then(
+                () => false, () => true,
+              );
+              const afterInvalid = read();
+              const competing = await Promise.all([canvas.loadCanvasImage(red), canvas.loadCanvasImage(blue)]);
+              canvas.handleCanvasAction('mc-undo');
+              const afterRaceUndo = read();
+              const waitForFrame = async (w) => {
+                const deadline = Date.now() + 2000;
+                while (read().w !== w && Date.now() < deadline) {
+                  await new Promise(resolve => setTimeout(resolve, 16));
+                }
+                return read();
+              };
+              const redBlob = await (await fetch(red)).blob();
+              const transfer = () => {
+                const files = new DataTransfer();
+                files.items.add(new File([redBlob], 'red.png', { type: 'image/png' }));
+                return files;
+              };
+              const fileInput = document.getElementById('mc-file-input');
+              fileInput.files = transfer().files;
+              fileInput.dispatchEvent(new Event('change'));
+              const fileLoaded = await waitForFrame(32);
+              canvas.handleCanvasAction('mc-undo');
+              const fileUndone = read();
+              document.getElementById('mc-stage').dispatchEvent(new DragEvent('drop', { dataTransfer: transfer() }));
+              const dropLoaded = await waitForFrame(32);
+              canvas.handleCanvasAction('mc-undo');
+              const dropUndone = read();
+              Object.defineProperty(navigator, 'clipboard', {
+                configurable: true,
+                value: { read: async () => [{ types: ['image/png'], getType: async () => redBlob }] },
+              });
+              await canvas.pasteImageFromClipboard();
+              const pasteLoaded = read();
+              canvas.handleCanvasAction('mc-undo');
+              const pasteUndone = read();
+              const encodes = [];
+              const realFetch = window.fetch;
+              window.fetch = (url, options) => {
+                if (url === '/api/wand/status') return Promise.resolve(Response.json({ available: true }));
+                if (url === '/api/wand/encode') {
+                  encodes.push({ key: options.body.get('image_key'), signal: options.signal });
+                  if (encodes.length === 1) return new Promise(resolve => {
+                    options.signal.addEventListener('abort', () => resolve(new Response(null, { status: 409 })));
+                  });
+                  return Promise.resolve(Response.json({}));
+                }
+                return realFetch(url, options);
+              };
+              const waitForEncodes = async (count) => {
+                const deadline = Date.now() + 2000;
+                while (encodes.length < count && Date.now() < deadline) {
+                  await new Promise(resolve => setTimeout(resolve, 16));
+                }
+              };
+              await canvas.refreshSamAvailability();
+              canvas.handleCanvasAction('mc-tool', { dataset: { tool: 'wand' } });
+              await waitForEncodes(1);
+              await canvas.loadCanvasImage(red);
+              await waitForEncodes(2);
+              canvas.undoCanvasReplacement();
+              await waitForEncodes(3);
+              window.fetch = realFetch;
+              return {
+                first, maskUndone, resultOnCanvas, resultUndone, resultRedone,
+                invalid, afterInvalid, latestWon: competing[0] === null, afterRaceUndo,
+                fileLoaded, fileUndone, dropLoaded, dropUndone, pasteLoaded, pasteUndone,
+                oldEncodeAborted: encodes[0]?.signal.aborted,
+                uniqueEncodeKeys: new Set(encodes.map(item => item.key)).size,
+              };
+            })()
+            """,
+        )
+        self.assertEqual(result["first"], {
+            "w": 32, "h": 24, "hasMask": True, "sourceGenId": "gen_1", "pixel": [255, 0, 0, 255],
+        })
+        self.assertEqual(result["maskUndone"], result["first"])
+        self.assertEqual(result["resultOnCanvas"], {
+            "w": 40, "h": 32, "hasMask": False, "sourceGenId": "gen_2", "pixel": [0, 0, 255, 255],
+        })
+        self.assertEqual(result["resultUndone"], result["first"])
+        self.assertEqual(result["resultRedone"], result["resultOnCanvas"])
+        self.assertTrue(result["invalid"])
+        self.assertEqual(result["afterInvalid"], result["resultOnCanvas"])
+        self.assertTrue(result["latestWon"])
+        self.assertEqual(result["afterRaceUndo"], result["resultOnCanvas"])
+        self.assertTrue(result["oldEncodeAborted"])
+        self.assertEqual(result["uniqueEncodeKeys"], 3)
+        for entry in ("file", "drop", "paste"):
+            self.assertEqual(result[f"{entry}Loaded"], {
+                "w": 32, "h": 24, "hasMask": False, "sourceGenId": None, "pixel": [255, 0, 0, 255],
+            }, entry)
+            self.assertEqual(result[f"{entry}Undone"], result["resultOnCanvas"], entry)
 
     def test_live_ui_onboarding_quick_setup_tabs_guide_and_speed_limit(self) -> None:
         cdp = self._connect_cdp()

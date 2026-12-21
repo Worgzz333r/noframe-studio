@@ -2,6 +2,19 @@
 
 All notable changes to **NoFrame Studio** are documented in this file.
 
+## [0.1.0-beta.2]
+
+This update improves prompt editing, generation queue reliability, and Library recovery.
+
+- **Final Prompt preserves your wording.** Turning off a pill or slider removes its automatic wording while keeping your own text, including phrases that match a catalog entry. If you rewrite an automatically added phrase, the editor keeps your edit and the surrounding modifiers remain removable. Older Library entries retain their saved text.
+- **Stop controls target NoFrame Studio jobs.** Stop Current leaves later jobs queued. Stop All clears the Studio queue, and cancelled jobs stay cancelled after a restart. On ComfyUI servers without targeted interruption, Studio can still remove its pending jobs by ID.
+- **Regenerate preserves the original inputs.** Saved masks and references are reused in their original slots, including Ref 3 when Ref 2 is empty. If an input file is missing, Studio identifies the missing slot.
+- **Batch queue updates are saved together.** A batch enters the queue after every job’s inputs are staged and the queue is saved. If saving fails, the previous queue state is retained.
+- **Recovery avoids duplicate Library results.** A job whose result was saved before an interruption reuses that Library record when finalization resumes.
+- **Undo and Redo work across image replacements.** In the current editor session, Undo restores the previous image, mask, and canvas dimensions. Redo restores the replacement.
+- **Setup instructions clarify local operation.** Initial dependencies, engines, and models require an internet connection. Generation and editing run locally after setup. The interface is currently English, and installer troubleshooting points to `logs/setup_log.txt`.
+- **Published release downloads are protected.** Rerunning the release workflow can refresh the installer and checksums while a release is still a draft.
+
 ## [0.1.0-beta.1] - 2026-12-20
 
 Initial Open Beta release for **Windows 10 / 11 (64-bit)**.

@@ -11,6 +11,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
@@ -264,25 +265,33 @@ def free_vram_if_low_headroom(min_free_gb: float = 1.4, timeout: float = 1.2) ->
         return False
 
 
-def interrupt(timeout: float = 5.0) -> bool:
-    """Interrupt current ComfyUI execution."""
+def cancel_prompt(prompt_id: str, timeout: float = 5.0) -> bool:
+    """Cancel by ID. Return False if this server can only dequeue pending jobs."""
+    if not prompt_id:
+        raise ValueError("Missing ComfyUI prompt ID")
     url = cfg.comfy_url()
-    req = urllib.request.Request(f"{url}/interrupt", data=b"", method="POST")
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        return r.status == 200
+    encoded_id = urllib.parse.quote(prompt_id, safe="")
+    req = urllib.request.Request(
+        f"{url}/api/jobs/{encoded_id}/cancel",
+        data=b"",
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout):
+            return True
+    except urllib.error.HTTPError as exc:
+        if exc.code not in (404, 405):
+            raise
 
-
-def clear_comfy_queue(timeout: float = 5.0) -> bool:
-    """Clear pending items in ComfyUI's own server queue."""
-    url = cfg.comfy_url()
+    # Older servers may treat even a JSON POST to /interrupt as global.
     req = urllib.request.Request(
         f"{url}/queue",
-        data=json.dumps({"clear": True}).encode("utf-8"),
+        data=json.dumps({"delete": [prompt_id]}).encode("utf-8"),
         headers={"Content-Type": "application/json"},
         method="POST",
     )
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        return r.status == 200
+    with urllib.request.urlopen(req, timeout=timeout):
+        return False
 
 
 def list_loras() -> list[str]:

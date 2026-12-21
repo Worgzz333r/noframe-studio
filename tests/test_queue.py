@@ -577,7 +577,8 @@ class TestJobQueue(_SandboxMixin, unittest.TestCase):
         def _fake_submit(_wf, client_id=None, timeout=60.0):
             return {"prompt_id": "pid_stop"}
 
-        def _fake_interrupt(timeout=5.0):
+        def _fake_interrupt(prompt_id, timeout=5.0):
+            self.assertEqual(prompt_id, "pid_stop")
             interrupted.set()
             return True
 
@@ -594,7 +595,7 @@ class TestJobQueue(_SandboxMixin, unittest.TestCase):
         with mock.patch("fs.core.pills.load", return_value=[]), \
              mock.patch("fs.core.sliders.load", return_value=[]), \
              mock.patch.object(comfy, "submit_prompt", side_effect=_fake_submit), \
-             mock.patch.object(comfy, "interrupt", side_effect=_fake_interrupt), \
+             mock.patch.object(comfy, "cancel_prompt", side_effect=_fake_interrupt), \
              mock.patch.object(comfy, "get_history", side_effect=_fake_history):
 
             q = self._make_queue()
@@ -619,7 +620,8 @@ class TestJobQueue(_SandboxMixin, unittest.TestCase):
         def _fake_submit(_wf, client_id=None, timeout=60.0):
             return {"prompt_id": "pid_all"}
 
-        def _fake_interrupt(timeout=5.0):
+        def _fake_interrupt(prompt_id, timeout=5.0):
+            self.assertEqual(prompt_id, "pid_all")
             interrupted.set()
             return True
 
@@ -636,7 +638,7 @@ class TestJobQueue(_SandboxMixin, unittest.TestCase):
         with mock.patch("fs.core.pills.load", return_value=[]), \
              mock.patch("fs.core.sliders.load", return_value=[]), \
              mock.patch.object(comfy, "submit_prompt", side_effect=_fake_submit), \
-             mock.patch.object(comfy, "interrupt", side_effect=_fake_interrupt), \
+             mock.patch.object(comfy, "cancel_prompt", side_effect=_fake_interrupt), \
              mock.patch.object(comfy, "get_history", side_effect=_fake_history):
 
             q = self._make_queue()
@@ -977,7 +979,6 @@ class TestJobQueue(_SandboxMixin, unittest.TestCase):
     def test_stop_all_clears_waiting_before_interrupt_and_retries_comfy_interrupt(self) -> None:
         gate = threading.Event()
         interrupt_calls = 0
-        clear_calls = 0
         queue_polls = 0
 
         def _fake_submit(wf, client_id=None, timeout=60.0):
@@ -986,16 +987,12 @@ class TestJobQueue(_SandboxMixin, unittest.TestCase):
         def _fake_history(pid=None, timeout=15.0):
             return {}
 
-        def _fake_interrupt(timeout=5.0):
+        def _fake_interrupt(prompt_id, timeout=5.0):
             nonlocal interrupt_calls
+            self.assertEqual(prompt_id, "pid_stop_all")
             interrupt_calls += 1
             if interrupt_calls >= 2:
                 gate.set()
-            return True
-
-        def _fake_clear(timeout=5.0):
-            nonlocal clear_calls
-            clear_calls += 1
             return True
 
         def _fake_comfy_queue(timeout=5.0):
@@ -1011,9 +1008,7 @@ class TestJobQueue(_SandboxMixin, unittest.TestCase):
         ), mock.patch.object(comfy, "submit_prompt", side_effect=_fake_submit), mock.patch.object(
             comfy, "get_history", side_effect=_fake_history
         ), mock.patch.object(
-            comfy, "interrupt", side_effect=_fake_interrupt
-        ), mock.patch.object(
-            comfy, "clear_comfy_queue", side_effect=_fake_clear
+            comfy, "cancel_prompt", side_effect=_fake_interrupt
         ), mock.patch.object(
             comfy, "get_comfy_queue", side_effect=_fake_comfy_queue
         ):
@@ -1033,7 +1028,6 @@ class TestJobQueue(_SandboxMixin, unittest.TestCase):
 
             snap = q.stop_all()
             self.assertEqual(snap["items"], [])
-            self.assertEqual(clear_calls, 1)
 
             stopped = self._wait_until(
                 lambda: any(ev == "job_error" and p.get("interrupted") for ev, p in self._events),

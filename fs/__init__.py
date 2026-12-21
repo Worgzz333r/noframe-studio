@@ -1,2 +1,2 @@
 # NoFrame Studio package
-APP_VERSION = "0.1.0-beta.1"
+APP_VERSION = "0.1.0-beta.2"

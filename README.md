@@ -1,10 +1,10 @@
-# NoFrame Studio (`v0.1.0-beta.1`)
+# NoFrame Studio (`v0.1.0-beta.2`)
 
 Local Windows image generator & masked editor for **Qwen Image 2.1** — 100% offline UI, built-in **ComfyUI**, **SAM 2.1 Smart Magic Wand**, and optional **Qwen3-VL 4B** prompt enhancer.
 
 ## Download
 
-> **[Download NoFrameStudio-Setup-0.1.0-beta.1.exe (Windows 10/11 64-bit)](https://github.com/Worgzz333r/noframe-studio/releases)**
+> **[Download NoFrameStudio-Setup-0.1.0-beta.2.exe (Windows 10/11 64-bit)](https://github.com/Worgzz333r/noframe-studio/releases)**
 
 - Per-user Windows installer — no Python or administrator rights required.
 - Download **`NoFrameStudio-Setup-*.exe`** from **Assets** (not `Source code`).
@@ -16,9 +16,11 @@ Local Windows image generator & masked editor for **Qwen Image 2.1** — 100% of
 
 ## Quick Start
 
-1. Run **`NoFrameStudio-Setup-0.1.0-beta.1.exe`** (point to existing ComfyUI / `llama.cpp` folders or leave blank to install inside the app — requires **~25–30 GB** free disk space for ComfyUI + Qwen 2.1 models).
+1. Run **`NoFrameStudio-Setup-0.1.0-beta.2.exe`** (point to existing ComfyUI / `llama.cpp` folders or leave blank to install inside the app — requires **~25–30 GB** free disk space for ComfyUI + Qwen 2.1 models).
 2. Launch **NoFrame Studio** from Start Menu or Desktop → open **Settings → Engines & GPU** and follow **Quick Setup** (1-click engine install + **Download Required Pack**).
 3. Start **ComfyUI**, switch to **Qwen Edit**, and generate.
+
+Initial setup needs an internet connection to download dependencies, engines, and models. Generation and editing run locally once these files are installed.
 
 *Detailed setup & troubleshooting: **[INSTALL.md](INSTALL.md)**.*
 
@@ -46,7 +48,7 @@ Local Windows image generator & masked editor for **Qwen Image 2.1** — 100% of
 - **1-Click Engines & Models Manager:** built-in ComfyUI (`v0.47.0`) & `llama.cpp` installer, **Steam-style `httpx` multi-stream chunked downloader** with adaptive Wi-Fi gateway-RTT pacing, automatic `curl.exe` / `urllib` fallback, Pause/Resume (`.part`), live speed cap (`Auto` or `1–500 MB/s`), and SHA256 verification.
 - **Persistent Queue & Library:** crash-recoverable queue, bookmarks, filters, split compare (`Pick 2` / `Ref vs Result`), `Load in Editor`, and `Regenerate`.
 - **Prompt Studio *(Experimental)*:** Prompt Pills, Modifier Sliders, Starter Demo Pack, JSON export/import, and optional local Qwen3-VL 4B prompt enhancer.
-- **100% Local, Offline & Bilingual UI (English / Ukrainian):** zero cloud, no external CDNs, no telemetry, localhost CSRF protection, and engine/model readiness guards.
+- **Local operation and English interface:** generation and editing run on your PC, with no CDN assets or telemetry.
 
 <details>
 <summary><strong>More Screenshots</strong> (Library, Prompt Studio, Settings)</summary>
@@ -83,6 +85,8 @@ Local Windows image generator & masked editor for **Qwen Image 2.1** — 100% of
 ## Feedback & Bug Reports
 
 Found a bug or hit a setup issue? Open an issue on **[GitHub Issues](https://github.com/Worgzz333r/noframe-studio/issues)** and paste the output from **Settings → Diagnostics & Advanced → Copy Diagnostics** *(local Windows usernames and prompt payloads in logs are automatically masked)*.
+
+If the Windows installer fails during setup, check `logs/setup_log.txt` inside the installation folder.
 
 ---
 

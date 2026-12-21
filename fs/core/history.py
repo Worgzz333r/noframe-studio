@@ -341,27 +341,31 @@ def log_generation(
     prompt_raw: str | None = None,
     raw_path: str | None = None,
     mask_path: str | None = None,
-    ref_files: list[str] | None = None,
+    ref_files: list[str | None] | None = None,
     source_gen_id: str | None = None,
     *,
+    finalization_key: tuple[str, str] | None = None,
     _skip_retention: bool = False,
 ) -> dict[str, Any]:
     """Append a new generation record, respecting config.save_format() and Keep last N."""
-    hdir = _history_dir()
-    fmt = config.save_format()
-    base = f"{time.strftime('%Y%m%d_%H%M%S')}_{tab}_{uuid.uuid4().hex[:6]}"
+    with _LOCK:
+        if finalization_key is not None:
+            existing = get_finalized_generation(*finalization_key)
+            if existing is not None:
+                return existing
+        hdir = _history_dir()
+        fmt = config.save_format()
+        base = f"{time.strftime('%Y%m%d_%H%M%S')}_{tab}_{uuid.uuid4().hex[:6]}"
 
-    ref_saved = _save_image_copy(ref_path, hdir / "refs", base, fmt="png")
-    out_saved = _save_image_copy(out_path, hdir / "out", base, fmt=fmt)
-    raw_saved = _save_image_copy(raw_path, hdir / "raw", base, suffix="_raw", fmt=fmt)
-    mask_saved = _save_image_copy(mask_path, hdir / "masks", base, suffix="_mask", fmt="png")
-    refs_saved: list[str] = []
-    for i, p in enumerate(ref_files or []):
-        saved = _save_image_copy(p, hdir / "refs_extra", base, suffix=f"_ref{i + 2}", fmt="png")
-        if saved:
+        ref_saved = _save_image_copy(ref_path, hdir / "refs", base, fmt="png")
+        out_saved = _save_image_copy(out_path, hdir / "out", base, fmt=fmt)
+        raw_saved = _save_image_copy(raw_path, hdir / "raw", base, suffix="_raw", fmt=fmt)
+        mask_saved = _save_image_copy(mask_path, hdir / "masks", base, suffix="_mask", fmt="png")
+        refs_saved: list[str | None] = []
+        for i, p in enumerate(ref_files or []):
+            saved = _save_image_copy(p, hdir / "refs_extra", base, suffix=f"_ref{i + 2}", fmt="png")
             refs_saved.append(saved)
 
-    with _LOCK:
         recs = ensure_migrated()
         gen_id = f"gen_{len(recs) + 1:04d}_{uuid.uuid4().hex[:6]}"
         rec = {
@@ -379,6 +383,20 @@ def log_generation(
             "bookmarked": False,
             "source_gen_id": source_gen_id,
         }
+        if finalization_key is not None:
+            rec["queue_job_id"], rec["comfy_prompt_id"] = finalization_key
+            updated = [*recs, rec]
+            limit = 0 if _skip_retention else config.history_limit()
+            unbookmarked = [r["id"] for r in updated if not r.get("bookmarked")]
+            doomed_ids = set(unbookmarked[:-limit]) if limit > 0 else set()
+            kept = [r for r in updated if r["id"] not in doomed_ids]
+            _rewrite_unlocked(kept)
+            if doomed_ids:
+                keep_norm = _referenced_files(kept, set())
+                for old_rec in updated:
+                    if old_rec["id"] in doomed_ids:
+                        _remove_record_files(old_rec, keep_norm)
+            return rec
         hfile = _history_file()
         hfile.parent.mkdir(parents=True, exist_ok=True)
         needs_leading_nl = False
@@ -392,11 +410,19 @@ def log_generation(
             f.write(json.dumps(rec, ensure_ascii=False) + "\n")
         _invalidate_cache()
 
-    if not _skip_retention:
-        lim = config.history_limit()
-        if lim > 0:
-            apply_retention(lim)
-    return rec
+        if not _skip_retention:
+            lim = config.history_limit()
+            if lim > 0:
+                apply_retention(lim)
+        return rec
+
+
+def get_finalized_generation(job_id: str, prompt_id: str) -> dict[str, Any] | None:
+    return next(
+        (rec for rec in reversed(ensure_migrated())
+         if rec.get("queue_job_id") == job_id and rec.get("comfy_prompt_id") == prompt_id),
+        None,
+    )
 
 
 def get_record(gen_id: str) -> dict[str, Any] | None:
