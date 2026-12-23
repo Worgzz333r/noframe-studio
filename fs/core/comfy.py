@@ -696,15 +696,23 @@ def get_comfy_queue(timeout: float = 5.0) -> dict[str, Any]:
     return res if isinstance(res, dict) else {}
 
 
-def get_object_info(node_name: str, base_url: str | None = None, timeout: float = 2.0) -> dict[str, Any] | None:
-    """Fetch /object_info/{node_name} from ComfyUI; returns None when offline or node is missing."""
+def get_object_info(
+    node_name: str,
+    base_url: str | None = None,
+    timeout: float = 2.0,
+    *,
+    raise_on_error: bool = False,
+) -> dict[str, Any] | None:
+    """Fetch node metadata, returning None for an unregistered node."""
     url = (base_url or cfg.comfy_url()).rstrip("/")
     try:
         res = api(f"{url}/object_info/{urllib.parse.quote(node_name)}", timeout=timeout)
-        if isinstance(res, dict) and node_name in res and isinstance(res[node_name], dict):
-            return res
-        return None
+        if not isinstance(res, dict) or (node_name in res and not isinstance(res[node_name], dict)):
+            raise ValueError("Invalid ComfyUI object_info response")
+        return res if node_name in res else None
     except Exception:
+        if raise_on_error:
+            raise
         return None
 
 

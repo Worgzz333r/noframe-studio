@@ -10,7 +10,7 @@ import { state, setState, subscribe, getLlmDisplayName } from './state.js';
 import { composePrompt, editComposition, promptBase, sliderKey } from './prompt.js';
 import { apiFetch } from './api.js';
 import { esc, showToast, showConfirmModal, closeAllDropdowns, formatDuration, copyImageUrlToClipboard } from './dom.js';
-import { renderHeaderBusyDots, ensureLlmSidecarOrPrompt, ensureComfyBackendOrPrompt } from './settings.js';
+import { renderHeaderBusyDots, ensureLlmSidecarOrPrompt, ensureComfyBackendOrPrompt, getComfyReadinessMessage } from './settings.js';
 import {
   exportCanvasBlobs,
   loadCanvasImage,
@@ -478,7 +478,7 @@ function isLlmBlocked() {
 }
 
 function isComfyBlocked() {
-  return state.system?.comfy_ready === false && !state.system?.comfy_online;
+  return state.system?.comfy_ready === false;
 }
 
 function syncLlmControlsAvailability() {
@@ -572,9 +572,7 @@ function syncGenerateButtonState(q = state.queue) {
   const comfyBlocked = isComfyBlocked();
   btn.disabled = comfyBlocked;
   if (comfyBlocked) {
-    btn.title = state.system?.comfy_missing === 'missing_engine'
-      ? 'Install ComfyUI & required models in Settings first'
-      : 'Download required Qwen 2.1 models in Settings first';
+    btn.title = getComfyReadinessMessage();
   } else {
     btn.title = busy
       ? `Add ${batchCount > 1 ? `×${batchCount} variations` : 'another generation'} to queue (Ctrl+Enter)`
@@ -1686,10 +1684,8 @@ function restoreIdleOrLastStatus() {
     onEditQueueState(state.queue);
   } else if (lastResult) {
     renderStatusRow('done', `Ready · ${lastResult.elapsedS}s`, '');
-  } else if (isComfyBlocked()) {
-    renderStatusRow('idle', 'Setup required — complete Quick Setup in Settings', '');
   } else {
-    renderStatusRow('idle', 'Idle — ready to generate', '');
+    renderStatusRow('idle', getComfyReadinessMessage() || 'Idle — ready to generate', '');
   }
 }
 
@@ -1885,7 +1881,7 @@ export async function triggerGenerate() {
     return;
   }
   if (isComfyBlocked()) {
-    showToast('Complete Quick Setup (ComfyUI & Qwen 2.1 models) in Settings first', 'warn', 3500);
+    showToast(getComfyReadinessMessage(), 'warn', 3500);
     syncGenerateButtonState();
     return;
   }
@@ -1895,44 +1891,40 @@ export async function triggerGenerate() {
   const effectiveAutoEnhance = Boolean(currentSettings.auto_enhance && !isLlmBlocked());
   const willAutoEnhance = Boolean(effectiveAutoEnhance && promptText.trim() && !finalText.trim());
   const btn = document.getElementById('btn-generate');
-  if (willAutoEnhance || state.system?.comfy_online === false || state.system?.comfy_online == null) {
-    generatePreparing = true;
-    if (btn) btn.disabled = true;
-    try {
-      if (state.system?.comfy_online !== true) {
-        const comfyCheck = await ensureComfyBackendOrPrompt({
-          actionLabel: 'generate with Qwen',
-          confirmLabel: 'Start & Generate',
-          onStarting: () => renderStatusRow('warming', 'Starting ComfyUI…', ''),
-        });
-        if (!comfyCheck?.ready) {
-          if (!comfyCheck?.cancelled) {
-            renderStatusRow('error', comfyCheck?.error || 'ComfyUI is offline', 'error');
-          } else {
-            restoreIdleOrLastStatus();
-          }
-          return;
-        }
+  generatePreparing = true;
+  if (btn) btn.disabled = true;
+  try {
+    const comfyCheck = await ensureComfyBackendOrPrompt({
+      actionLabel: 'generate with Qwen',
+      confirmLabel: 'Start & Generate',
+      onStarting: () => renderStatusRow('warming', 'Starting ComfyUI…', ''),
+    });
+    if (!comfyCheck?.ready) {
+      if (comfyCheck?.cancelled) {
+        restoreIdleOrLastStatus();
+      } else {
+        renderStatusRow('error', comfyCheck?.error || 'ComfyUI is offline', 'error');
       }
-      if (willAutoEnhance) {
-        const llmCheck = await ensureLlmSidecarOrPrompt({
-          actionLabel: 'run Auto-enhance before generating (or cancel and turn off Auto-enhance)',
-          confirmLabel: 'Start & Generate',
-          onStarting: () => renderStatusRow('enhancing', 'Starting LLM Sidecar…', ''),
-        });
-        if (!llmCheck?.ready) {
-          if (!llmCheck?.cancelled) {
-            renderStatusRow('error', llmCheck?.error || 'LLM Sidecar is offline', 'error');
-          } else {
-            restoreIdleOrLastStatus();
-          }
-          return;
-        }
-      }
-    } finally {
-      generatePreparing = false;
-      syncGenerateButtonState();
+      return;
     }
+    if (willAutoEnhance) {
+      const llmCheck = await ensureLlmSidecarOrPrompt({
+        actionLabel: 'run Auto-enhance before generating (or cancel and turn off Auto-enhance)',
+        confirmLabel: 'Start & Generate',
+        onStarting: () => renderStatusRow('enhancing', 'Starting LLM Sidecar…', ''),
+      });
+      if (!llmCheck?.ready) {
+        if (!llmCheck?.cancelled) {
+          renderStatusRow('error', llmCheck?.error || 'LLM Sidecar is offline', 'error');
+        } else {
+          restoreIdleOrLastStatus();
+        }
+        return;
+      }
+    }
+  } finally {
+    generatePreparing = false;
+    syncGenerateButtonState();
   }
 
   submitting = true;

@@ -1226,6 +1226,50 @@ class TestAuditRegressions(unittest.TestCase):
             self.assertEqual(routes_system._comfy_readiness(False, use_cache=False), (True, ""))
             self.assertEqual(routes_system._comfy_readiness(False, use_cache=True), (True, ""))
 
+    def test_comfy_readiness_requires_live_nodes_and_exact_active_model_paths(self) -> None:
+        from fs.core import comfy
+
+        self.client.put(
+            "/api/config",
+            headers=HEADERS,
+            json={"comfy_unet": "u.safetensors", "comfy_clip": "encoders/c.safetensors", "comfy_vae": "v.safetensors"},
+        )
+        node_info = {"TextEncodeQwenImage21": {}}
+        choices = {
+            "UNETLoader": ("unet_name", ["other/u.safetensors"]),
+            "CLIPLoader": ("clip_name", ["encoders\\c.safetensors"]),
+            "VAELoader": ("vae_name", ["v.safetensors"]),
+        }
+        for node, (input_key, filenames) in choices.items():
+            node_info[node] = {"input": {"required": {input_key: [filenames]}}}
+
+        def object_info(url, **_kwargs):
+            node = url.rsplit("/", 1)[-1]
+            return {node: node_info[node]} if node in node_info else {}
+
+        with (
+            mock.patch.object(comfy, "check_comfy_online", return_value=True),
+            mock.patch.object(comfy, "check_llm_online", return_value=False),
+            mock.patch.object(comfy, "get_gpu_vram_stats", return_value=dict.fromkeys(
+                ("gpu_name", "vram_used_gb", "vram_total_gb", "vram_pct"),
+            )),
+            mock.patch.object(comfy, "api", side_effect=object_info) as api,
+        ):
+            for reason in ("missing_nodes", "missing_models", "", "readiness_unavailable"):
+                if reason == "missing_models":
+                    node_info["QwenImage21Cache"] = {}
+                elif not reason:
+                    choices["UNETLoader"][1].append("u.safetensors")
+                elif reason == "readiness_unavailable":
+                    api.side_effect = TimeoutError("ComfyUI metadata timed out")
+                with self.subTest(reason=reason):
+                    response = self.client.get("/api/system/status", headers=HEADERS)
+                    self.assertEqual(response.status_code, 200)
+                    status = response.json()
+                    self.assertTrue(status["comfy_online"])
+                    self.assertEqual(status["comfy_ready"], not reason)
+                    self.assertEqual(status["comfy_missing"], reason)
+
     def test_tray_comfy_models_ready_fail_closed_on_exception(self) -> None:
         import fs_tray
 

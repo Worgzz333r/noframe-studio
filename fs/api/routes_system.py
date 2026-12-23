@@ -12,6 +12,7 @@ import threading
 import time
 import urllib.request
 from collections import deque
+from http.client import HTTPException
 from pathlib import Path
 from typing import Any
 
@@ -88,18 +89,38 @@ def _count_history_records() -> tuple[int, float]:
 
 
 _READINESS_TTL_S = 10.0
-_comfy_ready_cache: tuple[float, tuple[str, str, str, str, str], tuple[bool, str]] | None = None
+_QWEN_REQUIRED_NODES = ("TextEncodeQwenImage21", "QwenImage21Cache")
+_QWEN_MODEL_LOADERS = (("UNETLoader", "unet_name"), ("CLIPLoader", "clip_name"), ("VAELoader", "vae_name"))
+_comfy_ready_cache: tuple[float, tuple[bool, str, str, str, str, str], tuple[bool, str]] | None = None
 _comfy_ready_lock = threading.Lock()
 
 
+def _live_qwen_readiness(url: str, model_names: tuple[str, str, str]) -> tuple[bool, str]:
+    try:
+        for node in _QWEN_REQUIRED_NODES:
+            if comfy.get_object_info(node, base_url=url, raise_on_error=True) is None:
+                return (False, "missing_nodes")
+        for (node, input_key), name in zip(_QWEN_MODEL_LOADERS, model_names):
+            info = comfy.get_object_info(node, base_url=url, raise_on_error=True)
+            if info is None:
+                return (False, "missing_nodes")
+            choices = comfy.extract_loader_choices(info, node, input_key)
+            # ComfyUI validates model names against loader choices, including the relative folder.
+            if name.replace("\\", "/") not in {choice.replace("\\", "/") for choice in choices}:
+                return (False, "missing_models")
+    except (OSError, ValueError, HTTPException):
+        return (False, "readiness_unavailable")
+    return (True, "")
+
+
 def _comfy_readiness(comfy_online: bool = False, *, use_cache: bool = False) -> tuple[bool, str]:
-    """Return (runnable, missing_reason) for local ComfyUI (engine + required Qwen 2.1 models)."""
+    """Check the live Qwen workflow online or the local launch prerequisites offline."""
     global _comfy_ready_cache
-    if comfy_online:
-        return (True, "")
-    cdir = config.comfy_dir()
+    model_names = (config.comfy_unet(), config.comfy_clip(), config.comfy_vae())
+    cdir = config.comfy_dir() if not comfy_online else ""
     resolved_py = config.resolve_comfy_python(cdir) if cdir else ""
-    key = (cdir, config.comfy_unet(), config.comfy_clip(), config.comfy_vae(), resolved_py)
+    target = config.comfy_url() if comfy_online else cdir
+    key = (comfy_online, target, *model_names, resolved_py)
     now = time.monotonic()
     if use_cache:
         with _comfy_ready_lock:
@@ -111,7 +132,9 @@ def _comfy_readiness(comfy_online: bool = False, *, use_cache: bool = False) -> 
                 return _comfy_ready_cache[2]
 
     main_py = os.path.join(cdir, "main.py") if cdir else ""
-    if not cdir or not os.path.isfile(main_py) or not env_installer.is_python_home_valid(resolved_py):
+    if comfy_online:
+        res = _live_qwen_readiness(target, model_names)
+    elif not cdir or not os.path.isfile(main_py) or not env_installer.is_python_home_valid(resolved_py):
         res = (False, "missing_engine")
     elif config.missing_comfy_models(cdir):
         res = (False, "missing_models")
@@ -119,7 +142,8 @@ def _comfy_readiness(comfy_online: bool = False, *, use_cache: bool = False) -> 
         res = (True, "")
 
     with _comfy_ready_lock:
-        _comfy_ready_cache = (now, key, res)
+        if _comfy_ready_cache is None or now >= _comfy_ready_cache[0]:
+            _comfy_ready_cache = (now, key, res)
     return res
 
 
@@ -701,9 +725,8 @@ def post_browse_dir(body: BrowseDirBody):
 def post_service_action(svc: str, action: str):
     if svc not in ("comfy", "llm") or action not in ("start", "stop", "restart"):
         return JSONResponse({"error": "invalid_service_or_action"}, status_code=400)
-    if svc == "comfy" and action in ("start", "restart"):
-        comfy_online_check = False if action == "restart" else comfy.check_comfy_online()
-        comfy_ready, comfy_missing = _comfy_readiness(comfy_online_check)
+    if svc == "comfy" and (action == "restart" or (action == "start" and not comfy.check_comfy_online())):
+        comfy_ready, comfy_missing = _comfy_readiness()
         if not comfy_ready:
             msg = (
                 "ComfyUI engine is not installed or Python runtime is missing — install ComfyUI in Settings first."

@@ -492,7 +492,9 @@ export function renderSystemStats(stats) {
     const svcKey = btn.dataset.svc;
     const isComfy = svcKey === 'comfy';
     const busy = Boolean(serviceTransition[svcKey]);
-    const ready = isComfy ? state.system?.comfy_ready !== false : state.system?.llm_ready !== false;
+    const ready = isComfy
+      ? state.system?.comfy_online || state.system?.comfy_ready !== false
+      : state.system?.llm_ready !== false;
     btn.disabled = !trayIpcAvailable || busy || !ready;
     if (!trayIpcAvailable) {
       btn.title = 'Requires system tray (start_studio.bat / fs_tray.py)';
@@ -500,7 +502,7 @@ export function renderSystemStats(stats) {
       btn.title = 'Service transition in progress…';
     } else if (!ready) {
       btn.title = isComfy ? 'Install ComfyUI & required Qwen 2.1 models first' : 'Install llama.cpp & LLM models first';
-    } else {
+    } else if (btn.dataset.svcAct === 'restart') {
       btn.title = 'Restart service via system tray';
     }
   });
@@ -514,6 +516,7 @@ export function renderSystemStats(stats) {
 
   renderHeaderBusyDots();
   renderRestartBanner();
+  refreshOnboardingBannerVisibility();
   if (lastEnvStatus) renderEnvStatus(lastEnvStatus);
   else renderQuickSetupCard();
   if (prevComfyOnline !== true && stats.comfy_online === true && state.activeTab === 'settings') {
@@ -695,58 +698,34 @@ function setPreflightListOpen(isOpen) {
   if (toggleBtn) toggleBtn.classList.toggle('is-open', isOpen);
 }
 
+const comfyReadinessMessages = {
+  missing_engine: 'Install ComfyUI and its Python runtime in Settings.',
+  missing_nodes: 'ComfyUI is missing required Qwen 2.1 nodes. Update ComfyUI in Settings.',
+  missing_models: 'One or more required Qwen 2.1 models are missing. Check Models in Settings.',
+  readiness_unavailable: 'Could not verify Qwen 2.1 readiness. Check ComfyUI in Settings.',
+};
+
+export function getComfyReadinessMessage(status = state.system) {
+  if (status?.comfy_ready === false) {
+    return comfyReadinessMessages[status.comfy_missing] || comfyReadinessMessages.readiness_unavailable;
+  }
+  return status?.comfy_online === false ? 'ComfyUI is offline. Start ComfyUI to use Qwen.' : '';
+}
+
 export function refreshOnboardingBannerVisibility() {
   const banner = document.getElementById('fs-onboarding-banner');
   if (!banner) return;
-  if (state.activeTab === 'settings' || onboardingDismissed || !lastPreflightData || lastPreflightData?.summary?.ready !== false) {
-    banner.classList.add('hidden');
-    return;
-  }
-  banner.classList.remove('hidden');
-}
-
-export function updateOnboardingBanner(preflightData) {
-  const banner = document.getElementById('fs-onboarding-banner');
-  if (!banner) return;
-  if (onboardingDismissed || !preflightData) {
-    banner.classList.add('hidden');
-    return;
-  }
-  const ready = preflightData?.summary?.ready;
-  if (ready === false) {
-    const checks = Array.isArray(preflightData.checks) ? preflightData.checks : [];
-    const engineMissing = checks.some(
-      (c) => (c.id === 'comfy_dir' || c.id === 'comfy_python') && c.status === 'missing',
-    );
-    const missingModels = checks.filter(
-      (c) => ['model_unet', 'model_clip', 'model_vae'].includes(c.id) && c.status === 'missing',
-    );
-    const txtEl = document.getElementById('fs-onboarding-text');
-    const ctaEl = document.getElementById('fs-onboarding-cta');
-    if (engineMissing) {
-      if (txtEl) txtEl.textContent = 'Step 1/3: Install ComfyUI runtime (or browse existing folder) to start generating.';
-      if (ctaEl) ctaEl.textContent = 'Install ComfyUI →';
-    } else if (missingModels.length > 0) {
-      if (txtEl) {
-        txtEl.textContent = `Step 2/3: Download required Qwen 2.1 models (${missingModels.length} missing).`;
-      }
-      if (ctaEl) ctaEl.textContent = 'Download Models →';
-    } else {
-      const missingNames = checks
-        .filter((c) => c.required && c.status === 'missing')
-        .map((c) => c.label)
-        .filter(Boolean);
-      const n = missingNames.length || Number(preflightData?.summary?.missing_required || 0);
-      if (txtEl) {
-        txtEl.textContent = missingNames.length
-          ? `Setup required (${n} missing): ${missingNames.join(', ')}`
-          : 'Setup required — configure ComfyUI and models to start generating.';
-      }
-      if (ctaEl) ctaEl.textContent = 'Open Setup →';
-    }
-    refreshOnboardingBannerVisibility();
-  } else {
-    banner.classList.add('hidden');
+  const message = getComfyReadinessMessage();
+  const hidden = state.activeTab === 'settings' || onboardingDismissed || !message;
+  banner.classList.toggle('hidden', hidden);
+  if (hidden) return;
+  const txtEl = document.getElementById('fs-onboarding-text');
+  const ctaEl = document.getElementById('fs-onboarding-cta');
+  if (txtEl && txtEl.textContent !== message) txtEl.textContent = message;
+  if (ctaEl) {
+    const modelsMissing = state.system?.comfy_missing === 'missing_models';
+    ctaEl.textContent = modelsMissing ? 'Open Models' : 'Open Setup';
+    ctaEl.dataset.action = modelsMissing ? 'onboarding-goto-models' : 'onboarding-goto-setup';
   }
 }
 
@@ -863,8 +842,7 @@ function renderPreflight(data, { autoExpandOnIssue = true } = {}) {
     preflightOpen = true;
   }
   setPreflightListOpen(Boolean(preflightOpen));
-  updateOnboardingBanner(data);
-  if (data?.summary?.ready === false && !firstRunAutofocusEvaluated) {
+  if (state.system?.comfy_ready === false && !firstRunAutofocusEvaluated) {
     firstRunAutofocusEvaluated = true;
     let alreadyFocused = false;
     try {
@@ -2017,12 +1995,16 @@ function getQuickSetupState() {
   const llm = lastEnvStatus?.llm || {};
   const comfyJob = envJobsMap.get('comfy') || lastEnvStatus?.jobs?.comfy || null;
   const llmJob = envJobsMap.get('llm') || lastEnvStatus?.jobs?.llm || null;
-  const comfyNeedsQwen21 = Boolean(comfy.installed && comfy.python_ok && comfy.has_qwen21 === false);
-  const comfyInstalled = Boolean(comfy.installed && comfy.python_ok && comfy.has_qwen21 !== false);
+  const comfyOnline = Boolean(state.system?.comfy_online);
+  const comfyReady = comfyOnline && state.system?.comfy_ready === true;
+  const comfyCanStart = state.system?.comfy_online === false && state.system?.comfy_ready === true;
+  const comfyMissing = state.system?.comfy_missing || '';
+  const comfyNeedsQwen21 = Boolean(comfy.installed && comfy.python_ok && comfy.has_qwen21 === false && !comfyReady);
+  const comfyInstalled = comfyReady || Boolean(comfy.installed && comfy.python_ok && comfy.has_qwen21 !== false);
   const llmInstalled = Boolean(llm.installed);
 
   const slots = lastInventory?.slots || {};
-  const reqMissingSlots = ['unet', 'clip', 'vae'].filter((sid) => !slots[sid]?.active_exists);
+  const reqMissingSlots = comfyReady ? [] : ['unet', 'clip', 'vae'].filter((sid) => !slots[sid]?.active_exists);
   const reqReadyCount = 3 - reqMissingSlots.length;
   const llmMissingSlots = ['llm_model', 'llm_mmproj'].filter((sid) => !slots[sid]?.active_exists);
   const llmReadyCount = 2 - llmMissingSlots.length;
@@ -2051,7 +2033,6 @@ function getQuickSetupState() {
     : llmPackDownloads.find((d) => d.status === 'paused' || d.status === 'error') || null;
   const pausedDl = reqPausedDl || llmPausedDl || null;
 
-  const comfyOnline = Boolean(state.system?.comfy_online);
   const comfyStarting = serviceTransition.comfy === 'starting' || serviceTransition.comfy === 'restarting';
   const runningEnvJob =
     comfyJob?.status === 'running' ? comfyJob : llmJob?.status === 'running' ? llmJob : null;
@@ -2059,8 +2040,7 @@ function getQuickSetupState() {
   const llmRunning = Boolean(llmJob?.status === 'running' || llmActiveDl);
   const anyRunning = Boolean(runningEnvJob || activeDl || comfyStarting);
   const setupIncomplete = Boolean(
-    !comfyInstalled ||
-      reqReadyCount < 3 ||
+    !comfyReady ||
       comfyJob?.status === 'running' ||
       reqActiveDl ||
       reqPausedDl,
@@ -2093,6 +2073,9 @@ function getQuickSetupState() {
     activeDl,
     pausedDl,
     comfyOnline,
+    comfyReady,
+    comfyCanStart,
+    comfyMissing,
     comfyStarting,
     coreRunning,
     llmRunning,
@@ -2175,6 +2158,9 @@ export function renderQuickSetupCard() {
     qs.activeDl ? `${qs.activeDl.id}:${qs.activeDl.status}` : '',
     qs.pausedDl ? `${qs.pausedDl.id}:${qs.pausedDl.status}` : '',
     qs.comfyOnline,
+    qs.comfyReady,
+    qs.comfyCanStart,
+    qs.comfyMissing,
     qs.comfyStarting,
     qs.reqMissingGb,
     qs.llmMissingGb,
@@ -2189,10 +2175,12 @@ export function renderQuickSetupCard() {
   lastQuickSetupSig = sig;
   card.classList.remove('hidden');
 
+  const modelsRejected = qs.comfyOnline && qs.comfyMissing === 'missing_models';
+  const modelsReady = qs.reqReadyCount >= 3 && !modelsRejected;
   const doneCount =
     (qs.comfyInstalled ? 1 : 0) +
-    (qs.reqReadyCount >= 3 ? 1 : 0) +
-    (qs.comfyOnline ? 1 : 0);
+    (modelsReady ? 1 : 0) +
+    (qs.comfyReady ? 1 : 0);
 
   // Step 1: Engines
   const s1Cls = qs.comfyInstalled ? 'is-done' : 'is-active';
@@ -2275,12 +2263,14 @@ export function renderQuickSetupCard() {
   }
 
   // Step 2: Required Models
-  const s2Cls = qs.reqReadyCount >= 3 ? 'is-done' : qs.comfyInstalled ? 'is-active' : '';
+  const s2Cls = modelsReady ? 'is-done' : qs.comfyInstalled ? 'is-active' : '';
   const s2Badge = qs.activeDl
     ? '<span class="fs-qs-badge is-active">Downloading</span>'
-    : qs.reqReadyCount >= 3
-      ? '<span class="fs-qs-badge is-ok">3 / 3 Ready</span>'
-      : `<span class="fs-qs-badge ${qs.comfyInstalled ? 'is-missing' : 'is-wait'}">${qs.reqReadyCount} / 3 Ready</span>`;
+    : modelsRejected
+      ? '<span class="fs-qs-badge is-missing">Models Missing</span>'
+      : modelsReady
+        ? '<span class="fs-qs-badge is-ok">3 / 3 Ready</span>'
+        : `<span class="fs-qs-badge ${qs.comfyInstalled ? 'is-missing' : 'is-wait'}">${qs.reqReadyCount} / 3 Ready</span>`;
   let s2Body = '';
   if (qs.activeDl) {
     const dl = qs.activeDl;
@@ -2329,7 +2319,7 @@ export function renderQuickSetupCard() {
         <button type="button" data-action="settings-jump" data-section="models" class="btn btn-sm btn-ghost text-xs !h-7 btn-compact">Customize →</button>
       </div>
     `;
-  } else if (qs.llmInstalled && qs.llmMissingSlots.length > 0) {
+  } else if (modelsReady && qs.llmInstalled && qs.llmMissingSlots.length > 0) {
     s2Body = `
       <p class="fs-qs-hint">Required Qwen 2.1 models are ready. Add prompt enhancer GGUF + MMProj?</p>
       <div class="fs-qs-actions">
@@ -2337,7 +2327,7 @@ export function renderQuickSetupCard() {
         <button type="button" data-action="settings-jump" data-section="models" class="btn btn-sm btn-ghost text-xs !h-7 btn-compact">Models →</button>
       </div>
     `;
-  } else if (!qs.llmInstalled && qs.llmMissingSlots.length > 0) {
+  } else if (modelsReady && !qs.llmInstalled && qs.llmMissingSlots.length > 0) {
     const engineEstGb = qs.vramMb > 0 && qs.vramMb < 5000 ? 0.04 : 0.6;
     const totalLlmGb = (engineEstGb + Number(qs.llmMissingGb || 0)).toFixed(1);
     s2Body = `
@@ -2349,7 +2339,7 @@ export function renderQuickSetupCard() {
     `;
   } else {
     s2Body = `
-      <p class="fs-qs-hint">All required Qwen 2.1 models are installed and active.</p>
+      <p class="fs-qs-hint">${modelsRejected ? 'Check that ComfyUI can see the configured model paths.' : 'All required Qwen 2.1 models are installed and active.'}</p>
       <div class="fs-qs-actions">
         <button type="button" data-action="settings-jump" data-section="models" class="btn btn-sm btn-ghost text-xs !h-7 btn-compact">Manage in Models →</button>
       </div>
@@ -2357,23 +2347,27 @@ export function renderQuickSetupCard() {
   }
 
   // Step 3: Launch
-  const s3Ready = qs.comfyInstalled && qs.reqReadyCount >= 3;
-  const s3Cls = qs.comfyOnline ? 'is-done' : s3Ready ? 'is-active' : '';
-  const s3Badge = qs.comfyOnline
-    ? '<span class="fs-qs-badge is-ok">Online</span>'
-    : qs.comfyStarting
-      ? '<span class="fs-qs-badge is-active">Starting…</span>'
-      : s3Ready
-        ? '<span class="fs-qs-badge is-active">Ready to Start</span>'
-        : '<span class="fs-qs-badge is-wait">Waiting</span>';
+  const s3Ready = qs.comfyCanStart;
+  const s3Cls = qs.comfyReady ? 'is-done' : (qs.comfyOnline || s3Ready) ? 'is-active' : '';
+  const s3Badge = qs.comfyReady
+    ? '<span class="fs-qs-badge is-ok">Ready</span>'
+    : qs.comfyOnline
+      ? '<span class="fs-qs-badge is-missing">Setup Required</span>'
+      : qs.comfyStarting
+        ? '<span class="fs-qs-badge is-active">Starting…</span>'
+        : s3Ready
+          ? '<span class="fs-qs-badge is-active">Ready to Start</span>'
+          : '<span class="fs-qs-badge is-wait">Waiting</span>';
   let s3Body = '';
-  if (qs.comfyOnline) {
+  if (qs.comfyReady) {
     s3Body = `
       <p class="fs-qs-hint">ComfyUI is running and connected. You are ready to edit images.</p>
       <div class="fs-qs-actions">
         <button type="button" data-action="switch-tab" data-tab="qwen" class="btn btn-sm btn-primary text-xs !h-7 !px-3">Open Qwen Edit →</button>
       </div>
     `;
+  } else if (qs.comfyOnline) {
+    s3Body = `<p class="fs-qs-hint">${esc(getComfyReadinessMessage() || 'Checking Qwen 2.1 readiness…')}</p>`;
   } else if (qs.comfyStarting) {
     s3Body = `
       <p class="fs-qs-hint">Launching ComfyUI backend — waiting for API readiness…</p>
@@ -2384,14 +2378,14 @@ export function renderQuickSetupCard() {
   } else if (s3Ready) {
     const startDisabled = trayIpcAvailable ? '' : 'disabled title="Requires system tray (start_studio.bat)"';
     s3Body = `
-      <p class="fs-qs-hint">${trayIpcAvailable ? 'Engine and models are ready. Start ComfyUI to begin.' : 'Launch via start_studio.bat to control services from the tray.'}</p>
+      <p class="fs-qs-hint">${trayIpcAvailable ? esc(getComfyReadinessMessage()) : 'Launch via start_studio.bat to control services from the tray.'}</p>
       <div class="fs-qs-actions">
         <button type="button" data-action="svc-action" data-svc="comfy" data-svc-act="start" ${startDisabled} class="btn btn-sm btn-primary text-xs !h-7 !px-3">Start ComfyUI</button>
       </div>
     `;
   } else {
     s3Body = `
-      <p class="fs-qs-hint">Complete Steps 1 and 2 to start ComfyUI and open Qwen Edit.</p>
+      <p class="fs-qs-hint">${esc(getComfyReadinessMessage() || 'Checking ComfyUI setup…')}</p>
       <div class="fs-qs-actions">
         <button type="button" disabled class="btn btn-sm btn-secondary text-xs !h-7 !px-3">Start ComfyUI</button>
       </div>
@@ -2427,7 +2421,7 @@ export function renderQuickSetupCard() {
       <div class="fs-qs-step ${s2Cls}">
         <div class="fs-qs-step-top">
           <div class="fs-qs-step-title-row">
-            <span class="fs-qs-step-num">${qs.reqReadyCount >= 3 ? '✓' : '2'}</span>
+            <span class="fs-qs-step-num">${modelsReady ? '✓' : '2'}</span>
             <span class="text-xs font-semibold text-[var(--fs-text-hi)]">Required Models</span>
           </div>
           ${s2Badge}
@@ -2437,7 +2431,7 @@ export function renderQuickSetupCard() {
       <div class="fs-qs-step ${s3Cls}">
         <div class="fs-qs-step-top">
           <div class="fs-qs-step-title-row">
-            <span class="fs-qs-step-num">${qs.comfyOnline ? '✓' : '3'}</span>
+            <span class="fs-qs-step-num">${qs.comfyReady ? '✓' : '3'}</span>
             <span class="text-xs font-semibold text-[var(--fs-text-hi)]">Launch</span>
           </div>
           ${s3Badge}
@@ -2783,6 +2777,11 @@ async function waitForServiceOnline(svc, { action = 'start', timeoutMs = 90000, 
         renderSystemStats(st);
         renderQuickSetupCard();
         loadPreflight({ autoExpandOnIssue: false, force: true });
+        if (svc === 'comfy' && st.comfy_ready !== true) {
+          const error = getComfyReadinessMessage(st) || comfyReadinessMessages.readiness_unavailable;
+          showToast(error, 'warn', 5000);
+          return { ready: false, error };
+        }
         showToast(`${label} is online`, 'ok', 2400);
         return { ready: true, status: st };
       }
@@ -2802,36 +2801,30 @@ export async function ensureComfyBackendOrPrompt({
   confirmLabel = 'Start ComfyUI',
   onStarting = null,
 } = {}) {
-  if (state.system?.comfy_online === true) {
+  let sysStatus;
+  try {
+    sysStatus = await apiFetch('/api/system/status');
+    renderSystemStats(sysStatus);
+  } catch (_) {
+    return { ready: false, error: comfyReadinessMessages.readiness_unavailable };
+  }
+  if (sysStatus?.comfy_online === true && sysStatus.comfy_ready === true) {
     return { ready: true };
   }
 
-  let sysStatus = state.system;
-  try {
-    const st = await apiFetch('/api/system/status');
-    renderSystemStats(st);
-    sysStatus = st;
-    if (st?.comfy_online === true) {
-      return { ready: true };
-    }
-  } catch (_) {}
-
-  if (!sysStatus?.comfy_online && sysStatus?.comfy_ready === false) {
-    const missingEngine = sysStatus.comfy_missing === 'missing_engine';
+  if (sysStatus?.comfy_ready !== true) {
     const goToSetup = await showConfirmModal({
-      kicker: missingEngine ? 'ComfyUI Not Installed' : 'Qwen 2.1 Models Missing',
-      title: missingEngine ? 'ComfyUI engine is not installed' : 'Required Qwen 2.1 models are missing',
-      message: missingEngine
-        ? `Install ComfyUI runtime and required Qwen 2.1 models in Settings before you ${actionLabel}.`
-        : `Download the required Qwen 2.1 models (UNET, CLIP, VAE) in Settings before you ${actionLabel}.`,
+      kicker: 'Qwen 2.1 Setup',
+      title: 'Qwen is unavailable',
+      message: getComfyReadinessMessage(sysStatus) || comfyReadinessMessages.readiness_unavailable,
       confirmLabel: 'Open Setup',
       cancelLabel: 'Cancel',
       danger: false,
     });
     if (goToSetup) {
-      settingsNavCb?.(missingEngine ? 'services' : 'models');
+      settingsNavCb?.(sysStatus?.comfy_missing === 'missing_models' ? 'models' : 'services');
     }
-    return { ready: false, cancelled: true, missing: sysStatus.comfy_missing || 'missing_models' };
+    return { ready: false, cancelled: true, missing: sysStatus?.comfy_missing };
   }
 
   const confirmed = await showConfirmModal({
