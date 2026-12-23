@@ -134,7 +134,7 @@ class TestBrowserE2E(unittest.TestCase):
         self._profile_dir = self._tmp / "browser_profile"
         self._profile_dir.mkdir(parents=True, exist_ok=True)
 
-        # Unconfigured ComfyUI/LLM paths trigger Onboarding + Quick Setup 0/3 cleanly
+        # Use isolated, unconfigured engine paths for the first-launch flow.
         missing_comfy = self._tmp / "missing_comfy"
         missing_llm = self._tmp / "missing_llm"
 
@@ -398,45 +398,84 @@ class TestBrowserE2E(unittest.TestCase):
             }, entry)
             self.assertEqual(result[f"{entry}Undone"], result["resultOnCanvas"], entry)
 
+    def test_welcome_queues_only_after_explicit_choice(self) -> None:
+        cdp = self._connect_cdp()
+        cdp.call("Page.navigate", {"url": f"http://127.0.0.1:{self._app_port}/"})
+        result = cdp.eval_js(
+            """
+            (async () => {
+              const until = async test => {
+                const deadline = Date.now() + 5000;
+                while (!test() && Date.now() < deadline) await new Promise(r=>setTimeout(r,50));
+                if (!test()) throw Error('Timed out: '+test);
+              };
+              const el = name => document.querySelector('[data-action="'+name+'"]');
+              await until(()=>document.querySelector('#setup-dialog[open]'));
+              const real = window.fetch.bind(window);
+              const calls = [];
+              const response = body => new Response(JSON.stringify(body),{headers:{'Content-Type':'application/json'}});
+              window.fetch = async (url,opts) => {
+                if (String(url).includes('/env/install/') || String(url).includes('/models/download-pack')) {
+                  const data = JSON.parse(opts.body);
+                  calls.push(data.pack || (data.with_models ? 'enhancer' : 'engine'));
+                  if (data.pack) return response({downloads:[]});
+                  return response({ok:true,job:{target:data.with_models?'llm':'comfy',status:'running',target_dir:data.target_dir}});
+                }
+                return real(url,opts);
+              };
+              el('welcome-folder').click();
+              await until(()=>!el('welcome-apply').disabled);
+              el('welcome-apply').click();
+              await until(()=>document.querySelector('#set-sec-models.active'));
+              if (calls.join() !== 'engine') return calls;
+              await until(()=>el('setup-base'));
+              document.getElementById('include-ai').click();
+              el('setup-base').click();
+              await until(()=>document.querySelector('#setup-dialog[open] [data-action="tour-open"]'));
+              el('welcome-close').click();
+              await new Promise(r=>setTimeout(r,300));
+              return calls;
+            })()
+            """
+        )
+        self.assertEqual(result, ["engine", "required"])
+
     def test_live_ui_onboarding_quick_setup_tabs_guide_and_speed_limit(self) -> None:
         cdp = self._connect_cdp()
         base_url = f"http://127.0.0.1:{self._app_port}/"
         cdp.call("Page.navigate", {"url": base_url})
 
-        # Wait for boot autofocus onto Settings + Quick Setup card, with banner hidden while on Settings
-        qs_info = cdp.eval_js(
+        onboarding = cdp.eval_js(
             """
             (async () => {
+              const dialog = () => document.getElementById('setup-dialog');
               const deadline = Date.now() + 8000;
-              while (Date.now() < deadline) {
-                const page = document.getElementById('page-settings');
-                const card = document.getElementById('set-quick-setup-card');
-                const pill = card?.querySelector('.fs-qs-pill');
-                const banner = document.getElementById('fs-onboarding-banner');
-                if (
-                  page?.classList.contains('tab-active')
-                  && card && !card.classList.contains('hidden')
-                  && pill
-                  && banner?.classList.contains('hidden')
-                ) {
-                  return {
-                    pill: pill.textContent.trim(),
-                    stepCount: card.querySelectorAll('.fs-qs-step').length,
-                    bannerHiddenOnSettings: true,
-                  };
-                }
-                await new Promise(r => setTimeout(r, 60));
+              while (!dialog()?.open && Date.now() < deadline) await new Promise(r => setTimeout(r,60));
+              if (!dialog()?.open) return 'missing welcome';
+              const click = name => document.querySelector('[data-action="'+name+'"]').click();
+              click('welcome-folder');
+              if (document.getElementById('welcome-path').disabled) return 'locked folder';
+              click('welcome-back');
+              click('welcome-close');
+              if (dialog().open || !localStorage.getItem('nf_welcome_v1')) return 'skip failed';
+              click('open-guide');
+              document.querySelector('#guide-modal [data-action="tour-open"]').click();
+              click('tour-next');
+              click('tour-back');
+              for (let i=0; i<7; i++) {
+                if (!dialog().open || !document.getElementById('tour-highlight')) return 'missing step '+i;
+                click('tour-next');
               }
-              return null;
+              document.getElementById('tab-btn-settings').click();
+              document.getElementById('set-nav-models').click();
+              return !dialog().open && !document.getElementById('set-nav-downloads') &&
+                document.getElementById('set-sec-models').classList.contains('active') &&
+                Boolean(document.querySelector('#set-sec-models #set-dl-speed-input'));
             })()
             """
         )
-        self.assertEqual(
-            qs_info,
-            {"pill": "0 / 3 complete", "stepCount": 3, "bannerHiddenOnSettings": True},
-        )
+        self.assertEqual(onboarding, True)
 
-        # Switch to Settings -> Models and verify Speed input saves 25 -> 0 (Auto) + model downloads disabled without engine
         speed_roundtrip = cdp.eval_js(
             """
             (async () => {
@@ -445,6 +484,16 @@ class TestBrowserE2E(unittest.TestCase):
               const sec = document.getElementById('set-sec-models');
               const inp = document.getElementById('set-dl-speed-input');
               if (!sec?.classList.contains('active') || !inp) return { ok: false, reason: 'models_not_active' };
+
+              const views = Array.from(sec.querySelectorAll('#model-views [data-view]'), b => b.dataset.view);
+              if (views.join(',') !== 'installed,discover') return { ok: false, reason: 'unexpected_model_views', views };
+              if (sec.querySelector('#cfg-custom-dl-url')) return { ok: false, reason: 'url_form_present' };
+              sec.querySelector('[data-view="installed"]').click();
+              if (sec.querySelector('#models-local-hint').classList.contains('hidden') ||
+                  !sec.querySelector('[data-model-group="qwen"] [data-action="open-folder"]')) {
+                return { ok: false, reason: 'local_model_controls_missing' };
+              }
+              sec.querySelector('[data-view="discover"]').click();
 
               const qwenDlBtns = Array.from(
                 document.querySelectorAll('[data-model-group="qwen"] [data-action="model-download"]')
@@ -505,7 +554,7 @@ class TestBrowserE2E(unittest.TestCase):
                 "library": True,
                 "studio": True,
                 "qwen": True,
-                "bannerVisibleOnQwen": True,
+                "bannerVisibleOnQwen": False,
                 "guideOpen": True,
                 "guideClosed": True,
             },
@@ -544,10 +593,10 @@ class TestBrowserE2E(unittest.TestCase):
             })()
             """
         )
-        self.assertTrue(qwen_actions["genDisabled"])
+        self.assertFalse(qwen_actions["genDisabled"])
         self.assertTrue(qwen_actions["autoEnhanceDisabled"])
-        self.assertEqual(qwen_actions["lbl2"], "Generate ×2")
-        self.assertEqual(qwen_actions["lbl1"], "Generate with Qwen")
+        self.assertEqual(qwen_actions["lbl2"], "Set up generation")
+        self.assertEqual(qwen_actions["lbl1"], "Set up generation")
         self.assertGreater(qwen_actions["pillCount"], 0)
 
         cdp.drain_events()

@@ -10,7 +10,7 @@ import { state, setState, subscribe, getLlmDisplayName } from './state.js';
 import { composePrompt, editComposition, promptBase, sliderKey } from './prompt.js';
 import { apiFetch } from './api.js';
 import { esc, showToast, showConfirmModal, closeAllDropdowns, formatDuration, copyImageUrlToClipboard } from './dom.js';
-import { renderHeaderBusyDots, ensureLlmSidecarOrPrompt, ensureComfyBackendOrPrompt, getComfyReadinessMessage } from './settings.js';
+import { generationSetup, renderHeaderBusyDots, ensureLlmSidecarOrPrompt, ensureComfyBackendOrPrompt, getComfyReadinessMessage } from './settings.js';
 import {
   exportCanvasBlobs,
   loadCanvasImage,
@@ -75,7 +75,7 @@ let pendingLivePreviewSeq = 0;
 let livePreviewLoading = false;
 let livePreviewGen = 0;
 let currentSettings = {
-  auto_enhance: true,
+  auto_enhance: false,
   enhancer_mode: 'balanced',
   upscale: false,
   upscale_method: 'lanczos',
@@ -362,6 +362,7 @@ function updateAccordionSummaries() {
   }
   const cv = getCanvasState();
   if (promoteHint) {
+    syncPromptHint();
     promoteHint.classList.toggle('hidden', Boolean(cv.hasImage || !refs.ref2.blob));
   }
 
@@ -489,14 +490,24 @@ function syncLlmControlsAvailability() {
     : 'Download LLM Enhancer GGUF & MMProj models in Settings to enable';
 
   const autoWrap = document.getElementById('auto-enhance-wrap');
+  const autoLbl = autoWrap?.querySelector('label');
   const autoChk = document.getElementById('q-auto-enhance');
+  const enhStatus = document.getElementById('enhancer-status');
   if (autoChk) {
     autoChk.disabled = blocked;
     autoChk.checked = blocked ? false : Boolean(currentSettings.auto_enhance);
   }
-  if (autoWrap) {
+  if (autoLbl) {
+    autoLbl.style.opacity = blocked ? '0.5' : '';
+    autoLbl.title = blocked ? reason : '';
+  } else if (autoWrap) {
     autoWrap.style.opacity = blocked ? '0.5' : '';
     autoWrap.title = blocked ? reason : '';
+  }
+  if (enhStatus) {
+    enhStatus.classList.toggle('hidden', !blocked);
+    enhStatus.textContent = blocked ? (missEngine ? 'Install enhancer →' : 'Missing models →') : '';
+    enhStatus.title = blocked ? reason : '';
   }
 
   const modeBtn = document.querySelector('[data-menu="select-enhancer-mode-menu"]');
@@ -570,17 +581,34 @@ function syncGenerateButtonState(q = state.queue) {
   if (queueIco) queueIco.classList.toggle('hidden', !busy);
 
   const comfyBlocked = isComfyBlocked();
-  btn.disabled = comfyBlocked;
-  if (comfyBlocked) {
-    btn.title = getComfyReadinessMessage();
+  const batchSeg = document.getElementById('edit-batch-seg');
+  if (comfyBlocked || state.setupLabel) {
+    btn.disabled = Boolean(state.setupState?.busy);
+    if (lbl) lbl.textContent = state.setupLabel || 'Set up generation';
+    btn.title = state.setupState?.title || getComfyReadinessMessage();
+    batchSeg?.classList.add('is-setup-muted');
   } else {
+    btn.disabled = false;
+    batchSeg?.classList.remove('is-setup-muted');
     btn.title = busy
       ? `Add ${batchCount > 1 ? `×${batchCount} variations` : 'another generation'} to queue (Ctrl+Enter)`
       : `${batchCount > 1 ? `Generate ×${batchCount} seed variations` : 'Generate'} with Qwen (Ctrl+Enter)`;
   }
 }
 
+let generated = false;
+try { generated = Boolean(localStorage.getItem('nf_generated')); } catch {}
+
+function syncPromptHint() {
+  const image = getCanvasState().hasImage;
+  const input = document.getElementById('prompt-input');
+  document.querySelector('label[for="prompt-input"]').textContent = image ? 'What should change?' : 'Describe the image';
+  input.placeholder = image ? 'Change the sky to a warm sunset…' : 'Describe a scene in your own words…';
+  document.getElementById('prompt-example').classList.toggle('hidden', Boolean(image || input.value.trim() || generated));
+}
+
 function syncClearButtons() {
+  syncPromptHint();
   const pIn = document.getElementById('prompt-input');
   const pBtn = document.getElementById('btn-clear-prompt');
   const pHasText = Boolean(pIn?.value.trim());
@@ -1589,6 +1617,9 @@ export function onEditQueueState(q) {
 }
 
 export function onEditJobDone(ev) {
+  generated = true;
+  try { localStorage.setItem('nf_generated','1'); } catch {}
+  syncPromptHint();
   if (!ev || !ev.out_url) return;
   clearLivePreview();
   pendingActiveJobId = null;
@@ -1880,11 +1911,7 @@ export async function triggerGenerate() {
     showToast('Wait for Enhance Prompt to finish before generating', 'info', 2200);
     return;
   }
-  if (isComfyBlocked()) {
-    showToast(getComfyReadinessMessage(), 'warn', 3500);
-    syncGenerateButtonState();
-    return;
-  }
+  if (isComfyBlocked() || state.setupLabel) return generationSetup();
 
   const promptText = document.getElementById('prompt-input')?.value || '';
   const finalText = document.getElementById('final-prompt')?.value || '';
@@ -2705,7 +2732,7 @@ export function initEdit({ autoRestore = true } = {}) {
   bindStaticInputs();
   syncResolutionVramBadges(state.system?.vram_total_gb);
   subscribe((_s, patch) => {
-    if (patch.system !== undefined) {
+    if (patch.system !== undefined || patch.setupLabel !== undefined || patch.setupState !== undefined) {
       syncResolutionVramBadges(state.system?.vram_total_gb);
       syncGenerateButtonState();
       syncEnhanceButtonState();

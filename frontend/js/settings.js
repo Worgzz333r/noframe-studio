@@ -1,6 +1,7 @@
 /**
  * NoFrame Studio — Settings sidebar navigation, Models & Setup manager, and live system status.
  */
+import { button, firstVisit, initWelcome, inviteTour, welcomeAction } from './setup.js';
 import { apiFetch } from './api.js';
 import { closeAllDropdowns, esc, showToast, showConfirmModal } from './dom.js';
 import { state, setState, getLlmDisplayName } from './state.js';
@@ -11,10 +12,11 @@ let trayIpcAvailable = false;
 let browseInFlight = false;
 let selectedVramProfile = '8gb';
 let activeSection = 'services'; // services | models | storage | paths
-let activeModelFilter = 'all'; // all | qwen | llm | tools | custom
+let activeModelFilter = 'all'; // all | qwen | llm | tools
 let settingsNavCb = null;
 
-export function registerSettingsNavCallbacks({ onNavigateSettings } = {}) {
+export function registerSettingsNavCallbacks({ onNavigateSettings, onEditor } = {}) {
+  initWelcome(sec => sec === 'qwen' ? onEditor() : onNavigateSettings(sec), applyFolder);
   settingsNavCb = typeof onNavigateSettings === 'function' ? onNavigateSettings : null;
 }
 const PREFLIGHT_DISMISSED_KEY = 'fs_preflight_dismissed_v1';
@@ -43,11 +45,8 @@ function saveDismissedPreflightIds() {
 }
 let inventoryInFlight = null;
 let lastInventory = null;
-let lastQuickSetupSig = '';
-let quickSetupSessionActive = false;
-let quickSetupManualDismissed = false;
 let hadExplicitInitHash = false;
-let firstRunAutofocusEvaluated = false;
+
 let lastRenderedEnvSig = '';
 const serviceTransition = { comfy: null, llm: null }; // 'starting' | 'restarting' | 'stopping' | null
 const serviceTransitionSawDown = { comfy: false, llm: false };
@@ -55,7 +54,6 @@ const serviceTransitionSawDown = { comfy: false, llm: false };
 export function setInitialUrlHadHash(flag) {
   hadExplicitInitHash = Boolean(flag);
 }
-let customDownloadSlot = 'llm_model';
 let dlPollTimer = null;
 let dlPollMode = null; // 'poll' | 'watchdog' | null
 let dlPollInFlight = false;
@@ -77,8 +75,35 @@ try {
 const expandedCatalogSlots = new Set();
 const downloadsMap = new Map();
 const pendingRestartServices = { llm: false };
+const pendingPerfRestart = { comfy: false, llm: false };
+const appliedPerfBaseline = { comfy: null, llm: null };
 
-const SETTINGS_SECTIONS = ['services', 'models', 'storage', 'paths'];
+function snapshotPerfBaseline(svc, cfg = currentConfig) {
+  if (!cfg) return;
+  const prof = String(cfg.vram_profile || '8gb').toLowerCase();
+  const extra = String(cfg.comfy_extra_args || '').trim();
+  if (svc === 'comfy') appliedPerfBaseline.comfy = { vram_profile: prof, comfy_extra_args: extra };
+  else if (svc === 'llm') appliedPerfBaseline.llm = { vram_profile: prof };
+}
+
+function syncPendingPerfRestart(cfg = currentConfig) {
+  if (!cfg) return;
+  const prof = String(cfg.vram_profile || '8gb').toLowerCase();
+  const extra = String(cfg.comfy_extra_args || '').trim();
+  pendingPerfRestart.comfy = Boolean(
+    state.system?.comfy_online &&
+    appliedPerfBaseline.comfy &&
+    (appliedPerfBaseline.comfy.vram_profile !== prof || appliedPerfBaseline.comfy.comfy_extra_args !== extra),
+  );
+  pendingPerfRestart.llm = Boolean(
+    state.system?.llm_online &&
+    appliedPerfBaseline.llm &&
+    appliedPerfBaseline.llm.vram_profile !== prof,
+  );
+  renderRestartBanner();
+}
+
+export const SETTINGS_SECTIONS = ['services','performance','models','storage','paths'];
 
 const RETENTION_LABELS = {
   0: 'Unlimited',
@@ -94,34 +119,50 @@ const FORMAT_LABELS = {
 
 const VRAM_PROFILE_META = {
   '4gb': {
-    label: '4–6 GB · Ultra-Low',
-    hint: '--cache-none --disable-cuda-malloc --disable-async-offload --reserve-vram 0.6 · LLM CPU-only (-ngl 0)',
+    label: '4–6 GB · Max RAM Offload',
+    summary: 'Best for 4–6 GB GPUs. Maximizes RAM offload and keeps AI Enhancer on CPU so ComfyUI has all GPU memory.',
+    comfy: 'Aggressive RAM offload · no model cache · 0.6 GB VRAM reserve · auto-frees idle VRAM',
+    llm: 'CPU only (0 MB VRAM) · 4K context',
+    clip: 'Qwen3-VL 8B W4A8 (5.9 GB, compact)',
+    res: 'Up to 768 px',
+    hint: 'ComfyUI: --cache-none --disable-cuda-malloc --disable-async-offload --reserve-vram 0.6  |  LLM: -ngl 0 --no-mmproj-offload -c 4096',
   },
   '8gb': {
-    label: '8 GB · Low VRAM',
-    hint: '--cache-none --disable-cuda-malloc --disable-async-offload --reserve-vram 2.5 · LLM -ngl 6',
+    label: '8 GB · Balanced Offload',
+    summary: 'Balanced default for 8 GB GPUs. Offloads weights to RAM safely while keeping 2.5 GB VRAM headroom.',
+    comfy: 'RAM offload · no model cache · 2.5 GB VRAM reserve · auto-frees idle VRAM',
+    llm: 'Hybrid (6 GPU layers, rest on CPU) · 4K context',
+    clip: 'Qwen3-VL 8B W4A8 (5.9 GB, compact)',
+    res: '768 – 1024 px',
+    hint: 'ComfyUI: --cache-none --disable-cuda-malloc --disable-async-offload --reserve-vram 2.5  |  LLM: -ngl 6 -c 4096',
   },
   '12gb': {
-    label: '12 GB · Balanced',
-    hint: '--reserve-vram 1.5 · LLM -ngl 16',
+    label: '12 GB · VRAM Cached',
+    summary: 'Faster repeat renders on 12 GB GPUs. Keeps models cached in VRAM and selects the higher-precision encoder.',
+    comfy: 'Models cached in VRAM · 1.5 GB VRAM reserve',
+    llm: 'Mostly GPU (16 GPU layers) · 8K context',
+    clip: 'Qwen3-VL 8B INT8 (8.7 GB, higher precision)',
+    res: '1024 – 1280 px',
+    hint: 'ComfyUI: --reserve-vram 1.5  |  LLM: -ngl 16 -c 8192',
   },
   '16gb+': {
-    label: '16+ GB · Full Speed',
-    hint: 'No VRAM cap flags · LLM -ngl 99',
+    label: '16+ GB · Full GPU Speed',
+    summary: 'Full GPU speed for 16 GB+ GPUs. No memory caps — both ComfyUI and AI Enhancer stay fully in VRAM.',
+    comfy: 'Full GPU caching · no VRAM cap flags',
+    llm: 'Full GPU (all layers) · 8K context',
+    clip: 'Qwen3-VL 8B INT8 (8.7 GB, higher precision)',
+    res: '1280 – 1536 px / Original',
+    hint: 'ComfyUI: (no VRAM cap flags)  |  LLM: -ngl 99 -c 8192',
   },
   custom: {
-    label: 'Custom',
-    hint: 'Uses Extra ComfyUI Args only · LLM -ngl 6',
+    label: 'Custom · Manual Flags',
+    summary: 'No automatic ComfyUI VRAM flags — Studio launches ComfyUI using only your custom launch flags below.',
+    comfy: 'Manual flags only (no automatic VRAM caps)',
+    llm: 'Hybrid default (6 GPU layers) · 8K context',
+    clip: 'Qwen3-VL 8B W4A8 (5.9 GB, compact)',
+    res: 'Depends on your custom flags',
+    hint: 'ComfyUI: (custom flags only)  |  LLM: -ngl 6 -c 8192',
   },
-};
-
-const CUSTOM_DL_SLOT_LABELS = {
-  llm_model: 'LLM Prompt Enhancer (.gguf)',
-  llm_mmproj: 'Vision Projector MMProj (.gguf)',
-  unet: 'Diffusion UNET',
-  clip: 'Text / Vision Encoder',
-  vae: 'VAE',
-  upscaler: 'Upscaler',
 };
 
 const LAUNCH_AFFECTING_KEYS = [
@@ -237,7 +278,7 @@ function updateServiceToggleBtn(btnId, online, { ready = true, missing = '', bus
     } else {
       btn.title =
         missing === 'missing_engine'
-          ? 'Install llama.cpp in Engines & GPU first'
+          ? 'Install llama.cpp in Engines first'
           : 'Download LLM model & MMProj in Models first';
     }
   } else {
@@ -259,8 +300,14 @@ export function getActiveSettingsSection() {
 }
 
 export function switchSettingsSection(secKey, { updateHash = true } = {}) {
-  const target = SETTINGS_SECTIONS.includes(secKey) ? secKey : 'services';
+  const expandDownloads = secKey === 'downloads';
+  const normalized = expandDownloads ? 'models' : secKey;
+  const target = SETTINGS_SECTIONS.includes(normalized) ? normalized : 'services';
   activeSection = target;
+  if (expandDownloads) {
+    downloadsExpanded = true;
+    renderDownloadsList();
+  }
   for (const key of SETTINGS_SECTIONS) {
     const navBtn = document.getElementById(`set-nav-${key}`);
     const panel = document.getElementById(`set-sec-${key}`);
@@ -281,6 +328,11 @@ export function switchSettingsSection(secKey, { updateHash = true } = {}) {
 }
 
 function syncUnsavedBar(dirty) {
+  const saveEl = byId('settings-save-state');
+  if (saveEl) {
+    saveEl.textContent = dirty ? 'Unsaved changes' : 'All changes saved';
+    saveEl.classList.toggle('is-dirty', Boolean(dirty));
+  }
   const bar = document.getElementById('set-unsaved-bar');
   if (bar) bar.classList.toggle('hidden', !dirty);
 }
@@ -290,19 +342,50 @@ function renderRestartBanner() {
   const txt = document.getElementById('set-models-restart-text');
   const btnComfy = document.getElementById('btn-models-restart-comfy');
   const btnLlm = document.getElementById('btn-models-restart-llm');
-  if (!bar) return;
+  if (bar) {
+    const needLlm = pendingRestartServices.llm && Boolean(state.system?.llm_online);
+    if (btnComfy) btnComfy.classList.add('hidden');
+    if (!needLlm) {
+      bar.classList.add('hidden');
+    } else {
+      if (btnLlm) btnLlm.classList.remove('hidden');
+      if (txt) {
+        txt.textContent = 'LLM Sidecar model selection changed — restart LLM Sidecar to apply.';
+      }
+      bar.classList.remove('hidden');
+    }
+  }
 
-  const needLlm = pendingRestartServices.llm && Boolean(state.system?.llm_online);
-  if (btnComfy) btnComfy.classList.add('hidden');
-  if (!needLlm) {
-    bar.classList.add('hidden');
-    return;
+  const pBar = document.getElementById('set-perf-restart-bar');
+  const pTxt = document.getElementById('set-perf-restart-text');
+  const pBtn = document.getElementById('btn-perf-restart');
+  if (pBar) {
+    const needPerfComfy = pendingPerfRestart.comfy && Boolean(state.system?.comfy_online);
+    const needPerfLlm = pendingPerfRestart.llm && Boolean(state.system?.llm_online);
+    if (!needPerfComfy && !needPerfLlm) {
+      pBar.classList.add('hidden');
+    } else {
+      const who = needPerfComfy && needPerfLlm ? 'ComfyUI and LLM Sidecar' : needPerfComfy ? 'ComfyUI' : 'LLM Sidecar';
+      if (pTxt) {
+        pTxt.textContent = `Performance profile changed — restart ${who} to apply launch flags.`;
+      }
+      if (pBtn) {
+        const busy = Boolean((needPerfComfy && serviceTransition.comfy) || (needPerfLlm && serviceTransition.llm));
+        pBtn.textContent = busy
+          ? 'Restarting…'
+          : needPerfComfy && needPerfLlm
+            ? 'Restart Engines'
+            : needPerfComfy
+              ? 'Restart ComfyUI'
+              : 'Restart LLM Sidecar';
+        pBtn.disabled = !trayIpcAvailable || busy;
+        pBtn.title = !trayIpcAvailable
+          ? 'Requires system tray (start_studio.bat / fs_tray.py)'
+          : 'Restart running engine(s) via system tray';
+      }
+      pBar.classList.remove('hidden');
+    }
   }
-  if (btnLlm) btnLlm.classList.remove('hidden');
-  if (txt) {
-    txt.textContent = 'LLM Sidecar model selection changed — restart LLM Sidecar to apply.';
-  }
-  bar.classList.remove('hidden');
 }
 
 export function renderSystemStats(stats) {
@@ -328,6 +411,18 @@ export function renderSystemStats(stats) {
   } else if (stats.comfy_online === false && serviceTransition.comfy === 'stopping') {
     serviceTransition.comfy = null;
     serviceTransitionSawDown.comfy = false;
+  }
+  if (stats.comfy_online === false) {
+    appliedPerfBaseline.comfy = null;
+    pendingPerfRestart.comfy = false;
+  } else if (stats.comfy_online === true && !appliedPerfBaseline.comfy && currentConfig) {
+    snapshotPerfBaseline('comfy', currentConfig);
+  }
+  if (stats.llm_online === false) {
+    appliedPerfBaseline.llm = null;
+    pendingPerfRestart.llm = false;
+  } else if (stats.llm_online === true && !appliedPerfBaseline.llm && currentConfig) {
+    snapshotPerfBaseline('llm', currentConfig);
   }
   if (serviceTransition.llm === 'restarting' && stats.llm_online === false) {
     serviceTransitionSawDown.llm = true;
@@ -411,6 +506,11 @@ export function renderSystemStats(stats) {
   const lowVramHint = document.getElementById('set-low-vram-hint');
   if (lowVramHint) {
     const vramTot = stats.vram_total_gb != null ? Number(stats.vram_total_gb) : null;
+    if (vramTot != null && vramTot > 0 && !lastEnvStatus?.gpu?.recommended_vram_profile) {
+      const mbApprox = vramTot * 1024;
+      const rec = mbApprox < 6500 ? '4gb' : mbApprox < 10500 ? '8gb' : mbApprox < 15000 ? '12gb' : '16gb+';
+      updateRecommendedVramBadge(rec);
+    }
     if (vramTot != null && vramTot > 0 && vramTot < 6.5) {
       lowVramHint.textContent = `Detected ${vramTot.toFixed(1)} GB VRAM — 4–6 GB profile keeps LLM Sidecar on CPU (0 MB VRAM); use ≤1.0 MP resolution to avoid out-of-memory errors.`;
       lowVramHint.classList.remove('hidden');
@@ -446,7 +546,7 @@ export function renderSystemStats(stats) {
   if (comfySt) {
     if (stats.comfy_online) {
       comfySt.textContent = `Online ${comfyPort}`;
-      comfySt.className = 'text-[10.5px] font-mono text-emerald-400';
+      comfySt.className = 'text-[10.5px] font-mono text-[var(--fs-acc)]';
     } else if (comfyStarting) {
       comfySt.textContent = serviceTransition.comfy === 'restarting' ? 'Restarting…' : 'Starting…';
       comfySt.className = 'text-[10.5px] font-mono text-amber-400';
@@ -463,7 +563,7 @@ export function renderSystemStats(stats) {
   if (llmSt) {
     if (stats.llm_online) {
       llmSt.textContent = `Online ${llmPort}`;
-      llmSt.className = 'text-[10.5px] font-mono text-emerald-400';
+      llmSt.className = 'text-[10.5px] font-mono text-[var(--fs-acc)]';
     } else if (llmStarting) {
       llmSt.textContent = serviceTransition.llm === 'restarting' ? 'Restarting…' : 'Starting…';
       llmSt.className = 'text-[10.5px] font-mono text-amber-400';
@@ -515,7 +615,7 @@ export function renderSystemStats(stats) {
   }
 
   renderHeaderBusyDots();
-  renderRestartBanner();
+  syncPendingPerfRestart();
   refreshOnboardingBannerVisibility();
   if (lastEnvStatus) renderEnvStatus(lastEnvStatus);
   else renderQuickSetupCard();
@@ -544,7 +644,7 @@ function setSegmentedSelected(containerId, valAttr) {
 }
 
 function applyModelsFilter(filter) {
-  const valid = new Set(['all', 'qwen', 'llm', 'tools', 'custom']);
+  const valid = new Set(['all', 'qwen', 'llm', 'tools']);
   const target = valid.has(filter) ? filter : 'all';
   activeModelFilter = target;
   const tabs = document.getElementById('set-models-filter-tabs');
@@ -557,10 +657,20 @@ function applyModelsFilter(filter) {
   if (sec) {
     sec.querySelectorAll('[data-model-group]').forEach((grp) => {
       const g = grp.dataset.modelGroup;
-      const show = target === 'all' ? g !== 'custom' : g === target;
+      const show = target === 'all' || g === target;
       grp.classList.toggle('hidden', !show);
     });
   }
+}
+
+function updateRecommendedVramBadge(profileKey) {
+  const grid = document.getElementById('set-vram-profile-grid');
+  if (!grid) return;
+  grid.querySelectorAll('.fs-vram-card').forEach((card) => {
+    const pill = card.querySelector('.fs-vram-rec-pill');
+    if (!pill) return;
+    pill.classList.toggle('hidden', card.dataset.value !== profileKey);
+  });
 }
 
 function updateVramProfileUI(profile) {
@@ -568,8 +678,33 @@ function updateVramProfileUI(profile) {
   selectedVramProfile = key;
   const meta = VRAM_PROFILE_META[key];
   setSegmentedSelected('set-vram-profile-grid', key);
+  const sumEl = document.getElementById('set-vram-profile-summary');
+  if (sumEl) sumEl.textContent = meta.summary;
+  const setSpec = (id, val) => {
+    const el = document.getElementById(id);
+    if (el) el.textContent = val;
+  };
+  setSpec('set-vram-spec-comfy', meta.comfy);
+  setSpec('set-vram-spec-llm', meta.llm);
+  setSpec('set-vram-spec-clip', meta.clip);
+  setSpec('set-vram-spec-res', meta.res);
+
+  const customWrap = document.getElementById('set-vram-custom-wrap');
+  if (customWrap) customWrap.classList.toggle('hidden', key !== 'custom');
+
+  const extraVal = String(currentConfig?.comfy_extra_args || '').trim();
+  const perfInp = document.getElementById('cfg-perf-extra-args');
+  if (perfInp && document.activeElement !== perfInp) {
+    perfInp.value = extraVal;
+  }
+
   const hint = document.getElementById('set-vram-profile-hint');
-  if (hint) hint.textContent = meta.hint;
+  if (hint) {
+    hint.textContent =
+      key === 'custom'
+        ? `ComfyUI: ${extraVal || '(none set)'}  |  LLM: -ngl 6 -c 8192`
+        : meta.hint;
+  }
 }
 
 function updateDownloadSpeedUI(mbps) {
@@ -644,6 +779,10 @@ function applyConfigToForm(cfg) {
   const fmt = (cfg.save_format || 'png').toLowerCase();
   setSegmentedSelected('set-format-seg', fmt);
   updateVramProfileUI(String(cfg.vram_profile || '8gb').toLowerCase());
+  const perfExtra = document.getElementById('cfg-perf-extra-args');
+  if (perfExtra && document.activeElement !== perfExtra) {
+    perfExtra.value = cfg.comfy_extra_args || '';
+  }
   updateDownloadSpeedUI(cfg.download_speed_limit_mbps);
 
   const hdrModelSub = document.getElementById('hdr-model-subtitle');
@@ -653,6 +792,9 @@ function applyConfigToForm(cfg) {
 
   setState({ settingsDirty: false });
   syncUnsavedBar(false);
+  if (!appliedPerfBaseline.comfy && state.system?.comfy_online !== false) snapshotPerfBaseline('comfy', cfg);
+  if (!appliedPerfBaseline.llm && state.system?.llm_online !== false) snapshotPerfBaseline('llm', cfg);
+  syncPendingPerfRestart(cfg);
 }
 
 function readConfigFromForm() {
@@ -716,7 +858,7 @@ export function refreshOnboardingBannerVisibility() {
   const banner = document.getElementById('fs-onboarding-banner');
   if (!banner) return;
   const message = getComfyReadinessMessage();
-  const hidden = state.activeTab === 'settings' || onboardingDismissed || !message;
+  const hidden = state.activeTab === 'settings' || onboardingDismissed || !message || !['missing_nodes','readiness_unavailable'].includes(state.system?.comfy_missing);
   banner.classList.toggle('hidden', hidden);
   if (hidden) return;
   const txtEl = document.getElementById('fs-onboarding-text');
@@ -795,7 +937,7 @@ function renderPreflight(data, { autoExpandOnIssue = true } = {}) {
         return { section: 'models', filter: 'llm', label: 'Go to Models →' };
       }
       if (id === 'comfy_dir' || id === 'comfy_python' || id === 'llm_exe') {
-        return { section: 'services', filter: '', label: 'Engines & GPU →' };
+        return { section: 'services', filter: '', label: 'Engines →' };
       }
       return null;
     };
@@ -842,19 +984,6 @@ function renderPreflight(data, { autoExpandOnIssue = true } = {}) {
     preflightOpen = true;
   }
   setPreflightListOpen(Boolean(preflightOpen));
-  if (state.system?.comfy_ready === false && !firstRunAutofocusEvaluated) {
-    firstRunAutofocusEvaluated = true;
-    let alreadyFocused = false;
-    try {
-      alreadyFocused = sessionStorage.getItem('fs_first_run_autofocused') === '1';
-    } catch (_) {}
-    if (!hadExplicitInitHash && !alreadyFocused) {
-      try {
-        sessionStorage.setItem('fs_first_run_autofocused', '1');
-      } catch (_) {}
-      settingsNavCb?.('services');
-    }
-  }
   renderQuickSetupCard();
 }
 
@@ -889,11 +1018,16 @@ const ACTIVE_DL_STATUSES = new Set(['queued', 'downloading', 'pausing', 'cancell
 function updateModelsNavBadge() {
   const badge = document.getElementById('set-nav-badge-models');
   if (!badge) return;
-  const activeDls = Array.from(downloadsMap.values()).filter((d) => ACTIVE_DL_STATUSES.has(d.status));
-  badge.classList.remove('is-ok', 'is-missing', 'is-dl');
+  const allDls = Array.from(downloadsMap.values());
+  const activeDls = allDls.filter((d) => ACTIVE_DL_STATUSES.has(d.status));
+  const runningEnv = Array.from(envJobsMap.values()).some((j) => j?.status === 'running');
+  const hasErr = allDls.some((d) => d.status === 'error');
+  const hasPaused = allDls.some((d) => d.status === 'paused');
+
+  badge.classList.remove('is-ok', 'is-missing', 'is-dl', 'is-warn');
   if (activeDls.length > 0) {
-    const first = activeDls[0];
-    const pctTxt =
+    const first = activeDls.find((d) => d.status === 'downloading') || activeDls[0];
+    badge.textContent =
       first.status === 'cancelling'
         ? 'Cancelling'
         : first.status === 'pausing'
@@ -901,21 +1035,27 @@ function updateModelsNavBadge() {
           : Number.isFinite(first.pct) && first.pct > 0
             ? `${Math.round(first.pct)}%`
             : `${activeDls.length} ↓`;
-    badge.textContent = pctTxt;
     badge.classList.add('is-dl');
-    return;
-  }
-  const sum = lastInventory?.summary;
-  if (!sum) {
-    badge.textContent = '—';
-    return;
-  }
-  if (sum.all_comfy_ready) {
-    badge.textContent = `${sum.comfy_ready}/${sum.comfy_total}`;
-    badge.classList.add('is-ok');
-  } else {
-    badge.textContent = `${sum.comfy_ready}/${sum.comfy_total}`;
+  } else if (runningEnv) {
+    badge.textContent = 'Setup';
+    badge.classList.add('is-dl');
+  } else if (hasErr) {
+    badge.textContent = 'Error';
     badge.classList.add('is-missing');
+  } else if (hasPaused) {
+    badge.textContent = 'Paused';
+    badge.classList.add('is-warn');
+  } else {
+    const sum = lastInventory?.summary;
+    if (!sum) {
+      badge.textContent = '—';
+    } else if (sum.all_comfy_ready) {
+      badge.textContent = `${sum.comfy_ready}/${sum.comfy_total}`;
+      badge.classList.add('is-ok');
+    } else {
+      badge.textContent = `${sum.comfy_ready}/${sum.comfy_total}`;
+      badge.classList.add('is-missing');
+    }
   }
 }
 
@@ -1053,7 +1193,7 @@ function formatDownloadMeta(dl) {
   }
   if (st === 'cancelling') return 'Cancelling…';
   if (st === 'pausing') return 'Pausing…';
-  if (st === 'queued') return 'Queued…';
+  if (st === 'queued') return dl.detail || 'Queued…';
   if (st === 'paused') {
     if (dl.total_estimated && dl.total_bytes) return `Paused (~${pct.toFixed(1)}%)`;
     if (!dl.total_bytes) return 'Paused';
@@ -1158,6 +1298,7 @@ function updateDownloadsSummaryBar(items) {
 }
 
 function renderDownloadsList() {
+  renderQuickSetupCard();
   const wrap = document.getElementById('set-downloads-wrap');
   const listEl = document.getElementById('set-downloads-list');
   if (!wrap || !listEl) return;
@@ -1247,29 +1388,8 @@ function findDownloadForCatalogItem(catalogItem) {
   return null;
 }
 
-function renderSlotCard(slot, catalogItems, { engineReady = true, engineMissingTitle = '' } = {}) {
-  const statusCls = slot.active_exists ? 'is-ok' : slot.required ? 'is-missing' : 'is-opt';
-  const statusTxt = slot.active_exists ? 'Ready' : slot.required ? 'Missing' : 'Optional';
-
-  const files = Array.isArray(slot.files) ? slot.files : [];
-  const menuId = `select-model-slot-${slot.id}`;
-  const activeLabel = files.find((f) => f.active)?.name || slot.active || 'Select model…';
-  const dropdownOptions = files.length
-    ? files
-        .map(
-          (f) =>
-            `<div class="select-opt ${f.active ? 'selected' : ''}" data-action="model-select-local" data-slot="${esc(slot.id)}" data-value="${esc(f.name)}">${esc(f.name)} <span class="text-[10px] text-[var(--fs-mut)] font-mono">(${f.size_gb} GB)</span></div>`,
-        )
-        .join('')
-    : `<div class="px-3 py-2 text-[11px] text-[var(--fs-mut)]">No files found in ${esc(slot.primary_dir)}</div>`;
-
-  const hasDownloadInSlot = catalogItems.some((c) => {
-    const dl = findDownloadForCatalogItem(c);
-    return dl && ACTIVE_DL_STATUSES.has(dl.status);
-  });
-  const showCatalog = !slot.active_exists || expandedCatalogSlots.has(slot.id) || hasDownloadInSlot;
-
-  const catalogRowsHtml = catalogItems
+function renderCatalogRows(catalogItems, engineReady, engineMissingTitle) {
+  return catalogItems
     .map((item) => {
       const dl = findDownloadForCatalogItem(item);
       let actionHtml = '';
@@ -1293,7 +1413,7 @@ function renderSlotCard(slot, catalogItems, { engineReady = true, engineMissingT
         `;
       } else if (item.active) {
         actionHtml = `
-          <span class="fs-model-active-pill">Active ✓</span>
+          <span class="fs-model-active-pill">Active</span>
           <button type="button" data-action="model-delete-local" data-slot="${esc(item.slot)}" data-name="${esc(item.local_name)}" class="btn btn-sm btn-secondary fs-dl-cancel-btn text-xs !h-7 !px-2" title="Delete model file from disk">Delete</button>
         `;
       } else if (item.installed) {
@@ -1338,6 +1458,32 @@ function renderSlotCard(slot, catalogItems, { engineReady = true, engineMissingT
         `;
       }
 
+      if (item.slot === 'unet') {
+        return `
+          <div class="fs-generator-row">
+            <div class="fs-generator-main">
+              <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round">
+                <path d="m12 2 10 5.5v9L12 22 2 16.5v-9L12 2Zm0 20v-9L2 7.5M12 13l10-5.5"/>
+              </svg>
+              <div class="fs-generator-title">
+                <strong>${esc(item.display_name || item.name)}</strong>
+                <span>${esc(item.variant || item.badge)} · Generation &amp; editing</span>
+              </div>
+              <div class="fs-generator-specs">
+                ${item.precision ? `<span>${esc(item.precision)}</span>` : ''}
+                <span>${esc(item.size_gb)} GB</span>
+                ${item.vram_gb ? `<span>${esc(item.vram_gb)} GB+ VRAM</span>` : ''}
+              </div>
+              <div class="fs-generator-actions">
+                <a href="${esc(item.page_url)}" target="_blank" rel="noopener noreferrer" class="fs-model-hf-link" title="Open Hugging Face page">HF ↗</a>
+                ${actionHtml}
+              </div>
+            </div>
+            ${inlineProgressHtml}
+          </div>
+        `;
+      }
+
       return `
         <div class="fs-model-cat-row">
           <div class="fs-model-cat-main">
@@ -1359,6 +1505,31 @@ function renderSlotCard(slot, catalogItems, { engineReady = true, engineMissingT
       `;
     })
     .join('');
+}
+
+function renderSlotCard(slot, catalogItems, { engineReady = true, engineMissingTitle = '' } = {}) {
+  const statusCls = slot.active_exists ? 'is-ok' : slot.required ? 'is-missing' : 'is-opt';
+  const statusTxt = slot.active_exists ? 'Ready' : slot.required ? 'Missing' : 'Optional';
+
+  const files = Array.isArray(slot.files) ? slot.files : [];
+  const menuId = `select-model-slot-${slot.id}`;
+  const activeLabel = files.find((f) => f.active)?.name || slot.active || 'Select model…';
+  const dropdownOptions = files.length
+    ? files
+        .map(
+          (f) =>
+            `<div class="select-opt ${f.active ? 'selected' : ''}" data-action="model-select-local" data-slot="${esc(slot.id)}" data-value="${esc(f.name)}">${esc(f.name)} <span class="text-[10px] text-[var(--fs-mut)] font-mono">(${f.size_gb} GB)</span></div>`,
+        )
+        .join('')
+    : `<div class="px-3 py-2 text-[11px] text-[var(--fs-mut)]">No files found in ${esc(slot.primary_dir)}</div>`;
+
+  const hasDownloadInSlot = catalogItems.some((c) => {
+    const dl = findDownloadForCatalogItem(c);
+    return dl && ACTIVE_DL_STATUSES.has(dl.status);
+  });
+  const showCatalog = !slot.active_exists || expandedCatalogSlots.has(slot.id) || hasDownloadInSlot;
+
+  const catalogRowsHtml = renderCatalogRows(catalogItems, engineReady, engineMissingTitle);
 
   const toggleHtml = catalogItems.length
     ? `
@@ -1421,29 +1592,13 @@ function getEngineFlags() {
   return { comfyEngineOk, comfyInstalling, llmExeOk, llmInstalling };
 }
 
-function syncCustomDownloadAvailability() {
-  const btn = document.getElementById('btn-custom-dl-start');
-  if (!btn) return;
-  const { comfyEngineOk, comfyInstalling, llmExeOk, llmInstalling } = getEngineFlags();
-  const isLlmSlot = customDownloadSlot === 'llm_model' || customDownloadSlot === 'llm_mmproj';
-  const ok = isLlmSlot ? llmExeOk || llmInstalling : comfyEngineOk || comfyInstalling;
-  btn.disabled = !ok;
-  if (!ok) {
-    btn.title = isLlmSlot
-      ? 'Install llama.cpp first before downloading LLM files'
-      : 'Install ComfyUI first before downloading ComfyUI models';
-  } else {
-    btn.title = 'Download & activate model file from HuggingFace URL';
-  }
-}
-
 function renderModelsTab(inv) {
   if (!inv) return;
   lastInventory = inv;
 
   const sum = inv.summary || {};
   const { comfyEngineOk, comfyInstalling, llmExeOk, llmInstalling } = getEngineFlags();
-  const comfyDlAllowed = comfyEngineOk || comfyInstalling;
+  const comfyDlAllowed = comfyEngineOk || comfyInstalling || lastEnvStatus?.comfy_download_target;
   const llmDlAllowed = llmExeOk || llmInstalling;
 
   const pill = document.getElementById('set-models-summary-pill');
@@ -1466,15 +1621,16 @@ function renderModelsTab(inv) {
         ? 'Installing llama.cpp…'
         : 'llama-server.exe not found (optional)';
     llmExeEl.className = llmExeOk
-      ? 'text-[10.5px] font-mono text-emerald-400'
+      ? 'text-[10.5px] font-mono text-[var(--fs-acc)]'
       : 'text-[10.5px] font-mono text-amber-300';
   }
 
   const slots = inv.slots || {};
-  const catalog = Array.isArray(inv.catalog) ? inv.catalog : [];
+  const catalog = (Array.isArray(inv.catalog) ? inv.catalog : []).filter(i => modelsView !== 'installed' || i.installed || i.active);
+  const missingRequired = required.some((k) => !inv.slots?.[k]?.active_exists);
   const comfyBox = document.getElementById('set-models-comfy');
   if (comfyBox) {
-    const comfyNotice = !comfyDlAllowed
+    const comfyNotice = !comfyDlAllowed && modelsView !== 'installed' && !missingRequired
       ? `
         <div class="p-3 rounded-xl bg-[var(--fs-field)] border border-[var(--fs-line-0)] flex items-center justify-between gap-2 flex-wrap">
           <div class="min-w-0">
@@ -1488,16 +1644,32 @@ function renderModelsTab(inv) {
         </div>
       `
       : '';
-    const cardsHtml = ['unet', 'clip', 'vae']
-      .filter((sid) => slots[sid])
-      .map((sid) =>
-        renderSlotCard(slots[sid], catalog.filter((c) => c.slot === sid), {
-          engineReady: comfyDlAllowed,
-          engineMissingTitle: 'Install ComfyUI first before downloading Qwen 2.1 models',
-        }),
-      )
+    const generators = catalog.filter((item) => item.slot === 'unet');
+    const options = {
+      engineReady: comfyDlAllowed,
+      engineMissingTitle: 'Install ComfyUI first before downloading Qwen 2.1 models',
+    };
+    const rows = renderCatalogRows(generators, options.engineReady, options.engineMissingTitle);
+    const localSelection = slots.unet?.active_exists && !generators.some((item) => item.active);
+    const missing = ['clip', 'vae'].some((id) => slots[id] && !slots[id].active_exists);
+    const open = userAdvancedOpen ?? (missing || localSelection || (modelsView === 'installed' && !rows));
+    const components = ['unet', 'clip', 'vae']
+      .filter((id) => slots[id])
+      .map((id) => renderSlotCard(slots[id], id === 'unet' ? [] : catalog.filter((item) => item.slot === id), options))
       .join('');
-    comfyBox.innerHTML = comfyNotice + cardsHtml;
+    comfyBox.innerHTML = comfyNotice + `
+      <div class="fs-generator-list">
+        ${rows || (modelsView === 'installed' && !localSelection ? '<div class="fs-generator-empty">No installed Qwen 2.1 generator files detected yet.</div>' : '')}
+        ${localSelection ? `<div class="fs-generator-local">Active local model · ${esc(slots.unet.active)}</div>` : ''}
+        <details class="fs-generator-advanced" ${open ? 'open' : ''}>
+          <summary>Advanced · Local model, shared encoder &amp; VAE${missing ? ' · Setup required' : ''}</summary>
+          <div class="space-y-2.5">${components}</div>
+        </details>
+      </div>
+    `;
+    comfyBox.querySelector('.fs-generator-advanced')?.addEventListener('toggle', (e) => {
+      userAdvancedOpen = e.currentTarget.open;
+    });
   }
 
   const upscalerBox = document.getElementById('set-models-upscaler');
@@ -1512,7 +1684,7 @@ function renderModelsTab(inv) {
 
   const llmBox = document.getElementById('set-models-llm');
   if (llmBox) {
-    const llmNotice = !llmDlAllowed
+    const llmNotice = !llmDlAllowed && modelsView !== 'installed'
       ? `
         <div class="p-3 rounded-xl bg-[var(--fs-field)] border border-[var(--fs-line-0)] flex items-center justify-between gap-2 flex-wrap">
           <div class="min-w-0">
@@ -1539,7 +1711,6 @@ function renderModelsTab(inv) {
   }
 
   renderSamCard(inv.sam);
-  syncCustomDownloadAvailability();
   renderDownloadsList();
   renderRestartBanner();
   syncDownloadPolling();
@@ -1550,7 +1721,7 @@ function renderModelsTab(inv) {
 function renderSamCard(sam) {
   const statusEl = document.getElementById('set-models-sam-status');
   const container = document.getElementById('set-models-sam');
-  const variants = Array.isArray(sam?.variants) ? sam.variants : [];
+  const variants = (Array.isArray(sam?.variants) ? sam.variants : []).filter(v => modelsView !== 'installed' || v.installed);
   const cfgVar = sam?.configured_variant || 'auto';
   const activeDl = variants
     .map((v) => findDownloadForCatalogItem({ id: v.catalog_id, filename: v.id }))
@@ -1562,7 +1733,7 @@ function renderSamCard(sam) {
       statusEl.className = 'text-[10.5px] font-mono text-[var(--fs-mut)]';
     } else if (sam?.available) {
       statusEl.textContent = `Ready (${sam.model || 'sam2.1'})`;
-      statusEl.className = 'text-[10.5px] font-mono text-emerald-400';
+      statusEl.className = 'text-[10.5px] font-mono text-[var(--fs-acc)]';
     } else if (activeDl) {
       statusEl.textContent = activeDl.status === 'queued' ? 'Queued' : `Downloading ${Math.round(Number(activeDl.pct || 0))}%`;
       statusEl.className = 'text-[10.5px] font-mono text-[var(--fs-acc)]';
@@ -1620,7 +1791,7 @@ function renderSamCard(sam) {
         `;
       } else if (v.installed) {
         const useOrActive = v.active
-          ? `<span class="fs-model-active-pill">Active ✓</span>`
+          ? `<span class="fs-model-active-pill">Active</span>`
           : `<button type="button" data-action="model-select-sam" data-value="${esc(v.id)}" class="btn btn-sm btn-secondary text-xs !h-7 btn-compact">Use</button>`;
         actionHtml = `
           ${useOrActive}
@@ -1702,7 +1873,7 @@ function renderSamCard(sam) {
         </div>
       </div>
 
-      <div class="fs-model-catalog">${variantRowsHtml}</div>
+      ${variantRowsHtml ? `<div class="fs-model-catalog">${variantRowsHtml}</div>` : ''}
     </div>
   `;
 }
@@ -1772,12 +1943,11 @@ function applyDownloadEvent(ev) {
     updateDownloadsSummaryBar(Array.from(downloadsMap.values()));
     updateModelsNavBadge();
     syncDownloadPolling();
-    patchQuickSetupProgress();
+    renderQuickSetupCard();
     return;
   }
 
   renderDownloadsList();
-  renderQuickSetupCard();
   syncDownloadPolling();
 
   if (ev.status === 'cancelled') {
@@ -1896,11 +2066,14 @@ export function renderEnvStatus(status = lastEnvStatus) {
   if (gpuBadge) {
     gpuBadge.textContent = formatGpuSummary(status.gpu);
     gpuBadge.className = status.gpu?.found
-      ? 'text-[10.5px] font-mono text-emerald-400'
+      ? 'text-[10.5px] font-mono text-[var(--fs-mid)]'
       : 'text-[10.5px] font-mono text-amber-400';
   }
   const lowVramHint = document.getElementById('set-low-vram-hint');
   if (lowVramHint && status.gpu?.found) {
+    if (status.gpu.recommended_vram_profile) {
+      updateRecommendedVramBadge(status.gpu.recommended_vram_profile);
+    }
     const mb = Number(status.gpu.vram_mb || 0);
     if (mb > 0 && mb < 6500) {
       lowVramHint.textContent = `Detected ${(mb / 1024).toFixed(1)} GB VRAM — 4–6 GB profile keeps LLM Sidecar on CPU (0 MB VRAM); use ≤1.0 MP resolution to avoid out-of-memory errors.`;
@@ -1921,7 +2094,7 @@ export function renderEnvStatus(status = lastEnvStatus) {
   let comfyBadge = 'Not installed';
   let comfyCls = 'is-missing';
   if (comfy.installed && comfy.python_ok && comfy.has_qwen21) {
-    comfyBadge = 'Ready ✓';
+    comfyBadge = 'Ready';
     comfyCls = 'is-ok';
   } else if (comfy.installed && !comfy.has_qwen21) {
     comfyBadge = 'Needs Qwen 2.1';
@@ -1935,7 +2108,7 @@ export function renderEnvStatus(status = lastEnvStatus) {
     ? 'Isolated Python 3.12 + PyTorch backend for Qwen Image 2.1 generation.'
     : 'Bundled uv.exe not found — install uv or Browse to an existing ComfyUI folder.';
 
-  const llmBadge = llm.installed ? 'Ready ✓' : 'Optional';
+  const llmBadge = llm.installed ? 'Ready' : 'Optional';
   const llmCls = llm.installed ? 'is-ok' : 'is-warn';
   const llmSub = 'Optional llama.cpp sidecar for Auto-enhance, Enhance Prompt, and Studio AI.';
 
@@ -1974,6 +2147,7 @@ export function renderEnvStatus(status = lastEnvStatus) {
   const envSig = [
     Boolean(comfy.installed && comfy.python_ok),
     Boolean(llm.installed),
+    status.comfy_download_target,
     status.jobs?.comfy?.status || 'idle',
     status.jobs?.llm?.status || 'idle',
   ].join(':');
@@ -1982,464 +2156,354 @@ export function renderEnvStatus(status = lastEnvStatus) {
     renderModelsTab(lastInventory);
   } else {
     lastRenderedEnvSig = envSig;
-    syncCustomDownloadAvailability();
   }
   syncEnvPolling();
   renderQuickSetupCard();
 }
 
-function getQuickSetupState() {
-  if (!lastEnvStatus || !lastInventory) return null;
+const byId = id => document.getElementById(id);
+let includeAI = true;
+let packBusy = false;
+let modelsView = 'discover';
+let userAdvancedOpen = null;
+let setupRoute = '';
+const required = ['unet','clip','vae'];
 
-  const comfy = lastEnvStatus?.comfy || {};
-  const llm = lastEnvStatus?.llm || {};
-  const comfyJob = envJobsMap.get('comfy') || lastEnvStatus?.jobs?.comfy || null;
-  const llmJob = envJobsMap.get('llm') || lastEnvStatus?.jobs?.llm || null;
-  const comfyOnline = Boolean(state.system?.comfy_online);
-  const comfyReady = comfyOnline && state.system?.comfy_ready === true;
-  const comfyCanStart = state.system?.comfy_online === false && state.system?.comfy_ready === true;
-  const comfyMissing = state.system?.comfy_missing || '';
-  const comfyNeedsQwen21 = Boolean(comfy.installed && comfy.python_ok && comfy.has_qwen21 === false && !comfyReady);
-  const comfyInstalled = comfyReady || Boolean(comfy.installed && comfy.python_ok && comfy.has_qwen21 !== false);
-  const llmInstalled = Boolean(llm.installed);
-
-  const slots = lastInventory?.slots || {};
-  const reqMissingSlots = comfyReady ? [] : ['unet', 'clip', 'vae'].filter((sid) => !slots[sid]?.active_exists);
-  const reqReadyCount = 3 - reqMissingSlots.length;
-  const llmMissingSlots = ['llm_model', 'llm_mmproj'].filter((sid) => !slots[sid]?.active_exists);
-  const llmReadyCount = 2 - llmMissingSlots.length;
-
-  const packDownloads = Array.from(downloadsMap.values()).filter((d) =>
-    ['unet', 'clip', 'vae', 'llm_model', 'llm_mmproj'].includes(d.slot),
-  );
-  const reqPackDownloads = packDownloads.filter((d) => ['unet', 'clip', 'vae'].includes(d.slot));
-  const llmPackDownloads = packDownloads.filter((d) => ['llm_model', 'llm_mmproj'].includes(d.slot));
-
-  const reqActiveDl =
-    reqPackDownloads.find((d) => d.status === 'downloading') ||
-    reqPackDownloads.find((d) => ACTIVE_DL_STATUSES.has(d.status)) ||
-    null;
-  const llmActiveDl =
-    llmPackDownloads.find((d) => d.status === 'downloading') ||
-    llmPackDownloads.find((d) => ACTIVE_DL_STATUSES.has(d.status)) ||
-    null;
-  const activeDl = reqActiveDl || llmActiveDl || null;
-
-  const reqPausedDl = reqActiveDl
-    ? null
-    : reqPackDownloads.find((d) => d.status === 'paused' || d.status === 'error') || null;
-  const llmPausedDl = llmActiveDl || !llmInstalled
-    ? null
-    : llmPackDownloads.find((d) => d.status === 'paused' || d.status === 'error') || null;
-  const pausedDl = reqPausedDl || llmPausedDl || null;
-
-  const comfyStarting = serviceTransition.comfy === 'starting' || serviceTransition.comfy === 'restarting';
-  const runningEnvJob =
-    comfyJob?.status === 'running' ? comfyJob : llmJob?.status === 'running' ? llmJob : null;
-  const coreRunning = Boolean(comfyJob?.status === 'running' || reqActiveDl || comfyStarting);
-  const llmRunning = Boolean(llmJob?.status === 'running' || llmActiveDl);
-  const anyRunning = Boolean(runningEnvJob || activeDl || comfyStarting);
-  const setupIncomplete = Boolean(
-    !comfyReady ||
-      comfyJob?.status === 'running' ||
-      reqActiveDl ||
-      reqPausedDl,
-  );
-
-  const profile = String(currentConfig?.vram_profile || selectedVramProfile || '8gb').toLowerCase();
-  const clipGb = profile === '12gb' || profile === '16gb+' ? 8.7 : 5.9;
-  const slotSizes = { unet: 6.8, clip: clipGb, vae: 0.63, llm_model: 2.3, llm_mmproj: 0.78 };
-  const reqMissingGb = reqMissingSlots.reduce((acc, s) => acc + (slotSizes[s] || 0), 0);
-  const llmMissingGb = llmMissingSlots.reduce((acc, s) => acc + (slotSizes[s] || 0), 0);
-
-  const vramMb = Number(
-    lastEnvStatus?.gpu?.vram_mb ||
-      (state.system?.vram_total_gb ? Number(state.system.vram_total_gb) * 1024 : 0),
-  );
-  const lowVram = vramMb > 0 && vramMb < 6500;
-  const uvOk = Boolean(lastEnvStatus?.uv?.found);
-
-  return {
-    comfyInstalled,
-    comfyNeedsQwen21,
-    llmInstalled,
-    comfyJob,
-    llmJob,
-    runningEnvJob,
-    reqMissingSlots,
-    reqReadyCount,
-    llmMissingSlots,
-    llmReadyCount,
-    activeDl,
-    pausedDl,
-    comfyOnline,
-    comfyReady,
-    comfyCanStart,
-    comfyMissing,
-    comfyStarting,
-    coreRunning,
-    llmRunning,
-    anyRunning,
-    setupIncomplete,
-    reqMissingGb: reqMissingGb.toFixed(1),
-    llmMissingGb: llmMissingGb.toFixed(1),
-    vramMb,
-    lowVram,
-    uvOk,
-  };
-}
-
-function formatEnvJobProgress(job) {
-  if (!job) return 'Installing…';
-  if (job.status === 'error') return job.error || job.detail || 'Installation failed';
-  const phase = job.phase || job.message || job.step || 'Installing…';
-  return job.detail ? `${phase} — ${job.detail}` : phase;
-}
-
-function patchQuickSetupProgress(qs = getQuickSetupState()) {
-  if (!qs) return;
-  if (qs.runningEnvJob) {
-    const job = qs.runningEnvJob;
-    const pct = Math.max(0, Math.min(100, Number(job.pct || 0)));
-    const meta = document.getElementById('qs-env-meta');
-    const pctEl = document.getElementById('qs-env-pct');
-    const fill = document.getElementById('qs-env-fill');
-    if (meta) meta.textContent = formatEnvJobProgress(job);
-    if (pctEl) pctEl.textContent = `${Math.round(pct)}%`;
-    if (fill) fill.style.width = `${pct}%`;
+async function applyFolder(info) {
+  const changing = info.path.toLowerCase() !== (lastEnvStatus?.comfy?.dir || '').toLowerCase();
+  if (changing && (state.system?.comfy_online || envJobsMap.get('comfy')?.status === 'running')) {
+    throw Error('Stop ComfyUI and finish the current installation before switching folders.');
   }
-  if (qs.activeDl) {
-    const dl = qs.activeDl;
-    const pct = Math.max(0, Math.min(100, Number(dl.pct || 0)));
-    const fileEl = document.getElementById('qs-dl-file');
-    const metaEl = document.getElementById('qs-dl-meta');
-    const statsEl = document.getElementById('qs-dl-stats');
-    const fillEl = document.getElementById('qs-dl-fill');
-    if (fileEl) fileEl.textContent = dl.label || dl.filename || 'Downloading…';
-    if (metaEl) metaEl.textContent = formatDownloadMeta(dl);
-    if (statsEl) {
-      statsEl.textContent = formatDownloadBytes(dl);
+  if (changing && state.settingsDirty) throw Error('Save or discard your edits in Advanced before switching folders.');
+  if (!info.in_progress) {
+    if (!info.installed) {
+      const res = await apiFetch('/api/env/install/comfy',{method:'POST',json:{target_dir:info.path}});
+      onEnvInstallEvent(res.job);
+    } else if (changing) {
+      if (!await saveConfigPatch({comfy_dir:info.path,comfy_python:''})) throw Error('Could not change the ComfyUI folder.');
     }
-    if (fillEl) fillEl.style.width = `${pct}%`;
+  }
+  if (inventoryInFlight) await inventoryInFlight;
+  await Promise.all([loadModelsInventory({force:true}),loadEnvStatus(),refreshSystemStatusOnly()]);
+  selectView('discover');
+  return info.installed && required.every(k => lastInventory?.slots?.[k]?.active_exists);
+}
+
+function selectView(view) {
+  modelsView = view;
+  userAdvancedOpen = null;
+  byId('model-views').querySelectorAll('button').forEach(b => {
+    b.classList.toggle('active', b.dataset.view === view);
+    b.setAttribute('aria-pressed', String(b.dataset.view === view));
+  });
+  byId('models-local-hint').classList.toggle('hidden', view !== 'installed');
+  if (lastInventory) renderModelsTab(lastInventory);
+}
+
+async function addPack(pack) {
+  const res = await apiFetch('/api/models/download-pack',{method:'POST',json:{pack}});
+  if (res.skipped?.some(item => item.reason === 'activated_existing')) {
+    const cfg = await apiFetch('/api/config');
+    if (cfg.comfy_unet && cfg.comfy_unet !== currentConfig?.comfy_unet) {
+      await apiFetch('/api/ui-settings', {method:'PUT',json:{model:cfg.comfy_unet}});
+    }
+    currentConfig = cfg;
+  }
+  for (const dl of res.downloads || []) upsertDownload(dl);
+  renderDownloadsList();
+  syncDownloadPolling();
+}
+
+async function setupBase() {
+  if (packBusy) return;
+  packBusy = true;
+  const extra = includeAI && (!getEngineFlags().llmExeOk || ['llm_model','llm_mmproj'].some(k=>!lastInventory.slots[k]?.active_exists));
+  renderQuickSetupCard();
+  try {
+    await addPack('required');
+    if (extra) {
+      if (getEngineFlags().llmExeOk) await addPack('llm');
+      else if (!getEngineFlags().llmInstalling) {
+        const res = await apiFetch('/api/env/install/llm',{method:'POST',json:{with_models:true}});
+        onEnvInstallEvent(res.job);
+      }
+    }
+    inviteTour();
+  } catch (err) {
+    showToast(err.message,'err',6000);
+  } finally {
+    packBusy = false;
+    await Promise.all([loadModelsInventory({force:true}),refreshSystemStatusOnly(),loadEnvStatus()]);
+    renderQuickSetupCard();
+  }
+}
+
+export function isTransferPopoverOpen() {
+  const pop = byId('transfer-popover');
+  return Boolean(pop && !pop.classList.contains('hidden'));
+}
+
+export function closeTransferPopover() {
+  transferOpen(false);
+}
+
+function transferOpen(open) {
+  byId('transfer-popover')?.classList.toggle('hidden', !open);
+  byId('transfer-button')?.setAttribute('aria-expanded',String(open));
+  if (open) renderQuickSetupCard();
+}
+
+function shortTransferName(dl) {
+  const raw = String(dl?.label || dl?.filename || 'Model')
+    .replace(/\.(safetensors|gguf|pth|onnx|bin|pt)$/i, '')
+    .replace(/\s*\([^)]*\)\s*/g, ' ')
+    .trim();
+  const compact = raw
+    .replace(/^Qwen\s+Image\s+2\.1/i, 'Qwen 2.1')
+    .replace(/^Huihui\s+Qwen3-VL\s+4B.*$/i, 'Qwen3-VL 4B')
+    .replace(/^Qwen3-VL\s+8B\s+Encoder/i, 'Qwen3-VL 8B')
+    .replace(/^SAM\s+2\.1\s+Hiera\s+/i, 'SAM 2.1 ')
+    .trim();
+  return compact.length > 22 ? `${compact.slice(0, 21).trimEnd()}…` : compact;
+}
+
+function renderTransfers(items) {
+  const jobs = [...envJobsMap.values()].filter(j => ['running','error'].includes(j.status));
+  const jobsHtml = jobs.map(j => {
+    const pct = Math.max(0, Math.min(100, Math.round(Number(j.pct || 0))));
+    const isErr = j.status === 'error';
+    const name = j.target === 'comfy' ? 'ComfyUI' : 'llama.cpp';
+    const msg = j.error || j.phase || (isErr ? 'Installation failed' : 'Installing…');
+    return `
+      <div class="fs-dl-engine-card">
+        <div class="flex items-center justify-between gap-2">
+          <div class="min-w-0">
+            <div class="text-xs font-medium text-[var(--fs-text-hi)] truncate">${esc(name)}</div>
+            <div class="text-[10.5px] font-mono ${isErr ? 'text-rose-400' : 'text-[var(--fs-mut)]'} truncate">${esc(msg)}</div>
+          </div>
+          <div class="flex items-center gap-1.5 shrink-0">
+            <span class="text-[10.5px] font-mono text-[var(--fs-mut)]">${pct}%</span>
+            ${j.status === 'running' ? `<button type="button" data-action="env-cancel-install" data-target="${esc(j.target)}" class="btn btn-sm btn-secondary fs-dl-cancel-btn text-xs !h-7 !px-2">Cancel</button>` : ''}
+          </div>
+        </div>
+        <div class="fs-dl-bar">
+          <div class="fs-dl-fill ${isErr ? 'is-error' : ''}" style="width: ${pct}%;"></div>
+        </div>
+      </div>
+    `;
+  }).join('');
+  const engEl = byId('downloads-engine');
+  if (engEl) {
+    engEl.classList.toggle('hidden', !jobsHtml);
+    engEl.innerHTML = jobsHtml
+      ? `<div class="fs-dl-engine-list">${jobsHtml}</div><div class="fs-dl-engine-foot"><button type="button" class="btn btn-secondary btn-sm" data-action="settings-jump" data-section="services">Manage engines →</button></div>`
+      : '';
+  }
+  updateModelsNavBadge();
+
+  const activeItems = items.filter(d => ACTIVE_DL_STATUSES.has(d.status));
+  const runningJobs = jobs.filter(j => j.status === 'running');
+  const errItems = items.filter(d => d.status === 'error');
+  const errJobs = jobs.filter(j => j.status === 'error');
+  const pausedItems = items.filter(d => d.status === 'paused');
+
+  const btn = byId('transfer-button');
+  const btnLbl = byId('transfer-btn-label');
+  if (btn && btnLbl) {
+    btn.classList.remove('is-active', 'is-paused', 'is-error');
+    if (activeItems.length > 0) {
+      const primary = activeItems.find(d => d.status === 'downloading') || activeItems[0];
+      const extra = activeItems.length > 1 ? ` +${activeItems.length - 1}` : '';
+      let text;
+      if (primary.status === 'downloading' && Number(primary.total_bytes || 0) > 0) {
+        text = `${shortTransferName(primary)} · ${Math.round(Number(primary.pct || 0))}%${extra}`;
+      } else if (primary.status === 'downloading') {
+        text = `${shortTransferName(primary)} · ${primary.speed_mbps ? `${primary.speed_mbps} MB/s` : '…'}${extra}`;
+      } else if (primary.status === 'pausing') {
+        text = 'Pausing…';
+      } else if (primary.status === 'cancelling') {
+        text = 'Cancelling…';
+      } else {
+        text = `${shortTransferName(primary)} · Queued${extra}`;
+      }
+      btn.classList.add('is-active');
+      btnLbl.textContent = text;
+      btn.title = text;
+      btn.setAttribute('aria-label', `Downloads: ${text}`);
+    } else if (runningJobs.length > 0) {
+      const j = runningJobs[0];
+      const text = `${j.target === 'comfy' ? 'ComfyUI' : 'llama.cpp'} · ${Math.round(Number(j.pct || 0))}%`;
+      btn.classList.add('is-active');
+      btnLbl.textContent = text;
+      btn.title = text;
+      btn.setAttribute('aria-label', `Installing: ${text}`);
+    } else if (errItems.length > 0 || errJobs.length > 0) {
+      const text = 'Download issue';
+      btn.classList.add('is-error');
+      btnLbl.textContent = text;
+      btn.title = text;
+      btn.setAttribute('aria-label', text);
+    } else if (pausedItems.length > 0) {
+      const text = `Paused · ${pausedItems.length}`;
+      btn.classList.add('is-paused');
+      btnLbl.textContent = text;
+      btn.title = text;
+      btn.setAttribute('aria-label', `Downloads: ${text}`);
+    } else {
+      btnLbl.textContent = '';
+      btn.title = 'Downloads';
+      btn.setAttribute('aria-label', 'Downloads');
+    }
+  }
+
+  const footer = byId('transfer-footer');
+  if (footer) {
+    const fHtml =
+      `<button type="button" class="btn btn-sm btn-secondary" data-action="settings-jump" data-section="models" data-expand-downloads="1">Manage in Models →</button>` +
+      (jobs.length ? `<button type="button" class="btn btn-sm btn-secondary" data-action="settings-jump" data-section="services">Manage engines →</button>` : '');
+    if (footer.dataset.sig !== fHtml) {
+      footer.dataset.sig = fHtml;
+      footer.innerHTML = fHtml;
+    }
+  }
+
+  const summary = byId('transfer-summary');
+  if (summary.closest('.hidden')) return;
+  const popJobsHtml = jobs.map(j => {
+    const pct = Math.max(0, Math.min(100, Math.round(Number(j.pct || 0))));
+    const isErr = j.status === 'error';
+    const name = j.target === 'comfy' ? 'ComfyUI' : 'llama.cpp';
+    const msg = j.error || j.phase || (isErr ? 'Installation failed' : 'Installing…');
+    return `
+      <div class="fs-transfer-item">
+        <div class="fs-transfer-item-top">
+          <div class="fs-transfer-item-info">
+            <div class="fs-transfer-item-name">${esc(name)}</div>
+            <div class="fs-transfer-item-meta ${isErr ? 'is-error' : ''}">${esc(msg)}</div>
+          </div>
+          <div class="fs-transfer-item-actions">
+            <span class="fs-transfer-item-meta">${pct}%</span>
+            ${j.status === 'running' ? `<button type="button" class="btn btn-sm btn-secondary fs-dl-cancel-btn !h-7 !px-2 text-xs" data-action="env-cancel-install" data-target="${esc(j.target)}">Cancel</button>` : ''}
+          </div>
+        </div>
+        <div class="fs-dl-bar"><div class="fs-dl-fill ${isErr ? 'is-error' : ''}" style="width: ${pct}%;"></div></div>
+      </div>
+    `;
+  }).join('');
+  const popItemsHtml = items.map(d => {
+    const st = d.status || 'queued';
+    const pct = Math.max(0, Math.min(100, Number(d.pct || 0)));
+    const isPaused = st === 'paused' || st === 'error';
+    const isErr = st === 'error';
+    const fillCls = isErr || st === 'cancelling' ? 'is-error' : st === 'paused' || st === 'pausing' ? 'is-paused' : '';
+    const controls = [];
+    if (st === 'downloading' || st === 'queued') {
+      controls.push(`<button type="button" class="btn btn-sm btn-secondary !h-7 !px-2 text-xs" data-action="model-download-pause" data-dl-id="${esc(d.id)}">Pause</button>`);
+      controls.push(`<button type="button" class="btn btn-sm btn-secondary fs-dl-cancel-btn !h-7 !px-2 text-xs" data-action="model-download-cancel" data-dl-id="${esc(d.id)}">Cancel</button>`);
+    } else if (isPaused) {
+      controls.push(`<button type="button" class="btn btn-sm btn-secondary !h-7 !px-2 text-xs" data-action="model-download-resume" data-dl-id="${esc(d.id)}">${isErr && !Number(d.downloaded_bytes || 0) ? 'Retry' : 'Resume'}</button>`);
+      controls.push(`<button type="button" class="btn btn-sm btn-secondary fs-dl-cancel-btn !h-7 !px-2 text-xs" data-action="model-download-cancel" data-dl-id="${esc(d.id)}">Cancel</button>`);
+    }
+    return `
+      <div class="fs-transfer-item">
+        <div class="fs-transfer-item-top">
+          <div class="fs-transfer-item-info">
+            <div class="fs-transfer-item-name" title="${esc(d.filename)}">${esc(d.label || d.filename)}</div>
+            <div class="fs-transfer-item-meta ${isErr ? 'is-error' : ''}">${esc(formatDownloadMeta(d))}</div>
+          </div>
+          <div class="fs-transfer-item-actions">${controls.join('')}</div>
+        </div>
+        <div class="fs-dl-bar"><div class="fs-dl-fill ${fillCls}" style="width: ${pct}%;"></div></div>
+      </div>
+    `;
+  }).join('');
+  const content = popJobsHtml + popItemsHtml || 'No active downloads';
+  if (summary.dataset.content !== content) {
+    summary.dataset.content = content;
+    summary.innerHTML = content;
   }
 }
 
 export function renderQuickSetupCard() {
-  const card = document.getElementById('set-quick-setup-card');
-  if (!card) return;
+  const items = [...downloadsMap.values()].filter(d => ACTIVE_DL_STATUSES.has(d.status) || ['paused','error'].includes(d.status));
+  renderTransfers(items);
+  if (!lastEnvStatus || !lastInventory || !currentConfig) return;
+  const { comfyEngineOk, comfyInstalling, llmExeOk, llmInstalling } = getEngineFlags();
+  const env = lastEnvStatus;
+  const ready = state.system?.comfy_ready;
+  firstVisit(comfyEngineOk || comfyInstalling || ready || env.comfy?.installed, env.comfy?.dir || currentConfig.comfy_dir, hadExplicitInitHash);
+  const missing = required.filter(k=>!lastInventory.slots?.[k]?.active_exists);
+  const task = items.find(d => missing.includes(d.slot));
+  const outstanding = missing.filter(k=>!items.some(d=>d.slot === k));
+  const failed = envJobsMap.get('comfy')?.status === 'error';
+  setupRoute = ready ? (state.system?.comfy_online === false ? 'start' : '') :
+    comfyInstalling ? 'services' : task ? 'models-dl' : !comfyEngineOk || failed || !missing.length ? 'services' : 'models';
+  const label = !setupRoute ? '' : setupRoute === 'start' ? (serviceTransition.comfy ? 'Starting ComfyUI…' : 'Start ComfyUI') : comfyInstalling ? 'Installing ComfyUI…' :
+    task ? ({paused:'Downloads paused',error:'Check downloads'}[task.status] || 'Downloading models…') : 'Set up generation';
+  const busy = setupRoute === 'start' && Boolean(serviceTransition.comfy);
+  const title = !setupRoute
+    ? ''
+    : setupRoute === 'start'
+      ? (serviceTransition.comfy ? 'ComfyUI is starting…' : 'Start ComfyUI backend via system tray')
+      : comfyInstalling
+        ? 'ComfyUI installation in progress — click to view in Settings → Engines'
+        : task
+          ? (task.status === 'paused'
+              ? 'Model downloads are paused — click to resume'
+              : task.status === 'error'
+                ? 'A model download failed — click to check'
+                : 'Downloading required models — click to view progress')
+          : (getComfyReadinessMessage() || 'Open setup in Settings');
+  const prevSs = state.setupState;
+  if (state.setupLabel !== label || !prevSs || prevSs.busy !== busy || prevSs.title !== title || prevSs.route !== setupRoute) {
+    setState({ setupLabel: label, setupState: { route: setupRoute, label, busy, title } });
+  }
 
-  const qs = getQuickSetupState();
-  if (!qs) {
-    card.classList.add('hidden');
-    lastQuickSetupSig = '';
+  const card = byId('set-quick-setup-card');
+  card.classList.toggle('hidden', !missing.length || modelsView !== 'discover');
+  if (card.classList.contains('hidden')) return;
+  const high = ['12gb','16gb+'].includes(selectedVramProfile);
+  const ids = ['qwen21_uc_int8', high?'qwen3vl_8b_int8':'qwen3vl_8b_w4a8','qwen21_vae_bf16'];
+  const size = list => (lastInventory.catalog || []).filter(i=>list.includes(i.id) && !i.installed && !items.some(d=>d.slot===i.slot) && !lastInventory.slots[i.slot]?.active_exists)
+    .reduce((n,i)=>n+Number(i.size_gb||0),0).toFixed(1);
+  const aiMissing = !llmExeOk || ['llm_model','llm_mmproj'].some(k=>!lastInventory.slots[k]?.active_exists);
+  const canQueue = comfyEngineOk || comfyInstalling || env.comfy_download_target;
+  const low = env.gpu?.vram_mb && env.gpu.vram_mb < 8192;
+  const manage = '<button type="button" class="btn btn-sm btn-secondary" data-action="model-downloads-show">View queue ↓</button>';
+  const aiGb = size(['huihui_qwen3vl_4b_ablit_q4','qwen3vl_4b_mmproj_f16']);
+  const aiSizeLabel = Number(aiGb) > 0 ? `~${aiGb} GB` : 'llama.cpp runtime';
+  const html = `<div class="fs-sec">Recommended · ${esc(selectedVramProfile.toUpperCase())} profile</div>
+    <h3>Qwen Image 2.1 · Base set</h3>
+    <p>UC INT8 · Qwen3-VL 8B ${high?'INT8':'W4A8'} · VAE &nbsp; / &nbsp; ~${size(ids)} GB remaining</p>
+    ${low ? '<p class="text-amber-300">Less than 8 GB VRAM detected. Generation may be slow or run out of memory.</p>':''}
+    ${failed ? '<p class="text-amber-300">ComfyUI installation failed. Retry in Engines. Model downloads can continue.</p>':''}
+    ${canQueue && aiMissing && !llmInstalling && outstanding.length ? `<label class="fs-qs-check-label"><input type="checkbox" id="include-ai" class="fs-check" ${includeAI?'checked':''}><span>Include AI Enhancer · llama.cpp + Qwen3-VL 4B + MMProj (${aiSizeLabel}). Auto-enhance stays off by default.</span></label>` : ''}
+    <div class="fs-setup-actions">${canQueue ? button('welcome-open','Setup wizard') : ''}
+      ${task ? manage : ''}
+      ${canQueue ? (outstanding.length ? button('setup-base', packBusy?'Queueing…':task?'Add missing files':'Install base set',true) : '') : button('welcome-open','Choose ComfyUI folder',true)}</div>`;
+  if (card.dataset.signature !== html) {
+    card.dataset.signature = html;
+    card.innerHTML = html;
+    if (byId('include-ai')) byId('include-ai').onchange = e => {includeAI = e.target.checked;};
+    if (packBusy) card.querySelectorAll('input,button').forEach(b => b.disabled = true);
+  }
+}
+
+export function generationSetup() {
+  if (setupRoute === 'start') return handleServiceAction('comfy','start');
+  if (setupRoute === 'models-dl') {
+    settingsNavCb?.('models');
+    downloadsExpanded = true;
+    renderDownloadsList();
+    requestAnimationFrame(() => {
+      byId('set-downloads-wrap')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    });
     return;
   }
-  if (qs.setupIncomplete) {
-    quickSetupSessionActive = true;
-    quickSetupManualDismissed = false;
+  if (setupRoute === 'services' && !lastEnvStatus?.comfy?.installed && !envJobsMap.get('comfy')) {
+    return welcomeAction('welcome-open',lastEnvStatus?.comfy?.dir || currentConfig?.comfy_dir || '');
   }
-  const shouldHide = quickSetupManualDismissed || (!qs.setupIncomplete && !quickSetupSessionActive);
-  if (shouldHide) {
-    card.classList.add('hidden');
-    lastQuickSetupSig = '';
-    return;
-  }
-
-  const sig = JSON.stringify([
-    qs.comfyInstalled,
-    qs.comfyNeedsQwen21,
-    qs.llmInstalled,
-    qs.comfyJob?.status || 'idle',
-    qs.comfyJob?.error || '',
-    qs.llmJob?.status || 'idle',
-    qs.llmJob?.error || '',
-    qs.reqReadyCount,
-    qs.llmReadyCount,
-    qs.activeDl ? `${qs.activeDl.id}:${qs.activeDl.status}` : '',
-    qs.pausedDl ? `${qs.pausedDl.id}:${qs.pausedDl.status}` : '',
-    qs.comfyOnline,
-    qs.comfyReady,
-    qs.comfyCanStart,
-    qs.comfyMissing,
-    qs.comfyStarting,
-    qs.reqMissingGb,
-    qs.llmMissingGb,
-    qs.lowVram,
-    qs.uvOk,
-    trayIpcAvailable,
-  ]);
-  if (sig === lastQuickSetupSig && !card.classList.contains('hidden')) {
-    patchQuickSetupProgress(qs);
-    return;
-  }
-  lastQuickSetupSig = sig;
-  card.classList.remove('hidden');
-
-  const modelsRejected = qs.comfyOnline && qs.comfyMissing === 'missing_models';
-  const modelsReady = qs.reqReadyCount >= 3 && !modelsRejected;
-  const doneCount =
-    (qs.comfyInstalled ? 1 : 0) +
-    (modelsReady ? 1 : 0) +
-    (qs.comfyReady ? 1 : 0);
-
-  // Step 1: Engines
-  const s1Cls = qs.comfyInstalled ? 'is-done' : 'is-active';
-  const s1Badge = qs.comfyJob?.status === 'running'
-    ? '<span class="fs-qs-badge is-active">Installing…</span>'
-    : qs.llmJob?.status === 'running'
-      ? '<span class="fs-qs-badge is-active">Installing LLM…</span>'
-      : qs.comfyInstalled
-        ? '<span class="fs-qs-badge is-ok">Ready</span>'
-        : qs.comfyNeedsQwen21
-          ? '<span class="fs-qs-badge is-missing">Update Needed</span>'
-          : '<span class="fs-qs-badge is-missing">Needed</span>';
-  let s1Body = '';
-  if (qs.runningEnvJob) {
-    const job = qs.runningEnvJob;
-    const pct = Math.max(0, Math.min(100, Number(job.pct || 0)));
-    s1Body = `
-      <div class="fs-qs-progress">
-        <div class="flex items-center justify-between gap-2 text-[10.5px] font-mono">
-          <span id="qs-env-meta" class="text-[var(--fs-mut)] truncate">${esc(formatEnvJobProgress(job))}</span>
-          <span id="qs-env-pct" class="text-[var(--fs-mut)] shrink-0">${Math.round(pct)}%</span>
-        </div>
-        <div class="fs-dl-bar"><div id="qs-env-fill" class="fs-dl-fill" style="width: ${pct}%;"></div></div>
-      </div>
-      <div class="fs-qs-actions">
-        <button type="button" data-action="env-cancel-install" data-target="${esc(job.target)}" class="btn btn-sm btn-secondary fs-dl-cancel-btn text-xs !h-7 !px-2.5">Cancel</button>
-      </div>
-    `;
-  } else if (!qs.comfyInstalled) {
-    const isErr = qs.comfyJob?.status === 'error';
-    const errHtml = isErr
-      ? `<div class="text-[11px] font-mono text-rose-400">${esc(formatEnvJobProgress(qs.comfyJob))}</div>`
-      : '';
-    const hintText = qs.comfyNeedsQwen21
-      ? 'ComfyUI is missing native Qwen 2.1 nodes (TextEncodeQwenImage21). Update ComfyUI or browse to a newer folder.'
-      : 'Installs isolated Python 3.12 + PyTorch + ComfyUI into the app directory.';
-    if (!qs.comfyNeedsQwen21 && !isErr && qs.reqMissingSlots.length > 0) {
-      const totalCoreGb = (6.0 + Number(qs.reqMissingGb || 0)).toFixed(1);
-      s1Body = `
-        <p class="fs-qs-hint">Installs ComfyUI runtime and queues required Qwen 2.1 models (~${esc(totalCoreGb)} GB total).</p>
-        <div class="fs-qs-actions">
-          <button type="button" data-action="setup-install-core" ${qs.uvOk ? '' : 'disabled title="uv.exe not found — Browse to an existing folder"'} class="btn btn-sm btn-primary text-xs !h-7 !px-3">Install Core Setup (~${esc(totalCoreGb)} GB)</button>
-          <button type="button" data-action="env-install-comfy" ${qs.uvOk ? '' : 'disabled title="uv.exe not found — Browse to an existing folder"'} class="btn btn-sm btn-secondary text-xs !h-7 !px-2.5">ComfyUI Only</button>
-          <button type="button" data-action="env-browse-comfy" class="btn btn-sm btn-secondary text-xs !h-7 !px-2.5">Browse existing</button>
-        </div>
-      `;
-    } else {
-      const btnLabel = isErr ? 'Retry Install' : qs.comfyNeedsQwen21 ? 'Update ComfyUI' : 'Install ComfyUI';
-      s1Body = `
-        <p class="fs-qs-hint">${hintText}</p>
-        ${errHtml}
-        <div class="fs-qs-actions">
-          <button type="button" data-action="env-install-comfy" ${qs.uvOk ? '' : 'disabled title="uv.exe not found — Browse to an existing folder"'} class="btn btn-sm btn-primary text-xs !h-7 !px-3">${btnLabel}</button>
-          <button type="button" data-action="env-browse-comfy" class="btn btn-sm btn-secondary text-xs !h-7 !px-2.5">Browse existing</button>
-        </div>
-      `;
-    }
-  } else if (!qs.llmInstalled) {
-    const vramWarn = qs.lowVram
-      ? `<div class="fs-qs-vram-warn">GPU has ${(qs.vramMb / 1024).toFixed(1)} GB VRAM — 4–6 GB profile runs optional AI Enhancer on CPU (0 MB VRAM; slower prompt rewrite).</div>`
-      : '';
-    const isLlmErr = qs.llmJob?.status === 'error';
-    const llmErrHtml = isLlmErr
-      ? `<div class="text-[11px] font-mono text-rose-400">${esc(formatEnvJobProgress(qs.llmJob))}</div>`
-      : '';
-    const engineEstGb = qs.vramMb > 0 && qs.vramMb < 5000 ? 0.04 : 0.6;
-    const totalLlmGb = (engineEstGb + Number(qs.llmMissingGb || 0)).toFixed(1);
-    const hasMissingLlmModels = qs.llmMissingSlots.length > 0;
-    s1Body = `
-      <p class="fs-qs-hint">ComfyUI engine is installed. You can optionally add AI Prompt Enhancer (llama.cpp + Qwen3-VL 4B).</p>
-      ${vramWarn}
-      ${llmErrHtml}
-      <div class="fs-qs-actions">
-        ${hasMissingLlmModels ? `<button type="button" data-action="setup-install-llm-bundle" class="btn btn-sm btn-secondary text-xs !h-7 !px-2.5">+ Install AI Enhancer (~${esc(totalLlmGb)} GB)</button>` : ''}
-        <button type="button" data-action="env-install-llm" class="btn btn-sm btn-secondary text-xs !h-7 !px-2.5">${isLlmErr ? 'Retry llama.cpp Install' : hasMissingLlmModels ? 'llama.cpp Only' : '+ Install llama.cpp (Optional)'}</button>
-      </div>
-    `;
-  } else {
-    s1Body = '<p class="fs-qs-hint">ComfyUI and llama.cpp engines are installed.</p>';
-  }
-
-  // Step 2: Required Models
-  const s2Cls = modelsReady ? 'is-done' : qs.comfyInstalled ? 'is-active' : '';
-  const s2Badge = qs.activeDl
-    ? '<span class="fs-qs-badge is-active">Downloading</span>'
-    : modelsRejected
-      ? '<span class="fs-qs-badge is-missing">Models Missing</span>'
-      : modelsReady
-        ? '<span class="fs-qs-badge is-ok">3 / 3 Ready</span>'
-        : `<span class="fs-qs-badge ${qs.comfyInstalled ? 'is-missing' : 'is-wait'}">${qs.reqReadyCount} / 3 Ready</span>`;
-  let s2Body = '';
-  if (qs.activeDl) {
-    const dl = qs.activeDl;
-    const pct = Math.max(0, Math.min(100, Number(dl.pct || 0)));
-    const bytesTxt = formatDownloadBytes(dl);
-    const fillClass = dl.status === 'pausing' ? 'is-paused' : dl.status === 'cancelling' ? 'is-error' : '';
-    const canAct = dl.status === 'downloading' || dl.status === 'queued';
-    s2Body = `
-      <div class="fs-qs-progress">
-        <div id="qs-dl-file" class="text-[11px] font-medium text-[var(--fs-text-hi)] truncate">${esc(dl.label || dl.filename)}</div>
-        <div class="flex items-center justify-between gap-2 text-[10.5px] font-mono">
-          <span id="qs-dl-meta" class="text-[var(--fs-mut)] truncate">${esc(formatDownloadMeta(dl))}</span>
-          <span id="qs-dl-stats" class="text-[var(--fs-mut)] shrink-0">${esc(bytesTxt)}</span>
-        </div>
-        <div class="fs-dl-bar"><div id="qs-dl-fill" class="fs-dl-fill ${fillClass}" style="width: ${pct}%;"></div></div>
-      </div>
-      <div class="fs-qs-actions">
-        ${canAct ? `<button type="button" data-action="model-download-pause" data-dl-id="${esc(dl.id)}" class="btn btn-sm btn-secondary text-xs !h-7 !px-2.5">Pause</button>` : ''}
-        ${dl.status !== 'cancelling' ? `<button type="button" data-action="model-download-cancel" data-dl-id="${esc(dl.id)}" class="btn btn-sm btn-secondary fs-dl-cancel-btn text-xs !h-7 !px-2.5">Cancel</button>` : ''}
-        <button type="button" data-action="settings-jump" data-section="models" class="btn btn-sm btn-ghost text-xs !h-7 btn-compact">Details →</button>
-      </div>
-    `;
-  } else if (!qs.comfyInstalled && !qs.pausedDl) {
-    s2Body = `
-      <p class="fs-qs-hint">Requires Qwen 2.1 UNET, Qwen3-VL CLIP, and VAE (~${esc(qs.reqMissingGb)} GB).</p>
-      <div class="fs-qs-actions">
-        <button type="button" disabled title="Install ComfyUI in Step 1 first" class="btn btn-sm btn-secondary text-xs !h-7 !px-3">Download Required Pack (~${esc(qs.reqMissingGb)} GB)</button>
-        <button type="button" data-action="settings-jump" data-section="models" class="btn btn-sm btn-ghost text-xs !h-7 btn-compact">Customize →</button>
-      </div>
-    `;
-  } else if (qs.pausedDl) {
-    const dl = qs.pausedDl;
-    s2Body = `
-      <p class="fs-qs-hint">${dl.status === 'error' ? 'Download failed' : 'Download paused'}: ${esc(dl.label || dl.filename)}</p>
-      <div class="fs-qs-actions">
-        <button type="button" data-action="model-download-resume" data-dl-id="${esc(dl.id)}" class="btn btn-sm btn-primary text-xs !h-7 !px-3">${dl.status === 'error' && !(Number(dl.downloaded_bytes || 0) > 0) ? 'Retry' : 'Resume'}</button>
-        <button type="button" data-action="model-download-cancel" data-dl-id="${esc(dl.id)}" class="btn btn-sm btn-secondary fs-dl-cancel-btn text-xs !h-7 !px-2.5">Cancel</button>
-        <button type="button" data-action="settings-jump" data-section="models" class="btn btn-sm btn-ghost text-xs !h-7 btn-compact">Customize →</button>
-      </div>
-    `;
-  } else if (qs.reqMissingSlots.length > 0) {
-    s2Body = `
-      <p class="fs-qs-hint">Queues missing Qwen 2.1 UNET, CLIP, and VAE (~${esc(qs.reqMissingGb)} GB) using your VRAM profile.</p>
-      <div class="fs-qs-actions">
-        <button type="button" data-action="setup-download-required" class="btn btn-sm btn-primary text-xs !h-7 !px-3">Download Required Pack (~${esc(qs.reqMissingGb)} GB)</button>
-        <button type="button" data-action="settings-jump" data-section="models" class="btn btn-sm btn-ghost text-xs !h-7 btn-compact">Customize →</button>
-      </div>
-    `;
-  } else if (modelsReady && qs.llmInstalled && qs.llmMissingSlots.length > 0) {
-    s2Body = `
-      <p class="fs-qs-hint">Required Qwen 2.1 models are ready. Add prompt enhancer GGUF + MMProj?</p>
-      <div class="fs-qs-actions">
-        <button type="button" data-action="setup-download-llm-pack" class="btn btn-sm btn-secondary text-xs !h-7 !px-2.5">+ Enhancer Models (~${esc(qs.llmMissingGb)} GB)</button>
-        <button type="button" data-action="settings-jump" data-section="models" class="btn btn-sm btn-ghost text-xs !h-7 btn-compact">Models →</button>
-      </div>
-    `;
-  } else if (modelsReady && !qs.llmInstalled && qs.llmMissingSlots.length > 0) {
-    const engineEstGb = qs.vramMb > 0 && qs.vramMb < 5000 ? 0.04 : 0.6;
-    const totalLlmGb = (engineEstGb + Number(qs.llmMissingGb || 0)).toFixed(1);
-    s2Body = `
-      <p class="fs-qs-hint">Required Qwen 2.1 models are ready. Optional: add AI Prompt Enhancer (llama.cpp + models)?</p>
-      <div class="fs-qs-actions">
-        <button type="button" data-action="setup-install-llm-bundle" class="btn btn-sm btn-secondary text-xs !h-7 !px-2.5">+ Install AI Enhancer (~${esc(totalLlmGb)} GB)</button>
-        <button type="button" data-action="settings-jump" data-section="models" class="btn btn-sm btn-ghost text-xs !h-7 btn-compact">Models →</button>
-      </div>
-    `;
-  } else {
-    s2Body = `
-      <p class="fs-qs-hint">${modelsRejected ? 'Check that ComfyUI can see the configured model paths.' : 'All required Qwen 2.1 models are installed and active.'}</p>
-      <div class="fs-qs-actions">
-        <button type="button" data-action="settings-jump" data-section="models" class="btn btn-sm btn-ghost text-xs !h-7 btn-compact">Manage in Models →</button>
-      </div>
-    `;
-  }
-
-  // Step 3: Launch
-  const s3Ready = qs.comfyCanStart;
-  const s3Cls = qs.comfyReady ? 'is-done' : (qs.comfyOnline || s3Ready) ? 'is-active' : '';
-  const s3Badge = qs.comfyReady
-    ? '<span class="fs-qs-badge is-ok">Ready</span>'
-    : qs.comfyOnline
-      ? '<span class="fs-qs-badge is-missing">Setup Required</span>'
-      : qs.comfyStarting
-        ? '<span class="fs-qs-badge is-active">Starting…</span>'
-        : s3Ready
-          ? '<span class="fs-qs-badge is-active">Ready to Start</span>'
-          : '<span class="fs-qs-badge is-wait">Waiting</span>';
-  let s3Body = '';
-  if (qs.comfyReady) {
-    s3Body = `
-      <p class="fs-qs-hint">ComfyUI is running and connected. You are ready to edit images.</p>
-      <div class="fs-qs-actions">
-        <button type="button" data-action="switch-tab" data-tab="qwen" class="btn btn-sm btn-primary text-xs !h-7 !px-3">Open Qwen Edit →</button>
-      </div>
-    `;
-  } else if (qs.comfyOnline) {
-    s3Body = `<p class="fs-qs-hint">${esc(getComfyReadinessMessage() || 'Checking Qwen 2.1 readiness…')}</p>`;
-  } else if (qs.comfyStarting) {
-    s3Body = `
-      <p class="fs-qs-hint">Launching ComfyUI backend — waiting for API readiness…</p>
-      <div class="fs-qs-actions">
-        <button type="button" disabled class="btn btn-sm btn-secondary text-xs !h-7 !px-3">Starting ComfyUI…</button>
-      </div>
-    `;
-  } else if (s3Ready) {
-    const startDisabled = trayIpcAvailable ? '' : 'disabled title="Requires system tray (start_studio.bat)"';
-    s3Body = `
-      <p class="fs-qs-hint">${trayIpcAvailable ? esc(getComfyReadinessMessage()) : 'Launch via start_studio.bat to control services from the tray.'}</p>
-      <div class="fs-qs-actions">
-        <button type="button" data-action="svc-action" data-svc="comfy" data-svc-act="start" ${startDisabled} class="btn btn-sm btn-primary text-xs !h-7 !px-3">Start ComfyUI</button>
-      </div>
-    `;
-  } else {
-    s3Body = `
-      <p class="fs-qs-hint">${esc(getComfyReadinessMessage() || 'Checking ComfyUI setup…')}</p>
-      <div class="fs-qs-actions">
-        <button type="button" disabled class="btn btn-sm btn-secondary text-xs !h-7 !px-3">Start ComfyUI</button>
-      </div>
-    `;
-  }
-
-  const dismissBtn = doneCount >= 3
-    ? `<button type="button" data-action="quick-setup-dismiss" class="fs-onboarding-close" title="Dismiss Quick Setup" aria-label="Dismiss">&times;</button>`
-    : '';
-
-  card.innerHTML = `
-    <div class="fs-qs-head">
-      <div>
-        <p class="fs-sec !m-0">Quick Setup</p>
-        <p class="text-[11px] text-[var(--fs-mut)] m-0 mt-0.5">Complete these 3 steps to start generating with Qwen Image 2.1</p>
-      </div>
-      <div class="flex items-center gap-2 shrink-0">
-        <span class="fs-qs-pill">${doneCount} / 3 complete</span>
-        ${dismissBtn}
-      </div>
-    </div>
-    <div class="fs-qs-steps">
-      <div class="fs-qs-step ${s1Cls}">
-        <div class="fs-qs-step-top">
-          <div class="fs-qs-step-title-row">
-            <span class="fs-qs-step-num">${qs.comfyInstalled ? '✓' : '1'}</span>
-            <span class="text-xs font-semibold text-[var(--fs-text-hi)]">Engines</span>
-          </div>
-          ${s1Badge}
-        </div>
-        ${s1Body}
-      </div>
-      <div class="fs-qs-step ${s2Cls}">
-        <div class="fs-qs-step-top">
-          <div class="fs-qs-step-title-row">
-            <span class="fs-qs-step-num">${modelsReady ? '✓' : '2'}</span>
-            <span class="text-xs font-semibold text-[var(--fs-text-hi)]">Required Models</span>
-          </div>
-          ${s2Badge}
-        </div>
-        ${s2Body}
-      </div>
-      <div class="fs-qs-step ${s3Cls}">
-        <div class="fs-qs-step-top">
-          <div class="fs-qs-step-title-row">
-            <span class="fs-qs-step-num">${qs.comfyReady ? '✓' : '3'}</span>
-            <span class="text-xs font-semibold text-[var(--fs-text-hi)]">Launch</span>
-          </div>
-          ${s3Badge}
-        </div>
-        ${s3Body}
-      </div>
-    </div>
-  `;
+  settingsNavCb?.(setupRoute || 'models');
 }
 
 function syncEnvPolling() {
@@ -2497,6 +2561,7 @@ export function onEnvInstallEvent(job) {
   }
   renderEnvStatus();
 
+  if (job.status === 'error' && prev?.status !== 'error') loadEnvStatus();
   if (job.status === 'done' && prev?.status !== 'done') {
     showToast(`${job.target === 'comfy' ? 'ComfyUI' : 'llama.cpp'} installed successfully`, 'ok', 3500);
     loadEnvStatus();
@@ -2586,6 +2651,10 @@ function syncNonTextControlsFromConfig(cfg) {
   const autoLlmEl = document.getElementById('cfg-auto-llm');
   if (autoLlmEl) autoLlmEl.checked = Boolean(cfg.auto_start_llm);
   updateVramProfileUI(String(cfg.vram_profile || '8gb').toLowerCase());
+  const perfExtra = document.getElementById('cfg-perf-extra-args');
+  if (perfExtra && document.activeElement !== perfExtra) {
+    perfExtra.value = cfg.comfy_extra_args || '';
+  }
   updateDownloadSpeedUI(cfg.download_speed_limit_mbps);
 }
 
@@ -2624,7 +2693,7 @@ async function saveConfigPatch(patch, confirm = false) {
       const onlyDirPatch = Object.keys(patch || {}).every((k) =>
         ['comfy_dir', 'llm_dir', 'output_dir', 'confirm'].includes(k),
       );
-      if (!state.settingsDirty) {
+      if (!state.settingsDirty || [...TEXT_FORM_KEYS].every(k => k in patch)) {
         applyConfigToForm(res.config);
       } else if (onlyDirPatch) {
         currentConfig = { ...res.config };
@@ -2645,11 +2714,17 @@ async function saveConfigPatch(patch, confirm = false) {
         syncNonTextControlsFromConfig(res.config);
       }
     }
+    syncPendingPerfRestart(currentConfig);
+    const launchKeys = Object.keys(patch || {});
+    const isPerfOnlyPatch = launchKeys.length > 0 && launchKeys.every((k) => k === 'vram_profile' || k === 'comfy_extra_args');
     const launchChanged = LAUNCH_AFFECTING_KEYS.some(
       (k) => k in patch && String(prevCfg[k] ?? '') !== String(res.config?.[k] ?? patch[k] ?? ''),
     );
     const anyOnline = Boolean(state.system?.comfy_online || state.system?.llm_online);
-    if (launchChanged && anyOnline) {
+    const needRestartToast = isPerfOnlyPatch
+      ? (pendingPerfRestart.comfy || pendingPerfRestart.llm)
+      : (launchChanged && anyOnline);
+    if (needRestartToast) {
       showToast('Configuration saved — restart ComfyUI / LLM to apply launch changes', 'info', 4200);
     } else {
       showToast('Configuration saved', 'ok', 2200);
@@ -2694,9 +2769,9 @@ export async function ensureLlmSidecarOrPrompt({
       kicker: missingEngine ? 'LLM Sidecar Not Installed' : 'LLM Model Missing',
       title: missingEngine ? 'llama.cpp is not installed' : 'LLM model file not found',
       message: missingEngine
-        ? `The optional llama.cpp engine is not installed yet, so LLM Sidecar cannot start to ${actionLabel}. Install llama.cpp in Settings → Engines & GPU, or disable Auto-enhance.`
+        ? `The optional llama.cpp engine is not installed yet, so LLM Sidecar cannot start to ${actionLabel}. Install llama.cpp in Settings → Engines, or disable Auto-enhance.`
         : `The LLM Sidecar GGUF / MMProj model files are not downloaded yet, so the sidecar cannot start to ${actionLabel}. Download them in Settings → Models, or disable Auto-enhance.`,
-      confirmLabel: missingEngine ? 'Open Engines & GPU' : 'Open Models',
+      confirmLabel: missingEngine ? 'Open Engines' : 'Open Models',
       cancelLabel: 'Cancel',
       danger: false,
     });
@@ -2748,7 +2823,7 @@ export async function ensureLlmSidecarOrPrompt({
     } catch (_) {}
   }
 
-  showToast('LLM Sidecar did not come online within 60s — check Settings -> Paths & Diagnostics -> Open Logs', 'err', 5000);
+  showToast('LLM Sidecar did not come online within 60s — check Settings → Advanced → Open Logs', 'err', 5000);
   return { ready: false, error: 'timeout' };
 }
 
@@ -2792,7 +2867,7 @@ async function waitForServiceOnline(svc, { action = 'start', timeoutMs = 90000, 
   serviceTransition[svc] = null;
   await refreshSystemStatusOnly().catch(() => {});
   renderQuickSetupCard();
-  showToast(`${label} did not come online within ${Math.round(timeoutMs / 1000)}s — check Settings → Diagnostics & Advanced → Open Logs`, 'err', 5000);
+  showToast(`${label} did not come online within ${Math.round(timeoutMs / 1000)}s — check Settings → Advanced → Open Logs`, 'err', 5000);
   return { ready: false, error: 'timeout' };
 }
 
@@ -2869,9 +2944,10 @@ async function handleServiceAction(svc, action) {
 
   try {
     await apiFetch(`/api/system/service/${encodeURIComponent(svc)}/${encodeURIComponent(action)}`, { method: 'POST' });
-    if (action === 'restart' && svc === 'llm') {
-      pendingRestartServices.llm = false;
-      renderRestartBanner();
+    if (action === 'restart' || action === 'start') {
+      if (action === 'restart' && svc === 'llm') pendingRestartServices.llm = false;
+      snapshotPerfBaseline(svc, currentConfig);
+      syncPendingPerfRestart();
     }
     if (action === 'start' || action === 'restart') {
       showToast(`${label}: ${action === 'restart' ? 'restarting' : 'starting'}…`, 'info', 2500);
@@ -2898,16 +2974,35 @@ async function handleServiceAction(svc, action) {
 }
 
 export async function handleSettingsAction(action, el, ev) {
+  if (action.startsWith('welcome-') || action.startsWith('tour-')) {
+    return welcomeAction(action,lastEnvStatus?.comfy?.dir || currentConfig?.comfy_dir || '');
+  }
   switch (action) {
+    case 'setup-base': return setupBase();
+    case 'models-view': return selectView(el.dataset.view);
+    case 'transfer-toggle': return transferOpen(byId('transfer-popover').classList.contains('hidden'));
     case 'settings-nav':
       switchSettingsSection(el?.dataset?.section || 'services');
       return;
 
     case 'settings-jump': {
       const sec = el?.dataset?.section || 'models';
-      switchSettingsSection(sec);
+      const expandDl = el?.dataset?.expandDownloads === '1' || sec === 'downloads';
+      transferOpen(false);
+      if (state.activeTab !== 'settings') settingsNavCb?.(sec === 'downloads' ? 'models' : sec);
+      else switchSettingsSection(sec);
       if (sec === 'models' && el?.dataset?.modelFilter) {
         applyModelsFilter(el.dataset.modelFilter);
+      }
+      if (expandDl) {
+        downloadsExpanded = true;
+        renderDownloadsList();
+        requestAnimationFrame(() => {
+          const target = !byId('set-downloads-wrap')?.classList.contains('hidden')
+            ? byId('set-downloads-wrap')
+            : byId('downloads-engine');
+          target?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        });
       }
       return;
     }
@@ -2989,14 +3084,25 @@ export async function handleSettingsAction(action, el, ev) {
       return saveConfigPatch({ vram_profile: selectedVramProfile });
     }
 
-    case 'set-custom-dl-slot': {
-      const slot = el?.dataset?.value || 'llm_model';
-      if (CUSTOM_DL_SLOT_LABELS[slot]) {
-        customDownloadSlot = slot;
-        closeAllDropdowns();
-        setDropdownSelected('select-set-custom-dl-slot', slot, 'set-custom-dl-slot-val', CUSTOM_DL_SLOT_LABELS[slot]);
-        syncCustomDownloadAvailability();
+    case 'save-custom-extra-args': {
+      const perfInp = document.getElementById('cfg-perf-extra-args');
+      const val = (perfInp?.value || '').trim();
+      const ok = await saveConfigPatch({ comfy_extra_args: val });
+      if (ok) {
+        const advInp = document.getElementById('cfg-comfy-extra-args');
+        if (advInp) advInp.value = val;
+        updateVramProfileUI(selectedVramProfile);
       }
+      return ok;
+    }
+
+    case 'perf-restart-engines': {
+      const targets = [];
+      if (pendingPerfRestart.comfy && state.system?.comfy_online) targets.push('comfy');
+      if (pendingPerfRestart.llm && state.system?.llm_online) targets.push('llm');
+      if (!targets.length) return;
+      await Promise.all(targets.map((svc) => handleServiceAction(svc, 'restart')));
+      renderRestartBanner();
       return;
     }
 
@@ -3100,6 +3206,10 @@ export async function handleSettingsAction(action, el, ev) {
       if (saved && slotId === 'unet') {
         await apiFetch('/api/ui-settings', { method: 'PUT', json: { model: val } }).catch(() => {});
       }
+      if (saved && required.includes(slotId)) {
+        await loadModelsInventory({force:true});
+        if (required.every(k => lastInventory?.slots?.[k]?.active_exists)) inviteTour();
+      }
       if (saved && group === 'llm' && state.system?.llm_online && val !== prevVal) {
         pendingRestartServices.llm = true;
       }
@@ -3127,6 +3237,7 @@ export async function handleSettingsAction(action, el, ev) {
             if (lastInventory) renderModelsTab(lastInventory);
           }
           syncDownloadPolling();
+          inviteTour();
           showToast(`Queued download: ${res.download.filename}`, 'info', 2200);
         }
       } catch (err) {
@@ -3137,49 +3248,18 @@ export async function handleSettingsAction(action, el, ev) {
       return;
     }
 
-    case 'model-download-custom': {
-      const urlInp = document.getElementById('cfg-custom-dl-url');
-      const fnameInp = document.getElementById('cfg-custom-dl-filename');
-      const urlVal = (urlInp?.value || '').trim();
-      const fnameVal = (fnameInp?.value || '').trim();
-      if (!urlVal) {
-        showToast('Enter a HuggingFace file URL first', 'warn', 2600);
-        return;
-      }
-      if (el) el.disabled = true;
-      try {
-        const slotObj = lastInventory?.slots?.[customDownloadSlot];
-        const autoActivate = !(slotObj && slotObj.active_exists);
-        const res = await apiFetch('/api/models/download', {
-          method: 'POST',
-          json: {
-            custom_url: urlVal,
-            slot: customDownloadSlot,
-            filename: fnameVal || null,
-            activate: autoActivate,
-          },
-        });
-        if (res?.download) {
-          if (urlInp) urlInp.value = '';
-          if (fnameInp) fnameInp.value = '';
-          if (upsertDownload(res.download)) {
-            renderDownloadsList();
-            if (lastInventory) renderModelsTab(lastInventory);
-          }
-          syncDownloadPolling();
-          showToast(`Queued download: ${res.download.filename}`, 'info', 2400);
-        }
-      } catch (err) {
-        showToast(`Custom download failed: ${err.message}`, 'err', 4200);
-      } finally {
-        if (el) el.disabled = false;
-      }
-      return;
-    }
-
     case 'model-downloads-toggle': {
       downloadsExpanded = !downloadsExpanded;
       renderDownloadsList();
+      return;
+    }
+
+    case 'model-downloads-show': {
+      downloadsExpanded = true;
+      renderDownloadsList();
+      requestAnimationFrame(() => {
+        byId('set-downloads-wrap')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      });
       return;
     }
 
@@ -3310,54 +3390,15 @@ export async function handleSettingsAction(action, el, ev) {
       return;
     }
 
-    case 'quick-setup-dismiss':
-      quickSetupManualDismissed = true;
-      renderQuickSetupCard();
-      return;
-
-    case 'setup-install-core': {
-      if (el) el.disabled = true;
-      try {
-        const comfy = lastEnvStatus?.comfy || {};
-        const comfyInstalled = Boolean(comfy.installed && comfy.python_ok && comfy.has_qwen21 !== false);
-        const comfyJob = envJobsMap.get('comfy') || lastEnvStatus?.jobs?.comfy || null;
-        if (!comfyInstalled && comfyJob?.status !== 'running') {
-          const envRes = await apiFetch('/api/env/install/comfy', { method: 'POST', json: {} });
-          if (envRes?.job) onEnvInstallEvent(envRes.job);
-        }
-        const packRes = await apiFetch('/api/models/download-pack', {
-          method: 'POST',
-          json: { pack: 'required' },
-        });
-        const dls = Array.isArray(packRes?.downloads) ? packRes.downloads : [];
-        for (const dl of dls) upsertDownload(dl);
-        renderDownloadsList();
-        if (lastInventory) renderModelsTab(lastInventory);
-        syncDownloadPolling();
-        renderQuickSetupCard();
-        showToast(
-          dls.length > 0
-            ? `Started Core Setup (ComfyUI + ${dls.length} required model download(s))`
-            : 'Started ComfyUI installation',
-          'info',
-          3000,
-        );
-      } catch (err) {
-        showToast(`Core Setup failed: ${err.message}`, 'err', 4500);
-      } finally {
-        if (el) el.disabled = false;
-      }
-      return;
-    }
-
     case 'setup-install-llm-bundle': {
       if (el) el.disabled = true;
       try {
         const llm = lastEnvStatus?.llm || {};
         const llmJob = envJobsMap.get('llm') || lastEnvStatus?.jobs?.llm || null;
         if (!llm.installed && llmJob?.status !== 'running') {
-          const envRes = await apiFetch('/api/env/install/llm', { method: 'POST', json: {} });
+          const envRes = await apiFetch('/api/env/install/llm', { method: 'POST', json: {with_models:true} });
           if (envRes?.job) onEnvInstallEvent(envRes.job);
+          return;
         }
         const packRes = await apiFetch('/api/models/download-pack', {
           method: 'POST',
@@ -3378,63 +3419,6 @@ export async function handleSettingsAction(action, el, ev) {
         );
       } catch (err) {
         showToast(`AI Enhancer install failed: ${err.message}`, 'err', 4500);
-      } finally {
-        if (el) el.disabled = false;
-      }
-      return;
-    }
-
-    case 'setup-download-required':
-    case 'setup-download-llm-pack': {
-      const pack = action === 'setup-download-llm-pack' ? 'llm' : 'required';
-      if (el) el.disabled = true;
-      try {
-        const res = await apiFetch('/api/models/download-pack', {
-          method: 'POST',
-          json: { pack },
-        });
-        const dls = Array.isArray(res?.downloads) ? res.downloads : [];
-        const skipped = Array.isArray(res?.skipped) ? res.skipped : [];
-        const activatedCnt = skipped.filter((s) => s?.reason === 'activated_existing').length;
-        const prevUnet = currentConfig?.comfy_unet || '';
-        let added = 0;
-        for (const dl of dls) {
-          if (upsertDownload(dl)) added += 1;
-        }
-        if (added > 0) {
-          renderDownloadsList();
-          if (lastInventory) renderModelsTab(lastInventory);
-        }
-        syncDownloadPolling();
-        if (dls.length === 0 || activatedCnt > 0) {
-          const [cfg] = await Promise.all([
-            apiFetch('/api/config').catch(() => null),
-            loadModelsInventory({ force: true }),
-            loadPreflight({ autoExpandOnIssue: false, force: true }),
-            refreshSystemStatusOnly(),
-          ]);
-          if (cfg) {
-            currentConfig = { ...cfg };
-            if (cfg.comfy_unet && cfg.comfy_unet !== prevUnet) {
-              await apiFetch('/api/ui-settings', { method: 'PUT', json: { model: cfg.comfy_unet } }).catch(() => {});
-            }
-          }
-        } else {
-          renderQuickSetupCard();
-        }
-        if (dls.length > 0) {
-          showToast(
-            `Queued ${dls.length} ${pack === 'llm' ? 'LLM enhancer' : 'required'} model download(s)`,
-            'info',
-            2600,
-          );
-        } else if (activatedCnt > 0) {
-          showToast('Activated existing local model(s)', 'ok', 2400);
-        } else {
-          showToast('All models in this pack are already installed or queued', 'ok', 2400);
-        }
-      } catch (err) {
-        showToast(`Pack download failed: ${err.message}`, 'err', 4500);
       } finally {
         if (el) el.disabled = false;
       }
@@ -3721,10 +3705,21 @@ export async function handleSettingsAction(action, el, ev) {
 }
 
 export function initSettings() {
+  document.addEventListener('click', e => {
+    if (!e.target.closest('.fs-transfer-anchor')) transferOpen(false);
+  },true);
   const autoComfy = document.getElementById('cfg-auto-comfy');
   const autoLlm = document.getElementById('cfg-auto-llm');
   autoComfy?.addEventListener('change', () => saveConfigPatch({ auto_start_comfy: autoComfy.checked }));
   autoLlm?.addEventListener('change', () => saveConfigPatch({ auto_start_llm: autoLlm.checked }));
+
+  const perfExtraInp = document.getElementById('cfg-perf-extra-args');
+  perfExtraInp?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      handleSettingsAction('save-custom-extra-args', null, e);
+    }
+  });
 
   const speedInp = document.getElementById('set-dl-speed-input');
   if (speedInp) {

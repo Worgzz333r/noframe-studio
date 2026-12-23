@@ -59,7 +59,7 @@ DEFAULT_APP_CONFIG: dict[str, Any] = {
 }
 
 DEFAULT_UI_SETTINGS: dict[str, Any] = {
-    "auto_enhance": True,
+    "auto_enhance": False,
     "enhancer_mode": "balanced",
     "upscale": False,
     "upscale_method": "lanczos",
@@ -599,9 +599,14 @@ def resolve_llm_file(ldir: str, filename_or_path: str) -> str:
     return os.path.join(ldir, "models", cleaned)
 
 
-def resolve_comfy_python(cdir: str | None = None) -> str:
+def resolve_comfy_python(
+    cdir: str | None = None,
+    *,
+    use_override: bool = True,
+    allow_app_fallback: bool = True,
+) -> str:
     """Resolve ComfyUI Python executable: explicit override -> portable/venv auto-detect -> app venv."""
-    explicit = comfy_python()
+    explicit = comfy_python() if use_override else ""
     if explicit:
         return explicit
 
@@ -611,12 +616,15 @@ def resolve_comfy_python(cdir: str | None = None) -> str:
         base / "python_embeded" / "python.exe",
         base / ".venv" / "Scripts" / "python.exe",
         base / "venv" / "Scripts" / "python.exe",
-        ROOT_DIR / ".venv" / "Scripts" / "python.exe",
     ]
+    if allow_app_fallback:
+        candidates.append(ROOT_DIR / ".venv" / "Scripts" / "python.exe")
     for cand in candidates:
         if cand.is_file():
             return str(cand)
 
+    if not allow_app_fallback:
+        return ""
     fallback = ROOT_DIR / ".venv" / "Scripts" / "python.exe"
     return str(fallback) if fallback.is_file() or not sys.executable else sys.executable
 

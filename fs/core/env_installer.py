@@ -41,6 +41,8 @@ from fs.core.models_manager import (
     _terminate_proc_soft,
     bump_session_drop_step,
     get_session_drop_step,
+    is_group_busy,
+    get_downloader,
 )
 
 _ALLOWED_HOSTS = {
@@ -904,6 +906,31 @@ def filter_requirements_without_torch(raw_text: str) -> str:
     return "\n".join(kept) + ("\n" if kept else "")
 
 
+def inspect_comfy_folder(raw: str) -> dict[str, Any]:
+    path = Path(config.resolve_path(config._validate_local_dir(raw, "comfy_dir"))).resolve()
+    if path == path.parent or (path.exists() and not path.is_dir()):
+        raise ValueError("Choose a dedicated ComfyUI folder")
+    ancestor = next(p for p in (path, *path.parents) if p.exists())
+    if not os.access(ancestor, os.W_OK):
+        raise ValueError("Choose a writable folder")
+    nodes = path / "comfy_extras" / "nodes_qwen.py"
+    source = nodes.read_text("utf-8", errors="ignore") if nodes.is_file() else ""
+    python = config.resolve_comfy_python(
+        str(path),
+        use_override=path == Path(config.comfy_dir()).resolve(),
+        allow_app_fallback=False,
+    )
+    installed = (path / "main.py").is_file()
+    return {
+        "path": str(path),
+        "free_gb": round(shutil.disk_usage(ancestor).free / 1024**3, 1),
+        "installed": installed,
+        "occupied": path.exists() and any(path.iterdir()),
+        "python_ok": is_python_home_valid(python),
+        "has_nodes": all(name in source for name in ("TextEncodeQwenImage21", "QwenImage21Cache")),
+    }
+
+
 class EnvInstaller:
     """Thread-safe manager for ComfyUI and llama.cpp installation."""
 
@@ -968,6 +995,27 @@ class EnvInstaller:
             self._gpu_cache = (time.monotonic(), dict(info))
         return info
 
+    def is_installing(self, target: str) -> bool:
+        with self._lock:
+            return self._jobs.get(target, {}).get("status") == "running"
+
+    def installing_at(self, path: str) -> bool:
+        with self._lock:
+            job = self._jobs.get("comfy", {})
+            target_dir = job.get("target_dir")
+            return job.get("status") == "running" and bool(target_dir) and Path(target_dir).resolve() == Path(path).resolve()
+
+    def comfy_download_target(self) -> bool:
+        """An explicitly selected installation can receive weights even if setup failed."""
+        with self._lock:
+            job = self._jobs.get("comfy") or {}
+            target_dir = job.get("target_dir")
+            return (
+                job.get("status") in ("running", "error")
+                and bool(target_dir)
+                and Path(target_dir).resolve() == Path(config.comfy_dir()).resolve()
+            )
+
     def get_env_status(self) -> dict[str, Any]:
         gpu = self.detect_gpu()
         uv_path = find_uv()
@@ -997,6 +1045,7 @@ class EnvInstaller:
 
         return {
             "gpu": gpu,
+            "comfy_download_target": self.comfy_download_target(),
             "uv": {"found": bool(uv_path), "path": uv_path or ""},
             "comfy": {
                 "dir": cdir,
@@ -1147,6 +1196,10 @@ class EnvInstaller:
             prev_t = self._threads.get("comfy")
             if (cur and cur.get("status") == "running") or (prev_t is not None and prev_t.is_alive()):
                 raise InstallConflictError("ComfyUI installation is already running")
+            if Path(resolved_dir) != Path(config.comfy_dir()):
+                if is_group_busy("comfy"):
+                    raise InstallConflictError("Finish or pause downloads before changing the ComfyUI folder.")
+                config.save_app_config({"comfy_dir": resolved_dir, "comfy_python": ""})
             cancel_ev = threading.Event()
             self._cancels["comfy"] = cancel_ev
             gen = self._job_gens.get("comfy", 0) + 1
@@ -1374,7 +1427,7 @@ class EnvInstaller:
                 _COORD.release_env_execution_slot("comfy")
             _COORD.mark_env_job_finished("comfy")
 
-    def start_llm_install(self, target_dir: str | None = None, backend: str | None = None) -> dict[str, Any]:
+    def start_llm_install(self, target_dir: str | None = None, backend: str | None = None, *, with_models: bool = False) -> dict[str, Any]:
         resolved_dir = config.resolve_path(
             config._validate_local_dir(target_dir, "llm_dir") if target_dir and target_dir.strip() else config.llm_dir()
         )
@@ -1406,6 +1459,10 @@ class EnvInstaller:
             prev_t = self._threads.get("llm")
             if (cur and cur.get("status") == "running") or (prev_t is not None and prev_t.is_alive()):
                 raise InstallConflictError("llama.cpp installation is already running")
+            if Path(resolved_dir) != Path(config.llm_dir()):
+                if is_group_busy("llm"):
+                    raise InstallConflictError("Finish or pause downloads before changing the llama.cpp folder.")
+                config.save_app_config({"llm_dir": resolved_dir})
             cancel_ev = threading.Event()
             self._cancels["llm"] = cancel_ev
             gen = self._job_gens.get("llm", 0) + 1
@@ -1424,11 +1481,12 @@ class EnvInstaller:
             }
             self._jobs["llm"] = job
 
-        _COORD.mark_env_job_queued("llm")
+        if not with_models:
+            _COORD.mark_env_job_queued("llm")
         self._emit("llm", force=True)
         t = threading.Thread(
             target=self._run_llm_install,
-            args=(Path(resolved_dir), be, cancel_ev, gen),
+            args=(Path(resolved_dir), be, cancel_ev, gen, with_models),
             daemon=True,
             name="fs-install-llm",
         )
@@ -1447,11 +1505,22 @@ class EnvInstaller:
         backend: str,
         cancel_ev: threading.Event,
         job_gen: int = 0,
+        with_models: bool = False,
     ) -> None:
         _set_current_thread_below_normal()
         cache_dir = dest / "_install_cache"
         slot_acquired = False
         try:
+            if with_models:
+                self._update_job("llm", force_emit=True, job_gen=job_gen, phase="Waiting for image downloads")
+                while is_group_busy("comfy"):
+                    if cancel_ev.wait(0.5):
+                        raise InterruptedError("Cancelled")
+                if cancel_ev.is_set():
+                    raise InterruptedError("Cancelled")
+                if Path(config.llm_dir()) != dest:
+                    raise RuntimeError("Enhancer folder changed. Start installation again.")
+                _COORD.mark_env_job_queued("llm")
             _COORD.acquire_env_execution_slot(
                 "llm",
                 cancel_ev,
@@ -1520,6 +1589,8 @@ class EnvInstaller:
             self._update_job("llm", force_emit=True, job_gen=job_gen, phase="Finalizing configuration", pct=96.0, detail="Saving app_config.json")
             config.save_app_config({"llm_dir": str(dest)})
             shutil.rmtree(cache_dir, ignore_errors=True)
+            if with_models and not cancel_ev.is_set():
+                get_downloader().enqueue_pack("llm", require_engine=True)
             self._update_job("llm", force_emit=True, job_gen=job_gen, status="done", phase="llama.cpp installed", pct=100.0, detail=str(dest))
         except InterruptedError:
             self._update_job("llm", force_emit=True, job_gen=job_gen, status="cancelled", phase="Cancelled", detail="Installation cancelled")

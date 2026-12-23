@@ -12,7 +12,7 @@ NoFrame Studio is a local **Windows** image generation and masked editing studio
 - **RAM:** **16 GB+** system RAM (`32 GB` recommended when offloading on 4–6 GB VRAM GPUs).
 - **Disk Space:** **~25–30 GB** free for ComfyUI + required Qwen Image 2.1 models (`+3.5 GB` if you also install the optional LLM sidecar and SAM 2.1).
 - **Python:** Not required for the Windows installer (bundles `uv` and an isolated Python 3.12 runtime). Only needed for manual source/ZIP installs (Python **3.10+** in `PATH`).
-- **ComfyUI:** **ComfyUI 0.43+** (or a recent `main` checkout) with native **Qwen Image 2.1** nodes (`TextEncodeQwenImage21` and `QwenImage21Cache` in `comfy_extras/nodes_qwen.py`). You can install ComfyUI in 1 click directly from **Settings → Engines & GPU** inside NoFrame Studio.
+- **ComfyUI:** **ComfyUI 0.43+** (or a recent `main` checkout) with native **Qwen Image 2.1** nodes (`TextEncodeQwenImage21` and `QwenImage21Cache` in `comfy_extras/nodes_qwen.py`). You can install ComfyUI in 1 click directly from **Settings → Engines** inside NoFrame Studio.
 
 ---
 
@@ -49,24 +49,22 @@ NoFrame Studio is a local **Windows** image generation and masked editing studio
 
 ## 3. First-Time Configuration (`Settings` Tab)
 
-1. Open **`Settings`** in the top navigation bar (or click **Engines & GPU** / **Models** in the first-run onboarding banner).
-2. In **Engines & GPU**, install **ComfyUI** (and optionally **`llama.cpp`**) in 1 click, or click **Use Existing…** / **Change Folder** to link existing directories.
+1. Follow **Welcome** on first launch to install or connect ComfyUI. You can reopen Welcome from **Guide**.
+2. In **Settings → Engines**, install **ComfyUI** (and optionally **`llama.cpp`**) in 1 click, or click **Use Existing…** / **Change Folder** to link existing directories.
    - If you use a custom Python environment or URL/extra flags, set them under **Settings → Diagnostics & Advanced → Advanced Launch & Path Overrides**.
-3. Verify the **VRAM Profile** (auto-detected from GPU memory on first install; changeable anytime):
+3. In **Settings → Performance**, verify the **VRAM Profile** (auto-detected from GPU memory on first install; changeable anytime):
    - `4–6 GB · Ultra-Low` (`--cache-none --disable-cuda-malloc --disable-async-offload --reserve-vram 0.6`, CPU-only LLM `-ngl 0 --no-mmproj-offload -c 4096`)
    - `8 GB · Low VRAM` (`--cache-none --disable-cuda-malloc --disable-async-offload --reserve-vram 2.5`, LLM `-ngl 6 -c 4096`)
    - `12 GB · Balanced` (`--reserve-vram 1.5`, LLM `-ngl 16`)
    - `16+ GB · Full Speed` (no VRAM cap flags, LLM `-ngl 99`)
    - `Custom` (uses your `Extra ComfyUI Args`)
-4. Start or restart ComfyUI directly from its card in **Engines & GPU**.
+4. Start or restart ComfyUI directly from its card in **Settings → Engines** once the required models are ready.
 
 ---
 
-## 4. Installing Models (Recommended: 1-Click in `Quick Setup` or `Settings → Models`)
+## 4. Installing Models
 
-You do **not** need to place files manually unless you already have them:
-
-1. Use **Download Required Pack** in the **Quick Setup** card (**Settings → Engines & GPU**), or open **Settings → Models** and click **Download** next to each required slot (**Diffusion UNET**, **Text / Vision Encoder**, **VAE**) and optional slots (**Upscaler**, **LLM**, **SAM 2.1**).
+1. Open **Settings → Models → Discover** and choose **Install base set**, or download the components individually. The AI Enhancer is optional. If you already have compatible files, use **Installed** to open their folders and click **Re-check** after placing them there.
    - Downloads use a Steam-style **`httpx` multi-stream chunked downloader** with adaptive Wi-Fi gateway-RTT pacing, automatic fallback to native Windows `curl.exe` / Python `urllib`, **Pause / Resume** (`.part` files), a live **`Speed`** cap (`Auto` or `1–500 MB/s`), automatic HuggingFace **`X-Linked-Etag` SHA256** integrity verification, and clean UI deletion.
    - If you hit HuggingFace rate limits (HTTP 429) or use gated repos, set the `HF_TOKEN` (or `HUGGINGFACE_HUB_TOKEN`) environment variable before launching.
 
@@ -83,7 +81,7 @@ You do **not** need to place files manually unless you already have them:
 
 ### Optional ComfyUI & LLM Sidecar (`llama.cpp`)
 
-If you didn't link existing folders during setup, open **Settings → Engines & GPU** to install them in 1 click:
+If you didn't link existing folders during setup, open **Settings → Engines** to install them in 1 click:
 - **Install ComfyUI:** downloads the pinned verified ComfyUI release (`v0.47.0`), auto-detects your NVIDIA GPU/driver, and selects the optimal PyTorch wheel (`cu130`, `cu128`, `cu124`, or `cpu`).
 - **Install llama.cpp:** downloads the `llama-server.exe` Windows release (`cuda-12.4` or `cpu`) into your `llm/` folder. NoFrame Studio also works without the LLM sidecar in manual prompt mode.
 
@@ -122,8 +120,8 @@ For AI object selection with Magic Wand (`W`), download **SAM 2.1 Hiera Tiny** (
 
 ## 7. Troubleshooting & Reporting Bugs
 
-- **Port `7870` conflict:** If another app uses port `7870`, the tray shows a **Port Conflict** warning and logs the error under **Settings → Engines & GPU**. Close the conflicting app or set `FS_PORT` (e.g. `set FS_PORT=7875`) before launching.
+- **Port `7870` conflict:** If another app uses port `7870`, the tray shows a **Port Conflict** warning and logs the error under **Settings → Engines**. Close the conflicting app or set `FS_PORT` (e.g. `set FS_PORT=7875`) before launching.
 - **Missing Qwen 2.1 nodes:** Update ComfyUI to `0.43+` so `TextEncodeQwenImage21` and `QwenImage21Cache` are present.
-- **Service fails to start:** Look directly inside the engine card in **Settings → Engines & GPU** for the startup error, or click **Open Logs** (`logs/ui_log.txt`, `logs/comfy_log.txt`, `logs/llm_log.txt`).
-- **Out of VRAM:** Click **Free VRAM** in **Settings → Engines & GPU**, lower Resolution in **Qwen Edit**, switch **VRAM Profile** to `8 GB · Low VRAM` or `4–6 GB · Ultra-Low`, and turn off **Auto-enhance** on 4–6 GB GPUs.
+- **Service fails to start:** Look directly inside the engine card in **Settings → Engines** for the startup error, or click **Open Logs** (`logs/ui_log.txt`, `logs/comfy_log.txt`, `logs/llm_log.txt`).
+- **Out of VRAM:** Click **Free VRAM** in **Settings → Performance**, lower Resolution in **Qwen Edit**, switch **VRAM Profile** to `8 GB · Low VRAM` or `4–6 GB · Ultra-Low`, and turn off **Auto-enhance** on 4–6 GB GPUs.
 - **Sharing a bug report:** Click **Copy Diagnostics** in **Settings → Diagnostics & Advanced** and paste the report (usernames in local paths and prompt payloads in logs are automatically masked).

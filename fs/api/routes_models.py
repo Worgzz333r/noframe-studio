@@ -8,7 +8,7 @@ from fastapi import APIRouter, Body
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
-from fs.core import models_manager, queue as queue_core
+from fs.core import env_installer, models_manager, queue as queue_core
 
 router = APIRouter(prefix="/api", tags=["models"])
 
@@ -48,6 +48,13 @@ async def get_models_downloads():
 @router.post("/models/download")
 async def post_models_download(body: ModelDownloadBody):
     try:
+        slot = models_manager._CATALOG_BY_ID.get(body.catalog_id, {}).get("slot") or body.slot
+        grp = models_manager.MODEL_SLOTS.get(slot, {}).get("group")
+        inst = env_installer.get_installer()
+        allow_weights = (
+            (grp == "comfy" and inst.comfy_download_target())
+            or (grp == "llm" and inst.is_installing("llm"))
+        )
         dl = await asyncio.to_thread(
             models_manager.get_downloader().enqueue,
             catalog_id=body.catalog_id,
@@ -55,7 +62,7 @@ async def post_models_download(body: ModelDownloadBody):
             slot=body.slot,
             filename=body.filename,
             activate=body.activate,
-            require_engine=True,
+            require_engine=not allow_weights,
         )
         return {"ok": True, "download": dl}
     except models_manager.EngineNotInstalledError as exc:
@@ -71,10 +78,15 @@ async def post_models_download(body: ModelDownloadBody):
 @router.post("/models/download-pack")
 async def post_models_download_pack(body: ModelPackBody):
     try:
+        inst = env_installer.get_installer()
+        allow_pack = (
+            (body.pack == "required" and inst.comfy_download_target())
+            or (body.pack == "llm" and inst.is_installing("llm"))
+        )
         res = await asyncio.to_thread(
             models_manager.get_downloader().enqueue_pack,
             pack=body.pack,
-            require_engine=True,
+            require_engine=not allow_pack,
         )
         return res
     except models_manager.EngineNotInstalledError as exc:

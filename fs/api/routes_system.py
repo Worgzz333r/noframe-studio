@@ -821,7 +821,7 @@ def put_config(body: ConfigUpdateBody):
         target_ldir = config.resolve_path(new_ldir_raw)
         cur_ldir = str(config.llm_dir()).strip()
         if target_ldir and os.path.normcase(os.path.abspath(target_ldir)) != os.path.normcase(os.path.abspath(cur_ldir)):
-            if models_manager.is_group_busy("llm"):
+            if models_manager.is_group_busy("llm") or env_installer.get_installer().is_installing("llm"):
                 return JSONResponse(
                     {
                         "ok": False,

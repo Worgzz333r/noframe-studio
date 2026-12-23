@@ -15,7 +15,7 @@ import {
 } from './dom.js';
 import { apiFetch, connectSSE } from './api.js';
 import {
-  initSettings,
+  initSettings, SETTINGS_SECTIONS,
   registerSettingsNavCallbacks,
   setInitialUrlHadHash,
   loadSettingsData,
@@ -29,6 +29,8 @@ import {
   switchSettingsSection,
   onModelDownloadEvent,
   onEnvInstallEvent,
+  isTransferPopoverOpen,
+  closeTransferPopover,
   onSseReconnected as onSettingsSseReconnected,
 } from './settings.js';
 import { initStudio, loadStudioData, handleStudioAction, switchStudioSubtab, syncStudioSubtabSlider, flushStudioDrafts } from './studio.js';
@@ -120,7 +122,7 @@ export function switchTab(tabKey, { animate = true, skipSettingsReload = false }
       if (location.hash !== nextHash) history.replaceState(null, '', nextHash);
     } else if (tabKey === 'settings') {
       const rawSec = curHash.startsWith('settings/') ? curHash.split('/')[1] : '';
-      const validSecs = ['services', 'models', 'storage', 'paths'];
+      const validSecs = SETTINGS_SECTIONS;
       const sec = validSecs.includes(rawSec) ? rawSec : getActiveSettingsSection();
       const nextHash = sec && sec !== 'services' && validSecs.includes(sec) ? `#settings/${sec}` : '#settings';
       if (location.hash !== nextHash) history.replaceState(null, '', nextHash);
@@ -138,7 +140,7 @@ export function switchTab(tabKey, { animate = true, skipSettingsReload = false }
   } else if (tabKey === 'settings') {
     const curHash = (location.hash || '').replace(/^#/, '');
     const sec = curHash.startsWith('settings/') ? curHash.split('/')[1] : '';
-    if (sec && ['services', 'models', 'storage', 'paths'].includes(sec)) {
+    if (sec && SETTINGS_SECTIONS.includes(sec)) {
       switchSettingsSection(sec, { updateHash: false });
     }
     loadSettingsData();
@@ -239,9 +241,6 @@ function bindDelegatedActions() {
       case 'onboarding-goto-setup':
         switchTab('settings');
         switchSettingsSection('services');
-        requestAnimationFrame(() => {
-          document.getElementById('set-quick-setup-card')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-        });
         break;
       case 'onboarding-goto-models':
         switchTab('settings');
@@ -254,6 +253,29 @@ function bindDelegatedActions() {
       case 'onboarding-dismiss':
         dismissOnboardingBanner();
         break;
+      case 'prompt-example': {
+        const input = document.getElementById('prompt-input');
+        if (!input.value.trim()) {
+          input.value = 'A red poppy in a wide green meadow at sunrise, soft morning mist and a pale blue sky.';
+          input.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+        input.focus();
+        return;
+      }
+      case 'welcome-open':
+      case 'tour-open':
+        closeGuideModal();
+        // fall through
+      case 'welcome-close':
+      case 'welcome-back':
+      case 'welcome-folder':
+      case 'welcome-models':
+      case 'welcome-browse':
+      case 'welcome-apply':
+      case 'tour-next':
+      case 'tour-back':
+        runSafeAction(handleSettingsAction(action, actionEl, ev));
+        return;
       case 'open-guide':
         openGuideModal();
         break;
@@ -275,6 +297,11 @@ function bindDelegatedActions() {
         closeGuideModal();
         switchTab('settings');
         switchSettingsSection('services');
+        break;
+      case 'guide-goto-performance':
+        closeGuideModal();
+        switchTab('settings');
+        switchSettingsSection('performance');
         break;
       case 'guide-goto-models':
         closeGuideModal();
@@ -351,6 +378,8 @@ function bindDelegatedActions() {
       case 'select-retention':
       case 'select-format':
       case 'select-vram-profile':
+      case 'save-custom-extra-args':
+      case 'perf-restart-engines':
       case 'preflight-toggle':
       case 'preflight-run':
       case 'preflight-dismiss-item':
@@ -366,25 +395,23 @@ function bindDelegatedActions() {
       case 'model-download-cancel':
       case 'model-partial-discard':
       case 'model-download-resume':
-      case 'model-download-custom':
       case 'model-downloads-toggle':
+      case 'model-downloads-show':
       case 'model-downloads-clear':
       case 'model-toggle-catalog':
       case 'model-download-sam':
       case 'model-select-sam':
       case 'model-delete-sam':
       case 'model-delete-local':
-      case 'set-custom-dl-slot':
       case 'env-install-comfy':
       case 'env-install-llm':
       case 'env-cancel-install':
       case 'env-browse-comfy':
       case 'env-browse-llm':
-      case 'setup-download-required':
-      case 'setup-download-llm-pack':
-      case 'setup-install-core':
       case 'setup-install-llm-bundle':
-      case 'quick-setup-dismiss':
+      case 'setup-base':
+      case 'transfer-toggle':
+      case 'models-view':
         runSafeAction(handleSettingsAction(action, actionEl, ev));
         break;
 
@@ -502,6 +529,7 @@ function bindDelegatedActions() {
   });
 
   document.addEventListener('keydown', (ev) => {
+    if (document.getElementById('setup-dialog').open) return;
     // 1. Highest priority: Reusable Confirm Modal
     if (isConfirmModalOpen()) {
       handleConfirmModalKey(ev);
@@ -563,6 +591,10 @@ function bindDelegatedActions() {
 
     if (ev.key === 'Escape') {
       closeAllDropdowns();
+      if (isTransferPopoverOpen()) {
+        closeTransferPopover();
+        return;
+      }
       if (state.queueExpanded) {
         setQueueExpanded(false);
       } else if (state.activeTab === 'qwen' && handleCanvasKey(ev)) {
@@ -647,6 +679,7 @@ function init() {
     onStudioSubtab: switchStudioSubtab,
   });
   registerSettingsNavCallbacks({
+    onEditor: () => switchTab("qwen"),
     onNavigateSettings: (sec) => {
       switchTab('settings');
       switchSettingsSection(sec || 'services');

@@ -216,7 +216,7 @@ class TestReleaseReadiness(unittest.TestCase):
         bad_targets: list[str] = []
         valid_targets = {
             "data-tab": {"qwen", "library", "studio", "settings"},
-            "data-section": {"services", "models", "storage", "paths"},
+            "data-section": {"services", "performance", "models", "storage", "paths"},
             "data-subtab": {"pills", "sliders", "export"},
             "data-guide-tab": {"workflow", "recipes", "shortcuts"},
         }

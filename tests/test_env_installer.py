@@ -14,7 +14,7 @@ from unittest import mock
 from fastapi.testclient import TestClient
 
 from fs.api import app as app_mod
-from fs.core import config, env_installer
+from fs.core import config, env_installer, models_manager
 
 HEADERS = {
     "Host": "127.0.0.1:7870",
@@ -38,6 +38,80 @@ class TestEnvInstaller(unittest.TestCase):
         for p in self._patches:
             p.stop()
         shutil.rmtree(self._tmp, ignore_errors=True)
+
+    def test_inspect_comfy_does_not_install_or_change_config(self) -> None:
+        path = self._tmp / "custom"
+        before = config.comfy_dir()
+        inspect = lambda: self.client.post("/api/env/inspect/comfy", headers=HEADERS, json={"target_dir": str(path)})
+        data = inspect().json()
+        self.assertFalse(data["installed"])
+        self.assertGreater(data["free_gb"], 0)
+        self.assertFalse(path.exists())
+        (path / "comfy_extras").mkdir(parents=True)
+        (path / "main.py").write_text("# test", encoding="utf-8")
+        self.assertFalse(inspect().json()["has_nodes"])
+        (path / "comfy_extras" / "nodes_qwen.py").write_text("TextEncodeQwenImage21 QwenImage21Cache", encoding="utf-8")
+        info = inspect().json()
+        self.assertTrue(info["has_nodes"])
+        self.assertFalse(info["python_ok"])
+        venv_py = path / ".venv" / "Scripts" / "python.exe"
+        venv_py.parent.mkdir(parents=True, exist_ok=True)
+        venv_py.write_bytes(b"")
+        self.assertTrue(inspect().json()["python_ok"])
+        self.assertEqual(config.comfy_dir(), before)
+
+    def test_comfy_download_target_normalizes_paths(self) -> None:
+        inst = env_installer.EnvInstaller()
+        target = (self._tmp / "ComfyTarget").resolve()
+        target.mkdir(parents=True, exist_ok=True)
+        other = (self._tmp / "OtherDir").resolve()
+        other.mkdir(parents=True, exist_ok=True)
+        non_norm = f"{str(target).lower()}\\."
+        with mock.patch.object(config, "comfy_dir", return_value=str(target)):
+            inst._jobs["comfy"] = {"status": "running", "target_dir": non_norm}
+            self.assertTrue(inst.comfy_download_target())
+            inst._jobs["comfy"] = {"status": "error", "target_dir": non_norm}
+            self.assertTrue(inst.comfy_download_target())
+            inst._jobs["comfy"] = {"status": "done", "target_dir": non_norm}
+            self.assertFalse(inst.comfy_download_target())
+            inst._jobs["comfy"] = {"status": "running", "target_dir": str(other)}
+            self.assertFalse(inst.comfy_download_target())
+
+    def test_llm_download_allowed_while_enhancer_waiting_for_comfy(self) -> None:
+        inst = env_installer.get_installer()
+        fake_dl = mock.MagicMock()
+        fake_dl.enqueue.return_value = {"id": "dl1", "status": "queued"}
+        fake_dl.enqueue_pack.return_value = {"ok": True, "downloads": [], "skipped": []}
+        with mock.patch.dict(inst._jobs, {"llm": {"status": "running", "target_dir": str(self._tmp)}}, clear=False), \
+             mock.patch.object(models_manager, "get_downloader", return_value=fake_dl):
+            r1 = self.client.post(
+                "/api/models/download",
+                headers=HEADERS,
+                json={"catalog_id": "huihui_qwen3vl_4b_ablit_q4", "activate": True},
+            )
+            r2 = self.client.post(
+                "/api/models/download-pack",
+                headers=HEADERS,
+                json={"pack": "llm"},
+            )
+        self.assertEqual(r1.status_code, 200)
+        self.assertEqual(r2.status_code, 200)
+        self.assertFalse(fake_dl.enqueue.call_args.kwargs["require_engine"])
+        self.assertFalse(fake_dl.enqueue_pack.call_args.kwargs["require_engine"])
+
+    def test_cancel_enhancer_waiting_for_base_does_not_reserve_transfer_slot(self) -> None:
+        inst = env_installer.EnvInstaller()
+        inst._jobs["llm"] = {"status": "running"}
+        cancel = threading.Event()
+        cancel.set()
+        with mock.patch.object(env_installer, "is_group_busy", return_value=True), \
+             mock.patch.object(env_installer, "_COORD") as coord, \
+             mock.patch.object(env_installer, "get_downloader") as downloader:
+            inst._run_llm_install(self._tmp, "cpu", cancel, 0, with_models=True)
+        coord.mark_env_job_queued.assert_not_called()
+        coord.acquire_env_execution_slot.assert_not_called()
+        downloader.assert_not_called()
+        self.assertEqual(inst._jobs["llm"]["status"], "cancelled")
 
     def test_parse_nvidia_smi_output(self) -> None:
         rtx3050 = env_installer.parse_nvidia_smi_output("NVIDIA GeForce RTX 3050 Ti Laptop GPU, 4096, 560.94\n")

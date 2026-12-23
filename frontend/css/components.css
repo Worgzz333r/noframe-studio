@@ -1005,9 +1005,9 @@
     }
     .fs-res-badge.is-rec {
       display: inline-block;
-      color: #6ee7b7;
-      background: rgba(16, 185, 129, 0.14);
-      border-color: rgba(16, 185, 129, 0.36);
+      color: #c8d67a;
+      background: rgba(163, 179, 80, 0.1);
+      border-color: rgba(163, 179, 80, 0.3);
     }
     .fs-res-badge.is-warn {
       display: inline-block;

@@ -22,6 +22,17 @@ class ComfyInstallBody(BaseModel):
 class LlmInstallBody(BaseModel):
     target_dir: str | None = None
     backend: str | None = None
+    with_models: bool = False
+
+
+@router.post("/env/inspect/comfy")
+def inspect_comfy(body: ComfyInstallBody):
+    try:
+        info = env_installer.inspect_comfy_folder(body.target_dir or "")
+        info["in_progress"] = env_installer.get_installer().installing_at(info["path"])
+        return info
+    except (ValueError, OSError, StopIteration) as exc:
+        return JSONResponse({"error": str(exc) or "Drive unavailable"}, status_code=400)
 
 
 @router.get("/env/status")
@@ -52,6 +63,7 @@ async def post_env_install_llm(body: LlmInstallBody | None = Body(default=None))
             env_installer.get_installer().start_llm_install,
             target_dir=body.target_dir if body else None,
             backend=body.backend if body else None,
+            with_models=bool(body and body.with_models),
         )
         return {"ok": True, "job": job}
     except env_installer.InstallConflictError as exc:

@@ -21,6 +21,7 @@
   </script>
 </head>
 <body class="max-w-[1440px] mx-auto space-y-4">
+<dialog id="setup-dialog" aria-labelledby="setup-title" class="fs-card"></dialog>
 <!-- APP HEADER -->
   <header class="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-[var(--fs-line)]">
     <div class="flex items-center gap-4 min-w-0">
@@ -37,6 +38,20 @@
 
     <!-- Status Badges (non-clickable indicators) + Global Help Button -->
     <div class="flex flex-wrap items-center gap-2">
+      <div class="fs-transfer-anchor">
+        <button type="button" id="transfer-button" data-action="transfer-toggle" class="fs-transfer-btn" aria-expanded="false" aria-controls="transfer-popover" aria-label="Downloads" title="Downloads">
+          <span class="fs-transfer-dot" aria-hidden="true"></span>
+          <svg class="fs-transfer-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 17v3h16v-3"/></svg>
+          <span id="transfer-btn-label" class="fs-transfer-label"></span>
+        </button>
+        <div id="transfer-popover" class="fs-card hidden">
+          <div class="fs-sec">Downloads</div>
+          <div id="transfer-summary"></div>
+          <div id="transfer-footer" class="fs-transfer-footer">
+            <button type="button" class="btn btn-sm btn-secondary" data-action="settings-jump" data-section="models" data-expand-downloads="1">Manage in Models →</button>
+          </div>
+        </div>
+      </div>
       <span class="status-pill"><span id="hdr-comfy-dot" class="w-1.5 h-1.5 rounded-full bg-emerald-500 transition-colors"></span> <span id="hdr-comfy-label">ComfyUI :8188</span></span>
       <span class="status-pill"><span id="hdr-llm-dot" class="w-1.5 h-1.5 rounded-full bg-emerald-500 transition-colors"></span> <span id="hdr-llm-label">LLM :8081</span></span>
       <span id="hdr-vram-pill" class="status-pill text-[var(--fs-acc)]" title="GPU VRAM usage"><span id="hdr-vram-dot" class="w-1.5 h-1.5 rounded-full bg-emerald-500 transition-colors"></span> <span id="hdr-vram-text">— VRAM</span></span>
@@ -181,8 +196,8 @@
                 <button type="button" class="mc-seg-btn" data-action="mc-wand-level" data-level="m">M</button>
                 <button type="button" class="mc-seg-btn" data-action="mc-wand-level" data-level="l">L</button>
               </div>
-              <button type="button" class="mc-seg-btn" id="mc-wand-apply" data-action="mc-wand-apply" title="Apply preview to mask (Enter)" disabled>✓ Apply</button>
-              <button type="button" class="mc-seg-btn" id="mc-wand-cancel" data-action="mc-wand-cancel" title="Discard preview (Esc)" disabled>✕</button>
+              <button type="button" class="mc-seg-btn" id="mc-wand-apply" data-action="mc-wand-apply" title="Apply preview to mask (Enter)" disabled><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12l5 5l10 -10"/></svg><span>Apply</span></button>
+              <button type="button" class="mc-seg-btn" id="mc-wand-cancel" data-action="mc-wand-cancel" title="Discard preview (Esc)" aria-label="Discard preview" disabled><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6l-12 12"/><path d="M6 6l12 12"/></svg></button>
             </div>
             <input type="file" id="mc-file-input" accept="image/*" class="hidden">
           </div>
@@ -214,10 +229,11 @@
         <p class="fs-sec">Prompt</p>
         <div id="prompt-input-wrap">
           <div class="flex justify-between items-center mb-1">
-            <label for="prompt-input" class="text-xs text-[var(--fs-text)] font-medium">Instruction / What to edit</label>
+            <label for="prompt-input" class="text-xs text-[var(--fs-text)] font-medium">Describe the image</label>
             <button type="button" id="btn-clear-prompt" data-action="edit-clear-prompt" class="text-[10.5px] text-[var(--fs-acc)] hover:underline transition-opacity" style="display: none;">Clear</button>
           </div>
-          <textarea id="prompt-input" rows="2" autocomplete="off" class="w-full bg-[var(--fs-field)] border border-[rgba(255,255,255,0.08)] rounded-xl p-3 text-xs text-[var(--fs-text)] outline-none resize-none focus:border-[var(--fs-acc)] transition-colors leading-relaxed" placeholder="Describe changes (e.g. add damp skin, cinematic lighting)..."></textarea>
+          <textarea id="prompt-input" rows="2" autocomplete="off" class="w-full bg-[var(--fs-field)] border border-[rgba(255,255,255,0.08)] rounded-xl p-3 text-xs text-[var(--fs-text)] outline-none resize-none focus:border-[var(--fs-acc)] transition-colors leading-relaxed" placeholder="Describe a scene in your own words…"></textarea>
+          <button type="button" id="prompt-example" class="fs-model-cat-toggle" data-action="prompt-example">Try an example</button>
           <div id="prompt-ref-chips" class="fs-ref-chip-bar hidden">
             <span class="fs-ref-chip-lbl">Ref tags:</span>
             <button type="button" id="btn-insert-ref1" class="fs-ref-chip hidden" data-action="edit-insert-ref" data-ref-token="#base" title="Insert #base (Base Canvas image → Image 1)">#base</button>
@@ -231,9 +247,10 @@
         <div class="flex items-center flex-wrap gap-4 text-xs text-[var(--fs-mid)] py-0.5">
           <span id="auto-enhance-wrap" class="fs-qtoggle-item">
             <label class="flex items-center gap-2 cursor-pointer select-none hover:text-[var(--fs-text-hi)] transition-colors">
-              <input type="checkbox" id="q-auto-enhance" checked class="fs-check">
+              <input type="checkbox" id="q-auto-enhance" class="fs-check">
               <span class="text-[11.5px]">Auto-enhance prompt</span>
             </label>
+            <button type="button" id="enhancer-status" data-action="settings-jump" data-section="models" data-model-filter="llm" class="fs-enhancer-link hidden"></button>
             <span class="fs-info-tip" tabindex="0" data-tip-title="Auto-enhance prompt" data-tip="Rewrites your short instruction into a detailed edit prompt on Generate using the local LLM sidecar. Turn off for literal edits or to save VRAM on ≤6 GB GPUs.">
               <svg class="w-3.5 h-3.5 text-[var(--fs-mut)] hover:text-[var(--fs-acc)] transition-colors cursor-help" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="16" x2="12" y2="12"></line><line x1="12" y1="8" x2="12.01" y2="8"></line></svg>
             </span>
@@ -1578,9 +1595,13 @@
         <button type="button" id="set-nav-services" data-action="settings-nav" data-section="services" class="fs-set-nav-item active">
           <span class="fs-set-nav-left">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="3" width="20" height="8" rx="2"/><rect x="2" y="13" width="20" height="8" rx="2"/><line x1="6" y1="7" x2="6.01" y2="7"/><line x1="6" y1="17" x2="6.01" y2="17"/></svg>
-            <span>Engines &amp; GPU</span>
+            <span>Engines</span>
           </span>
           <span id="set-nav-dot-services" class="fs-set-nav-dot"></span>
+        </button>
+
+        <button type="button" id="set-nav-performance" data-action="settings-nav" data-section="performance" class="fs-set-nav-item">
+          <span class="fs-set-nav-left"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 18a10 10 0 1 1 18 0M12 14l5-7M6 18h12"/></svg><span>Performance</span></span>
         </button>
 
         <button type="button" id="set-nav-models" data-action="settings-nav" data-section="models" class="fs-set-nav-item">
@@ -1594,33 +1615,32 @@
         <button type="button" id="set-nav-storage" data-action="settings-nav" data-section="storage" class="fs-set-nav-item">
           <span class="fs-set-nav-left">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
-            <span>Storage &amp; App</span>
+            <span>Storage</span>
           </span>
         </button>
 
         <button type="button" id="set-nav-paths" data-action="settings-nav" data-section="paths" class="fs-set-nav-item">
           <span class="fs-set-nav-left">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
-            <span>Diagnostics &amp; Advanced</span>
+            <span>Advanced</span>
           </span>
           <span id="set-nav-dot-paths" class="fs-set-nav-dot"></span>
         </button>
 
+        <div id="settings-save-state" role="status" class="fs-set-nav-save">All changes saved</div>
         <div id="set-app-version" class="fs-set-nav-ver">v—</div>
       </aside>
 
       <!-- Right Content Stage -->
       <div class="fs-set-main">
-        <div id="set-quick-setup-card" class="fs-card fs-qs-card hidden" aria-label="Quick Setup"></div>
-
-        <!-- SECTION 1: ENGINES & GPU -->
-        <section id="set-sec-services" class="fs-set-panel active">
+        <!-- SECTION: PERFORMANCE -->
+        <section id="set-sec-performance" class="fs-set-panel">
           <!-- Card 1: GPU & VRAM Profile -->
           <div class="fs-card space-y-4">
             <div class="flex items-center justify-between pb-2.5 border-b border-[var(--fs-line-0)] gap-3 flex-wrap">
               <div>
                 <p class="fs-sec !m-0">GPU &amp; VRAM Profile</p>
-                <p class="text-[11px] text-[var(--fs-mut)] m-0 mt-0.5">Live VRAM usage and memory management flags</p>
+                <p class="text-[11px] text-[var(--fs-mut)] m-0 mt-0.5">Live VRAM usage and memory presets for ComfyUI and AI Enhancer</p>
               </div>
               <div class="flex items-center gap-2 shrink-0">
                 <span id="set-toast" class="text-[11px] font-mono text-[var(--fs-acc)] px-2.5 py-0.5 rounded-lg opacity-0 translate-y-0.5 pointer-events-none transition-all duration-200"></span>
@@ -1654,30 +1674,81 @@
               <label class="text-[11px] font-medium text-[var(--fs-mut)] uppercase tracking-wider block">VRAM Profile (Instant Save)</label>
               <div class="fs-vram-grid" id="set-vram-profile-grid">
                 <button type="button" class="fs-vram-card" data-action="select-vram-profile" data-value="4gb">
-                  <div class="fs-vram-card-title">4–6 GB</div>
-                  <div class="fs-vram-card-sub">Ultra-Low</div>
+                  <div class="fs-vram-card-head">
+                    <div class="fs-vram-card-title">4–6 GB</div>
+                    <span class="fs-vram-rec-pill hidden" title="Recommended for your detected GPU">Rec</span>
+                  </div>
+                  <div class="fs-vram-card-sub">Max RAM Offload</div>
                 </button>
                 <button type="button" class="fs-vram-card active" data-action="select-vram-profile" data-value="8gb">
-                  <div class="fs-vram-card-title">8 GB</div>
-                  <div class="fs-vram-card-sub">Low VRAM</div>
+                  <div class="fs-vram-card-head">
+                    <div class="fs-vram-card-title">8 GB</div>
+                    <span class="fs-vram-rec-pill hidden" title="Recommended for your detected GPU">Rec</span>
+                  </div>
+                  <div class="fs-vram-card-sub">Balanced Offload</div>
                 </button>
                 <button type="button" class="fs-vram-card" data-action="select-vram-profile" data-value="12gb">
-                  <div class="fs-vram-card-title">12 GB</div>
-                  <div class="fs-vram-card-sub">Balanced</div>
+                  <div class="fs-vram-card-head">
+                    <div class="fs-vram-card-title">12 GB</div>
+                    <span class="fs-vram-rec-pill hidden" title="Recommended for your detected GPU">Rec</span>
+                  </div>
+                  <div class="fs-vram-card-sub">VRAM Cached</div>
                 </button>
                 <button type="button" class="fs-vram-card" data-action="select-vram-profile" data-value="16gb+">
-                  <div class="fs-vram-card-title">16+ GB</div>
-                  <div class="fs-vram-card-sub">Full Speed</div>
+                  <div class="fs-vram-card-head">
+                    <div class="fs-vram-card-title">16+ GB</div>
+                    <span class="fs-vram-rec-pill hidden" title="Recommended for your detected GPU">Rec</span>
+                  </div>
+                  <div class="fs-vram-card-sub">Full GPU Speed</div>
                 </button>
                 <button type="button" class="fs-vram-card" data-action="select-vram-profile" data-value="custom">
-                  <div class="fs-vram-card-title">Custom</div>
-                  <div class="fs-vram-card-sub">Extra Args</div>
+                  <div class="fs-vram-card-head">
+                    <div class="fs-vram-card-title">Custom</div>
+                  </div>
+                  <div class="fs-vram-card-sub">Manual Flags</div>
                 </button>
               </div>
-              <p id="set-vram-profile-hint" class="text-[10.5px] font-mono text-[var(--fs-mut)] m-0 fs-set-skel">—</p>
+              <div id="set-vram-profile-details" class="fs-vram-details">
+                <p id="set-vram-profile-summary" class="fs-vram-summary fs-set-skel">—</p>
+                <div class="fs-vram-specs">
+                  <div class="fs-vram-spec">
+                    <span class="fs-vram-spec-k">ComfyUI memory</span>
+                    <span id="set-vram-spec-comfy" class="fs-vram-spec-v">—</span>
+                  </div>
+                  <div class="fs-vram-spec">
+                    <span class="fs-vram-spec-k">AI Enhancer (LLM)</span>
+                    <span id="set-vram-spec-llm" class="fs-vram-spec-v">—</span>
+                  </div>
+                  <div class="fs-vram-spec">
+                    <span class="fs-vram-spec-k">Base Set encoder</span>
+                    <span id="set-vram-spec-clip" class="fs-vram-spec-v">—</span>
+                  </div>
+                  <div class="fs-vram-spec">
+                    <span class="fs-vram-spec-k">Recommended size</span>
+                    <span id="set-vram-spec-res" class="fs-vram-spec-v">—</span>
+                  </div>
+                </div>
+                <div id="set-vram-custom-wrap" class="fs-vram-custom hidden">
+                  <label for="cfg-perf-extra-args" class="text-[11px] font-medium text-[var(--fs-mut)] uppercase tracking-wider block">Extra ComfyUI Launch Flags</label>
+                  <div class="flex items-center gap-2">
+                    <input type="text" id="cfg-perf-extra-args" placeholder="e.g. --reserve-vram 1.5 --fast" spellcheck="false" autocomplete="off" class="flex-1 min-w-0 bg-[var(--fs-card-2)] border border-[var(--fs-line-2)] rounded-lg px-3 py-1.5 text-xs font-mono text-[var(--fs-text)] focus:border-[var(--fs-acc)] transition-colors outline-none">
+                    <button type="button" data-action="save-custom-extra-args" class="btn btn-sm btn-primary text-xs btn-compact">Save Flags</button>
+                  </div>
+                </div>
+                <details class="fs-vram-flags">
+                  <summary>Show launch flags</summary>
+                  <code id="set-vram-profile-hint">—</code>
+                </details>
+              </div>
+              <div id="set-perf-restart-bar" class="fs-restart-banner hidden">
+                <span id="set-perf-restart-text" class="text-xs font-medium">Performance profile changed — restart running engines to apply.</span>
+                <button type="button" id="btn-perf-restart" data-action="perf-restart-engines" class="btn btn-sm btn-secondary text-xs !h-7 btn-compact shrink-0">Restart Engines</button>
+              </div>
             </div>
           </div>
 
+        </section>
+        <section id="set-sec-services" class="fs-set-panel active">
           <!-- Card 2: ComfyUI Backend (Unified) -->
           <div class="fs-card space-y-3.5">
             <div class="flex items-center justify-between pb-2.5 border-b border-[var(--fs-line-0)] gap-3 flex-wrap">
@@ -1759,6 +1830,7 @@
 
         <!-- SECTION 2: MODELS -->
         <section id="set-sec-models" class="fs-set-panel">
+          <div id="set-quick-setup-card" class="fs-card fs-qs-card hidden" aria-label="Recommended setup"></div>
           <div class="fs-card space-y-4">
             <div class="flex items-center justify-between pb-2.5 border-b border-[var(--fs-line-0)] gap-3 flex-wrap">
               <div>
@@ -1769,7 +1841,7 @@
                 <span id="set-models-summary-pill" class="fs-preflight-summary">Scanning…</span>
                 <label id="set-dl-speed-wrap"
                        class="fs-dl-speed-wrap flex items-center gap-1.5 h-7 px-2.5 rounded-lg border border-[var(--fs-line)] bg-[var(--fs-field)] text-xs font-mono transition-colors"
-                       title="Leave empty for Auto (Wi-Fi starts at 12 MB/s, Ethernet full speed; steps down automatically on drops or stalls); enter 1–500 MB/s for a fixed limit">
+                       title="Leave empty for Auto (adaptive Wi-Fi limit); enter 1–500 MB/s for a fixed limit">
                   <span class="text-[var(--fs-mut)] select-none">Speed</span>
                   <input id="set-dl-speed-input" type="text" inputmode="numeric" placeholder="Auto"
                          autocomplete="off" spellcheck="false" maxlength="3"
@@ -1792,7 +1864,7 @@
               </div>
             </div>
 
-            <!-- Active & Recent Downloads (collapsed compact summary bar by default) -->
+            <div id="downloads-engine" class="hidden"></div>
             <div id="set-downloads-wrap" class="fs-dl-drawer hidden">
               <div role="button" tabindex="0" data-action="model-downloads-toggle" class="fs-dl-header" id="set-downloads-toggle" aria-expanded="false">
                 <span class="w-2 h-2 rounded-full bg-[var(--fs-acc)] shrink-0" id="set-dl-bar-dot"></span>
@@ -1807,14 +1879,19 @@
               <div id="set-downloads-list" class="fs-dl-body hidden"></div>
             </div>
 
-            <!-- Filter Tabs -->
-            <div class="fs-seg" id="set-models-filter-tabs">
-              <button type="button" class="fs-seg-btn active" data-action="models-filter" data-filter="all">All</button>
-              <button type="button" class="fs-seg-btn" data-action="models-filter" data-filter="qwen">Qwen 2.1</button>
-              <button type="button" class="fs-seg-btn" data-action="models-filter" data-filter="llm">LLM Enhancer</button>
-              <button type="button" class="fs-seg-btn" data-action="models-filter" data-filter="tools">Tools · SAM &amp; Upscale</button>
-              <button type="button" class="fs-seg-btn" data-action="models-filter" data-filter="custom">Custom URL</button>
+            <div class="fs-models-toolbar">
+              <div class="fs-seg" id="model-views" role="group" aria-label="Models view">
+                <button type="button" class="fs-seg-btn" data-action="models-view" data-view="installed" aria-pressed="false">Installed</button>
+                <button type="button" class="fs-seg-btn active" data-action="models-view" data-view="discover" aria-pressed="true">Discover</button>
+              </div>
+              <div class="fs-seg" id="set-models-filter-tabs">
+                <button type="button" class="fs-seg-btn active" data-action="models-filter" data-filter="all">All</button>
+                <button type="button" class="fs-seg-btn" data-action="models-filter" data-filter="qwen">Qwen 2.1</button>
+                <button type="button" class="fs-seg-btn" data-action="models-filter" data-filter="llm">LLM Enhancer</button>
+                <button type="button" class="fs-seg-btn" data-action="models-filter" data-filter="tools">Tools · SAM &amp; Upscale</button>
+              </div>
             </div>
+            <p id="models-local-hint" class="fs-local-hint hidden">Already have compatible files? Open the folder for the model type, place your files there, then click Re-check.</p>
 
             <!-- ComfyUI Qwen 2.1 Models -->
             <div class="fs-model-group space-y-2.5" data-model-group="qwen">
@@ -1849,42 +1926,6 @@
               </div>
             </div>
 
-            <!-- Custom HuggingFace URL Download -->
-            <div class="fs-model-group hidden space-y-3 fs-custom-dl-box rounded-xl bg-[var(--fs-field)] border border-[var(--fs-line-0)]" data-model-group="custom">
-              <div>
-                <label class="text-[11px] font-medium text-[var(--fs-mut)] uppercase tracking-wider block mb-1">HuggingFace File URL</label>
-                <input type="text" id="cfg-custom-dl-url" placeholder="https://huggingface.co/owner/repo/resolve/main/model.gguf" class="w-full bg-[var(--fs-card-2)] border border-[var(--fs-line-2)] rounded-lg px-3 py-2 text-xs font-mono text-[var(--fs-text)] focus:border-[var(--fs-acc)] transition-colors outline-none">
-              </div>
-              <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label class="text-[11px] font-medium text-[var(--fs-mut)] uppercase tracking-wider block mb-1">Target Slot</label>
-                  <div class="custom-select" id="set-custom-dl-wrap">
-                    <button type="button" class="select-btn text-xs !py-2" data-action="toggle-dropdown" data-menu="select-set-custom-dl-slot">
-                      <span id="set-custom-dl-slot-val" class="truncate">LLM Prompt Enhancer (.gguf)</span>
-                      <svg class="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6"/></svg>
-                    </button>
-                    <div class="select-menu" id="select-set-custom-dl-slot">
-                      <div class="select-opt selected" data-action="set-custom-dl-slot" data-value="llm_model">LLM Prompt Enhancer (.gguf)</div>
-                      <div class="select-opt" data-action="set-custom-dl-slot" data-value="llm_mmproj">Vision Projector MMProj (.gguf)</div>
-                      <div class="select-opt" data-action="set-custom-dl-slot" data-value="unet">Diffusion UNET</div>
-                      <div class="select-opt" data-action="set-custom-dl-slot" data-value="clip">Text / Vision Encoder</div>
-                      <div class="select-opt" data-action="set-custom-dl-slot" data-value="vae">VAE</div>
-                      <div class="select-opt" data-action="set-custom-dl-slot" data-value="upscaler">Upscaler</div>
-                    </div>
-                  </div>
-                </div>
-                <div>
-                  <label class="text-[11px] font-medium text-[var(--fs-mut)] uppercase tracking-wider block mb-1">Filename Override (optional)</label>
-                  <input type="text" id="cfg-custom-dl-filename" placeholder="Auto from URL" class="w-full bg-[var(--fs-card-2)] border border-[var(--fs-line-2)] rounded-lg px-3 py-2 text-xs font-mono text-[var(--fs-text)] focus:border-[var(--fs-acc)] transition-colors outline-none">
-                </div>
-              </div>
-              <div class="fs-set-actions-end">
-                <button type="button" id="btn-custom-dl-start" data-action="model-download-custom" class="btn btn-sm btn-primary text-xs fs-custom-dl-btn flex items-center gap-1.5">
-                  <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-                  <span>Download &amp; Activate</span>
-                </button>
-              </div>
-            </div>
           </div>
         </section>
 
@@ -1977,7 +2018,7 @@
           </div>
         </section>
 
-        <!-- SECTION 4: DIAGNOSTICS & ADVANCED -->
+        <!-- SECTION: ADVANCED -->
         <section id="set-sec-paths" class="fs-set-panel">
           <!-- Unified Environment & Diagnostics Card -->
           <div class="fs-card space-y-4">
@@ -2264,6 +2305,10 @@
 
         <!-- TAB 1: WORKFLOW -->
         <div id="guide-sec-workflow" class="space-y-2.5 text-xs">
+          <div class="fs-setup-actions">
+            <button type="button" class="btn btn-sm btn-primary" data-action="welcome-open">Welcome &amp; setup</button>
+            <button type="button" class="btn btn-sm btn-secondary" data-action="tour-open">Take the editor tour</button>
+          </div>
           <div class="fs-guide-card-box">
             <div class="fs-guide-sec-title">1. Masking &amp; Smart Wand (SAM 2.1)</div>
             <ul class="fs-guide-list">
@@ -2294,7 +2339,7 @@
           <div class="fs-guide-card-box">
             <div class="fs-guide-sec-title">4. Engines, VRAM &amp; Models</div>
             <ul class="fs-guide-list">
-              <li>Manage <span class="text-[var(--fs-text-hi)] font-medium">ComfyUI</span> (required) &amp; <span class="text-[var(--fs-text-hi)] font-medium">LLM Sidecar</span> (optional) plus <code>8 / 12 / 16+ GB</code> VRAM profiles in <button type="button" data-action="guide-goto-settings" class="text-[var(--fs-acc)] hover:underline font-medium">Settings → Engines &amp; GPU</button>.</li>
+              <li>Manage <span class="text-[var(--fs-text-hi)] font-medium">ComfyUI</span> (required) &amp; <span class="text-[var(--fs-text-hi)] font-medium">LLM Sidecar</span> (optional) in <button type="button" data-action="guide-goto-settings" class="text-[var(--fs-acc)] hover:underline font-medium">Settings → Engines</button>, and <code>4–6 / 8 / 12 / 16+ GB</code> VRAM profiles in <button type="button" data-action="guide-goto-performance" class="text-[var(--fs-acc)] hover:underline font-medium">Settings → Performance</button>.</li>
               <li>Download or switch UNET, text encoders, VAE, LoRAs, SAM 2.1, and LLM GGUF weights with one click in <button type="button" data-action="guide-goto-models" class="text-[var(--fs-acc)] hover:underline font-medium">Settings → Models</button>.</li>
             </ul>
           </div>

@@ -2,7 +2,7 @@
 ; Build via: installer\build_installer.ps1
 
 #ifndef MyAppVersion
-  #define MyAppVersion "0.1.0-beta.2"
+  #define MyAppVersion "0.1.0-beta.3"
 #endif
 
 #ifndef UvExePath
@@ -210,7 +210,7 @@ begin
   DescLbl.Top := 0;
   DescLbl.Width := EnginesPage.SurfaceWidth;
   DescLbl.WordWrap := True;
-  DescLbl.Caption := 'Leave blank to install ComfyUI and llama.cpp inside NoFrame Studio (Settings -> Engines && GPU) after launch. Installing ComfyUI + Qwen 2.1 models locally requires ~25-30 GB of free disk space.';
+  DescLbl.Caption := 'Leave blank to set up ComfyUI from Welcome after launch. You can add the optional AI Enhancer in Settings. Installing ComfyUI + Qwen 2.1 models locally requires ~25-30 GB of free disk space.';
   DescLbl.AutoSize := True;
 
   BtnW := ScaleX(82);

@@ -1,8 +1,10 @@
-# NoFrame Studio (`v0.1.0-beta.2`)
+# NoFrame Studio (`v0.1.0-beta.3`)
 
 Local Windows image generator & masked editor for **Qwen Image 2.1** — 100% offline UI, built-in **ComfyUI**, **SAM 2.1 Smart Magic Wand**, and optional **Qwen3-VL 4B** prompt enhancer.
 
 ## Download
+
+Beta 3 is a local test build. The link below points to the public Beta 2 release.
 
 > **[Download NoFrameStudio-Setup-0.1.0-beta.2.exe (Windows 10/11 64-bit)](https://github.com/Worgzz333r/noframe-studio/releases)**
 
@@ -16,9 +18,9 @@ Local Windows image generator & masked editor for **Qwen Image 2.1** — 100% of
 
 ## Quick Start
 
-1. Run **`NoFrameStudio-Setup-0.1.0-beta.2.exe`** (point to existing ComfyUI / `llama.cpp` folders or leave blank to install inside the app — requires **~25–30 GB** free disk space for ComfyUI + Qwen 2.1 models).
-2. Launch **NoFrame Studio** from Start Menu or Desktop → open **Settings → Engines & GPU** and follow **Quick Setup** (1-click engine install + **Download Required Pack**).
-3. Start **ComfyUI**, switch to **Qwen Edit**, and generate.
+1. Run the Windows installer. Leave the optional engine paths blank for a clean setup. Allow roughly 25–30 GB for ComfyUI and the base models.
+2. On Beta 3, launch NoFrame Studio and follow **Welcome** to install or connect ComfyUI. In **Settings → Models → Discover**, choose **Install base set**. The AI Enhancer is optional.
+3. After the required files are ready, start **ComfyUI**, open **Qwen Edit**, and generate.
 
 Initial setup needs an internet connection to download dependencies, engines, and models. Generation and editing run locally once these files are installed.
 
@@ -35,10 +37,10 @@ Initial setup needs an internet connection to download dependencies, engines, an
 
 | GPU VRAM | Profile | Recommended Resolution | Notes |
 |---|---|---|---|
-| **4–6 GB** | `4–6 GB · Ultra-Low` (`4gb`) | `768` px or lower | `--reserve-vram 0.6` + CPU-only LLM (`-ngl 0 --no-mmproj-offload -c 4096`), verified on a 4 GB VRAM laptop; LLM auto-start off on `<6.5 GB`. |
-| **8 GB** | `8 GB · Low VRAM` (`8gb`) | `768` – `1024` px | Balanced low-VRAM offload (`--reserve-vram 2.5`). |
-| **12 GB** | `12 GB · Balanced` (`12gb`) | `1024` – `1280` px | Higher capacity (`--reserve-vram 1.5`). |
-| **16+ GB** | `16+ GB · Full Speed` (`16gb+`) | `1280` – `1536` px / `Original` | No VRAM cap flags. |
+| **4–6 GB** | `4–6 GB · Max RAM Offload` (`4gb`) | `768` px or lower | `--reserve-vram 0.6` + CPU-only LLM (`-ngl 0 --no-mmproj-offload -c 4096`), verified on a 4 GB VRAM laptop; LLM auto-start off on `<6.5 GB`. |
+| **8 GB** | `8 GB · Balanced Offload` (`8gb`) | `768` – `1024` px | Balanced low-VRAM offload (`--reserve-vram 2.5`). |
+| **12 GB** | `12 GB · VRAM Cached` (`12gb`) | `1024` – `1280` px | Higher capacity (`--reserve-vram 1.5`). |
+| **16+ GB** | `16+ GB · Full GPU Speed` (`16gb+`) | `1280` – `1536` px / `Original` | No VRAM cap flags. |
 
 ---
 
@@ -84,7 +86,7 @@ Initial setup needs an internet connection to download dependencies, engines, an
 
 ## Feedback & Bug Reports
 
-Found a bug or hit a setup issue? Open an issue on **[GitHub Issues](https://github.com/Worgzz333r/noframe-studio/issues)** and paste the output from **Settings → Diagnostics & Advanced → Copy Diagnostics** *(local Windows usernames and prompt payloads in logs are automatically masked)*.
+Found a bug or hit a setup issue? Open an issue on **[GitHub Issues](https://github.com/Worgzz333r/noframe-studio/issues)** and paste the output from **Settings → Advanced → Copy Diagnostics** *(local Windows usernames and prompt payloads in logs are automatically masked)*.
 
 If the Windows installer fails during setup, check `logs/setup_log.txt` inside the installation folder.
 

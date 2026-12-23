@@ -2,6 +2,13 @@
 
 All notable changes to **NoFrame Studio** are documented in this file.
 
+## [0.1.0-beta.3]
+
+- First-run Welcome lets you choose a ComfyUI folder, then select models in Settings. Guide can reopen Welcome and the editor tour.
+- Models includes a recommended base set and an optional AI Enhancer. Discover shows the catalog and Installed lets you select compatible local weights.
+- Settings organizes engines, performance presets (with plain-English breakdowns and inline Custom flags), models & downloads, storage, and advanced diagnostics. The header collapses downloads to an icon when idle and expands with live progress when active.
+- The editor guides you through setup and generation based on engine and model readiness.
+
 ## [0.1.0-beta.2]
 
 This update improves prompt editing, generation queue reliability, and Library recovery.
