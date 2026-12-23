@@ -232,7 +232,7 @@
             <label for="prompt-input" class="text-xs text-[var(--fs-text)] font-medium">Describe the image</label>
             <button type="button" id="btn-clear-prompt" data-action="edit-clear-prompt" class="text-[10.5px] text-[var(--fs-acc)] hover:underline transition-opacity" style="display: none;">Clear</button>
           </div>
-          <textarea id="prompt-input" rows="2" autocomplete="off" class="w-full bg-[var(--fs-field)] border border-[rgba(255,255,255,0.08)] rounded-xl p-3 text-xs text-[var(--fs-text)] outline-none resize-none focus:border-[var(--fs-acc)] transition-colors leading-relaxed" placeholder="Describe a scene in your own words…"></textarea>
+          <textarea id="prompt-input" rows="2" autocomplete="off" class="fs-prompt-resizable w-full bg-[var(--fs-field)] border border-[rgba(255,255,255,0.08)] rounded-xl p-3 text-xs text-[var(--fs-text)] outline-none focus:border-[var(--fs-acc)] transition-colors leading-relaxed" placeholder="Describe a scene in your own words…"></textarea>
           <button type="button" id="prompt-example" class="fs-model-cat-toggle" data-action="prompt-example">Try an example</button>
           <div id="prompt-ref-chips" class="fs-ref-chip-bar hidden">
             <span class="fs-ref-chip-lbl">Ref tags:</span>
@@ -340,7 +340,7 @@
             <button type="button" id="btn-clear-final-prompt" data-action="edit-clear-final-prompt" class="text-[10.5px] text-[var(--fs-acc)] hover:underline transition-opacity" style="display: none;">Clear</button>
           </div>
           <div id="final-prompt-wrap" class="fs-final-prompt-wrap relative">
-            <textarea id="final-prompt" rows="4" autocomplete="off" class="w-full bg-[var(--fs-field)] border border-[var(--fs-line-2)] focus:border-[var(--fs-acc)] rounded-lg p-2.5 text-xs text-[var(--fs-text)] outline-none min-h-[86px] resize-y font-mono transition-colors leading-relaxed block" placeholder="Optional manual override — click 'Enhance Prompt' or type here to bypass Instruction + Auto-enhance..."></textarea>
+            <textarea id="final-prompt" rows="4" autocomplete="off" class="fs-prompt-resizable w-full bg-[var(--fs-field)] border border-[var(--fs-line-2)] focus:border-[var(--fs-acc)] rounded-lg p-2.5 text-xs text-[var(--fs-text)] outline-none min-h-[86px] font-mono transition-colors leading-relaxed block" placeholder="Optional manual override — click 'Enhance Prompt' or type here to bypass Instruction + Auto-enhance..."></textarea>
             <div class="fs-final-prompt-loader" aria-hidden="true">
               <div class="fs-final-prompt-pill">
                 <span class="fs-final-prompt-spinner"></span>
@@ -1433,7 +1433,7 @@
             <span class="text-[11px] text-[var(--fs-acc)] font-medium">Loading older generations...</span>
           </div>
           <div id="lib-end-of-history" class="hidden text-[10.5px] text-[var(--fs-mut)] opacity-70">
-            ✓ All generations loaded
+            All generations loaded
           </div>
         </div>
       </div>
@@ -1887,42 +1887,39 @@
               <div class="fs-seg" id="set-models-filter-tabs">
                 <button type="button" class="fs-seg-btn active" data-action="models-filter" data-filter="all">All</button>
                 <button type="button" class="fs-seg-btn" data-action="models-filter" data-filter="qwen">Qwen 2.1</button>
-                <button type="button" class="fs-seg-btn" data-action="models-filter" data-filter="llm">LLM Enhancer</button>
-                <button type="button" class="fs-seg-btn" data-action="models-filter" data-filter="tools">Tools · SAM &amp; Upscale</button>
+                <button type="button" class="fs-seg-btn" data-action="models-filter" data-filter="llm">AI Enhancer</button>
+                <button type="button" class="fs-seg-btn" data-action="models-filter" data-filter="tools">Tools</button>
               </div>
             </div>
             <p id="models-local-hint" class="fs-local-hint hidden">Already have compatible files? Open the folder for the model type, place your files there, then click Re-check.</p>
 
-            <!-- ComfyUI Qwen 2.1 Models -->
-            <div class="fs-model-group space-y-2.5" data-model-group="qwen">
+            <!-- Image Generation: Qwen 2.1 -->
+            <div class="fs-model-group space-y-2" data-model-group="qwen">
               <div class="flex items-center justify-between gap-2">
-                <span class="text-[11px] font-semibold uppercase tracking-wider text-[var(--fs-mut)]">ComfyUI · Qwen Image 2.1</span>
+                <span class="text-[11px] font-semibold uppercase tracking-wider text-[var(--fs-mut)]">Image Generation · Qwen 2.1</span>
               </div>
               <div id="set-models-comfy" class="space-y-2.5">
                 <div class="text-xs text-[var(--fs-mut)] p-3 rounded-xl bg-[var(--fs-field)] border border-[var(--fs-line-0)]">Scanning ComfyUI models…</div>
               </div>
             </div>
 
-            <!-- LLM Prompt Enhancer Models -->
-            <div class="fs-model-group space-y-2.5" data-model-group="llm">
-              <div class="flex items-center justify-between gap-2 flex-wrap">
-                <span class="text-[11px] font-semibold uppercase tracking-wider text-[var(--fs-mut)]">LLM Prompt Enhancer · llama.cpp</span>
-                <span id="set-models-llm-exe" class="text-[10.5px] font-mono text-[var(--fs-mut)]">Checking llama-server.exe…</span>
+            <!-- AI Prompt Enhancer -->
+            <div class="fs-model-group space-y-2" data-model-group="llm">
+              <div class="flex items-center justify-between gap-2">
+                <span class="text-[11px] font-semibold uppercase tracking-wider text-[var(--fs-mut)]">AI Prompt Enhancer</span>
               </div>
               <div id="set-models-llm" class="space-y-2.5">
-                <div class="text-xs text-[var(--fs-mut)] p-3 rounded-xl bg-[var(--fs-field)] border border-[var(--fs-line-0)]">Scanning LLM models…</div>
+                <div class="text-xs text-[var(--fs-mut)] p-3 rounded-xl bg-[var(--fs-field)] border border-[var(--fs-line-0)]">Scanning AI Enhancer models…</div>
               </div>
             </div>
 
-            <!-- Tools: Upscaler & Smart Magic Wand (SAM 2.1) -->
-            <div class="fs-model-group space-y-2.5" data-model-group="tools">
-              <div class="flex items-center justify-between gap-2 flex-wrap">
-                <span class="text-[11px] font-semibold uppercase tracking-wider text-[var(--fs-mut)]">Tools · Upscaler &amp; Smart Magic Wand (SAM 2.1)</span>
-                <span id="set-models-sam-status" class="text-[10.5px] font-mono text-[var(--fs-mut)]">Checking…</span>
+            <!-- Tools: Upscaler & Smart Magic Wand -->
+            <div class="fs-model-group space-y-2" data-model-group="tools">
+              <div class="flex items-center justify-between gap-2">
+                <span class="text-[11px] font-semibold uppercase tracking-wider text-[var(--fs-mut)]">Tools · Upscaler &amp; Magic Wand</span>
               </div>
-              <div id="set-models-upscaler" class="space-y-2.5"></div>
-              <div id="set-models-sam" class="space-y-2.5">
-                <div class="text-xs text-[var(--fs-mut)] p-3 rounded-xl bg-[var(--fs-field)] border border-[var(--fs-line-0)]">Checking SAM 2.1 models…</div>
+              <div id="set-models-tools" class="space-y-2.5">
+                <div class="text-xs text-[var(--fs-mut)] p-3 rounded-xl bg-[var(--fs-field)] border border-[var(--fs-line-0)]">Scanning tools…</div>
               </div>
             </div>
 

@@ -525,6 +525,104 @@ class TestBrowserE2E(unittest.TestCase):
         self.assertEqual(speed_roundtrip["v2"], 0)
         self.assertTrue(speed_roundtrip["qwenDlAllDisabled"], f"Expected Qwen model downloads disabled: {speed_roundtrip}")
 
+        # Verify Models discovery links, collapsible CLIP catalog, and sticky Environment Checklist.
+        collapsible_ok = cdp.eval_js(
+            """
+            (async () => {
+              const llmBundleBtn = Boolean(
+                document.querySelector('#set-models-llm [data-action="setup-install-llm-bundle"]')
+              );
+              const ultraRow = Boolean(
+                document.querySelector('#set-models-tools [data-action="model-download"][data-catalog-id="ultrasharp_4x"]')
+              );
+              const samRows = document.querySelectorAll(
+                '#set-models-tools [data-action="model-download-sam"], #set-models-tools [data-action="model-delete-sam"]'
+              ).length > 0;
+
+              const qwenAdv = document.querySelector('[data-model-group="qwen"] .fs-generator-advanced');
+              if (qwenAdv && !qwenAdv.open) qwenAdv.open = true;
+              const checkSlotToggle = (slot) => {
+                const cat = document.querySelector(`[data-slot-card="${slot}"] .fs-model-catalog`);
+                const btn = () => document.querySelector(`[data-slot-card="${slot}"] [data-action="model-toggle-catalog"]`);
+                if (!cat || !btn()) return false;
+                const openInitially = !cat.classList.contains('hidden');
+                btn().click();
+                const afterFirst = !document.querySelector(`[data-slot-card="${slot}"] .fs-model-catalog`)?.classList.contains('hidden');
+                btn().click();
+                const afterSecond = !document.querySelector(`[data-slot-card="${slot}"] .fs-model-catalog`)?.classList.contains('hidden');
+                return afterFirst === !openInitially && afterSecond === openInitially;
+              };
+              const clipToggle = checkSlotToggle('clip');
+
+              const discoveryLinks = {};
+              for (const [group, target] of [
+                ['qwen', 'set-models-comfy'], ['llm', 'set-models-llm'],
+                ['tools', 'discover-upscaler'], ['tools', 'discover-sam'],
+              ]) {
+                document.querySelector('#set-models-filter-tabs [data-filter="all"]').click();
+                document.querySelector('#model-views [data-view="installed"]').click();
+                const groupEl = document.querySelector(`[data-model-group="${group}"]`);
+                const button = groupEl?.querySelector(`.fs-generator-row [data-target="${target}"]`);
+                const showsMissing = !groupEl?.classList.contains('hidden') &&
+                  button?.closest('.fs-generator-row')?.textContent.includes('Not installed');
+                button?.click();
+                const section = document.getElementById(target);
+                discoveryLinks[target] = Boolean(showsMissing && section?.classList.contains('is-highlighted') &&
+                  document.activeElement === section &&
+                  document.querySelector('#model-views [data-view="discover"]').getAttribute('aria-pressed') === 'true' &&
+                  document.querySelector(`#set-models-filter-tabs [data-filter="${group}"]`).classList.contains('active'));
+              }
+              document.querySelector('#set-models-filter-tabs [data-filter="all"]').click();
+
+              document.getElementById('set-nav-paths').click();
+              await new Promise(r => setTimeout(r, 120));
+              const pfBtn = document.getElementById('btn-preflight-toggle');
+              const pfList = document.getElementById('set-preflight-list');
+              if (!pfBtn || !pfList) {
+                return { llmBundleBtn, ultraRow, samRows, clipToggle, discoveryLinks, pfCollapsed: false, pfStayedCollapsed: false };
+              }
+              if (pfList.classList.contains('hidden')) pfBtn.click();
+              pfBtn.click();
+              const pfCollapsed = pfList.classList.contains('hidden');
+
+              document.getElementById('tab-btn-library').click();
+              await new Promise(r => setTimeout(r, 120));
+              document.getElementById('tab-btn-settings').click();
+              await new Promise(r => setTimeout(r, 250));
+              document.getElementById('set-nav-paths').click();
+              await new Promise(r => setTimeout(r, 120));
+              const pfStayedCollapsed = document.getElementById('set-preflight-list')?.classList.contains('hidden') || false;
+
+              return {
+                llmBundleBtn,
+                ultraRow,
+                samRows,
+                clipToggle,
+                discoveryLinks,
+                pfCollapsed,
+                pfStayedCollapsed,
+              };
+            })()
+            """
+        )
+        self.assertEqual(
+            collapsible_ok,
+            {
+                "llmBundleBtn": True,
+                "ultraRow": True,
+                "samRows": True,
+                "clipToggle": True,
+                "discoveryLinks": {
+                    "set-models-comfy": True,
+                    "set-models-llm": True,
+                    "discover-upscaler": True,
+                    "discover-sam": True,
+                },
+                "pfCollapsed": True,
+                "pfStayedCollapsed": True,
+            },
+        )
+
         # Switch through remaining tabs and toggle Guide modal
         nav_ok = cdp.eval_js(
             """

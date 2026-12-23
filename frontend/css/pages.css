@@ -5,7 +5,7 @@
       border: 1px solid var(--fs-line);
       border-radius: 8px;
       overflow: hidden;
-      transition: border-color 0.14s ease, opacity 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+      transition: border-color 0.14s ease, opacity 0.2s cubic-bezier(0.16, 1, 0.3, 1), filter 0.18s ease, box-shadow 0.14s ease;
     }
     .lib-card:hover:not(.active) {
       border-color: var(--fs-line-3);
@@ -17,7 +17,29 @@
       box-shadow: none;
     }
     .lib-card .lib-check {
+      position: absolute;
+      top: 6px;
+      right: 6px;
+      z-index: 3;
+      width: 22px;
+      height: 22px;
+      border-radius: 6px;
       display: none;
+      align-items: center;
+      justify-content: center;
+      font-size: 11px;
+      font-weight: 800;
+      line-height: 1;
+      pointer-events: none;
+      border: 1.5px solid transparent;
+      box-shadow: 0 2px 6px rgba(0, 0, 0, 0.45);
+      transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease, transform 0.14s ease, box-shadow 0.14s ease;
+    }
+    .lib-card .lib-check-ico {
+      width: 13px;
+      height: 13px;
+      display: block;
+      transition: opacity 0.14s ease, transform 0.14s ease;
     }
     .lib-card.cmp-pick-a .lib-check,
     .lib-card.cmp-pick-b .lib-check {
@@ -31,7 +53,7 @@
     }
     #lib-gallery-grid.is-cmp-pick-mode .lib-card:not(.cmp-pick-a):not(.cmp-pick-b),
     #lib-gallery-grid.cmp-pick-active .lib-card:not(.cmp-pick-a):not(.cmp-pick-b) {
-      opacity: 0.55;
+      opacity: 0.45;
     }
     #lib-gallery-grid.is-cmp-pick-mode .lib-card:not(.cmp-pick-a):not(.cmp-pick-b):hover,
     #lib-gallery-grid.cmp-pick-active .lib-card:not(.cmp-pick-a):not(.cmp-pick-b):hover {
@@ -149,29 +171,75 @@
       transform: translate(-50%, 0) scale(1);
     }
 
-    /* Batch Multi-Select Mode States (check badge only — no outline frame) */
+    /* Batch Multi-Select Mode States */
     #lib-gallery-grid.is-select-mode .lib-card.active,
     #lib-gallery-grid.batch-mode .lib-card.active {
       outline: none;
       border-color: var(--fs-line);
     }
+    #lib-gallery-grid.is-select-mode .lib-card:not(.is-selected),
+    #lib-gallery-grid.batch-mode .lib-card:not(.batch-selected) {
+      opacity: 0.42;
+      filter: brightness(0.76) saturate(0.75);
+    }
+    #lib-gallery-grid.is-select-mode .lib-card:not(.is-selected):hover,
+    #lib-gallery-grid.batch-mode .lib-card:not(.batch-selected):hover {
+      opacity: 0.85;
+      filter: brightness(0.96);
+      border-color: rgba(163, 179, 80, 0.55);
+    }
+    #lib-gallery-grid.is-select-mode .lib-card:not(.is-selected) .lib-check,
+    #lib-gallery-grid.batch-mode .lib-card:not(.batch-selected) .lib-check {
+      display: flex;
+      background: rgba(12, 12, 16, 0.58);
+      border-color: rgba(255, 255, 255, 0.48);
+      color: transparent;
+      box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
+    }
+    #lib-gallery-grid.is-select-mode .lib-card:not(.is-selected) .lib-check-ico,
+    #lib-gallery-grid.batch-mode .lib-card:not(.batch-selected) .lib-check-ico {
+      opacity: 0;
+      transform: scale(0.7);
+    }
+    #lib-gallery-grid.is-select-mode .lib-card:not(.is-selected):hover .lib-check,
+    #lib-gallery-grid.batch-mode .lib-card:not(.batch-selected):hover .lib-check {
+      border-color: rgba(163, 179, 80, 0.85);
+    }
     .lib-card.is-selected,
     .lib-card.batch-selected {
       opacity: 1;
+      filter: none;
+      outline: 2px solid var(--fs-acc);
+      outline-offset: -2px;
+      border-color: transparent;
+      box-shadow: 0 0 0 1px rgba(163, 179, 80, 0.25), 0 6px 18px rgba(0, 0, 0, 0.35);
+    }
+    .lib-card.is-selected::after,
+    .lib-card.batch-selected::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      z-index: 2;
+      background: linear-gradient(
+        180deg,
+        rgba(163, 179, 80, 0.20) 0%,
+        rgba(163, 179, 80, 0.06) 45%,
+        rgba(10, 12, 8, 0.16) 100%
+      );
     }
     .lib-card.is-selected .lib-check,
     .lib-card.batch-selected .lib-check {
       display: flex;
       background: var(--fs-acc);
+      border-color: var(--fs-acc);
       color: var(--fs-acc-ink);
+      box-shadow: 0 2px 6px rgba(0, 0, 0, 0.45);
     }
-    #lib-gallery-grid.is-select-mode .lib-card:not(.is-selected),
-    #lib-gallery-grid.batch-mode .lib-card:not(.batch-selected) {
-      opacity: 0.55;
-    }
-    #lib-gallery-grid.is-select-mode .lib-card:not(.is-selected):hover,
-    #lib-gallery-grid.batch-mode .lib-card:not(.batch-selected):hover {
-      opacity: 0.9;
+    .lib-card.is-selected .lib-check-ico,
+    .lib-card.batch-selected .lib-check-ico {
+      opacity: 1;
+      transform: scale(1);
     }
 
     /* Hero Stage Switcher Thumbs */
@@ -1524,6 +1592,21 @@ img[src=""] {
   padding: 16px 0;
   border-bottom: 1px solid var(--fs-line);
 }
+.fs-generator-row:last-child {
+  border-bottom: 0;
+}
+.fs-generator-group:not(:last-child) > .fs-generator-row:last-child {
+  border-bottom: 1px solid var(--fs-line);
+}
+#set-sec-models .is-highlighted {
+  border-radius: 8px;
+  outline: 2px solid var(--fs-acc);
+  outline-offset: 4px;
+}
+.fs-generator-row.is-muted .fs-generator-main > svg {
+  color: var(--fs-mut);
+  opacity: 0.72;
+}
 .fs-generator-main {
   display: grid;
   grid-template-columns: 22px minmax(0, 1fr) auto minmax(180px, auto);
@@ -1586,6 +1669,9 @@ img[src=""] {
 }
 .fs-generator-advanced[open] {
   padding-bottom: 14px;
+}
+.fs-generator-advanced > div {
+  padding-top: 4px;
 }
 @container (max-width: 720px) {
   .fs-generator-main {
@@ -1675,6 +1761,25 @@ img[src=""] {
   border: 1px solid rgba(163, 179, 80, 0.32);
   color: #d5e28d;
   white-space: nowrap;
+}
+.fs-model-ext-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  color: var(--fs-mut);
+  border: 1px solid transparent;
+  background: transparent;
+  text-decoration: none;
+  flex-shrink: 0;
+  transition: color 0.15s ease, border-color 0.15s ease, background-color 0.15s ease;
+}
+.fs-model-ext-link:hover {
+  color: var(--fs-text-hi);
+  border-color: var(--fs-line-2);
+  background: rgba(255, 255, 255, 0.04);
 }
 .fs-model-hf-link {
   font-family: var(--fs-font);

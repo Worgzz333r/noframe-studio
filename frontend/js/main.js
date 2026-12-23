@@ -680,6 +680,7 @@ function init() {
   });
   registerSettingsNavCallbacks({
     onEditor: () => switchTab("qwen"),
+    onRefreshEditorModels: refreshEditCatalogs,
     onNavigateSettings: (sec) => {
       switchTab('settings');
       switchSettingsSection(sec || 'services');

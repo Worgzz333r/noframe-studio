@@ -14,13 +14,16 @@ let selectedVramProfile = '8gb';
 let activeSection = 'services'; // services | models | storage | paths
 let activeModelFilter = 'all'; // all | qwen | llm | tools
 let settingsNavCb = null;
+let refreshEditorModels = null;
 
-export function registerSettingsNavCallbacks({ onNavigateSettings, onEditor } = {}) {
+export function registerSettingsNavCallbacks({ onNavigateSettings, onEditor, onRefreshEditorModels } = {}) {
   initWelcome(sec => sec === 'qwen' ? onEditor() : onNavigateSettings(sec), applyFolder);
   settingsNavCb = typeof onNavigateSettings === 'function' ? onNavigateSettings : null;
+  refreshEditorModels = onRefreshEditorModels;
 }
 const PREFLIGHT_DISMISSED_KEY = 'fs_preflight_dismissed_v1';
 let preflightOpen = true;
+let preflightUserToggled = false;
 let preflightInFlight = null;
 let lastPreflightData = null;
 let dismissedPreflightIds = loadDismissedPreflightIds();
@@ -72,7 +75,14 @@ let onboardingDismissed = false;
 try {
   onboardingDismissed = sessionStorage.getItem('fs_onboarding_dismissed') === '1';
 } catch (_) {}
-const expandedCatalogSlots = new Set();
+const catalogSlotOverrides = new Map();
+
+function isSlotCatalogOpen(slotId, defaultOpen) {
+  if (catalogSlotOverrides.has(slotId)) {
+    return Boolean(catalogSlotOverrides.get(slotId));
+  }
+  return Boolean(defaultOpen);
+}
 const downloadsMap = new Map();
 const pendingRestartServices = { llm: false };
 const pendingPerfRestart = { comfy: false, llm: false };
@@ -459,10 +469,7 @@ export function renderSystemStats(stats) {
   const llmName = getLlmDisplayName();
   const activeUnet = (stats.comfy_unet || currentConfig?.comfy_unet || 'qwen-image-2.1-UC-Q6_K-int8.safetensors').trim();
 
-  // Header status pills & subtitle
-  const hdrModelSub = document.getElementById('hdr-model-subtitle');
-  if (hdrModelSub) hdrModelSub.textContent = activeUnet;
-
+  // Header status pills
   setDotColor(document.getElementById('hdr-comfy-dot'), stats.comfy_online);
   setDotColor(document.getElementById('hdr-llm-dot'), stats.llm_online);
   const hdrComfyLbl = document.getElementById('hdr-comfy-label');
@@ -657,8 +664,7 @@ function applyModelsFilter(filter) {
   if (sec) {
     sec.querySelectorAll('[data-model-group]').forEach((grp) => {
       const g = grp.dataset.modelGroup;
-      const show = target === 'all' || g === target;
-      grp.classList.toggle('hidden', !show);
+      grp.classList.toggle('hidden', target !== 'all' && g !== target);
     });
   }
 }
@@ -785,8 +791,6 @@ function applyConfigToForm(cfg) {
   }
   updateDownloadSpeedUI(cfg.download_speed_limit_mbps);
 
-  const hdrModelSub = document.getElementById('hdr-model-subtitle');
-  if (hdrModelSub && cfg.comfy_unet) hdrModelSub.textContent = cfg.comfy_unet;
   const svcComfyDesc = document.getElementById('svc-comfy-model-desc');
   if (svcComfyDesc && cfg.comfy_unet) svcComfyDesc.textContent = cfg.comfy_unet;
 
@@ -837,7 +841,10 @@ function setPreflightListOpen(isOpen) {
   const listEl = document.getElementById('set-preflight-list');
   const toggleBtn = document.getElementById('btn-preflight-toggle');
   if (listEl) listEl.classList.toggle('hidden', !isOpen);
-  if (toggleBtn) toggleBtn.classList.toggle('is-open', isOpen);
+  if (toggleBtn) {
+    toggleBtn.classList.toggle('is-open', isOpen);
+    toggleBtn.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+  }
 }
 
 const comfyReadinessMessages = {
@@ -980,7 +987,7 @@ function renderPreflight(data, { autoExpandOnIssue = true } = {}) {
     listEl.innerHTML = html;
   }
 
-  if (autoExpandOnIssue && (missingReq > 0 || hasSvcErr)) {
+  if (autoExpandOnIssue && !preflightUserToggled && (missingReq > 0 || hasSvcErr)) {
     preflightOpen = true;
   }
   setPreflightListOpen(Boolean(preflightOpen));
@@ -1388,115 +1395,168 @@ function findDownloadForCatalogItem(catalogItem) {
   return null;
 }
 
+const EXT_LINK_ICON_SVG =
+  '<svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 6H6a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-6"/><path d="M11 13l9-9"/><path d="M15 4h5v5"/></svg>';
+
+const MODEL_ICONS = {
+  unet: '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="m12 2 10 5.5v9L12 22 2 16.5v-9L12 2Zm0 20v-9L2 7.5M12 13l10-5.5"/></svg>',
+  llm: '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8L12 3z"/><path d="M19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9L19 15z"/></svg>',
+  upscaler: '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M16 4h4v4"/><path d="M14 10l6-6"/><path d="M8 20H4v-4"/><path d="M4 20l6-6"/></svg>',
+  sam: '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M6 21l15-15l-3-3l-15 15l3 3"/><path d="M15 6l3 3"/><path d="M9 3a2 2 0 0 0 2 2a2 2 0 0 0-2 2a2 2 0 0 0-2-2a2 2 0 0 0 2-2"/><path d="M19 13a2 2 0 0 0 2 2a2 2 0 0 0-2 2a2 2 0 0 0-2-2a2 2 0 0 0 2-2"/></svg>',
+};
+
+function renderExtLink(url) {
+  if (!url) return '';
+  return `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer" class="fs-model-ext-link" title="Open on Hugging Face" aria-label="Open on Hugging Face">${EXT_LINK_ICON_SVG}</a>`;
+}
+
+function renderInlineDlProgress(trackId, dl) {
+  if (!dl || !['queued', 'downloading', 'pausing', 'cancelling', 'paused', 'error'].includes(dl.status)) {
+    return '';
+  }
+  const pct = Math.max(0, Math.min(100, Number(dl.pct || 0)));
+  const fillClass =
+    dl.status === 'error' ? 'is-error' : dl.status === 'paused' || dl.status === 'pausing' ? 'is-paused' : '';
+  const bytesTxt = formatDownloadBytes(dl);
+  return `
+    <div class="fs-cat-dl-progress">
+      <div class="flex items-center justify-between gap-2 text-[10.5px] font-mono">
+        <span data-cat-dl-meta="${esc(trackId)}" class="${dl.status === 'error' ? 'text-rose-400' : 'text-[var(--fs-mut)]'} truncate">${esc(formatDownloadMeta(dl))}</span>
+        <span data-cat-dl-stats="${esc(trackId)}" class="text-[var(--fs-mut)] shrink-0">${esc(bytesTxt)}</span>
+      </div>
+      <div class="fs-dl-bar">
+        <div data-cat-dl-fill="${esc(trackId)}" class="fs-dl-fill ${fillClass}" style="width: ${pct}%;"></div>
+      </div>
+    </div>
+  `;
+}
+
+function renderFlatModelRow({ iconSvg, muted = false, title, subtitle, specs = [], pageUrl = '', actionHtml = '', inlineProgressHtml = '' }) {
+  const specsHtml = specs.filter(Boolean).map((s) => `<span>${esc(s)}</span>`).join('');
+  return `
+    <div class="fs-generator-row${muted ? ' is-muted' : ''}">
+      <div class="fs-generator-main">
+        ${iconSvg}
+        <div class="fs-generator-title">
+          <strong>${esc(title)}</strong>
+          <span>${esc(subtitle)}</span>
+        </div>
+        <div class="fs-generator-specs">${specsHtml}</div>
+        <div class="fs-generator-actions">
+          ${renderExtLink(pageUrl)}
+          ${actionHtml}
+        </div>
+      </div>
+      ${inlineProgressHtml || ''}
+    </div>
+  `;
+}
+
+function renderDiscoverButton(target) {
+  return `<button type="button" data-action="models-view" data-view="discover" data-target="${esc(target)}" class="btn btn-sm btn-secondary text-xs !h-7 btn-compact shrink-0">Open Discover</button>`;
+}
+
+function renderMissingModelRow({ icon, title, target }) {
+  return renderFlatModelRow({
+    iconSvg: MODEL_ICONS[icon],
+    muted: true,
+    title,
+    subtitle: 'Not installed',
+    actionHtml: target ? renderDiscoverButton(target) : '',
+  });
+}
+
+function showInModelView(installed, download) {
+  return modelsView === 'discover' || installed || ACTIVE_DL_STATUSES.has(download?.status);
+}
+
+function renderCatalogItemAction(item, dl, engineReady, engineMissingTitle) {
+  if (dl && dl.status === 'cancelling') {
+    return `
+      <span data-cat-dl-pct="${esc(item.id)}" class="text-[10.5px] font-mono text-rose-400">Cancelling…</span>
+      <button type="button" disabled class="btn btn-sm btn-secondary fs-dl-cancel-btn text-xs !h-7 !px-2.5">Cancelling…</button>
+    `;
+  }
+  if (dl && dl.status === 'pausing') {
+    return `
+      <span data-cat-dl-pct="${esc(item.id)}" class="text-[10.5px] font-mono text-[var(--fs-mut)]">Pausing…</span>
+      <button type="button" disabled class="btn btn-sm btn-secondary text-xs !h-7 !px-2.5">Pausing…</button>
+      <button type="button" data-action="model-download-cancel" data-dl-id="${esc(dl.id)}" class="btn btn-sm btn-secondary fs-dl-cancel-btn text-xs !h-7 !px-2">Cancel</button>
+    `;
+  }
+  if (dl && (dl.status === 'downloading' || dl.status === 'queued')) {
+    const pct = Math.round(Number(dl.pct || 0));
+    return `
+      <span data-cat-dl-pct="${esc(item.id)}" class="text-[10.5px] font-mono text-[var(--fs-acc)]">${dl.status === 'queued' ? 'Queued' : `${pct}%`}</span>
+      <button type="button" data-action="model-download-pause" data-dl-id="${esc(dl.id)}" class="btn btn-sm btn-secondary text-xs !h-7 !px-2.5">Pause</button>
+      <button type="button" data-action="model-download-cancel" data-dl-id="${esc(dl.id)}" class="btn btn-sm btn-secondary fs-dl-cancel-btn text-xs !h-7 !px-2" title="Cancel download & delete .part">Cancel</button>
+    `;
+  }
+  if (item.active) {
+    return `
+      <span class="fs-model-active-pill">Active</span>
+      <button type="button" data-action="model-delete-local" data-slot="${esc(item.slot)}" data-name="${esc(item.local_name)}" class="btn btn-sm btn-secondary fs-dl-cancel-btn text-xs !h-7 !px-2" title="Delete model file from disk">Delete</button>
+    `;
+  }
+  if (item.installed) {
+    return `
+      <button type="button" data-action="model-select-local" data-slot="${esc(item.slot)}" data-value="${esc(item.local_name)}" class="btn btn-sm btn-secondary text-xs !h-7 btn-compact">Use</button>
+      <button type="button" data-action="model-delete-local" data-slot="${esc(item.slot)}" data-name="${esc(item.local_name)}" class="btn btn-sm btn-secondary fs-dl-cancel-btn text-xs !h-7 !px-2" title="Delete model file from disk">Delete</button>
+    `;
+  }
+  if (item.partial_bytes > 0 || (dl && (dl.status === 'paused' || dl.status === 'error'))) {
+    const totalEst = Number(item.size_gb || 0) * 1024 ** 3;
+    const partBytes = Math.max(Number(item.partial_bytes || 0), Number(dl?.downloaded_bytes || 0));
+    const pctStr = totalEst > 0 && partBytes > 0 ? ` (${Math.min(99, Math.round((partBytes / totalEst) * 100))}%)` : '';
+    const actionLabel = dl && dl.status === 'error' && partBytes === 0 ? 'Retry' : `Resume${pctStr}`;
+    const cancelAttr = dl
+      ? `data-action="model-download-cancel" data-dl-id="${esc(dl.id)}"`
+      : `data-action="model-partial-discard" data-catalog-id="${esc(item.id)}"`;
+    const dlDisabledAttr = engineReady ? '' : ` disabled title="${esc(engineMissingTitle)}"`;
+    return `
+      <button type="button" data-action="model-download" data-catalog-id="${esc(item.id)}"${dlDisabledAttr} class="btn btn-sm btn-primary text-xs !h-7 btn-compact">${esc(actionLabel)}</button>
+      <button type="button" ${cancelAttr} class="btn btn-sm btn-secondary fs-dl-cancel-btn text-xs !h-7 !px-2" title="Cancel & delete partial file">Cancel</button>
+    `;
+  }
+  const dlDisabledAttr = engineReady ? '' : ` disabled title="${esc(engineMissingTitle)}"`;
+  return `<button type="button" data-action="model-download" data-catalog-id="${esc(item.id)}"${dlDisabledAttr} class="btn btn-sm btn-primary text-xs !h-7 btn-compact">Download</button>`;
+}
+
 function renderCatalogRows(catalogItems, engineReady, engineMissingTitle) {
   return catalogItems
     .map((item) => {
       const dl = findDownloadForCatalogItem(item);
-      let actionHtml = '';
-      if (dl && dl.status === 'cancelling') {
-        actionHtml = `
-          <span id="cat-dl-pct-${esc(item.id)}" class="text-[10.5px] font-mono text-rose-400">Cancelling…</span>
-          <button type="button" disabled class="btn btn-sm btn-secondary fs-dl-cancel-btn text-xs !h-7 !px-2.5">Cancelling…</button>
-        `;
-      } else if (dl && dl.status === 'pausing') {
-        actionHtml = `
-          <span id="cat-dl-pct-${esc(item.id)}" class="text-[10.5px] font-mono text-[var(--fs-mut)]">Pausing…</span>
-          <button type="button" disabled class="btn btn-sm btn-secondary text-xs !h-7 !px-2.5">Pausing…</button>
-          <button type="button" data-action="model-download-cancel" data-dl-id="${esc(dl.id)}" class="btn btn-sm btn-secondary fs-dl-cancel-btn text-xs !h-7 !px-2">Cancel</button>
-        `;
-      } else if (dl && (dl.status === 'downloading' || dl.status === 'queued')) {
-        const pct = Math.round(Number(dl.pct || 0));
-        actionHtml = `
-          <span id="cat-dl-pct-${esc(item.id)}" class="text-[10.5px] font-mono text-[var(--fs-acc)]">${dl.status === 'queued' ? 'Queued' : `${pct}%`}</span>
-          <button type="button" data-action="model-download-pause" data-dl-id="${esc(dl.id)}" class="btn btn-sm btn-secondary text-xs !h-7 !px-2.5">Pause</button>
-          <button type="button" data-action="model-download-cancel" data-dl-id="${esc(dl.id)}" class="btn btn-sm btn-secondary fs-dl-cancel-btn text-xs !h-7 !px-2" title="Cancel download & delete .part">Cancel</button>
-        `;
-      } else if (item.active) {
-        actionHtml = `
-          <span class="fs-model-active-pill">Active</span>
-          <button type="button" data-action="model-delete-local" data-slot="${esc(item.slot)}" data-name="${esc(item.local_name)}" class="btn btn-sm btn-secondary fs-dl-cancel-btn text-xs !h-7 !px-2" title="Delete model file from disk">Delete</button>
-        `;
-      } else if (item.installed) {
-        actionHtml = `
-          <button type="button" data-action="model-select-local" data-slot="${esc(item.slot)}" data-value="${esc(item.local_name)}" class="btn btn-sm btn-secondary text-xs !h-7 btn-compact">Use</button>
-          <button type="button" data-action="model-delete-local" data-slot="${esc(item.slot)}" data-name="${esc(item.local_name)}" class="btn btn-sm btn-secondary fs-dl-cancel-btn text-xs !h-7 !px-2" title="Delete model file from disk">Delete</button>
-        `;
-      } else if (item.partial_bytes > 0 || (dl && (dl.status === 'paused' || dl.status === 'error'))) {
-        const totalEst = Number(item.size_gb || 0) * 1024 ** 3;
-        const partBytes = Math.max(Number(item.partial_bytes || 0), Number(dl?.downloaded_bytes || 0));
-        const pctStr = totalEst > 0 && partBytes > 0 ? ` (${Math.min(99, Math.round((partBytes / totalEst) * 100))}%)` : '';
-        const actionLabel = dl && dl.status === 'error' && partBytes === 0 ? 'Retry' : `Resume${pctStr}`;
-        const cancelAttr = dl
-          ? `data-action="model-download-cancel" data-dl-id="${esc(dl.id)}"`
-          : `data-action="model-partial-discard" data-catalog-id="${esc(item.id)}"`;
-        const dlDisabledAttr = engineReady ? '' : ` disabled title="${esc(engineMissingTitle)}"`;
-        actionHtml = `
-          <button type="button" data-action="model-download" data-catalog-id="${esc(item.id)}"${dlDisabledAttr} class="btn btn-sm btn-primary text-xs !h-7 btn-compact">${esc(actionLabel)}</button>
-          <button type="button" ${cancelAttr} class="btn btn-sm btn-secondary fs-dl-cancel-btn text-xs !h-7 !px-2" title="Cancel & delete partial file">Cancel</button>
-        `;
-      } else {
-        const dlDisabledAttr = engineReady ? '' : ` disabled title="${esc(engineMissingTitle)}"`;
-        actionHtml = `<button type="button" data-action="model-download" data-catalog-id="${esc(item.id)}"${dlDisabledAttr} class="btn btn-sm btn-primary text-xs !h-7 btn-compact">Download</button>`;
-      }
-
-      let inlineProgressHtml = '';
-      if (dl && ['queued', 'downloading', 'pausing', 'cancelling', 'paused', 'error'].includes(dl.status)) {
-        const pct = Math.max(0, Math.min(100, Number(dl.pct || 0)));
-        const fillClass =
-          dl.status === 'error' ? 'is-error' : dl.status === 'paused' || dl.status === 'pausing' ? 'is-paused' : '';
-        const bytesTxt = formatDownloadBytes(dl);
-        inlineProgressHtml = `
-          <div class="fs-cat-dl-progress">
-            <div class="flex items-center justify-between gap-2 text-[10.5px] font-mono">
-              <span id="cat-dl-meta-${esc(item.id)}" class="${dl.status === 'error' ? 'text-rose-400' : 'text-[var(--fs-mut)]'} truncate">${esc(formatDownloadMeta(dl))}</span>
-              <span id="cat-dl-stats-${esc(item.id)}" class="text-[var(--fs-mut)] shrink-0">${esc(bytesTxt)}</span>
-            </div>
-            <div class="fs-dl-bar">
-              <div id="cat-dl-fill-${esc(item.id)}" class="fs-dl-fill ${fillClass}" style="width: ${pct}%;"></div>
-            </div>
-          </div>
-        `;
-      }
+      const actionHtml = renderCatalogItemAction(item, dl, engineReady, engineMissingTitle);
+      const inlineProgressHtml = renderInlineDlProgress(item.id, dl);
 
       if (item.slot === 'unet') {
-        return `
-          <div class="fs-generator-row">
-            <div class="fs-generator-main">
-              <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round">
-                <path d="m12 2 10 5.5v9L12 22 2 16.5v-9L12 2Zm0 20v-9L2 7.5M12 13l10-5.5"/>
-              </svg>
-              <div class="fs-generator-title">
-                <strong>${esc(item.display_name || item.name)}</strong>
-                <span>${esc(item.variant || item.badge)} · Generation &amp; editing</span>
-              </div>
-              <div class="fs-generator-specs">
-                ${item.precision ? `<span>${esc(item.precision)}</span>` : ''}
-                <span>${esc(item.size_gb)} GB</span>
-                ${item.vram_gb ? `<span>${esc(item.vram_gb)} GB+ VRAM</span>` : ''}
-              </div>
-              <div class="fs-generator-actions">
-                <a href="${esc(item.page_url)}" target="_blank" rel="noopener noreferrer" class="fs-model-hf-link" title="Open Hugging Face page">HF ↗</a>
-                ${actionHtml}
-              </div>
-            </div>
-            ${inlineProgressHtml}
-          </div>
-        `;
+        return renderFlatModelRow({
+          iconSvg: MODEL_ICONS.unet,
+          muted: !item.installed && !item.active,
+          title: item.display_name || item.name,
+          subtitle: `${item.variant || item.badge} · Generation & editing`,
+          specs: [item.precision || '', `${item.size_gb} GB`, item.vram_gb ? `${item.vram_gb} GB+ VRAM` : ''],
+          pageUrl: item.page_url,
+          actionHtml,
+          inlineProgressHtml,
+        });
       }
 
+      const rawBadge = String(item.badge || '').trim();
+      const showBadge = rawBadge && !/^(optional|required)$/i.test(rawBadge) && !item.active;
       return `
         <div class="fs-model-cat-row">
           <div class="fs-model-cat-main">
             <div class="fs-model-cat-meta">
               <div class="fs-model-cat-top">
                 <span class="text-xs font-medium text-[var(--fs-text-hi)]">${esc(item.name)}</span>
-                <span class="fs-model-badge">${esc(item.badge)}</span>
+                ${showBadge ? `<span class="fs-model-badge">${esc(rawBadge)}</span>` : ''}
                 <span class="text-[10.5px] font-mono text-[var(--fs-mut)]">${esc(item.size_gb)} GB</span>
               </div>
               <div class="text-[11px] text-[var(--fs-mut)] mt-0.5">${esc(item.description)}</div>
             </div>
             <div class="flex items-center gap-1.5 shrink-0">
-              <a href="${esc(item.page_url)}" target="_blank" rel="noopener noreferrer" class="fs-model-hf-link" title="Open HuggingFace page">HF ↗</a>
+              ${renderExtLink(item.page_url)}
               ${actionHtml}
             </div>
           </div>
@@ -1507,7 +1567,7 @@ function renderCatalogRows(catalogItems, engineReady, engineMissingTitle) {
     .join('');
 }
 
-function renderSlotCard(slot, catalogItems, { engineReady = true, engineMissingTitle = '' } = {}) {
+function renderSlotCard(slot, catalogItems, { engineReady = true, engineMissingTitle = '', hiddenDiscoverCount = 0 } = {}) {
   const statusCls = slot.active_exists ? 'is-ok' : slot.required ? 'is-missing' : 'is-opt';
   const statusTxt = slot.active_exists ? 'Ready' : slot.required ? 'Missing' : 'Optional';
 
@@ -1527,13 +1587,13 @@ function renderSlotCard(slot, catalogItems, { engineReady = true, engineMissingT
     const dl = findDownloadForCatalogItem(c);
     return dl && ACTIVE_DL_STATUSES.has(dl.status);
   });
-  const showCatalog = !slot.active_exists || expandedCatalogSlots.has(slot.id) || hasDownloadInSlot;
+  const showCatalog = isSlotCatalogOpen(slot.id, !slot.active_exists || hasDownloadInSlot);
 
   const catalogRowsHtml = renderCatalogRows(catalogItems, engineReady, engineMissingTitle);
 
   const toggleHtml = catalogItems.length
     ? `
-      <button type="button" data-action="model-toggle-catalog" data-slot="${esc(slot.id)}" class="fs-model-cat-toggle">
+      <button type="button" data-action="model-toggle-catalog" data-slot="${esc(slot.id)}" data-open="${showCatalog ? '1' : '0'}" aria-expanded="${showCatalog ? 'true' : 'false'}" class="fs-model-cat-toggle">
         <span>${showCatalog ? 'Hide HuggingFace options' : `Available downloads & variants (${catalogItems.length})`}</span>
       </button>
     `
@@ -1545,8 +1605,18 @@ function renderSlotCard(slot, catalogItems, { engineReady = true, engineMissingT
     ? `<button type="button" data-action="model-delete-local" data-slot="${esc(slot.id)}" data-name="${esc(activeRelName)}" class="btn btn-sm btn-secondary fs-dl-cancel-btn text-xs !h-[34px] !px-2.5 shrink-0" title="Delete active model file from disk">Delete</button>`
     : '';
 
+  const discoverHintHtml =
+    !catalogItems.length && hiddenDiscoverCount > 0 && !slot.active_exists
+      ? `
+        <div class="flex items-center justify-between gap-2 pt-2 border-t border-[var(--fs-line-0)] text-[11px] text-[var(--fs-mut)]">
+          <span>Not installed yet — switch to Discover to download.</span>
+          ${renderDiscoverButton(`discover-slot-${slot.id}`)}
+        </div>
+      `
+      : '';
+
   return `
-    <div class="fs-model-slot" data-slot-card="${esc(slot.id)}">
+    <div class="fs-model-slot" data-slot-card="${esc(slot.id)}"${modelsView === 'discover' ? ` id="discover-slot-${esc(slot.id)}"` : ''}>
       <div class="fs-model-slot-head">
         <div class="fs-model-slot-title">
           <span class="fs-model-status ${statusCls}">${esc(statusTxt)}</span>
@@ -1575,6 +1645,7 @@ function renderSlotCard(slot, catalogItems, { engineReady = true, engineMissingT
 
       ${toggleHtml}
       ${catalogItems.length ? `<div class="fs-model-catalog ${showCatalog ? '' : 'hidden'}">${catalogRowsHtml}</div>` : ''}
+      ${discoverHintHtml}
     </div>
   `;
 }
@@ -1592,6 +1663,99 @@ function getEngineFlags() {
   return { comfyEngineOk, comfyInstalling, llmExeOk, llmInstalling };
 }
 
+function renderSamAdvancedCard(sam) {
+  const allVariants = Array.isArray(sam?.variants) ? sam.variants : [];
+  const cfgVar = sam?.configured_variant || 'auto';
+  const badgeCls = cfgVar === 'off' ? 'is-opt' : sam?.available ? 'is-ok' : 'is-opt';
+  const badgeTxt = cfgVar === 'off' ? 'Disabled' : sam?.available ? 'Ready' : 'Optional';
+
+  const modeLabels = {
+    auto: sam?.model ? `Auto · active: ${sam.model}` : 'Auto (prefer Base+)',
+    'sam2.1-base-plus': 'SAM 2.1 Base+',
+    'sam2.1-tiny': 'SAM 2.1 Tiny',
+    off: 'Off (Color Wand only)',
+  };
+  const activeModeLabel = modeLabels[cfgVar] || cfgVar;
+
+  const dropdownOpts = [
+    `<div class="select-opt ${cfgVar === 'auto' ? 'selected' : ''}" data-action="model-select-sam" data-value="auto">Auto (prefer Base+)</div>`,
+    ...allVariants
+      .filter((v) => v.installed)
+      .map(
+        (v) =>
+          `<div class="select-opt ${cfgVar === v.id ? 'selected' : ''}" data-action="model-select-sam" data-value="${esc(v.id)}">${esc(v.name)} <span class="text-[10px] text-[var(--fs-mut)] font-mono">(${v.size_mb_actual || v.size_mb} MB)</span></div>`,
+      ),
+    `<div class="select-opt ${cfgVar === 'off' ? 'selected' : ''}" data-action="model-select-sam" data-value="off">Off (Color Wand only)</div>`,
+  ].join('');
+
+  return `
+    <div class="fs-model-slot" data-slot-card="sam2">
+      <div class="fs-model-slot-head">
+        <div class="fs-model-slot-title">
+          <span class="fs-model-status ${badgeCls}">${esc(badgeTxt)}</span>
+          <span class="text-xs font-semibold text-[var(--fs-text-hi)]">Magic Wand Mode (SAM 2.1)</span>
+          <span class="text-[10.5px] font-mono text-[var(--fs-mut)] truncate">models/</span>
+        </div>
+        <button type="button" data-action="open-folder" data-target="sam2" class="btn btn-sm btn-secondary fs-model-dir-btn" title="Open SAM models folder">
+          <svg class="w-3.5 h-3.5 text-[var(--fs-mut)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+          <span>Folder</span>
+        </button>
+      </div>
+      <p class="text-[11px] text-[var(--fs-mut)] m-0 leading-relaxed">CPU ONNX segmentation (0 MB GPU VRAM). Falls back to Color Wand when Off or uninstalled.</p>
+      <div class="custom-select">
+        <button type="button" class="select-btn text-xs !py-2" data-action="toggle-dropdown" data-menu="select-model-slot-sam2">
+          <span class="truncate font-mono ${sam?.available && cfgVar !== 'off' ? 'text-[var(--fs-text-hi)]' : 'text-[var(--fs-mut)]'}">${esc(activeModeLabel)}</span>
+          <svg class="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6"/></svg>
+        </button>
+        <div class="select-menu" id="select-model-slot-sam2">
+          ${dropdownOpts}
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function renderSamVariantAction(v, dl) {
+  if (dl && dl.status === 'cancelling') {
+    return `
+      <span data-cat-dl-pct="${esc(v.catalog_id)}" class="text-[10.5px] font-mono text-rose-400">Cancelling…</span>
+      <button type="button" disabled class="btn btn-sm btn-secondary fs-dl-cancel-btn text-xs !h-7 !px-2.5">Cancelling…</button>
+    `;
+  }
+  if (dl && dl.status === 'pausing') {
+    return `
+      <span data-cat-dl-pct="${esc(v.catalog_id)}" class="text-[10.5px] font-mono text-[var(--fs-mut)]">Pausing…</span>
+      <button type="button" disabled class="btn btn-sm btn-secondary text-xs !h-7 !px-2.5">Pausing…</button>
+      <button type="button" data-action="model-download-cancel" data-dl-id="${esc(dl.id)}" class="btn btn-sm btn-secondary fs-dl-cancel-btn text-xs !h-7 !px-2">Cancel</button>
+    `;
+  }
+  if (dl && (dl.status === 'downloading' || dl.status === 'queued')) {
+    const pct = Math.round(Number(dl.pct || 0));
+    return `
+      <span data-cat-dl-pct="${esc(v.catalog_id)}" class="text-[10.5px] font-mono text-[var(--fs-acc)]">${dl.status === 'queued' ? 'Queued' : `${pct}%`}</span>
+      <button type="button" data-action="model-download-pause" data-dl-id="${esc(dl.id)}" class="btn btn-sm btn-secondary text-xs !h-7 !px-2.5">Pause</button>
+      <button type="button" data-action="model-download-cancel" data-dl-id="${esc(dl.id)}" class="btn btn-sm btn-secondary fs-dl-cancel-btn text-xs !h-7 !px-2">Cancel</button>
+    `;
+  }
+  if (v.installed) {
+    const useOrActive = v.active
+      ? `<span class="fs-model-active-pill">Active</span>`
+      : `<button type="button" data-action="model-select-sam" data-value="${esc(v.id)}" class="btn btn-sm btn-secondary text-xs !h-7 btn-compact">Use</button>`;
+    return `
+      ${useOrActive}
+      <button type="button" data-action="model-delete-sam" data-variant="${esc(v.id)}" class="btn btn-sm btn-secondary fs-dl-cancel-btn text-xs !h-7 !px-2" title="Delete SAM 2.1 model from disk">Delete</button>
+    `;
+  }
+  if (dl && (dl.status === 'paused' || dl.status === 'error')) {
+    const btnLabel = dl.status === 'error' && !(Number(dl.downloaded_bytes || 0) > 0) ? 'Retry' : 'Resume';
+    return `
+      <button type="button" data-action="model-download-sam" data-variant="${esc(v.id)}" class="btn btn-sm btn-primary text-xs !h-7 btn-compact">${btnLabel}</button>
+      <button type="button" data-action="model-download-cancel" data-dl-id="${esc(dl.id)}" class="btn btn-sm btn-secondary fs-dl-cancel-btn text-xs !h-7 !px-2">Cancel</button>
+    `;
+  }
+  return `<button type="button" data-action="model-download-sam" data-variant="${esc(v.id)}" class="btn btn-sm btn-primary text-xs !h-7 btn-compact">Download</button>`;
+}
+
 function renderModelsTab(inv) {
   if (!inv) return;
   lastInventory = inv;
@@ -1606,28 +1770,27 @@ function renderModelsTab(inv) {
     pill.classList.remove('is-ok', 'is-warn', 'is-missing');
     if (sum.all_comfy_ready) {
       pill.classList.add('is-ok');
-      pill.textContent = `ComfyUI ${sum.comfy_ready}/${sum.comfy_total} · LLM ${sum.llm_ready}/${sum.llm_total}`;
+      pill.textContent = sum.llm_ready >= sum.llm_total && sum.llm_total > 0
+        ? `Core ${sum.comfy_ready}/${sum.comfy_total} · Enhancer Ready`
+        : `Core ${sum.comfy_ready}/${sum.comfy_total} ready`;
     } else {
       pill.classList.add('is-missing');
-      pill.textContent = `ComfyUI ${sum.comfy_ready}/${sum.comfy_total} · Missing required`;
+      pill.textContent = `Missing required (${sum.comfy_ready}/${sum.comfy_total})`;
     }
   }
 
-  const llmExeEl = document.getElementById('set-models-llm-exe');
-  if (llmExeEl) {
-    llmExeEl.textContent = llmExeOk
-      ? 'llama-server.exe OK'
-      : llmInstalling
-        ? 'Installing llama.cpp…'
-        : 'llama-server.exe not found (optional)';
-    llmExeEl.className = llmExeOk
-      ? 'text-[10.5px] font-mono text-[var(--fs-acc)]'
-      : 'text-[10.5px] font-mono text-amber-300';
-  }
-
   const slots = inv.slots || {};
-  const catalog = (Array.isArray(inv.catalog) ? inv.catalog : []).filter(i => modelsView !== 'installed' || i.installed || i.active);
+  const allCatalog = Array.isArray(inv.catalog) ? inv.catalog : [];
+  const catalog = allCatalog.filter((i) => showInModelView(i.installed, findDownloadForCatalogItem(i)));
+  const hiddenCountFor = (slotId) =>
+    modelsView === 'installed' ? allCatalog.filter((i) => i.slot === slotId && !i.installed && !i.active).length : 0;
   const missingRequired = required.some((k) => !inv.slots?.[k]?.active_exists);
+  const comfyOptions = {
+    engineReady: comfyDlAllowed,
+    engineMissingTitle: 'Install ComfyUI first before downloading Qwen 2.1 models',
+  };
+
+  // --- Group 1: Image Generation (Qwen 2.1) ---
   const comfyBox = document.getElementById('set-models-comfy');
   if (comfyBox) {
     const comfyNotice = !comfyDlAllowed && modelsView !== 'installed' && !missingRequired
@@ -1645,237 +1808,237 @@ function renderModelsTab(inv) {
       `
       : '';
     const generators = catalog.filter((item) => item.slot === 'unet');
-    const options = {
-      engineReady: comfyDlAllowed,
-      engineMissingTitle: 'Install ComfyUI first before downloading Qwen 2.1 models',
-    };
-    const rows = renderCatalogRows(generators, options.engineReady, options.engineMissingTitle);
+    const rows = renderCatalogRows(generators, comfyOptions.engineReady, comfyOptions.engineMissingTitle);
     const localSelection = slots.unet?.active_exists && !generators.some((item) => item.active);
+    const localUnet = localSelection ? slots.unet.active : (!rows && slots.unet?.files?.[0]?.name);
     const missing = ['clip', 'vae'].some((id) => slots[id] && !slots[id].active_exists);
-    const open = userAdvancedOpen ?? (missing || localSelection || (modelsView === 'installed' && !rows));
     const components = ['unet', 'clip', 'vae']
       .filter((id) => slots[id])
-      .map((id) => renderSlotCard(slots[id], id === 'unet' ? [] : catalog.filter((item) => item.slot === id), options))
+      .map((id) =>
+        renderSlotCard(slots[id], id === 'unet' ? [] : catalog.filter((item) => item.slot === id), {
+          ...comfyOptions,
+          hiddenDiscoverCount: id === 'unet' ? 0 : hiddenCountFor(id),
+        }),
+      )
       .join('');
+    const open = userAdvancedOpen.qwen ?? (missing || localSelection || (modelsView === 'installed' && !rows));
+    const emptyRow = modelsView === 'installed' && !rows && !localUnet
+      ? renderMissingModelRow({ icon: 'unet', title: 'Qwen 2.1', target: comfyBox.id })
+      : '';
     comfyBox.innerHTML = comfyNotice + `
       <div class="fs-generator-list">
-        ${rows || (modelsView === 'installed' && !localSelection ? '<div class="fs-generator-empty">No installed Qwen 2.1 generator files detected yet.</div>' : '')}
-        ${localSelection ? `<div class="fs-generator-local">Active local model · ${esc(slots.unet.active)}</div>` : ''}
+        ${rows || emptyRow}
+        ${localUnet ? `<div class="fs-generator-local">${localSelection ? 'Active local model' : 'Installed local model'} · ${esc(localUnet)}</div>` : ''}
         <details class="fs-generator-advanced" ${open ? 'open' : ''}>
-          <summary>Advanced · Local model, shared encoder &amp; VAE${missing ? ' · Setup required' : ''}</summary>
+          <summary>Advanced · Local model, shared encoder (CLIP) &amp; VAE${missing ? ' · Setup required' : ''}</summary>
           <div class="space-y-2.5">${components}</div>
         </details>
       </div>
     `;
     comfyBox.querySelector('.fs-generator-advanced')?.addEventListener('toggle', (e) => {
-      userAdvancedOpen = e.currentTarget.open;
+      userAdvancedOpen.qwen = e.currentTarget.open;
     });
   }
 
-  const upscalerBox = document.getElementById('set-models-upscaler');
-  if (upscalerBox) {
-    upscalerBox.innerHTML = slots.upscaler
-      ? renderSlotCard(slots.upscaler, catalog.filter((c) => c.slot === 'upscaler'), {
-          engineReady: comfyDlAllowed,
-          engineMissingTitle: 'Install ComfyUI first before downloading upscaler models',
-        })
-      : '';
-  }
-
+  // --- Group 2: AI Prompt Enhancer (unified 1-row LLM + mmproj) ---
   const llmBox = document.getElementById('set-models-llm');
+  const llmModelSlot = slots.llm_model;
+  const llmMmprojSlot = slots.llm_mmproj;
+  const llmReady = Boolean(llmModelSlot?.active_exists && llmMmprojSlot?.active_exists);
+  const llmAnyInstalled = Boolean(llmModelSlot?.files?.length || llmMmprojSlot?.files?.length);
+  const llmItems = allCatalog.filter((c) => c.slot === 'llm_model' || c.slot === 'llm_mmproj');
+  const llmDls = llmItems.map((item) => findDownloadForCatalogItem(item)).filter(Boolean);
+  const activeLlmDl = llmDls.find((d) => ACTIVE_DL_STATUSES.has(d.status)) || null;
+  const pausedOrErrLlmDl = llmDls.find((d) => d.status === 'paused' || d.status === 'error') || null;
+  const llmDisplayDl = activeLlmDl || pausedOrErrLlmDl;
   if (llmBox) {
-    const llmNotice = !llmDlAllowed && modelsView !== 'installed'
-      ? `
-        <div class="p-3 rounded-xl bg-[var(--fs-field)] border border-[var(--fs-line-0)] flex items-center justify-between gap-2 flex-wrap">
-          <div class="min-w-0">
-            <div class="text-xs font-medium text-amber-300">llama.cpp engine is not installed yet</div>
-            <div class="text-[11px] text-[var(--fs-mut)] mt-0.5">Install llama.cpp first, or install the complete AI Enhancer (llama.cpp + models) in one click.</div>
-          </div>
-          <div class="flex items-center gap-1.5 shrink-0">
-            <button type="button" data-action="setup-install-llm-bundle" class="btn btn-sm btn-primary text-xs !h-7 btn-compact">+ Install AI Enhancer</button>
-            <button type="button" data-action="env-install-llm" class="btn btn-sm btn-secondary text-xs !h-7 btn-compact">llama.cpp Only</button>
-          </div>
-        </div>
-      `
-      : '';
-    const cardsHtml = ['llm_model', 'llm_mmproj']
+    let llmRowHtml;
+    if (!showInModelView(llmAnyInstalled, activeLlmDl)) {
+      llmRowHtml = renderMissingModelRow({ icon: 'llm', title: 'AI Prompt Enhancer', target: llmBox.id });
+    } else {
+      const activeLlmItem = llmItems.find((i) => i.slot === 'llm_model' && i.active) || null;
+      const llmTitle = activeLlmItem
+        ? activeLlmItem.id === 'huihui_qwen3vl_4b_ablit_q4'
+          ? 'Qwen3-VL 4B · Uncensored'
+          : activeLlmItem.id === 'stock_qwen3vl_4b_q4'
+            ? 'Qwen3-VL 4B · Official'
+            : activeLlmItem.name
+        : llmModelSlot?.active_exists && llmModelSlot.active
+          ? llmModelSlot.active
+          : 'Qwen3-VL 4B · AI Prompt Enhancer';
+
+      let llmSubtitle = 'Uncensored prompt rewriting & vision · 2 files';
+      let llmActionHtml = `<button type="button" data-action="setup-install-llm-bundle" class="btn btn-sm btn-primary text-xs !h-7 btn-compact">Download</button>`;
+      if (!llmDlAllowed && !llmReady) {
+        llmSubtitle = 'Installs llama.cpp + prompt enhancer & vision projector';
+        llmActionHtml = `<button type="button" data-action="setup-install-llm-bundle" class="btn btn-sm btn-primary text-xs !h-7 btn-compact">Install Enhancer</button>`;
+      } else if (activeLlmDl) {
+        const trackId = activeLlmDl.catalog_id || 'llm_bundle';
+        if (activeLlmDl.status === 'cancelling') {
+          llmSubtitle = `Cancelling ${activeLlmDl.filename || 'download'}…`;
+          llmActionHtml = `
+            <span data-cat-dl-pct="${esc(trackId)}" class="text-[10.5px] font-mono text-rose-400">Cancelling…</span>
+            <button type="button" disabled class="btn btn-sm btn-secondary fs-dl-cancel-btn text-xs !h-7 !px-2.5">Cancelling…</button>
+          `;
+        } else if (activeLlmDl.status === 'pausing') {
+          llmSubtitle = `Pausing ${activeLlmDl.filename || 'download'}…`;
+          llmActionHtml = `
+            <span data-cat-dl-pct="${esc(trackId)}" class="text-[10.5px] font-mono text-[var(--fs-mut)]">Pausing…</span>
+            <button type="button" disabled class="btn btn-sm btn-secondary text-xs !h-7 !px-2.5">Pausing…</button>
+            <button type="button" data-action="model-download-cancel" data-dl-id="${esc(activeLlmDl.id)}" class="btn btn-sm btn-secondary fs-dl-cancel-btn text-xs !h-7 !px-2">Cancel</button>
+          `;
+        } else {
+          const pct = Math.round(Number(activeLlmDl.pct || 0));
+          llmSubtitle = activeLlmDl.status === 'queued'
+            ? `Queued: ${activeLlmDl.filename || 'AI Enhancer'}`
+            : `Downloading ${activeLlmDl.filename || 'AI Enhancer'}`;
+          llmActionHtml = `
+            <span data-cat-dl-pct="${esc(trackId)}" class="text-[10.5px] font-mono text-[var(--fs-acc)]">${activeLlmDl.status === 'queued' ? 'Queued' : `${pct}%`}</span>
+            <button type="button" data-action="model-download-pause" data-dl-id="${esc(activeLlmDl.id)}" class="btn btn-sm btn-secondary text-xs !h-7 !px-2.5">Pause</button>
+            <button type="button" data-action="model-download-cancel" data-dl-id="${esc(activeLlmDl.id)}" class="btn btn-sm btn-secondary fs-dl-cancel-btn text-xs !h-7 !px-2" title="Cancel download & delete .part">Cancel</button>
+          `;
+        }
+      } else if (llmReady) {
+        llmSubtitle = 'Prompt rewriting & vision ready (model + mmproj)';
+        llmActionHtml = `<span class="fs-model-active-pill">Active</span>`;
+      } else if (pausedOrErrLlmDl) {
+        llmSubtitle = pausedOrErrLlmDl.status === 'error'
+          ? `Download failed (${pausedOrErrLlmDl.filename || 'AI Enhancer'})`
+          : `Paused (${pausedOrErrLlmDl.filename || 'AI Enhancer'})`;
+        const lbl = pausedOrErrLlmDl.status === 'error' && !(Number(pausedOrErrLlmDl.downloaded_bytes || 0) > 0) ? 'Retry' : 'Resume';
+        llmActionHtml = `
+          <button type="button" data-action="setup-install-llm-bundle" class="btn btn-sm btn-primary text-xs !h-7 btn-compact">${lbl}</button>
+          <button type="button" data-action="model-download-cancel" data-dl-id="${esc(pausedOrErrLlmDl.id)}" class="btn btn-sm btn-secondary fs-dl-cancel-btn text-xs !h-7 !px-2" title="Cancel & delete partial file">Cancel</button>
+        `;
+      } else if (llmModelSlot?.active_exists || llmMmprojSlot?.active_exists) {
+        llmSubtitle = llmModelSlot?.active_exists ? 'Missing vision projector (mmproj)' : 'Missing enhancer model';
+        llmActionHtml = `<button type="button" data-action="setup-install-llm-bundle" class="btn btn-sm btn-primary text-xs !h-7 btn-compact">Complete Setup</button>`;
+      }
+
+      llmRowHtml = renderFlatModelRow({
+        iconSvg: MODEL_ICONS.llm,
+        muted: !llmReady && !llmAnyInstalled && !activeLlmDl,
+        title: llmTitle,
+        subtitle: llmSubtitle,
+        specs: ['Q4_K_M + F16', '3.1 GB'],
+        pageUrl: activeLlmItem?.page_url || 'https://huggingface.co/noctrex/Huihui-Qwen3-VL-4B-Instruct-abliterated-GGUF',
+        actionHtml: llmActionHtml,
+        inlineProgressHtml: llmDisplayDl ? renderInlineDlProgress(llmDisplayDl.catalog_id || 'llm_bundle', llmDisplayDl) : '',
+      });
+    }
+
+    const llmCardsHtml = ['llm_model', 'llm_mmproj']
       .filter((sid) => slots[sid])
       .map((sid) =>
         renderSlotCard(slots[sid], catalog.filter((c) => c.slot === sid), {
           engineReady: llmDlAllowed,
           engineMissingTitle: 'Install llama.cpp first before downloading LLM models',
+          hiddenDiscoverCount: hiddenCountFor(sid),
         }),
       )
       .join('');
-    llmBox.innerHTML = llmNotice + cardsHtml;
+    const llmAdvHtml = llmCardsHtml
+      ? `
+        <details class="fs-generator-advanced" ${userAdvancedOpen.llm ? 'open' : ''}>
+          <summary>Advanced · Variants, vision projector (mmproj) &amp; local files</summary>
+          <div class="space-y-2.5">${llmCardsHtml}</div>
+        </details>
+      `
+      : '';
+
+    llmBox.innerHTML = `<div class="fs-generator-list">${llmRowHtml}${llmAdvHtml}</div>`;
+    llmBox.querySelector('.fs-generator-advanced')?.addEventListener('toggle', (e) => {
+      userAdvancedOpen.llm = e.currentTarget.open;
+    });
   }
 
-  renderSamCard(inv.sam);
+  // --- Group 3: Tools (Upscaler + Smart Magic Wand SAM 2.1) ---
+  const toolsBox = document.getElementById('set-models-tools');
+  const sam = inv.sam || {};
+  if (toolsBox) {
+    const upscalers = allCatalog.filter((item) => item.slot === 'upscaler');
+    const upscalerRows = catalog.filter((item) => item.slot === 'upscaler').map((item) => {
+      const download = findDownloadForCatalogItem(item);
+      return renderFlatModelRow({
+        iconSvg: MODEL_ICONS.upscaler,
+        muted: !item.installed,
+        title: item.display_name || item.name,
+        subtitle: item.description,
+        specs: [item.size_gb ? formatBytesShort(item.size_gb * 1024 ** 3) : ''],
+        pageUrl: item.page_url,
+        actionHtml: renderCatalogItemAction(item, download, comfyDlAllowed, 'Install ComfyUI first before downloading upscaler models'),
+        inlineProgressHtml: renderInlineDlProgress(item.id, download),
+      });
+    });
+    const upscalerSlot = slots.upscaler;
+    const customUpscaler = (!upscalers.some((item) => item.active) && upscalerSlot?.files?.find((file) => file.active))
+      || (!upscalerRows.length && upscalerSlot?.files?.[0]);
+    if (customUpscaler) {
+      upscalerRows.push(renderFlatModelRow({
+        iconSvg: MODEL_ICONS.upscaler,
+        title: customUpscaler.name,
+        subtitle: customUpscaler.active ? 'Active local upscaler' : 'Installed local upscaler',
+      }));
+    }
+
+    const samVariants = Array.isArray(sam.variants) ? sam.variants : [];
+    const samRows = [];
+    for (const variant of samVariants) {
+      const download = findDownloadForCatalogItem({ id: variant.catalog_id, filename: variant.id });
+      if (!showInModelView(variant.installed, download)) continue;
+      samRows.push(renderFlatModelRow({
+        iconSvg: MODEL_ICONS.sam,
+        muted: !variant.installed,
+        title: variant.name,
+        subtitle: variant.description,
+        specs: ['CPU ONNX', `${variant.size_mb_actual || variant.size_mb} MB`],
+        pageUrl: variant.page_url,
+        actionHtml: renderSamVariantAction(variant, download),
+        inlineProgressHtml: !variant.installed ? renderInlineDlProgress(variant.catalog_id, download) : '',
+      }));
+    }
+
+    const toolGroups = [
+      { icon: 'upscaler', title: upscalerSlot?.label || 'Upscaler', rows: upscalerRows, canDiscover: upscalers.length > 0 },
+      { icon: 'sam', title: 'Magic Wand (SAM)', rows: samRows, canDiscover: samVariants.length > 0 },
+    ].map(({ icon, title, rows, canDiscover }) => {
+      const id = `discover-${icon}`;
+      if (modelsView === 'discover') {
+        return rows.length ? `<div id="${id}" class="fs-generator-group">${rows.join('')}</div>` : '';
+      }
+      return rows.join('') || renderMissingModelRow({ icon, title, target: canDiscover ? id : '' });
+    }).join('');
+    const advParts = [];
+    if (slots.upscaler && (modelsView !== 'installed' || slots.upscaler.files?.length > 0)) {
+      advParts.push(
+        renderSlotCard(slots.upscaler, [], {
+          engineReady: comfyDlAllowed,
+          engineMissingTitle: 'Install ComfyUI first before downloading upscaler models',
+        }),
+      );
+    }
+    if (samVariants.length || sam.configured_variant === 'off') {
+      advParts.push(renderSamAdvancedCard(sam));
+    }
+    const toolsAdvHtml = advParts.length
+      ? `
+          <details class="fs-generator-advanced" ${userAdvancedOpen.tools ? 'open' : ''}>
+            <summary>Advanced · Local folders, custom upscalers &amp; Magic Wand mode</summary>
+            <div class="space-y-2.5">${advParts.join('')}</div>
+          </details>
+        `
+      : '';
+    toolsBox.innerHTML = `<div class="fs-generator-list">${toolGroups}${toolsAdvHtml}</div>`;
+    toolsBox.querySelector('.fs-generator-advanced')?.addEventListener('toggle', (e) => {
+      userAdvancedOpen.tools = e.currentTarget.open;
+    });
+  }
+
   renderDownloadsList();
   renderRestartBanner();
   syncDownloadPolling();
   applyModelsFilter(activeModelFilter);
   renderQuickSetupCard();
-}
-
-function renderSamCard(sam) {
-  const statusEl = document.getElementById('set-models-sam-status');
-  const container = document.getElementById('set-models-sam');
-  const variants = (Array.isArray(sam?.variants) ? sam.variants : []).filter(v => modelsView !== 'installed' || v.installed);
-  const cfgVar = sam?.configured_variant || 'auto';
-  const activeDl = variants
-    .map((v) => findDownloadForCatalogItem({ id: v.catalog_id, filename: v.id }))
-    .find((d) => d && ACTIVE_DL_STATUSES.has(d.status));
-
-  if (statusEl) {
-    if (cfgVar === 'off') {
-      statusEl.textContent = 'Disabled (Color Wand only)';
-      statusEl.className = 'text-[10.5px] font-mono text-[var(--fs-mut)]';
-    } else if (sam?.available) {
-      statusEl.textContent = `Ready (${sam.model || 'sam2.1'})`;
-      statusEl.className = 'text-[10.5px] font-mono text-[var(--fs-acc)]';
-    } else if (activeDl) {
-      statusEl.textContent = activeDl.status === 'queued' ? 'Queued' : `Downloading ${Math.round(Number(activeDl.pct || 0))}%`;
-      statusEl.className = 'text-[10.5px] font-mono text-[var(--fs-acc)]';
-    } else {
-      statusEl.textContent = 'Not installed (optional)';
-      statusEl.className = 'text-[10.5px] font-mono text-amber-300';
-    }
-  }
-
-  if (!container) return;
-
-  const badgeCls = cfgVar === 'off' ? 'is-opt' : sam?.available ? 'is-ok' : 'is-opt';
-  const badgeTxt = cfgVar === 'off' ? 'Disabled' : sam?.available ? 'Ready' : 'Optional';
-
-  const modeLabels = {
-    auto: sam?.model ? `Auto · active: ${sam.model}` : 'Auto (prefer Base+)',
-    'sam2.1-base-plus': 'SAM 2.1 Hiera Base+',
-    'sam2.1-tiny': 'SAM 2.1 Hiera Tiny',
-    off: 'Off (Color Wand only)',
-  };
-  const activeModeLabel = modeLabels[cfgVar] || cfgVar;
-
-  const dropdownOpts = [
-    `<div class="select-opt ${cfgVar === 'auto' ? 'selected' : ''}" data-action="model-select-sam" data-value="auto">Auto (prefer Base+)</div>`,
-    ...variants
-      .filter((v) => v.installed)
-      .map(
-        (v) =>
-          `<div class="select-opt ${cfgVar === v.id ? 'selected' : ''}" data-action="model-select-sam" data-value="${esc(v.id)}">${esc(v.name)} <span class="text-[10px] text-[var(--fs-mut)] font-mono">(${v.size_mb_actual || v.size_mb} MB)</span></div>`,
-      ),
-    `<div class="select-opt ${cfgVar === 'off' ? 'selected' : ''}" data-action="model-select-sam" data-value="off">Off (Color Wand only)</div>`,
-  ].join('');
-
-  const variantRowsHtml = variants
-    .map((v) => {
-      const dl = findDownloadForCatalogItem({ id: v.catalog_id, filename: v.id });
-      let actionHtml = '';
-      if (dl && dl.status === 'cancelling') {
-        actionHtml = `
-          <span id="cat-dl-pct-${esc(v.catalog_id)}" class="text-[10.5px] font-mono text-rose-400">Cancelling…</span>
-          <button type="button" disabled class="btn btn-sm btn-secondary fs-dl-cancel-btn text-xs !h-7 !px-2.5">Cancelling…</button>
-        `;
-      } else if (dl && dl.status === 'pausing') {
-        actionHtml = `
-          <span id="cat-dl-pct-${esc(v.catalog_id)}" class="text-[10.5px] font-mono text-[var(--fs-mut)]">Pausing…</span>
-          <button type="button" disabled class="btn btn-sm btn-secondary text-xs !h-7 !px-2.5">Pausing…</button>
-          <button type="button" data-action="model-download-cancel" data-dl-id="${esc(dl.id)}" class="btn btn-sm btn-secondary fs-dl-cancel-btn text-xs !h-7 !px-2">Cancel</button>
-        `;
-      } else if (dl && (dl.status === 'downloading' || dl.status === 'queued')) {
-        const pct = Math.round(Number(dl.pct || 0));
-        actionHtml = `
-          <span id="cat-dl-pct-${esc(v.catalog_id)}" class="text-[10.5px] font-mono text-[var(--fs-acc)]">${dl.status === 'queued' ? 'Queued' : `${pct}%`}</span>
-          <button type="button" data-action="model-download-pause" data-dl-id="${esc(dl.id)}" class="btn btn-sm btn-secondary text-xs !h-7 !px-2.5">Pause</button>
-          <button type="button" data-action="model-download-cancel" data-dl-id="${esc(dl.id)}" class="btn btn-sm btn-secondary fs-dl-cancel-btn text-xs !h-7 !px-2">Cancel</button>
-        `;
-      } else if (v.installed) {
-        const useOrActive = v.active
-          ? `<span class="fs-model-active-pill">Active</span>`
-          : `<button type="button" data-action="model-select-sam" data-value="${esc(v.id)}" class="btn btn-sm btn-secondary text-xs !h-7 btn-compact">Use</button>`;
-        actionHtml = `
-          ${useOrActive}
-          <button type="button" data-action="model-delete-sam" data-variant="${esc(v.id)}" class="btn btn-sm btn-secondary fs-dl-cancel-btn text-xs !h-7 !px-2" title="Delete SAM 2.1 model from disk">Delete</button>
-        `;
-      } else if (dl && (dl.status === 'paused' || dl.status === 'error')) {
-        const btnLabel = dl.status === 'error' && !(Number(dl.downloaded_bytes || 0) > 0) ? 'Retry' : 'Resume';
-        actionHtml = `
-          <button type="button" data-action="model-download-sam" data-variant="${esc(v.id)}" class="btn btn-sm btn-primary text-xs !h-7 btn-compact">${btnLabel}</button>
-          <button type="button" data-action="model-download-cancel" data-dl-id="${esc(dl.id)}" class="btn btn-sm btn-secondary fs-dl-cancel-btn text-xs !h-7 !px-2">Cancel</button>
-        `;
-      } else {
-        actionHtml = `<button type="button" data-action="model-download-sam" data-variant="${esc(v.id)}" class="btn btn-sm btn-primary text-xs !h-7 btn-compact">Download</button>`;
-      }
-
-      let inlineProgressHtml = '';
-      if (!v.installed && dl && ['queued', 'downloading', 'pausing', 'cancelling', 'paused', 'error'].includes(dl.status)) {
-        const pct = Math.max(0, Math.min(100, Number(dl.pct || 0)));
-        const fillClass =
-          dl.status === 'error' ? 'is-error' : dl.status === 'paused' || dl.status === 'pausing' ? 'is-paused' : '';
-        const bytesTxt = formatDownloadBytes(dl);
-        inlineProgressHtml = `
-          <div class="fs-cat-dl-progress">
-            <div class="flex items-center justify-between gap-2 text-[10.5px] font-mono">
-              <span id="cat-dl-meta-${esc(v.catalog_id)}" class="${dl.status === 'error' ? 'text-rose-400' : 'text-[var(--fs-mut)]'} truncate">${esc(formatDownloadMeta(dl))}</span>
-              <span id="cat-dl-stats-${esc(v.catalog_id)}" class="text-[var(--fs-mut)] shrink-0">${esc(bytesTxt)}</span>
-            </div>
-            <div class="fs-dl-bar">
-              <div id="cat-dl-fill-${esc(v.catalog_id)}" class="fs-dl-fill ${fillClass}" style="width: ${pct}%;"></div>
-            </div>
-          </div>
-        `;
-      }
-
-      return `
-        <div class="fs-model-cat-row">
-          <div class="fs-model-cat-main">
-            <div class="fs-model-cat-meta">
-              <div class="fs-model-cat-top">
-                <span class="text-xs font-medium text-[var(--fs-text-hi)]">${esc(v.name)}</span>
-                <span class="fs-model-badge">${esc(v.badge)}</span>
-                <span class="text-[10.5px] font-mono text-[var(--fs-mut)]">${esc(v.installed && v.size_mb_actual ? v.size_mb_actual : v.size_mb)} MB</span>
-              </div>
-              <div class="text-[11px] text-[var(--fs-mut)] mt-0.5">${esc(v.description)}</div>
-            </div>
-            <div class="flex items-center gap-1.5 shrink-0">
-              <a href="${esc(v.page_url)}" target="_blank" rel="noopener noreferrer" class="fs-model-hf-link" title="Open HuggingFace page">HF ↗</a>
-              ${actionHtml}
-            </div>
-          </div>
-          ${inlineProgressHtml}
-        </div>
-      `;
-    })
-    .join('');
-
-  container.innerHTML = `
-    <div class="fs-model-slot" data-slot-card="sam2">
-      <div class="fs-model-slot-head">
-        <div class="fs-model-slot-title">
-          <span class="fs-model-status ${badgeCls}">${esc(badgeTxt)}</span>
-          <span class="text-xs font-semibold text-[var(--fs-text-hi)]">SAM 2.1 ONNX</span>
-          <span class="text-[10.5px] font-mono text-[var(--fs-mut)] truncate">models/</span>
-        </div>
-        <button type="button" data-action="open-folder" data-target="sam2" class="btn btn-sm btn-secondary fs-model-dir-btn" title="Open SAM models folder">
-          <svg class="w-3.5 h-3.5 text-[var(--fs-mut)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
-          <span>Folder</span>
-        </button>
-      </div>
-      <p class="text-[11px] text-[var(--fs-mut)] m-0 leading-relaxed">Optional CPU ONNX object segmentation for Magic Wand (0 MB GPU VRAM; falls back to Color Wand if missing or Off).</p>
-
-      <div class="custom-select">
-        <button type="button" class="select-btn text-xs !py-2" data-action="toggle-dropdown" data-menu="select-model-slot-sam2">
-          <span class="truncate font-mono ${sam?.available && cfgVar !== 'off' ? 'text-[var(--fs-text-hi)]' : 'text-[var(--fs-mut)]'}">${esc(activeModeLabel)}</span>
-          <svg class="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6"/></svg>
-        </button>
-        <div class="select-menu" id="select-model-slot-sam2">
-          ${dropdownOpts}
-        </div>
-      </div>
-
-      ${variantRowsHtml ? `<div class="fs-model-catalog">${variantRowsHtml}</div>` : ''}
-    </div>
-  `;
 }
 
 export async function loadModelsInventory({ force = false } = {}) {
@@ -1930,14 +2093,19 @@ function applyDownloadEvent(ev) {
     if (stats) stats.textContent = bytesTxt;
 
     if (ev.catalog_id) {
-      const catFill = document.getElementById(`cat-dl-fill-${ev.catalog_id}`);
-      const catMeta = document.getElementById(`cat-dl-meta-${ev.catalog_id}`);
-      const catStats = document.getElementById(`cat-dl-stats-${ev.catalog_id}`);
-      const catPct = document.getElementById(`cat-dl-pct-${ev.catalog_id}`);
-      if (catFill) catFill.style.width = `${pct}%`;
-      if (catMeta) catMeta.textContent = metaTxt;
-      if (catStats) catStats.textContent = bytesTxt;
-      if (catPct) catPct.textContent = `${Math.round(pct)}%`;
+      const selId = CSS.escape(String(ev.catalog_id));
+      document.querySelectorAll(`[data-cat-dl-fill="${selId}"]`).forEach((el) => {
+        el.style.width = `${pct}%`;
+      });
+      document.querySelectorAll(`[data-cat-dl-meta="${selId}"]`).forEach((el) => {
+        el.textContent = metaTxt;
+      });
+      document.querySelectorAll(`[data-cat-dl-stats="${selId}"]`).forEach((el) => {
+        el.textContent = bytesTxt;
+      });
+      document.querySelectorAll(`[data-cat-dl-pct="${selId}"]`).forEach((el) => {
+        el.textContent = `${Math.round(pct)}%`;
+      });
     }
 
     updateDownloadsSummaryBar(Array.from(downloadsMap.values()));
@@ -1965,6 +2133,7 @@ function applyDownloadEvent(ev) {
     loadModelsInventory({ force: true });
     loadPreflight({ autoExpandOnIssue: false, force: true });
     if (ev.slot === 'sam2') refreshSamAvailability();
+    if (ev.slot === 'unet') refreshEditorModels?.();
     apiFetch('/api/config').then((cfg) => {
       if (cfg) currentConfig = { ...cfg };
       refreshSystemStatusOnly();
@@ -2165,7 +2334,7 @@ const byId = id => document.getElementById(id);
 let includeAI = true;
 let packBusy = false;
 let modelsView = 'discover';
-let userAdvancedOpen = null;
+const userAdvancedOpen = { qwen: null, llm: null, tools: null };
 let setupRoute = '';
 const required = ['unet','clip','vae'];
 
@@ -2191,7 +2360,10 @@ async function applyFolder(info) {
 
 function selectView(view) {
   modelsView = view;
-  userAdvancedOpen = null;
+  userAdvancedOpen.qwen = null;
+  userAdvancedOpen.llm = null;
+  userAdvancedOpen.tools = null;
+  catalogSlotOverrides.clear();
   byId('model-views').querySelectorAll('button').forEach(b => {
     b.classList.toggle('active', b.dataset.view === view);
     b.setAttribute('aria-pressed', String(b.dataset.view === view));
@@ -2206,6 +2378,7 @@ async function addPack(pack) {
     const cfg = await apiFetch('/api/config');
     if (cfg.comfy_unet && cfg.comfy_unet !== currentConfig?.comfy_unet) {
       await apiFetch('/api/ui-settings', {method:'PUT',json:{model:cfg.comfy_unet}});
+      await refreshEditorModels?.({ reloadSettings: true });
     }
     currentConfig = cfg;
   }
@@ -2979,7 +3152,23 @@ export async function handleSettingsAction(action, el, ev) {
   }
   switch (action) {
     case 'setup-base': return setupBase();
-    case 'models-view': return selectView(el.dataset.view);
+    case 'models-view': {
+      const { target, view } = el.dataset;
+      if (!target) return selectView(view);
+      applyModelsFilter(el.closest('[data-model-group]')?.dataset.modelGroup);
+      selectView('discover');
+      const section = byId(target);
+      if (!section) return;
+      const details = section.closest('details');
+      if (details) details.open = true;
+      section.classList.add('is-highlighted');
+      section.tabIndex = -1;
+      section.focus({ preventScroll: true });
+      const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      section.scrollIntoView({ behavior: reducedMotion ? 'instant' : 'smooth', block: 'center' });
+      setTimeout(() => section.classList.remove('is-highlighted'), 3000);
+      return;
+    }
     case 'transfer-toggle': return transferOpen(byId('transfer-popover').classList.contains('hidden'));
     case 'settings-nav':
       switchSettingsSection(el?.dataset?.section || 'services');
@@ -3188,8 +3377,8 @@ export async function handleSettingsAction(action, el, ev) {
     case 'model-toggle-catalog': {
       const slot = el?.dataset?.slot;
       if (!slot) return;
-      if (expandedCatalogSlots.has(slot)) expandedCatalogSlots.delete(slot);
-      else expandedCatalogSlots.add(slot);
+      const wasOpen = el?.dataset?.open === '1';
+      catalogSlotOverrides.set(slot, !wasOpen);
       if (lastInventory) renderModelsTab(lastInventory);
       return;
     }
@@ -3204,7 +3393,9 @@ export async function handleSettingsAction(action, el, ev) {
       const prevVal = currentConfig?.[slotMeta.config_key] || '';
       const saved = await saveConfigPatch({ [slotMeta.config_key]: val });
       if (saved && slotId === 'unet') {
-        await apiFetch('/api/ui-settings', { method: 'PUT', json: { model: val } }).catch(() => {});
+        await apiFetch('/api/ui-settings', { method: 'PUT', json: { model: val } })
+          .then(() => refreshEditorModels?.({ reloadSettings: true }))
+          .catch(() => {});
       }
       if (saved && required.includes(slotId)) {
         await loadModelsInventory({force:true});
@@ -3225,6 +3416,7 @@ export async function handleSettingsAction(action, el, ev) {
         const catItem = Array.isArray(lastInventory?.catalog)
           ? lastInventory.catalog.find((c) => c.id === catId)
           : null;
+        if (catItem?.slot) catalogSlotOverrides.delete(catItem.slot);
         const slotObj = catItem ? lastInventory?.slots?.[catItem.slot] : null;
         const autoActivate = !(slotObj && slotObj.active_exists);
         const res = await apiFetch('/api/models/download', {
@@ -3442,6 +3634,7 @@ export async function handleSettingsAction(action, el, ev) {
 
     case 'model-download-sam': {
       const variant = el?.dataset?.variant || 'sam2.1-tiny';
+      catalogSlotOverrides.delete('sam2');
       if (el) el.disabled = true;
       try {
         const res = await apiFetch('/api/models/sam/download', {
@@ -3543,12 +3736,14 @@ export async function handleSettingsAction(action, el, ev) {
     case 'preflight-toggle': {
       const listEl = document.getElementById('set-preflight-list');
       const currentlyOpen = listEl ? !listEl.classList.contains('hidden') : false;
+      preflightUserToggled = true;
       preflightOpen = !currentlyOpen;
       setPreflightListOpen(preflightOpen);
       return;
     }
 
     case 'preflight-run': {
+      preflightUserToggled = false;
       if (el) el.disabled = true;
       try {
         const res = await loadPreflight({ autoExpandOnIssue: true });

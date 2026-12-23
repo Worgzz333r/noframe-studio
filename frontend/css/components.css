@@ -670,6 +670,17 @@
     .fs-dot-acc { background: var(--fs-acc); }
     .fs-dot-rose { background: #fb7185; }
 
+    .fs-prompt-resizable {
+      resize: vertical;
+    }
+    .fs-prompt-resizable::-webkit-resizer {
+      --grip-line: linear-gradient(135deg, transparent calc(50% - 0.5px), var(--fs-mid) 0 calc(50% + 0.5px), transparent 0);
+      background:
+        var(--grip-line) right 2px bottom 2px / 13px 13px no-repeat,
+        var(--grip-line) right 2px bottom 2px / 8px 8px no-repeat,
+        var(--grip-line) right 2px bottom 2px / 3px 3px no-repeat;
+    }
+
     /* Final Prompt Loading Overlay (while Qwen3-VL is enhancing) */
     @keyframes fsPromptShimmer {
       0% { background-position: 200% 0; }

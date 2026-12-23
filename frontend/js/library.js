@@ -188,11 +188,14 @@ function updateModeButtons() {
   }
 }
 
+const CHECK_ICON_SVG =
+  '<svg class="lib-check-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12l5 5l10 -10"/></svg>';
+
 function renderCardHTML(it) {
   const isActive = it.id === activeId;
   const isSelected = selectedIds.has(it.id);
   const pickIdx = cmpPickedIds.indexOf(it.id);
-  const checkGlyph = pickIdx === 0 ? 'A' : pickIdx === 1 ? 'B' : '✓';
+  const checkContent = pickIdx === 0 ? 'A' : pickIdx === 1 ? 'B' : CHECK_ICON_SVG;
   const cls = [
     'lib-card group relative aspect-square rounded-lg overflow-hidden cursor-pointer transition-all bg-[var(--fs-card-2)]',
     isActive ? 'active' : '',
@@ -210,7 +213,7 @@ function renderCardHTML(it) {
         <svg class="ico-bm-filled w-3 h-3 pointer-events-none" viewBox="0 0 24 24" fill="currentColor"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path></svg>
       </button>
       <img src="${esc(it.thumb_url)}" loading="lazy" decoding="async" alt="GEN #${esc(it.seq)}" class="w-full h-full object-cover">
-      <span class="lib-check absolute top-1.5 right-1.5 w-4 h-4 rounded bg-[var(--fs-acc)] text-[var(--fs-acc-ink)] flex items-center justify-center font-bold text-[10px] shadow">${checkGlyph}</span>
+      <span class="lib-check" aria-hidden="true">${checkContent}</span>
     </div>
   `;
 }
@@ -255,7 +258,7 @@ function renderGalleryGrid() {
 
     const allLoaded = items.length >= totalFiltered;
     if (endEl) {
-      endEl.textContent = `✓ All ${totalFiltered} generations loaded`;
+      endEl.textContent = `All ${totalFiltered} generations loaded`;
       endEl.classList.toggle('hidden', !allLoaded);
     }
   }
@@ -279,7 +282,9 @@ function syncCardSelectionStates() {
       card.classList.toggle('cmp-pick-b', pickIdx === 1);
       const chk = card.querySelector('.lib-check');
       if (chk) {
-        chk.textContent = pickIdx === 0 ? 'A' : pickIdx === 1 ? 'B' : '✓';
+        if (pickIdx === 0) chk.textContent = 'A';
+        else if (pickIdx === 1) chk.textContent = 'B';
+        else chk.innerHTML = CHECK_ICON_SVG;
       }
     });
   }
