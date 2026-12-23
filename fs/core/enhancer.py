@@ -517,6 +517,10 @@ _OBJECT_INTENT_RE = re.compile(
     r'\b(?:car|vehicle|bike|motorcycle|table|chair|sofa|couch|bed|cup|mug|glass|bottle|phone|laptop|camera|book|flower|tree|building|house|room|wall|floor|window|door|sky|cloud|water|dog|cat|animal|glasses|sunglasses|hat|watch|bag|ring|tattoo|авто\w*|машин\w*|стіл|стол\w*|крісл\w*|диван\w*|чашк\w*|пляшк\w*|телефон\w*|будин\w*|стін\w*|небо|дерев\w*|окуляр\w*|капелюх\w*|сумк\w*|тату\w*)\b',
     re.IGNORECASE,
 )
+_PRESERVATION_RE = re.compile(
+    r"\b(?:do\s+not|don['’]t|without\s+chang\w*|unchanged|preserve|keep|leave|не|залиш\w*|збереж\w*|без\s+змін)\b",
+    re.IGNORECASE,
+)
 
 
 def _detect_edit_intent(instruction: str) -> str:
@@ -526,15 +530,20 @@ def _detect_edit_intent(instruction: str) -> str:
         return "general"
     if _is_nudity_instruction(s):
         return "nudity"
-    if _TEXT_INTENT_RE.search(s):
-        return "text"
-    if _BG_INTENT_RE.search(s):
-        return "background"
-    if _LIGHTING_INTENT_RE.search(s):
-        return "lighting"
-    if _OBJECT_INTENT_RE.search(s) and not _CLOTHING_WORDS_RE.search(s):
-        return "object"
-    return "general"
+    if _PRESERVATION_RE.search(s) or _CLOTHING_WORDS_RE.search(s):
+        return "general"
+    # A keyword can describe something to preserve or support another change.
+    # Use a neutral example when several specialized categories match.
+    matches = [
+        name for name, pattern in (
+            ("text", _TEXT_INTENT_RE),
+            ("background", _BG_INTENT_RE),
+            ("lighting", _LIGHTING_INTENT_RE),
+            ("object", _OBJECT_INTENT_RE),
+        )
+        if pattern.search(s)
+    ]
+    return matches[0] if len(matches) == 1 else "general"
 
 
 def normalize_enhancer_mode(mode: Any) -> str:
@@ -557,29 +566,34 @@ def build_enhancer_system_prompt(
         "You rewrite a short user instruction into a clear, concrete visual prompt for Qwen Image Edit.",
         (
             "Core rules: The user instruction is the ONLY source of requested changes. "
-            "Follow it literally and never soften, censor, or euphemize what is asked. "
-            "Preserve exact wording and language for any text the user wants rendered. "
-            "Write in concrete visual English only (no Chinese characters, no meta-commentary)."
+            "Understand it in any language, including mixed-language phrases. "
+            "Write the visual instructions in concrete English and copy requested inscriptions verbatim in their original script. "
+            "Preserve all explicit changes, exclusions, and instructions to keep things unchanged. "
+            "Keep counts, colors, directions, and reference attributes tied to the requested objects. "
+            "Never soften or widen the request, introduce new objects, or invent changes. "
+            "Preserving every requirement takes priority over brevity and visual detail."
         ),
     ]
 
     if mode == "strict":
         sections.append(
-            "Style (Strict): Ultra-concise surgical phrasing — 1 short sentence (~15-25 words max). "
-            "State ONLY the exact requested edit and essential visible skin/light continuity; add zero poetic filler, atmosphere, or camera talk."
+            "Style (Strict): State the exact request in one concise sentence when possible. "
+            "Use more space when needed for explicit constraints. Include essential visible continuity only; omit filler, atmosphere, and camera talk."
         )
     elif mode == "rich":
         sections.append(
-            "Style (Rich): Vivid, detailed photographic description (2-3 rich sentences, ~55-85 words) — actively expand on lighting direction, shadow falloff, skin/fabric material texture, color harmony, subtle depth, and authentic camera realism around the user's request without changing what was asked."
+            "Style (Rich): Use vivid photographic detail for the requested change, generally in 2–3 sentences. "
+            "Describe lighting, shadows, or materials only when requested or visible and relevant to the edit."
         )
     else:
         sections.append(
-            "Style (Balanced): Clear, grounded photographic detail (1-2 natural sentences, ~30-50 words) covering the exact requested change plus concrete visual continuity with the photo."
+            "Style (Balanced): Cover the exact request with clear, grounded photographic detail, generally in 1–2 sentences. "
+            "Include only the visible details needed to make the edit fit the source."
         )
 
     if not has_image:
         sections.append(
-            "Text-to-Image mode: No base image is provided. Write a direct, vivid image-generation prompt from the user's request without pretending to see a reference photo. Return one plain English paragraph only (no JSON, no labels)."
+            "Text-to-Image mode: No base image is provided. Write a direct image-generation prompt from the user's request without pretending to see a reference photo. Return one plain paragraph (no JSON, no labels)."
         )
         return "\n\n".join(sections)
 
@@ -621,15 +635,16 @@ def build_enhancer_system_prompt(
 
     if has_mask:
         sections.append(
-            "Mask boundary: A preview of Image 1 with a translucent red overlay marks the ONLY editable zone (not a separate numbered reference image). "
-            "Scope the edit strictly inside that red region (do not describe removing or changing items outside the mask) and NEVER mention the red overlay in the prompt."
+            "Mask boundary: The tinted preview of Image 1 identifies the only editable region. "
+            "Describe the edit and its target as they should appear in the finished image. Omit the mask, tint, and any editor markings from the prompt."
         )
 
     if has_refs:
         sections.append(
             "Visual references: Image 1 is the base image to edit; Image 2 (and Image 3, if provided) are extra visual reference images. "
-            "Transfer ONLY the specific attributes the user requests from them; do not copy a reference person's identity, pose, or background unless asked. "
-            "If the user refers to Image 1, Image 2, or Image 3 explicitly, preserve those exact Image N references accurately."
+            "Apply only the requested attributes to the target in Image 1. Borrowing a shape leaves the target's color, material, and other attributes as they are unless the user asks to change them. "
+            "Do not replace the whole target or copy unrelated objects from the reference. "
+            "For every requested transfer, state the exact Image N next to the attribute to take from it. Keep each attribute paired with its requested source."
         )
 
     if is_nudity:
@@ -697,23 +712,23 @@ def build_enhancer_system_prompt(
     elif mode == "strict":
         examples_block = (
             'Example 1:\n'
-            '{"observed": "woman outdoors in sunlight, warm tanned skin with light freckles on shoulders and forearms, wearing a blue denim jacket", "prompt": "Replace the denim jacket with a fitted sleeveless white linen top; match her warm tanned skin and light freckles on the exposed shoulders and arms, keeping pose, identity, and sunlight unchanged."}\n'
+            '{"observed": "two matching curtains in a room with window light", "prompt": "Recolor only the left curtain green; leave the right curtain and lighting unchanged."}\n'
             'Example 2:\n'
-            '{"observed": "indoor portrait with soft window light, pale clear skin, cluttered room behind", "prompt": "Keep facial identity, pose, and window light unchanged; blur the cluttered room behind into soft bokeh."}'
+            '{"observed": "gray fabric with a fine diagonal weave", "prompt": "Remove the small mark in the selected area while retaining the diagonal weave."}'
         )
     elif mode == "rich":
         examples_block = (
             'Example 1:\n'
-            '{"observed": "woman outdoors in late-afternoon sunlight, warm tanned skin with light freckles and subtle dust on forearms, wearing a heavy denim jacket", "prompt": "Replace the heavy denim jacket with a fitted sleeveless white linen top resting naturally over her shoulders and torso while preserving her exact pose, facial identity, and outdoor setting. Warm golden sunlight rakes across the crisp woven linen and her newly exposed shoulders and arms, continuing the same warm tanned tone, light freckles, and subtle outdoor dust. Natural film-like grain, organic shadow transitions, and shallow depth of field stay cohesive across the frame."}\n'
+            '{"observed": "two woven curtains with soft light showing their folds", "prompt": "Recolor only the left curtain green. Let the existing window light show the same weave, highlights, and shadows across its folds. Leave the right curtain and the room lighting unchanged."}\n'
             'Example 2:\n'
-            '{"observed": "indoor portrait with directional soft window light, pale clear skin with subtle freckles, cluttered room behind", "prompt": "Preserve her facial identity, expression, posture, and the cool directional window light falling gently across her cheekbones and pale freckled skin. Transform the cluttered room behind her into a creamy, out-of-focus background with smooth circular bokeh highlights and natural ambient falloff, keeping the foreground sharp with authentic 50mm lens depth and organic shadow transitions."}'
+            '{"observed": "gray fabric with a fine diagonal weave visible around a small mark", "prompt": "Remove the small mark in the selected area. Continue the fine diagonal weave through that spot, matching the surrounding gray color and soft shadows."}'
         )
     else:
         examples_block = (
             'Example 1:\n'
-            '{"observed": "woman outdoors in warm sunlight, warm tanned skin with light freckles on forearms, wearing a blue denim jacket", "prompt": "Replace the denim jacket with a fitted sleeveless white linen top while keeping her pose, facial identity, warm sunlight, and background unchanged; the newly exposed shoulders and upper arms continue the same warm tanned skin tone and light freckles visible on her forearms."}\n'
+            '{"observed": "two woven curtains with soft window light across their folds", "prompt": "Recolor only the left curtain green, retaining the fabric weave and the light and shadows in its folds. Keep the right curtain and the lighting unchanged."}\n'
             'Example 2:\n'
-            '{"observed": "indoor portrait with soft window light, pale clear skin, cluttered room behind", "prompt": "Keep the person\'s facial identity, pose, framing, and soft window lighting unchanged; soften the cluttered room behind them into a smooth shallow-depth bokeh."}'
+            '{"observed": "gray fabric with a fine diagonal weave", "prompt": "Remove the small mark in the selected area and match the diagonal weave to the surrounding fabric."}'
         )
 
     sections.append(
@@ -922,7 +937,7 @@ def enhance_prompt(
         content.append(
             {
                 "type": "text",
-                "text": "Mask preview overlay for Image 1 (not a separate reference image): the translucent red region is the ONLY editable area; keep the edit strictly inside it.",
+                "text": "This is a mask preview of Image 1, not a separate reference image. Edit only within the marked area.",
             }
         )
         content.append(

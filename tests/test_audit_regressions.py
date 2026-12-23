@@ -217,6 +217,8 @@ class TestAuditRegressions(unittest.TestCase):
         self.assertIn("Style (Strict)", mask_sys)
         self.assertIn("Mask boundary", mask_sys)
         self.assertIn("Visual references", mask_sys)
+        self.assertIn("Omit the mask, tint, and any editor markings", mask_sys)
+        self.assertIn("Keep each attribute paired with its requested source", mask_sys)
         self.assertIn('"observed"', mask_sys)
         self.assertIn("NEVER lock or add unrequested preservation claims", mask_sys)
         self.assertIn("NEVER write 'nude'", mask_sys)
@@ -281,6 +283,19 @@ class TestAuditRegressions(unittest.TestCase):
         self.assertEqual(enhancer._detect_edit_intent("change car color to matte black"), "object")
         self.assertEqual(enhancer._detect_edit_intent("topless"), "nudity")
         self.assertEqual(enhancer._detect_edit_intent("replace denim jacket with red blazer"), "general")
+        for instruction in (
+            "Change only the jacket color to green. Do not change the background.",
+            "Зміни лише колір куртки на зелений, фон не чіпай.",
+            "Зроби фон darker, але залиш warm light.",
+            "Change the background and lighting.",
+            "Замініть тло на ліс.",
+        ):
+            with self.subTest(instruction=instruction):
+                self.assertEqual(enhancer._detect_edit_intent(instruction), "general")
+                prompt = enhancer.build_enhancer_system_prompt(has_image=True, mode="strict", instruction=instruction)
+                self.assertIn("including mixed-language phrases", prompt)
+                self.assertIn("Preserving every requirement takes priority", prompt)
+                self.assertNotIn("Tokyo street", prompt)
         for sample_instr in (
             "add text 'OPEN' on the sign",
             "change lighting to neon night",
