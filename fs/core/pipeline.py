@@ -241,7 +241,14 @@ def expand_ref_tokens(
         slot = int(match.group(1)) if match.group(1) else 1
         return f"Image {slot_to_img.get(slot, slot)}"
 
-    return _REF_TOKEN_RE.sub(_repl, text)
+    parts = []
+    start = 0
+    for left, right in enhancer.inscription_spans(text):
+        parts.append(_REF_TOKEN_RE.sub(_repl, text[start:left]))
+        parts.append(text[left:right])
+        start = right
+    parts.append(_REF_TOKEN_RE.sub(_repl, text[start:]))
+    return "".join(parts)
 
 
 def resolve_max_side(resolution: Any, image_paths: list[str] | None = None) -> int:

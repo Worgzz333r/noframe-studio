@@ -236,7 +236,7 @@ class TestRefTokenExpansionAndEnhancerIndexing(unittest.TestCase):
 
             def _fake_post_llm(url, body, timeout=None, cancel_event=None):
                 captured["body"] = body
-                return {"choices": [{"message": {"content": '{"observed": "ok", "prompt": "edited"}'}}]}
+                return {"choices": [{"message": {"content": '{"observed": "ok", "prompt": "edited using Image 2"}'}}]}
 
             with (
                 mock.patch.object(enhancer, "ensure_sidecar", return_value=None),
@@ -248,7 +248,7 @@ class TestRefTokenExpansionAndEnhancerIndexing(unittest.TestCase):
                     mask_path=mask,
                 )
 
-            self.assertEqual(res, "edited")
+            self.assertEqual(res, "edited using Image 2")
             user_content = captured["body"]["messages"][1]["content"]
             text_parts = [item["text"] for item in user_content if item.get("type") == "text"]
             joined = "\n".join(text_parts)

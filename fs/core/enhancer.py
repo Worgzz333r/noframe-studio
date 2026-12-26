@@ -868,6 +868,122 @@ def _post_llm_json(
             pass
 
 
+_QUOTED = re.compile(r"""«([^»]+)»|„([^“”]+)[“”]|“([^”]+)”|"([^"]+)"|(?<!\w)'(.+?)'(?!\w)|‘(.+?)’(?!\w)""")
+_INSCRIPTION = re.compile(
+    r"\b(?:text|inscription|caption|label|lettering|reads?|say[s]?|write|print|spell|"
+    r"напис\w*|текст\w*|надпис\w*|напиш\w*|вивіск\w*|друкуй\w*|"
+    r"napis\w*|tekst\w*|szyld\w*|etykiet\w*|wydrukuj\w*|"
+    r"aufschrift\w*|inschrift\w*|beschrift\w*|schreib\w*|druck\w*|schild\w*|"
+    r"escrib\w*|inscripci[oó]n\w*|texto\w*|letrero\w*|r[oó]tulo\w*|imprim\w*)\b",
+    re.I,
+)
+_CJK_RE = re.compile(r"[\u3400-\u9fff\u3040-\u30ff\uac00-\ud7af]")
+_MEASURE = re.compile(
+    r"(?<!\w)(\d+(?:[.,]\d+)?)\s*(mm|cm|km|m|kg|px|pixels?|мм|см|км|м|кг|піксел\w*|piks\w*|p[ií]xel\w*)\b",
+    re.I,
+)
+_SOURCE = re.compile(r"\bImage\s+(\d+)\b", re.I)
+
+
+def inscription_spans(instruction: str):
+    """Keep reference aliases and measurements literal inside display text."""
+    for clause in re.finditer(r"[^.!?\n;]+", instruction):
+        c_start, c_end = clause.span()
+        c_text = clause.group(0)
+        for match in _QUOTED.finditer(c_text):
+            m_start, m_end = match.span()
+            inner = c_text[m_start + 1:m_end - 1]
+            context = c_text[:m_start] + " " + c_text[m_end:]
+            if _INSCRIPTION.search(context) or _CJK_RE.search(inner):
+                yield (c_start + m_start, c_start + m_end)
+
+
+_ATTRIBUTE = (
+    r"color|colour|колір|kolor\w*|farbe|"
+    r"shape|форм[уа]|kształt\w*|form[ae]?|"
+    r"texture|текстур[ау]|tekstur\w*|textur\w*|"
+    r"fabric|тканин[ау]|tkanin\w*|stoff\w*|tela|tejido"
+)
+_PREPOSITION = r"from|of|з|із|від|z|ze|aus|von|de"
+_SOURCE_FIRST = re.compile(
+    rf"\b(?:{_PREPOSITION})\s+Image\s+(\d+)[,:]?\s+"
+    rf"(?:(?:take|use|візьми|weź|nimm|toma|the|die|der|das|el|la)\s+){{0,2}}"
+    rf"({_ATTRIBUTE})\b(?!\s+(?:{_PREPOSITION})\b)",
+    re.I,
+)
+_TRANSFER = re.compile(
+    rf"\b({_ATTRIBUTE})\s+"
+    r"(?:(?:palette|design|structure|assignment[s]?|texture)\s+)?"
+    rf"(?:{_PREPOSITION})\s+(?:both\s+)?Image\s+(\d+)\b",
+    re.I,
+)
+
+
+def _attribute_sources(text: str) -> dict[str, set[str]]:
+    pairs = {}
+    lower = text.lower()
+    matches = _TRANSFER.findall(lower)
+    matches.extend((attr, number) for number, attr in _SOURCE_FIRST.findall(lower))
+    for attribute, number in matches:
+        if attribute.startswith(("форм", "shape", "kształt", "form")):
+            name = "shape"
+        elif attribute.startswith(("fabric", "тканин", "tkanin", "stoff", "tela", "tejido")):
+            name = "fabric"
+        elif attribute.startswith(("текстур", "texture", "tekstur", "textur")):
+            name = "texture"
+        else:
+            name = "color"
+        pairs.setdefault(name, set()).add(number)
+    return pairs
+
+
+_UNITS = {"мм": "mm", "см": "cm", "км": "km", "м": "m", "кг": "kg"}
+_UNIT_PATTERNS = {
+    "mm": r"(?:mm|millimet(?:er|re)s?)",
+    "cm": r"(?:cm|centimet(?:er|re)s?)",
+    "km": r"(?:km|kilomet(?:er|re)s?)",
+    "m": r"(?:m|met(?:er|re)s?)",
+    "kg": r"(?:kg|kilograms?)",
+    "px": r"(?:px|pixels?)",
+}
+
+
+def _parse_measure(match: re.Match) -> tuple[str, str]:
+    num = match.group(1).replace(",", ".")
+    raw_unit = match.group(2).lower()
+    if raw_unit in _UNITS:
+        unit = _UNITS[raw_unit]
+    elif raw_unit in _UNIT_PATTERNS:
+        unit = raw_unit
+    else:
+        unit = "px"
+    return (num, unit)
+
+
+def _missing_details(
+    candidate: str,
+    details: list[str],
+    sources: set[str],
+    measures: list[tuple[str, str]] | None = None,
+) -> list[str]:
+    missing = []
+    for detail in details:
+        pattern = re.escape(detail)
+        if detail[0].isalnum():
+            pattern = r"(?<!\w)" + pattern
+        if detail[-1].isalnum():
+            pattern += r"(?!\w)"
+        if not re.search(pattern, candidate):
+            missing.append(detail)
+    for num, unit in measures or []:
+        num_pat = re.escape(num).replace(r"\.", "[.,]")
+        if not re.search(rf"(?<!\w){num_pat}\s*{_UNIT_PATTERNS[unit]}(?![A-Za-z0-9_])", candidate, re.I):
+            missing.append(f"{num} {unit}")
+    present = set(_SOURCE.findall(candidate))
+    missing.extend(f"Image {number}" for number in sorted(sources - present))
+    return missing
+
+
 def enhance_prompt(
     prompt: str,
     image_path: str | list[str] | None = None,
@@ -967,6 +1083,41 @@ def enhance_prompt(
     if keep_style:
         hint += "\nPreserve the source photo's lighting, colors, and photographic look."
 
+    # Translate units only in prose. A printed "3 см" must keep its alphabet.
+    details = []
+    prose_parts = []
+    start = 0
+    for left, right in inscription_spans(instr):
+        prose_parts.append(instr[start:left])
+        details.append(instr[left + 1:right - 1])
+        start = right
+    prose_parts.append(instr[start:])
+    instruction_prose = " ".join(prose_parts)
+    measures = list(dict.fromkeys(_parse_measure(m) for m in _MEASURE.finditer(instruction_prose)))
+    details = list(dict.fromkeys(details))
+    sources = set(_SOURCE.findall(instruction_prose))
+    transfers = _attribute_sources(instruction_prose)
+    if transfers:
+        hint += "\nUse these exact phrases once each in a single concise transfer instruction: " + ", ".join(
+            f"{name} from Image {n}" for name, numbers in transfers.items() for n in sorted(numbers)
+        )
+        if set(transfers.keys()) == {"shape"}:
+            hint += (
+                "\nKeep all unrequested attributes of Image 1 unchanged "
+                "(such as its original color, material, and accessories); "
+                "do not describe unrequested colors or accessories from the reference."
+            )
+    elif len(image_paths) > 1 and sources:
+        hint += (
+            "\nName only the requested attributes as the edit targets, not the whole object. "
+            "Keep all unrequested attributes of Image 1 unchanged, and do not mention "
+            "unrequested colors or accessories from the reference."
+        )
+    if details:
+        hint += "\nRequired literal strings: " + json.dumps(details, ensure_ascii=False)
+    if measures:
+        hint += "\nRequired measurements: " + ", ".join(f"{n} {u}" for n, u in measures)
+
     temp_map = {"strict": 0.15, "balanced": 0.35, "rich": 0.65}
     body = {
         "messages": [
@@ -982,7 +1133,9 @@ def enhance_prompt(
     text = ""
     refused = False
     saw_cjk = False
+    missing = []
     for attempt in range(2):
+        missing = []
         if cancel_event and cancel_event.is_set():
             raise EnhanceCancelledError("Prompt enhance cancelled")
         body["seed"] = random.randint(1, 2**31 - 1)
@@ -996,7 +1149,25 @@ def enhance_prompt(
         if is_llm_refusal(candidate):
             refused = True
             continue
-        if candidate and re.search(r"[\u4e00-\u9fff]", candidate):
+        if not candidate:
+            continue
+        missing = _missing_details(candidate, details, sources, measures)
+        if transfers:
+            actual = _attribute_sources(candidate)
+            for attribute, expected in transfers.items():
+                # Only reject explicit contradictions. Free prose can express the same link.
+                if actual.get(attribute, set()) - expected:
+                    missing.extend(f"{attribute} from Image {n}" for n in sorted(expected))
+        if missing:
+            body["messages"][-1]["content"][-1]["text"] = (
+                hint + "\nRewrite the full prompt including these missing details: "
+                + json.dumps(missing, ensure_ascii=False)
+            )
+            continue
+        prose = candidate
+        for detail in sorted(details, key=len, reverse=True):
+            prose = prose.replace(detail, "")
+        if _CJK_RE.search(prose):
             saw_cjk = True
             continue
         if candidate:
@@ -1004,6 +1175,11 @@ def enhance_prompt(
             if meta_out is not None and observed:
                 meta_out["observed"] = observed
             break
+    if not text and missing:
+        raise RuntimeError(
+            "Enhance lost required details: " + ", ".join(missing)
+            + ". Enter the corrected Final Prompt before generating."
+        )
     if not text and refused:
         raise RuntimeError("LLM refused this prompt — edit manually or switch to an uncensored GGUF.")
     if not text and saw_cjk:

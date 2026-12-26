@@ -166,6 +166,8 @@ class TestBrowserE2E(unittest.TestCase):
             mock.patch("fs.core.comfy.check_comfy_online", return_value=False),
             mock.patch("fs.core.comfy.check_llm_online", return_value=False),
             mock.patch("fs.core.comfy.get_gpu_vram_stats", return_value={"gpu_name": "Test GPU", "vram_used_gb": 1.0, "vram_total_gb": 12.0, "vram_pct": 8}),
+            # First launch must not inherit SAM weights installed on the host.
+            mock.patch("fs.core.sam_wand._has_model_files", return_value=False),
             mock.patch("fs.core.sam_wand.preload_async"),
         ]
         for p in self._patches:
@@ -258,6 +260,69 @@ class TestBrowserE2E(unittest.TestCase):
         client.call("Page.enable")
         self._cdp = client
         return client
+
+    def test_editor_enhance_manual_edit_and_library_modifiers(self) -> None:
+        cdp = self._connect_cdp()
+        cdp.call("Page.navigate", {"url": f"http://127.0.0.1:{self._app_port}/"})
+        pill_rows = [{"id": "p421", "label": "Light", "text": "soft light"}]
+        slider_rows = [{
+            "id": "size", "label": "Size", "min": 0, "max": 2, "step": 1,
+            "default": 0, "steps": {"1": "big sign", "2": "large sign"},
+        }]
+        with (
+            mock.patch.object(pills, "load", return_value=pill_rows),
+            mock.patch.object(sliders, "load", return_value=slider_rows),
+            mock.patch("fs.core.enhancer.enhance_prompt", side_effect=[
+                "two blue cups", "two white cups", "manual blue sign",
+            ]) as enhance,
+        ):
+            result = cdp.eval_js("""
+            (async () => {
+              const el = id => document.getElementById(id);
+              const deadline = Date.now() + 8000;
+              while (!el('setup-dialog')?.open && Date.now() < deadline) {
+                await new Promise(resolve => setTimeout(resolve, 60));
+              }
+              document.querySelector('[data-action="welcome-close"]').click();
+              const { state } = await import('/js/state.js');
+              const { triggerEnhance, loadRecordInEditor, refreshEditCatalogs } = await import('/js/edit.js');
+              const setInput = (field, value) => {
+                field.value = value;
+                field.dispatchEvent(new Event('input', { bubbles: true }));
+              };
+              const final = el('final-prompt');
+              const result = [];
+              setInput(el('prompt-input'), 'Дві сині чашки');
+              for (const manual of [null, null, 'manual sign']) {
+                if (manual) setInput(final, manual);
+                Object.assign(state.system, { llm_ready: true, llm_online: true });
+                await triggerEnhance();
+                result.push(final.value);
+              }
+              await refreshEditCatalogs();
+              const pill = () => document.querySelector('[data-pill-id="p421"]');
+              const slider = () => document.querySelector('[data-slider-id="size"]');
+              pill().click();
+              setInput(slider(), 1);
+              result.push(final.value);
+              await loadRecordInEditor({
+                id: 'm4', prompt_raw: 'raw', prompt: final.value,
+                params: { base_prompt: 'manual blue sign', pills: ['p421'], sliders: { size: 1 } },
+              });
+              result.push(el('prompt-input').value, final.value);
+              pill().click();
+              setInput(slider(), 0);
+              result.push(final.value);
+              return result;
+            })()
+            """)
+        self.assertEqual([call.args[0] for call in enhance.call_args_list],
+                         ["Дві сині чашки", "Дві сині чашки", "manual sign"])
+        rendered = "manual blue sign, soft light, big sign"
+        self.assertEqual(result, [
+            "two blue cups", "two white cups", "manual blue sign",
+            rendered, "raw", rendered, "manual blue sign",
+        ])
 
     def test_canvas_replacement_undo_restores_mask_dimensions_and_source(self) -> None:
         cdp = self._connect_cdp()
