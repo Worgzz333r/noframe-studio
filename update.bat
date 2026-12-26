@@ -13,7 +13,7 @@ echo.
 
 set "FS_RUNNING="
 powershell -NoProfile -Command "if (Get-CimInstance Win32_Process -Filter \"Name LIKE 'python%%'\" | Where-Object { $_.CommandLine -match 'fs_tray\.py|app_comfy\.py' }) { exit 10 }"
-if errorlevel 10 set "FS_RUNNING=1"
+if "%ERRORLEVEL%"=="10" set "FS_RUNNING=1"
 if defined FS_RUNNING (
   echo [WARN] NoFrame Studio appears to be running ^(fs_tray.py / app_comfy.py^).
   echo        Please quit NoFrame Studio from the tray icon first so locked binaries can upgrade cleanly.

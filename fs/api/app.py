@@ -123,8 +123,8 @@ async def lifespan(_app: FastAPI):
         yield
     finally:
         ev.set()
-        ei.cancel_install("comfy")
-        ei.cancel_install("llm")
+        await asyncio.to_thread(ei.cancel_install, "comfy")
+        await asyncio.to_thread(ei.cancel_install, "llm")
         await asyncio.to_thread(dm.stop, 2.0)
         await asyncio.to_thread(jq.stop, 2.0)
         for t in (_stats_task, _cleanup_task):

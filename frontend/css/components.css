@@ -1389,3 +1389,23 @@
   background: var(--fs-field);
   border-color: var(--fs-line);
 }
+
+.fs-dl-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 9999px;
+  flex-shrink: 0;
+}
+.fs-dl-dot-active {
+  background: var(--fs-acc);
+  animation: pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+}
+.fs-dl-dot-err {
+  background: #fb7185;
+}
+.fs-dl-dot-warn {
+  background: #fbbf24;
+}
+.fs-dl-dot-ok {
+  background: #34d399;
+}

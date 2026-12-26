@@ -505,25 +505,33 @@ COMFY_REQUIRED_MODEL_FOLDERS: dict[str, tuple[str, ...]] = {
 }
 
 
-def find_comfy_model_file(base_dir: str, rel_folders: tuple[str, ...], filename: str) -> str | None:
-    """Locate a ComfyUI model file directly or recursively under rel_folders."""
+def find_comfy_model_file(
+    base_dir: str,
+    rel_folders: tuple[str, ...],
+    filename: str,
+    *,
+    recursive: bool = False,
+) -> str | None:
+    """Locate a ComfyUI model file by its exact relative path under rel_folders."""
     if not base_dir or not filename or not os.path.isdir(base_dir):
         return None
-    target = os.path.basename(filename).lower()
+    norm_name = filename.replace("\\", "/").lstrip("/")
+    target = os.path.basename(norm_name).lower()
     for rel in rel_folders:
         folder = os.path.join(base_dir, rel)
         if not os.path.isdir(folder):
             continue
-        direct = os.path.join(folder, filename)
+        direct = os.path.join(folder, norm_name.replace("/", os.sep))
         if os.path.isfile(direct):
             return direct
-        try:
-            for root, _dirs, files in os.walk(folder):
-                for fname in files:
-                    if fname.lower() == target:
-                        return os.path.join(root, fname)
-        except OSError:
-            continue
+        if recursive:
+            try:
+                for root, _dirs, files in os.walk(folder):
+                    for fname in files:
+                        if fname.lower() == target:
+                            return os.path.join(root, fname)
+            except OSError:
+                continue
     return None
 
 
@@ -723,7 +731,7 @@ def _sanitize_ui_setting(key: str, val: Any, fallback: Any) -> Any:
                 return float(fallback)
     if key == "pills":
         if isinstance(val, list):
-            return [str(x).strip() for x in val if isinstance(x, (str, int)) and str(x).strip()]
+            return [str(x).strip() for x in val if isinstance(x, (str, int)) and not isinstance(x, bool) and str(x).strip()]
         return list(fallback)
     if key == "sliders":
         if isinstance(val, dict):

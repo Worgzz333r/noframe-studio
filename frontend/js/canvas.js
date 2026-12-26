@@ -39,6 +39,7 @@ const S = {
   size: 64,
   tolerance: 32,
   maskEpoch: 0,
+  wandEpoch: 0,
   imageUid: '',
   sourceGenId: null,
   resultToCanvas: false,
@@ -1163,6 +1164,7 @@ function commitDirtyStroke(strokeSpec = null) {
 
   if (changed) {
     S.maskEpoch++;
+    S.wandEpoch++;
     pushUndoEntry({ kind: 'patch', x: bx, y: by, w: bw, h: bh, before, after });
   }
   commitMaskChange({ persist: true, maskOnly: true });
@@ -1199,6 +1201,7 @@ function undo() {
   if (!S.undo.length) return undoCanvasReplacement();
   if (samSession.active) cancelSamSession();
   S.maskEpoch++;
+  S.wandEpoch++;
   const entry = S.undo.pop();
   applyHistoryEntry(entry, true);
   S.redo.push(entry);
@@ -1209,6 +1212,7 @@ function redo() {
   if (!S.redo.length) return moveFrame(S.frameRedo, S.frameUndo);
   if (samSession.active) cancelSamSession();
   S.maskEpoch++;
+  S.wandEpoch++;
   const entry = S.redo.pop();
   applyHistoryEntry(entry, false);
   S.undo.push(entry);
@@ -2004,7 +2008,7 @@ function ensureWandWorker() {
       wandPending = Math.max(0, wandPending - 1);
       if (wandPending === 0) setWandBusy(false);
 
-      if (!S.hasImg || !S.alpha || msg.seq !== S.loadSeq || msg.maskEpoch !== S.maskEpoch) {
+      if (!S.hasImg || !S.alpha || msg.seq !== S.loadSeq || msg.wandEpoch !== S.wandEpoch) {
         return;
       }
       if (msg.reason === 'stale-image' && meta) {
@@ -2038,7 +2042,7 @@ function ensureWandWorker() {
       }
       wandWorker = null;
       for (const meta of pending) {
-        if (S.hasImg && S.alpha && meta.seq === S.loadSeq && meta.maskEpoch === S.maskEpoch) {
+        if (S.hasImg && S.alpha && meta.seq === S.loadSeq && meta.wandEpoch === S.wandEpoch) {
           magicWandSyncFallback(meta.ix, meta.iy, meta.subtract, meta.contiguous, meta.tolerance);
         }
       }
@@ -2090,6 +2094,7 @@ function magicWandWithWorkerOrSync(ix, iy, subtract = false) {
 
   const seq = S.loadSeq;
   const maskEpoch = S.maskEpoch;
+  const wandEpoch = S.wandEpoch;
   const reqId = ++wandReqSeq;
   const contiguous = true;
   const tolerance = S.tolerance;
@@ -2099,6 +2104,7 @@ function magicWandWithWorkerOrSync(ix, iy, subtract = false) {
     reqId,
     seq,
     maskEpoch,
+    wandEpoch,
     w: S.w,
     h: S.h,
     ix,
@@ -2117,7 +2123,7 @@ function magicWandWithWorkerOrSync(ix, iy, subtract = false) {
     transfer = [px.buffer];
   }
 
-  wandInFlightMeta.set(reqId, { ix, iy, subtract: Boolean(subtract), contiguous, tolerance, seq, maskEpoch });
+  wandInFlightMeta.set(reqId, { ix, iy, subtract: Boolean(subtract), contiguous, tolerance, seq, maskEpoch, wandEpoch });
   wandPending++;
   if (!wandBusyTimer) {
     wandBusyTimer = setTimeout(() => {
@@ -2143,6 +2149,7 @@ export function morphMask(radius = 2) {
   if (S.drawing) cancelActiveStroke();
   if (samSession.active) commitSamSession();
   S.maskEpoch++;
+  S.wandEpoch++;
   const w = S.w;
   const h = S.h;
   const total = w * h;
@@ -2203,6 +2210,7 @@ export function invertMask() {
   if (S.drawing) cancelActiveStroke();
   if (samSession.active) commitSamSession();
   S.maskEpoch++;
+  S.wandEpoch++;
   const total = S.w * S.h;
   const before = S.alpha.slice();
   const after = new Uint8Array(total);
@@ -2351,6 +2359,7 @@ function resetCanvasSurface(w, h, seq) {
   S.strokeSize = S.size;
   S.basePixelData = null;
   S.maskEpoch++;
+  S.wandEpoch++;
   clearWandWorkerImage();
   S.baseBlob = null;
   S.baseBlobPromise = null;
@@ -2398,6 +2407,7 @@ export async function loadCanvasMask(maskSource, { persist = true } = {}) {
     return false;
   }
   S.maskEpoch++;
+  S.wandEpoch++;
   pushUndoEntry({ kind: 'full', before, after: S.alpha.slice() });
   commitMaskChange({ persist, maskOnly: true });
   return true;
@@ -2407,6 +2417,7 @@ export function clearCanvasMask({ persist = true } = {}) {
   if (samSession.active) cancelSamSession();
   if (!S.hasImg || !S.alpha || (!S.hasMask && S.maskPixels === 0)) return false;
   S.maskEpoch++;
+  S.wandEpoch++;
   const before = S.alpha.slice();
   S.alpha.fill(0);
   S.maskPixels = 0;
@@ -2456,6 +2467,7 @@ export function clearCanvasAll({ persist = true, history = 'reset', sourceGenId 
   S.dirty = null;
   S.basePixelData = null;
   S.maskEpoch++;
+  S.wandEpoch++;
   cancelSamSession();
   clearWandWorkerImage();
   S.drawing = false;
@@ -3410,6 +3422,13 @@ function bindEvents() {
 
   window.addEventListener('blur', () => {
     if (S.drawing) cancelActiveStroke();
+    if (samSession.draggingBox || samSession.dragStart) {
+      samSession.dragStart = null;
+      samSession.dragCurrent = null;
+      samSession.dragAlt = false;
+      samSession.draggingBox = false;
+      renderSamOverlay();
+    }
     if (S.pan) {
       S.pan = null;
       S.panLast = null;

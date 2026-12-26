@@ -344,8 +344,10 @@ def complete_pill(
             refused = True
             new_snippet = ""
             continue
-        if new_snippet and not re.search(r"[\u4e00-\u9fff]", new_snippet):
-            break
+        if new_snippet and len(new_snippet) <= 300 and not re.search(r"[\u4e00-\u9fff]", new_snippet):
+            missing_meta = (not l_in and not filled.get("label")) or (not tip_in and not filled.get("tooltip"))
+            if not missing_meta or attempt == 1:
+                break
     if refused and not new_snippet:
         raise RuntimeError("LLM refused this request — edit manually or switch to an uncensored GGUF.")
     if not new_snippet or len(new_snippet) > 300 or re.search(r"[\u4e00-\u9fff]", new_snippet):
@@ -381,9 +383,17 @@ def complete_slider(
     def_key = sl_mod._key(def_num)
     neg_mild_to_strong = [sl_mod._key(v) for v in sorted((v for v in vals if v < def_num), reverse=True)]
     pos_mild_to_strong = [sl_mod._key(v) for v in sorted((v for v in vals if v > def_num))]
-    existing_steps = {
-        str(k): str(v).strip() for k, v in (steps or {}).items() if str(v or "").strip()
-    }
+    existing_steps: dict[str, str] = {}
+    for k, v in (steps or {}).items():
+        val = str(v or "").strip()
+        if not val:
+            continue
+        try:
+            norm_k = sl_mod._key(float(k))
+        except (TypeError, ValueError):
+            norm_k = str(k).strip()
+        if norm_k:
+            existing_steps[norm_k] = val
     missing_step_keys = [
         sl_mod._key(v)
         for v in vals
@@ -467,8 +477,19 @@ def complete_slider(
 
     merged_steps = dict(existing_steps)
     gen_steps = parsed.get("steps") if isinstance(parsed.get("steps"), dict) else {}
+    norm_gen_steps: dict[str, str] = {}
+    for k, v in gen_steps.items():
+        val = str(v or "").strip()
+        if not val:
+            continue
+        try:
+            norm_k = sl_mod._key(float(k))
+        except (TypeError, ValueError):
+            norm_k = str(k).strip()
+        if norm_k:
+            norm_gen_steps[norm_k] = val
     for k in missing_step_keys:
-        val = str(gen_steps.get(k) or "").strip()
+        val = norm_gen_steps.get(k, "")
         if val:
             merged_steps[k] = val
 
@@ -498,7 +519,7 @@ def _is_nudity_instruction(instruction: str) -> bool:
 
 
 _TEXT_INTENT_RE = re.compile(
-    r'(?:["\'«»][^"\'«»]{1,60}["\'«»]|\b(?:text|typography|lettering|logo|sign(?:board)?|caption|headline|banner|poster|watermark|subtitle|напис\w*|текст\w*|логотип\w*|вивіск\w*|шрифт\w*)\b)',
+    r'(?:["«][^"»]{1,60}["»]|(?<!\w)\'[^\']{1,60}\'(?!\w)|\b(?:text|typography|lettering|logo|sign(?:board)?|caption|headline|banner|poster|watermark|subtitle|напис\w*|текст\w*|логотип\w*|вивіск\w*|шрифт\w*)\b)',
     re.IGNORECASE,
 )
 _LIGHTING_INTENT_RE = re.compile(

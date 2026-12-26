@@ -837,11 +837,31 @@ def _is_dns_or_offline_error(exc: BaseException) -> bool:
     return any(tok in low for tok in ("11001", "getaddrinfo", "name or service not known", "10051", "10065"))
 
 
+def _replace_with_retry(src: str | Path, dst: str | Path, retries: int = 5, delay: float = 0.15) -> None:
+    """Replace destination file with short retries for transient Windows file locks."""
+    last_err: Exception | None = None
+    for attempt in range(retries):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError as exc:
+            last_err = exc
+            if attempt + 1 < retries:
+                time.sleep(delay * (attempt + 1))
+    if last_err is not None:
+        raise last_err
+
+
 def _is_retryable_download_error(exc: BaseException) -> bool:
     """Return True for transient network/HTTP errors that can safely resume from .part."""
     if isinstance(exc, urllib.error.HTTPError):
         return exc.code in _RETRYABLE_HTTP_CODES
-    if isinstance(exc, (http.client.HTTPException, urllib.error.URLError, TimeoutError, socket.timeout, ConnectionError)):
+    if isinstance(exc, urllib.error.URLError):
+        reason_str = str(exc.reason or "").lower()
+        if "only https://" in reason_str or "disallowed redirect" in reason_str or "insecure redirect" in reason_str:
+            return False
+        return True
+    if isinstance(exc, (http.client.HTTPException, TimeoutError, socket.timeout, ConnectionError)):
         return True
     if isinstance(exc, OSError):
         if isinstance(exc, (PermissionError, FileNotFoundError)):
@@ -2690,7 +2710,7 @@ class ModelDownloadManager:
                             )
                     if cancel_ev.is_set() or self._stop_event.is_set():
                         return ("aborted", cur_bytes, total_bytes)
-                    os.replace(part_path, dest_path)
+                    _replace_with_retry(part_path, dest_path)
                     final_total = total_bytes if total_bytes > 0 else cur_bytes
                     _log_dl(f"Done {os.path.basename(dest_path)} ({final_total} bytes)")
                     return ("ok", final_total, final_total)
@@ -2708,7 +2728,7 @@ class ModelDownloadManager:
                                 raise RuntimeError(
                                     "Integrity check failed (SHA256 mismatch) — corrupted partial file removed. Please retry."
                                 )
-                        os.replace(part_path, dest_path)
+                        _replace_with_retry(part_path, dest_path)
                         _log_dl(f"Done {os.path.basename(dest_path)} ({total_bytes} bytes)")
                         return ("ok", total_bytes, total_bytes)
                     self._remove_part_file_safe(part_path)
@@ -3696,7 +3716,7 @@ class ModelDownloadManager:
                 if cancel_ev.is_set() or self._stop_event.is_set():
                     return ("aborted", cur_bytes, total_bytes)
 
-                os.replace(part_path, dest_path)
+                _replace_with_retry(part_path, dest_path)
                 final_total = total_bytes if total_bytes > 0 else cur_bytes
                 _log_dl(f"Done {os.path.basename(dest_path)} ({final_total} bytes)")
                 return ("ok", final_total, final_total)

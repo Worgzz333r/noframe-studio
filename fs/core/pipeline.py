@@ -1225,7 +1225,7 @@ def build_regenerate_spec(gen_id: str) -> tuple[dict[str, Any], dict[str, str | 
             if isinstance(norm.get("sliders"), dict)
             else {
                 str(sl["id"]): val
-                for sl, val in zip(sliders_mod.load(), norm.get("sliders") or [])
+                for sl, val in zip(sliders_mod.visible(sliders_mod.load()), norm.get("sliders") or [])
                 if isinstance(sl, dict) and sl.get("id")
             }
             if isinstance(norm.get("sliders"), list)

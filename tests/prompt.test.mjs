@@ -79,3 +79,13 @@ test('known add-ons can be removed after reload, while legacy text is preserved'
   const modifiersOnly = JSON.parse(JSON.stringify(compose('', [2])));
   assert.equal(compose(promptBase(modifiersOnly.rendered, modifiersOnly)).rendered, '');
 });
+
+test('clearing Final Prompt deactivates appended pills and sliders', () => {
+  const ids = new Set([2]);
+  const values = { size: 1 };
+  const previous = compose('red coat', [2], 1);
+  const next = editComposition('', previous, pills, ids, sliders, values);
+  assert.equal(next, null);
+  assert.equal(ids.size, 0);
+  assert.deepEqual(values, {});
+});

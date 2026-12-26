@@ -268,7 +268,11 @@ def update(sliders_list: list[dict[str, Any]], sid: str, **fields: Any) -> list[
     hit = False
     for sl in sliders_list:
         if sl["id"] == sid:
-            sl = {**sl, **trimmed}
+            merged = {**sl, **trimmed}
+            valid_keys = {_key(v) for v in scale_vals(merged)}
+            if isinstance(merged.get("steps"), dict):
+                merged["steps"] = {k: v for k, v in merged["steps"].items() if k in valid_keys}
+            sl = merged
             hit = True
         out.append(sl)
     if not hit:

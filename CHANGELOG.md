@@ -10,6 +10,7 @@ All notable changes to **NoFrame Studio** are documented in this file.
 - The editor guides you through setup and generation based on engine and model readiness.
 - Single-pass multilingual Prompt Enhancer preserves verbatim quoted inscriptions (including CJK), flexible prose measurements, and `#refN` attribute bindings across EN, UK, PL, DE, ES, and mixed-language prompts without introducing unrequested reference attributes.
 - Stability fixes: SSE reconnect recovery (`last_done` snapshot), stopping recovered queue jobs when ComfyUI is offline, model download destination refresh after folder changes, ComfyUI Python validation before model downloads, `mmproj` filename validation for custom GGUF downloads, auth-requeue loop handling in the chunked downloader, readable API error messages, Windows Reveal in Explorer paths with spaces, history retention after confirmed `output_dir` changes, and tray `Stop All` port tracking.
+- Additional audit hardening: non-blocking install cancellation on shutdown, clearing `#final-prompt` deactivates appended pills/sliders, CSS dot colors for download status, rapid Color Magic Wand click handling (`wandEpoch`), re-reading prompts after service startup waits, ComfyUI check before `Regenerate`, Studio autocomplete validation/key normalization, strict relative subfolder model matching, EXIF orientation preservation in Library copies, downloader `os.replace` retries, log trimming, and strict input validation (`bool`/non-finite dimensions).
 
 ## [0.1.0-beta.2]
 

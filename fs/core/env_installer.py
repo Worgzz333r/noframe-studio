@@ -373,6 +373,21 @@ def _resolve_allowed_download_url(url: str, timeout: float = 15.0) -> str:
         return url
 
 
+def _replace_with_retry(src: str | Path, dst: str | Path, retries: int = 5, delay: float = 0.15) -> None:
+    """Replace destination file with short retries for transient Windows file locks."""
+    last_err: Exception | None = None
+    for attempt in range(retries):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError as exc:
+            last_err = exc
+            if attempt + 1 < retries:
+                time.sleep(delay * (attempt + 1))
+    if last_err is not None:
+        raise last_err
+
+
 def _download_file_resumable_curl(
     curl_exe: str,
     url: str,
@@ -520,14 +535,14 @@ def _download_file_resumable_curl(
                         raise InterruptedError("Cancelled")
                     continue
                 on_progress(cur_bytes, total)
-                os.replace(part_path, dest_path)
+                _replace_with_retry(part_path, dest_path)
                 return True
 
             http_code = _parse_curl_http_error_code(stderr_clean) if rc == 22 else None
             if rc == 33 or (rc == 22 and http_code == 416):
                 if start_offset > 0 and total > 0 and start_offset == total and part_path.is_file():
                     on_progress(total, total)
-                    os.replace(part_path, dest_path)
+                    _replace_with_retry(part_path, dest_path)
                     return True
                 part_path.unlink(missing_ok=True)
                 error_attempts += 1
@@ -668,7 +683,7 @@ def _download_file_resumable_urllib(
                 raise OSError(f"Incomplete download ({downloaded}/{total} bytes)")
 
             on_progress(downloaded, total)
-            os.replace(part_path, dest_path)
+            _replace_with_retry(part_path, dest_path)
             return
         except InterruptedError:
             raise
@@ -1605,6 +1620,7 @@ class EnvInstaller:
         key = str(target or "").strip().lower()
         resp_to_close = None
         proc_to_kill = None
+        main_proc = None
         finished_early = False
         with self._lock:
             job = self._jobs.get(key)
@@ -1616,9 +1632,7 @@ class EnvInstaller:
                 with _ACTIVE_RESPS_LOCK:
                     resp_to_close = _ACTIVE_RESPS_BY_EVENT.pop(id(ev), None)
                     proc_to_kill = _ACTIVE_PROCS_BY_EVENT.pop(id(ev), None)
-            proc = self._procs.get(key)
-            if proc and proc.poll() is None:
-                _kill_proc_tree(proc)
+            main_proc = self._procs.get(key)
             if job.get("status") == "running":
                 t = self._threads.get(key)
                 if t is not None and t.is_alive():
@@ -1629,6 +1643,8 @@ class EnvInstaller:
                     finished_early = True
                 job["updated_at"] = time.time()
             snap = dict(job)
+        if main_proc and main_proc.poll() is None:
+            _kill_proc_tree(main_proc)
         if resp_to_close is not None:
             _close_response_soft(resp_to_close)
         if proc_to_kill is not None:

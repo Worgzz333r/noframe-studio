@@ -1185,14 +1185,19 @@ class TestAuditRegressions(unittest.TestCase):
             abs_clip.write_text("clip", encoding="utf-8")
             self.assertEqual(config.missing_comfy_models(str(cdir)), ["unet", "vae"])
 
-        # Nested subfolder match + all relative files present
+        # Nested subfolder file requires matching relative path (ComfyUI rejects bare/wrong-folder names)
         (cdir / "models" / "diffusion_models" / "sub" / "u.safetensors").write_text("u", encoding="utf-8")
         (cdir / "models" / "text_encoders" / "c.safetensors").write_text("c", encoding="utf-8")
         (cdir / "models" / "vae" / "v.safetensors").write_text("v", encoding="utf-8")
-        self.assertEqual(config.missing_comfy_models(str(cdir)), [])
+        self.assertEqual(config.missing_comfy_models(str(cdir)), ["unet"])
 
-        # Subfolder-prefixed config value matches via basename in os.walk
-        r_sub = self.client.put("/api/config", headers=HEADERS, json={"comfy_unet": "other/u.safetensors"})
+        # Wrong subfolder-prefixed config value is reported missing
+        r_wrong = self.client.put("/api/config", headers=HEADERS, json={"comfy_unet": "other/u.safetensors"})
+        self.assertEqual(r_wrong.status_code, 200)
+        self.assertEqual(config.missing_comfy_models(str(cdir)), ["unet"])
+
+        # Exact relative subfolder path matches
+        r_sub = self.client.put("/api/config", headers=HEADERS, json={"comfy_unet": "sub/u.safetensors"})
         self.assertEqual(r_sub.status_code, 200)
         self.assertEqual(config.missing_comfy_models(str(cdir)), [])
 
@@ -1618,8 +1623,112 @@ class TestBeta3AuditFixes(unittest.TestCase):
                 res = routes_library.post_library_reveal("rec1", kind="out")
             self.assertTrue(res["ok"])
             popen.assert_called_once()
+            import os
             cmd = popen.call_args.args[0]
-            self.assertEqual(cmd, ["explorer", "/select,", str(spaced.resolve())])
+            self.assertEqual(cmd, ["explorer", "/select,", os.path.normpath(str(spaced))])
+
+    def test_medium_and_low_audit_fixes(self) -> None:
+        from fs.core import comfy, env_installer, models_manager, pipeline
+
+        # M9: _TEXT_INTENT_RE does not trigger on two apostrophes
+        self.assertEqual(enhancer._detect_edit_intent("Change the woman's friend's mood to happy"), "general")
+        self.assertEqual(enhancer._detect_edit_intent("Add text 'OPEN' on the sign"), "text")
+
+        # M9: complete_slider normalizes non-canonical numeric keys
+        with (
+            mock.patch.object(enhancer, "ensure_sidecar"),
+            mock.patch.object(
+                enhancer.comfy,
+                "api",
+                return_value={"choices": [{"message": {"content": '{"tip":"t","steps":{"+1":"warmer","1.0":"warmer","-1.0":"cooler"},"lock":"l","uc":"u"}'}}]},
+            ),
+        ):
+            out = enhancer.complete_slider(label="Warmth", min_val=-1, max_val=1, step=1, default=0, steps={"+1": "user warm"})
+        self.assertEqual(out["steps"]["1"], "user warm")
+        self.assertEqual(out["steps"]["-1"], "cooler")
+
+        # M9: complete_pill retries when first snippet exceeds 300 chars
+        long_snip = "x" * 310
+        with (
+            mock.patch.object(enhancer, "ensure_sidecar"),
+            mock.patch.object(
+                enhancer.comfy,
+                "api",
+                side_effect=[
+                    {"choices": [{"message": {"content": f"LABEL: L\nSNIPPET: {long_snip}\nTOOLTIP: T"}}]},
+                    {"choices": [{"message": {"content": "LABEL: L\nSNIPPET: clean snippet\nTOOLTIP: T"}}]},
+                ],
+            ) as api_mock,
+        ):
+            p_out = enhancer.complete_pill(label="Glow")
+        self.assertEqual(p_out["text"], "clean snippet")
+        self.assertEqual(api_mock.call_count, 2)
+
+        # M13: find_comfy_model_file does not falsely match bare basename in nested subfolder by default
+        with tempfile.TemporaryDirectory() as tmp:
+            nested = Path(tmp) / "models" / "diffusion_models" / "sub"
+            nested.mkdir(parents=True)
+            (nested / "qwen.safetensors").write_bytes(b"x")
+            self.assertIsNone(config.find_comfy_model_file(tmp, ("models/diffusion_models",), "qwen.safetensors"))
+            self.assertIsNotNone(config.find_comfy_model_file(tmp, ("models/diffusion_models",), "sub/qwen.safetensors"))
+            self.assertIsNotNone(config.find_comfy_model_file(tmp, ("models/diffusion_models",), "qwen.safetensors", recursive=True))
+
+        # M14: _save_image_copy transposes EXIF-rotated JPEG
+        with tempfile.TemporaryDirectory() as tmp:
+            src_jpg = Path(tmp) / "rot.jpg"
+            im = Image.new("RGB", (20, 10), (10, 20, 30))
+            exif = Image.Exif()
+            exif[274] = 6  # rotate 90 CW -> transposed size (10, 20)
+            im.save(src_jpg, format="JPEG", exif=exif)
+            saved = history._save_image_copy(str(src_jpg), Path(tmp) / "out", "rot", fmt="png")
+            with Image.open(saved) as out_im:
+                self.assertEqual(out_im.size, (10, 20))
+
+        # M14: build_regenerate_spec maps legacy list sliders against visible()
+        loaded = [
+            {"id": "hidden_sl", "hidden": True, "min": -1, "max": 1, "step": 1, "default": 0, "steps": {}},
+            {"id": "vis_sl", "hidden": False, "min": -1, "max": 1, "step": 1, "default": 0, "steps": {"1": "bright"}},
+        ]
+        with (
+            mock.patch.object(sliders, "load", return_value=loaded),
+            mock.patch.object(history, "get_record", return_value={"id": "g1", "prompt": "p", "params": {"sliders": [1]}}),
+        ):
+            regen_params, _regen_files = pipeline.build_regenerate_spec("g1")
+        self.assertEqual(regen_params["sliders"], {"vis_sl": 1})
+
+        # M15: _is_retryable_download_error rejects insecure redirect URLError
+        import urllib.error
+        self.assertFalse(models_manager._is_retryable_download_error(urllib.error.URLError("Only https:// redirects allowed")))
+        self.assertTrue(models_manager._is_retryable_download_error(urllib.error.URLError("temporary network reset")))
+
+        # L5: _set_progress does not overwrite Stopping… phase
+        with tempfile.TemporaryDirectory() as tmp:
+            q = queue_mod.JobQueue(jobs_file=Path(tmp) / "j.json", staging_root=Path(tmp) / "s", ws_factory=lambda _u, _t: None)
+            try:
+                q._stop_requested = True
+                q._phase = "Stopping…"
+                q._set_progress(phase="Sampling", pct=50)
+                self.assertEqual(q._phase, "Stopping…")
+            finally:
+                q.stop(timeout=2.0)
+
+        # L6: fit_dimensions handles inf/nan safely & pills reject bool
+        self.assertEqual(comfy.fit_dimensions(0, 0, resolution="inf"), (1024, 1024))
+        self.assertEqual(comfy.fit_dimensions(512, 512, resolution="nan"), (512, 512))
+        self.assertEqual(config._sanitize_ui_setting("pills", ["p1", True, False, 2], []), ["p1", "2"])
+
+        # L11: sliders.update() prunes out-of-range steps keys
+        sl_list = [{
+            "id": "s1", "label": "S", "tip": "", "cat": "General",
+            "min": -2, "max": 2, "step": 1, "default": 0,
+            "steps": {"-2": "a", "-1": "b", "1": "c", "2": "d"}, "lock": "", "uc": "", "hidden": False,
+        }]
+        updated = sliders.update(sl_list, "s1", min=-1, max=1, step=1)
+        self.assertEqual(set(updated[0]["steps"].keys()), {"-1", "1"})
+
+        # M1: cancel_install returns cleanly without holding lock across _kill_proc_tree
+        ei = env_installer.EnvInstaller()
+        self.assertIsNone(ei.cancel_install("comfy"))
 
 
 if __name__ == "__main__":

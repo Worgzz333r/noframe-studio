@@ -206,7 +206,7 @@ def _run_enhance_sync(
     if raw_pills is None:
         pill_ids: list[str] = []
     elif isinstance(raw_pills, list):
-        pill_ids = [str(x).strip() for x in raw_pills if isinstance(x, (str, int)) and str(x).strip()]
+        pill_ids = [str(x).strip() for x in raw_pills if isinstance(x, (str, int)) and not isinstance(x, bool) and str(x).strip()]
     else:
         raise ValueError("pills must be a list of pill IDs")
 
@@ -517,7 +517,7 @@ async def post_wand_encode(
     try:
         res = await asyncio.to_thread(sam_wand.encode_image, data, image_key, orig_w, orig_h)
         return res
-    except (ValueError, UnidentifiedImageError, _PILImage.DecompressionBombError):
+    except (ValueError, OSError, UnidentifiedImageError, _PILImage.DecompressionBombError):
         return JSONResponse({"error": "invalid_image"}, status_code=400)
     except Exception as exc:
         log.warning("SAM encode failed: %s", exc)

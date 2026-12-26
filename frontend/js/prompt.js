@@ -19,7 +19,26 @@ export function promptBase(value, previous) {
 // Only consider phrases known to have been appended to the previous base.
 export function editComposition(value, previous, pills, activeIds, sliders, values) {
   const rendered = value.trim();
-  if (!rendered) return null;
+  if (!rendered) {
+    if (previous) {
+      const composed = composePrompt(previous.base, pills, activeIds, sliders, values);
+      const additions = previous.additions ?? (composed.rendered === previous.rendered ? composed.additions : []);
+      const hasAdded = (phrase) => {
+        const text = String(phrase || '').replace(/^[\s,.]+|[\s,.]+$/g, '');
+        return Boolean(text && additions.includes(text));
+      };
+      for (const pill of pills) {
+        if (activeIds.has(pill.id) && hasAdded(pill.text)) activeIds.delete(pill.id);
+      }
+      for (const slider of sliders) {
+        const step = values[slider.id];
+        if (step != null && (hasAdded(slider.steps?.[sliderKey(step)]) || hasAdded(slider.lock))) {
+          delete values[slider.id];
+        }
+      }
+    }
+    return null;
+  }
   if (!previous) return { base: rendered, rendered, additions: [] };
   if (rendered === previous.rendered) return previous;
 

@@ -143,7 +143,11 @@ def cleanup_temp_and_logs() -> int:
 
     c_in = config.comfy_input()
     if os.path.isdir(c_in):
-        for fn in os.listdir(c_in):
+        try:
+            entries = os.listdir(c_in)
+        except OSError:
+            entries = []
+        for fn in entries:
             if fn.startswith("edit_"):
                 p = os.path.join(c_in, fn)
                 if os.path.isfile(p) and _old(p, FS_TMP_DAYS):
@@ -152,6 +156,29 @@ def cleanup_temp_and_logs() -> int:
                         removed += 1
                     except OSError:
                         pass
+
+    logs_dir = config.ROOT_DIR / "logs"
+    if logs_dir.is_dir():
+        max_bytes = 10 * 1024 * 1024
+        keep_tail = 1 * 1024 * 1024
+        try:
+            log_entries = list(logs_dir.iterdir())
+        except OSError:
+            log_entries = []
+        for lp in log_entries:
+            if not lp.is_file() or lp.suffix.lower() not in (".log", ".txt"):
+                continue
+            try:
+                st = lp.stat()
+                if st.st_size > max_bytes:
+                    with lp.open("rb") as f:
+                        f.seek(max(0, st.st_size - keep_tail))
+                        tail = f.read()
+                    with lp.open("wb") as f:
+                        f.write(tail)
+                    removed += 1
+            except OSError:
+                pass
 
     return removed
 
@@ -316,18 +343,21 @@ def _save_image_copy(src: str | None, folder: Path, base: str, suffix: str = "",
     ext = ".webp" if use_webp else ".png"
     dst = folder / f"{base}{suffix}{ext}"
     if use_webp:
-        from PIL import Image
+        from PIL import Image, ImageOps
 
         with Image.open(src) as im:
-            im.save(dst, format="WEBP", quality=95)
+            oriented = ImageOps.exif_transpose(im)
+            oriented.save(dst, format="WEBP", quality=95)
     else:
-        from PIL import Image
+        from PIL import Image, ImageOps
 
         with Image.open(src) as im:
-            if (im.format or "").upper() == "PNG":
+            orientation = im.getexif().get(274, 1)
+            if (im.format or "").upper() == "PNG" and orientation in (None, 1):
                 shutil.copyfile(src, dst)
             else:
-                out_im = im if im.mode in ("1", "L", "LA", "P", "RGB", "RGBA", "I", "I;16") else im.convert("RGB")
+                oriented = ImageOps.exif_transpose(im)
+                out_im = oriented if oriented.mode in ("1", "L", "LA", "P", "RGB", "RGBA", "I", "I;16") else oriented.convert("RGB")
                 out_im.save(dst, format="PNG")
     return str(dst)
 

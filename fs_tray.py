@@ -2133,6 +2133,8 @@ if __name__ == "__main__":
     _TRAY_MUTEX_HANDLE = _tray_mutex
     if _k32 and not _tray_mutex:
         from_bat = os.environ.get("FS_STARTUP_BROWSER") == "1" and not want_splash
+        if want_splash:
+            os.environ.pop("FS_STARTUP_BROWSER", None)
         # 1. If NoFrame UI is already serving on UI_PORT — focus it without duplicating tabs.
         if _is_noframe_ui_alive(UI_PORT):
             if not from_bat:

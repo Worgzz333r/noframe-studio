@@ -6,6 +6,7 @@ import { closeAllDropdowns, esc, showToast, formatDuration, copyImageUrlToClipbo
 import { state } from './state.js';
 import { openLightbox, openPairCompare, isViewerOpen, getViewerMode } from './viewer.js';
 import { sendImageToCanvas, sendMaskToCanvas, loadRecordInEditor } from './edit.js';
+import { ensureComfyBackendOrPrompt } from './settings.js';
 
 let items = [];
 let totalFiltered = 0;
@@ -1087,6 +1088,16 @@ export async function handleLibraryAction(action, el, ev) {
         showToast('Select a generation first to regenerate', 'info', 2000);
         return;
       }
+      const comfyCheck = await ensureComfyBackendOrPrompt({
+        actionLabel: 'regenerate this image',
+        confirmLabel: 'Start & Regenerate',
+      });
+      if (!comfyCheck?.ready) {
+        if (!comfyCheck?.cancelled) {
+          showToast(comfyCheck?.error || 'ComfyUI is offline', 'err', 3500);
+        }
+        return;
+      }
       const btn = el;
       const svg = btn?.querySelector('svg');
       if (btn) {
@@ -1110,7 +1121,7 @@ export async function handleLibraryAction(action, el, ev) {
         );
       } catch (err) {
         if (err.status === 409) {
-          showToast('Cannot regenerate: original reference file was deleted from disk', 'err', 4200);
+          showToast(err.message || 'Cannot regenerate: original input file was deleted from disk', 'err', 4200);
         } else {
           showToast(`Regenerate failed: ${err.message}`, 'err', 3500);
         }
@@ -1141,9 +1152,13 @@ export async function handleLibraryAction(action, el, ev) {
     case 'lib-reveal': {
       if (!activeDetail?.id) return;
       const kind = activeDetail?.urls?.[activeStage] ? activeStage : 'out';
-      await apiFetch(`/api/library/${encodeURIComponent(activeDetail.id)}/reveal?kind=${encodeURIComponent(kind)}`, {
-        method: 'POST',
-      });
+      try {
+        await apiFetch(`/api/library/${encodeURIComponent(activeDetail.id)}/reveal?kind=${encodeURIComponent(kind)}`, {
+          method: 'POST',
+        });
+      } catch (err) {
+        showToast(`Reveal failed: ${err.message}`, 'err', 3000);
+      }
       return;
     }
 

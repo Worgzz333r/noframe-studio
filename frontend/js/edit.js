@@ -364,7 +364,7 @@ function updateAccordionSummaries() {
   const cv = getCanvasState();
   if (promoteHint) {
     syncPromptHint();
-    promoteHint.classList.toggle('hidden', Boolean(cv.hasImage || !refs.ref2.blob));
+    promoteHint.classList.toggle('hidden', Boolean(cv.hasImage || (!refs.ref2.blob && !refs.ref3.blob)));
   }
 
   const refChipsBar = document.getElementById('prompt-ref-chips');
@@ -1837,6 +1837,15 @@ export async function triggerEnhance() {
     return;
   }
 
+  const freshPromptText = document.getElementById('prompt-input')?.value || '';
+  const freshFinalRaw = document.getElementById('final-prompt')?.value || '';
+  const freshEffectiveFinal = getEffectiveEnhanceFinal(freshPromptText, freshFinalRaw);
+  if (!freshPromptText.trim() && !freshEffectiveFinal) {
+    restoreIdleOrLastStatus();
+    syncEnhanceButtonState();
+    return;
+  }
+
   enhanceCancelled = false;
   enhancing = true;
   enhanceAbortController = new AbortController();
@@ -1848,8 +1857,8 @@ export async function triggerEnhance() {
 
   try {
     const params = {
-      prompt: promptText,
-      final_prompt: effectiveFinal,
+      prompt: freshPromptText,
+      final_prompt: freshEffectiveFinal,
       enhancer_mode: currentSettings.enhancer_mode || 'balanced',
       pills: Array.from(activePillIds),
       sliders: { ...sliderValues },
@@ -1929,6 +1938,9 @@ export async function triggerGenerate() {
   const btn = document.getElementById('btn-generate');
   generatePreparing = true;
   if (btn) btn.disabled = true;
+  let submitPromptText = promptText;
+  let submitFinalText = finalText;
+  let submitAutoEnhance = effectiveAutoEnhance;
   try {
     const comfyCheck = await ensureComfyBackendOrPrompt({
       actionLabel: 'generate with Qwen',
@@ -1943,7 +1955,11 @@ export async function triggerGenerate() {
       }
       return;
     }
-    if (willAutoEnhance) {
+    submitPromptText = document.getElementById('prompt-input')?.value || '';
+    submitFinalText = document.getElementById('final-prompt')?.value || '';
+    submitAutoEnhance = Boolean(currentSettings.auto_enhance && !isLlmBlocked());
+    const needsAutoEnhanceNow = Boolean(submitAutoEnhance && submitPromptText.trim() && !submitFinalText.trim());
+    if (willAutoEnhance || needsAutoEnhanceNow) {
       const llmCheck = await ensureLlmSidecarOrPrompt({
         actionLabel: 'run Auto-enhance before generating (or cancel and turn off Auto-enhance)',
         confirmLabel: 'Start & Generate',
@@ -1957,6 +1973,9 @@ export async function triggerGenerate() {
         }
         return;
       }
+      submitPromptText = document.getElementById('prompt-input')?.value || '';
+      submitFinalText = document.getElementById('final-prompt')?.value || '';
+      submitAutoEnhance = Boolean(currentSettings.auto_enhance && !isLlmBlocked());
     }
   } finally {
     generatePreparing = false;
@@ -1974,10 +1993,10 @@ export async function triggerGenerate() {
     const seedNum = Number.isFinite(parsedSeed) && parsedSeed >= 0 ? Math.trunc(parsedSeed) : -1;
 
     const params = {
-      prompt: promptText,
-      final_prompt: finalText,
-      base_prompt: promptBase(finalText, finalComposition),
-      auto_enhance: effectiveAutoEnhance,
+      prompt: submitPromptText,
+      final_prompt: submitFinalText,
+      base_prompt: promptBase(submitFinalText, finalComposition),
+      auto_enhance: submitAutoEnhance,
       enhancer_mode: currentSettings.enhancer_mode || 'balanced',
       mask_crop: Boolean(currentSettings.mask_crop),
       upscale: Boolean(currentSettings.upscale),
@@ -2412,7 +2431,11 @@ export async function handleEditAction(action, el, ev) {
       return;
     case 'edit-result-reveal':
       if (lastResult?.genId) {
-        await apiFetch(`/api/library/${encodeURIComponent(lastResult.genId)}/reveal?kind=out`, { method: 'POST' });
+        try {
+          await apiFetch(`/api/library/${encodeURIComponent(lastResult.genId)}/reveal?kind=out`, { method: 'POST' });
+        } catch (err) {
+          showToast(`Reveal failed: ${err.message}`, 'err', 3000);
+        }
       }
       return;
     case 'edit-result-clear':
@@ -2458,6 +2481,8 @@ export async function handleEditAction(action, el, ev) {
     case 'edit-reuse-seed':
       if (lastResult?.seed !== undefined && lastResult?.seed !== null) {
         currentSettings.seed = Math.trunc(Number(lastResult.seed));
+        const inp = document.getElementById('input-seed');
+        if (inp) inp.value = String(currentSettings.seed);
         updateAccordionSummaries();
         scheduleSettingsSave();
         showToast(`Seed ${currentSettings.seed} locked`, 'ok', 2000);

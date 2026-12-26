@@ -1234,12 +1234,12 @@ function updateDownloadsSummaryBar(items) {
 
   if (barDot) {
     barDot.className = primary
-      ? 'w-2 h-2 rounded-full bg-[var(--fs-acc)] animate-pulse shrink-0'
+      ? 'fs-dl-dot fs-dl-dot-active'
       : errCnt
-        ? 'w-2 h-2 rounded-full bg-rose-400 shrink-0'
+        ? 'fs-dl-dot fs-dl-dot-err'
         : pausedCnt
-          ? 'w-2 h-2 rounded-full bg-amber-400 shrink-0'
-          : 'w-2 h-2 rounded-full bg-emerald-400 shrink-0';
+          ? 'fs-dl-dot fs-dl-dot-warn'
+          : 'fs-dl-dot fs-dl-dot-ok';
   }
 
   if (barSummary) {
@@ -2966,6 +2966,7 @@ export async function ensureLlmSidecarOrPrompt({
     return { ready: false, cancelled: true };
   }
 
+  const prevErr = sysStatus?.service_errors?.llm || lastPreflightData?.service_errors?.llm || '';
   try {
     await apiFetch('/api/system/service/llm/start', { method: 'POST' });
   } catch (err) {
@@ -2989,7 +2990,7 @@ export async function ensureLlmSidecarOrPrompt({
         showToast('LLM Sidecar is online', 'ok', 2000);
         return { ready: true, started: true };
       }
-      if (st?.service_errors?.llm) {
+      if (st?.service_errors?.llm && st.service_errors.llm !== prevErr) {
         showToast(`LLM Sidecar failed to start: ${st.service_errors.llm}`, 'err', 5000);
         return { ready: false, error: st.service_errors.llm };
       }

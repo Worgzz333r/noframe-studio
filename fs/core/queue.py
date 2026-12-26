@@ -785,8 +785,11 @@ class JobQueue:
         changed = False
         with self._lock:
             if phase is not None and phase != self._phase:
-                self._phase = phase
-                changed = True
+                if self._stop_requested and not phase.startswith(("Stopping", "Waiting for older ComfyUI")):
+                    pass
+                else:
+                    self._phase = phase
+                    changed = True
             if pct is not None and pct != self._progress_pct:
                 self._progress_pct = max(0, min(100, int(pct)))
                 changed = True
@@ -894,7 +897,8 @@ class JobQueue:
                     else job
                 )
                 if self._uses_default_ws and batch_auto and not has_manual_final and not cached_batch_prompt:
-                    comfy.free_vram_if_low_headroom()
+                    if str((job_for_submit.get("params") or {}).get("prompt") or "").strip() or str((job_for_submit.get("params") or {}).get("final_prompt") or "").strip():
+                        comfy.free_vram_if_low_headroom()
                 ctx = pipeline.prepare_and_submit(
                     job_for_submit,
                     client_id=self.client_id,

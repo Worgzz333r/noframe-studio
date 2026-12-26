@@ -349,8 +349,9 @@ def fit_dimensions(
             target = 1024
         else:
             try:
-                target = int(float(raw))
-            except (TypeError, ValueError):
+                fval = float(raw)
+                target = int(fval) if math.isfinite(fval) else 1024
+            except (TypeError, ValueError, OverflowError):
                 target = 1024
         side = max(min_side, min(original_max_side, round(target / multiple) * multiple))
         return side, side
@@ -365,8 +366,9 @@ def fit_dimensions(
         target = 1024
     else:
         try:
-            target = int(float(raw))
-        except (TypeError, ValueError):
+            fval = float(raw)
+            target = int(fval) if math.isfinite(fval) else 1024
+        except (TypeError, ValueError, OverflowError):
             target = 1024
     target = max(min_side, min(original_max_side, target))
     scale = min(
