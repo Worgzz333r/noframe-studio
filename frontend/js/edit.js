@@ -97,6 +97,7 @@ const refs = {
 };
 
 let pendingActiveJobId = null;
+let pendingActiveJobStartedAt = null;
 let lastResult = null; // { genId, outUrl, rawUrl, refUrl, seed, elapsedS }
 let lastUsedPrompt = '';
 let enhancing = false;
@@ -1583,7 +1584,12 @@ export function onEditQueueState(q) {
   if (!q) return;
 
   if (q.running && q.current_job) {
-    pendingActiveJobId = q.current_job.job_id || pendingActiveJobId;
+    if (q.current_job.job_id && q.current_job.job_id !== pendingActiveJobId) {
+      pendingActiveJobId = q.current_job.job_id;
+      pendingActiveJobStartedAt = q.current_job.started_at
+        ? Number(q.current_job.started_at) * 1000
+        : Date.now();
+    }
     if (q.current_job.prompt && q.current_job.prompt !== lastUsedPrompt) {
       lastUsedPrompt = q.current_job.prompt;
       renderLastPromptBox();
@@ -1623,6 +1629,7 @@ export function onEditJobDone(ev) {
   if (!ev || !ev.out_url) return;
   clearLivePreview();
   pendingActiveJobId = null;
+  pendingActiveJobStartedAt = null;
   lastResult = {
     genId: ev.gen_id,
     outUrl: ev.out_url,
@@ -1648,6 +1655,7 @@ export function onEditJobError(ev) {
   if (!ev) return;
   clearLivePreview();
   pendingActiveJobId = null;
+  pendingActiveJobStartedAt = null;
   syncGenerateButtonState();
   if (ev.interrupted) {
     renderStatusRow('idle', 'Generation stopped', 'stopped');
@@ -1673,7 +1681,7 @@ export async function onEditSseReconnected() {
     const lib = await apiFetch('/api/library?limit=1');
     const latest = lib?.items?.[0];
     const latestTs = latest?.ts ? Date.parse(String(latest.ts).replace(' ', 'T')) : NaN;
-    const isFreshAfterStart = Number.isFinite(latestTs) && typeof genStartedAt === 'number' && latestTs >= genStartedAt - 5000;
+    const isFreshAfterStart = Number.isFinite(latestTs) && typeof pendingActiveJobStartedAt === 'number' && latestTs >= pendingActiveJobStartedAt - 5000;
     const targetId = lastDoneId || (latest?.id && latest.id !== lastResult?.genId && isFreshAfterStart ? latest.id : null);
     if (targetId) {
       const detail = await apiFetch(`/api/library/${encodeURIComponent(targetId)}`);
@@ -1692,6 +1700,7 @@ export async function onEditSseReconnected() {
       }
     }
     pendingActiveJobId = null;
+    pendingActiveJobStartedAt = null;
   } catch (err) {
     console.warn('[edit sse resync]', err);
   }

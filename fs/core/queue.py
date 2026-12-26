@@ -339,6 +339,7 @@ class JobQueue:
                 "paused": self._paused,
                 "finishing_current": bool(self._paused and has_current),
                 "current_job": self._serialize_job_summary(self._current) if has_current else None,
+                "last_done": dict(self._last_done) if self._last_done else None,
                 "progress_pct": self._progress_pct if has_current else 0,
                 "phase": self._phase if has_current else "",
                 "items": [
@@ -1106,7 +1107,8 @@ class JobQueue:
                         and "timed out" not in str(exc).lower()
                     )
                     if is_conn_err and was_recovered:
-                        self._set_progress(phase="Waiting for ComfyUI")
+                        if not self._stop_requested:
+                            self._set_progress(phase="Waiting for ComfyUI")
                     else:
                         consecutive_finish_errors += 1
                         print(f"[QUEUE] check_and_finish attempt {consecutive_finish_errors} failed: {exc}", flush=True)
@@ -1135,8 +1137,17 @@ class JobQueue:
                                     self._set_progress(phase="Waiting for older ComfyUI to finish")
                     except pipeline.JobInterruptedError:
                         raise
-                    except Exception:
-                        missing_after_stop = 0
+                    except Exception as exc:
+                        is_stop_conn_err = (
+                            isinstance(exc, (urllib.error.URLError, ConnectionRefusedError, ConnectionResetError))
+                            and not isinstance(exc, urllib.error.HTTPError)
+                        )
+                        if is_stop_conn_err:
+                            missing_after_stop += 1
+                            if missing_after_stop >= 2:
+                                raise pipeline.JobInterruptedError("Generation stopped")
+                        else:
+                            missing_after_stop = 0
                 elif was_recovered or (now - monitor_started >= max(5.0, self._poll_interval * 5)):
                     try:
                         cq = comfy.get_comfy_queue(timeout=3.0)

@@ -1798,12 +1798,17 @@ class FSTray:
         for i in range(len(SERVICES)):
             key, _, port, _, _ = SERVICES[i]
             eff_port = _get_service_port(key, port)
-            def _do(p=eff_port, k=key):
+            ports = {eff_port}
+            tracked_port = getattr(self, "_started_ports", {}).get(key)
+            if tracked_port:
+                ports.add(tracked_port)
+            def _do(ps=ports, k=key):
                 svc_lock = _SERVICE_LOCKS.get(k)
                 if svc_lock:
                     svc_lock.acquire()
                 try:
-                    _kill_service(k, p)
+                    for p in ps:
+                        _kill_service(k, p)
                 finally:
                     if svc_lock:
                         svc_lock.release()

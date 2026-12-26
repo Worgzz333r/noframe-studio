@@ -873,8 +873,9 @@ def put_config(body: ConfigUpdateBody):
     except ValueError as exc:
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
     trimmed = 0
-    if "history_limit" in patch and int(patch["history_limit"]) > 0:
-        trimmed = history.apply_retention(int(patch["history_limit"]))
+    effective_lim = int(patch["history_limit"]) if "history_limit" in patch else config.history_limit()
+    if ("history_limit" in patch or output_dir_changing) and effective_lim > 0:
+        trimmed = history.apply_retention(effective_lim)
     if "sam_variant" in patch:
         sam_wand.reset_sessions()
         sam_wand.preload_async()

@@ -113,6 +113,9 @@ class TestModelsManager(unittest.TestCase):
         ):
             (self._comfy_dir / sub).mkdir(parents=True, exist_ok=True)
         (self._comfy_dir / "main.py").write_bytes(b"# comfy stub\n")
+        py_stub = self._comfy_dir / ".venv" / "Scripts" / "python.exe"
+        py_stub.parent.mkdir(parents=True, exist_ok=True)
+        py_stub.write_bytes(b"")
         (self._llm_dir / "models").mkdir(parents=True, exist_ok=True)
         (self._llm_dir / "llama-server.exe").write_bytes(b"exe")
         self._hist_dir.mkdir(parents=True, exist_ok=True)

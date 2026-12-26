@@ -8,6 +8,8 @@ All notable changes to **NoFrame Studio** are documented in this file.
 - Models includes a recommended base set and an optional AI Enhancer. Discover shows the catalog and Installed lets you select compatible local weights.
 - Settings organizes engines, performance presets (with plain-English breakdowns and inline Custom flags), models & downloads, storage, and advanced diagnostics. The header collapses downloads to an icon when idle and expands with live progress when active.
 - The editor guides you through setup and generation based on engine and model readiness.
+- Single-pass multilingual Prompt Enhancer preserves verbatim quoted inscriptions (including CJK), flexible prose measurements, and `#refN` attribute bindings across EN, UK, PL, DE, ES, and mixed-language prompts without introducing unrequested reference attributes.
+- Stability fixes: SSE reconnect recovery (`last_done` snapshot), stopping recovered queue jobs when ComfyUI is offline, model download destination refresh after folder changes, ComfyUI Python validation before model downloads, `mmproj` filename validation for custom GGUF downloads, auth-requeue loop handling in the chunked downloader, readable API error messages, Windows Reveal in Explorer paths with spaces, history retention after confirmed `output_dir` changes, and tray `Stop All` port tracking.
 
 ## [0.1.0-beta.2]
 

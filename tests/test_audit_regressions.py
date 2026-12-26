@@ -1429,5 +1429,198 @@ class TestAuditRegressions(unittest.TestCase):
                 self.assertEqual(im.format, "PNG")
 
 
+class TestBeta3AuditFixes(unittest.TestCase):
+    def test_queue_snapshot_includes_last_done(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            q = queue_mod.JobQueue(
+                jobs_file=Path(tmp) / "jobs.json",
+                staging_root=Path(tmp) / "staging",
+                ws_factory=lambda _u, _t: None,
+                poll_interval=0.05,
+            )
+            try:
+                self.assertIsNone(q.snapshot()["last_done"])
+                q._last_done = {"job_id": "j1", "gen_id": "g1"}
+                snap = q.snapshot()
+                self.assertEqual(snap["last_done"], {"job_id": "j1", "gen_id": "g1"})
+            finally:
+                q.stop(timeout=2.0)
+
+    def test_recovered_job_stops_when_comfy_offline(self) -> None:
+        import urllib.error
+        from fs.core import comfy, pipeline
+
+        with tempfile.TemporaryDirectory() as tmp:
+            q = queue_mod.JobQueue(
+                jobs_file=Path(tmp) / "jobs.json",
+                staging_root=Path(tmp) / "staging",
+                ws_factory=lambda _u, _t: None,
+                poll_interval=0.01,
+            )
+            try:
+                q._stop_requested = True
+                ctx = {"prompt_id": "pid-offline", "params": {}}
+                with (
+                    mock.patch.object(pipeline, "check_and_finish", side_effect=urllib.error.URLError("refused")),
+                    mock.patch.object(comfy, "get_comfy_queue", side_effect=urllib.error.URLError("refused")),
+                    mock.patch.object(q, "_stop_event") as stop_ev,
+                ):
+                    stop_ev.is_set.return_value = False
+                    stop_ev.wait.return_value = False
+                    with self.assertRaises(pipeline.JobInterruptedError):
+                        q._monitor_until_done(ctx, None, was_recovered=True)
+            finally:
+                q.stop(timeout=2.0)
+
+    def test_download_item_refreshes_dest_dir_after_config_change(self) -> None:
+        from fs.core import models_manager
+
+        with tempfile.TemporaryDirectory() as tmp:
+            old_dir = Path(tmp) / "old_comfy"
+            new_dir = Path(tmp) / "new_comfy"
+            old_unet = old_dir / "models" / "diffusion_models"
+            new_unet = new_dir / "models" / "diffusion_models"
+            old_unet.mkdir(parents=True)
+            new_unet.mkdir(parents=True)
+            mgr = models_manager.ModelDownloadManager()
+            dl_id = "dl_refresh_test"
+            ev = __import__("threading").Event()
+            with mgr._lock:
+                mgr._cancel_events[dl_id] = ev
+                mgr._items[dl_id] = {
+                    "id": dl_id,
+                    "slot": "unet",
+                    "filename": "test.safetensors",
+                    "url": "https://huggingface.co/x/y/resolve/main/test.safetensors",
+                    "dest_dir": str(old_unet),
+                    "dest_path": str(old_unet / "test.safetensors"),
+                    "part_path": str(old_unet / "test.safetensors.part"),
+                    "status": "queued",
+                    "activate": False,
+                    "require_engine": False,
+                    "downloaded_bytes": 0,
+                    "total_bytes": 0,
+                    "total_estimated": True,
+                    "pct": 0.0,
+                    "speed_mbps": 0.0,
+                    "eta_s": None,
+                    "detail": "",
+                    "error": "",
+                    "updated_at": 0.0,
+                }
+            captured = {}
+
+            def _fake_stream(_id, _url, dest_dir, dest_path, part_path, *_args, **_kwargs):
+                captured["dest_dir"] = dest_dir
+                captured["dest_path"] = dest_path
+                captured["part_path"] = part_path
+                return ("done", 12, 12)
+
+            with (
+                mock.patch.object(models_manager, "_slot_base_dir", return_value=str(new_dir)),
+                mock.patch.object(mgr, "_stream_http_to_part", side_effect=_fake_stream),
+                mock.patch.object(mgr, "_finish_success"),
+            ):
+                mgr._download_item(dl_id)
+
+            self.assertEqual(Path(captured["dest_dir"]).resolve(), new_unet.resolve())
+            self.assertEqual(Path(captured["dest_path"]).resolve(), (new_unet / "test.safetensors").resolve())
+            self.assertEqual(Path(captured["part_path"]).resolve(), (new_unet / "test.safetensors.part").resolve())
+
+    def test_is_comfy_engine_installed_requires_valid_python(self) -> None:
+        from fs.core import models_manager
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cdir = Path(tmp) / "comfy"
+            cdir.mkdir()
+            (cdir / "main.py").write_bytes(b"# stub\n")
+            with mock.patch.object(config, "comfy_dir", return_value=str(cdir)), \
+                 mock.patch.object(config, "comfy_python", return_value=""):
+                self.assertFalse(models_manager.is_comfy_engine_installed())
+                py = cdir / ".venv" / "Scripts" / "python.exe"
+                py.parent.mkdir(parents=True)
+                py.write_bytes(b"")
+                self.assertTrue(models_manager.is_comfy_engine_installed())
+
+    def test_validate_target_filename_enforces_mmproj_rules(self) -> None:
+        from fs.core import models_manager
+
+        with self.assertRaises(ValueError):
+            models_manager._validate_target_filename("mmproj-F16.gguf", "llm_model")
+        with self.assertRaises(ValueError):
+            models_manager._validate_target_filename("qwen3-4b.gguf", "llm_mmproj")
+        self.assertEqual(
+            models_manager._validate_target_filename("qwen3-4b.gguf", "llm_model"),
+            "qwen3-4b.gguf",
+        )
+        self.assertEqual(
+            models_manager._validate_target_filename("mmproj-F16.gguf", "llm_mmproj"),
+            "mmproj-F16.gguf",
+        )
+
+    def test_output_dir_change_applies_retention_after_confirm(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_p = Path(tmp)
+            cfg_file = tmp_p / "app_config.json"
+            old_dir = tmp_p / "old_out"
+            new_dir = tmp_p / "new_out"
+            old_dir.mkdir()
+            new_dir.mkdir()
+            src = tmp_p / "img.png"
+            src.write_bytes(_img_bytes("PNG"))
+            q = queue_mod.JobQueue(
+                jobs_file=tmp_p / "jobs.json",
+                staging_root=tmp_p / "staging",
+                ws_factory=lambda _u, _t: None,
+                poll_interval=0.1,
+            )
+            try:
+                with (
+                    mock.patch.object(config, "APP_CONFIG_PATH", cfg_file),
+                    mock.patch.object(queue_mod, "get_queue", return_value=q),
+                ):
+                    config.save_app_config({"output_dir": str(old_dir), "history_limit": 0})
+                    config.reload_config()
+                    history._MIGRATED_PATH = None
+                    history._invalidate_cache()
+                    with mock.patch.object(config, "history_dir", return_value=str(new_dir)):
+                        for i in range(4):
+                            history.log_generation("qwen", f"p{i}", {"seed": i}, out_path=str(src))
+                    config.save_app_config({"output_dir": str(old_dir), "history_limit": 2})
+                    config.reload_config()
+                    client = TestClient(app_mod.app)
+                    r = client.put(
+                        "/api/config",
+                        headers=HEADERS,
+                        json={"output_dir": str(new_dir), "confirm": True},
+                    )
+                    self.assertEqual(r.status_code, 200)
+                    self.assertEqual(r.json()["trimmed"], 2)
+            finally:
+                q.stop(timeout=2.0)
+                history._MIGRATED_PATH = None
+                history._invalidate_cache()
+
+    def test_reveal_in_explorer_passes_separate_select_arg(self) -> None:
+        import sys
+        from fs.api import routes_library
+
+        with tempfile.TemporaryDirectory() as tmp:
+            spaced = Path(tmp) / "folder with spaces" / "out image.png"
+            spaced.parent.mkdir(parents=True)
+            spaced.write_bytes(_img_bytes("PNG"))
+            fake_rec = {"id": "rec1", "out_path": str(spaced)}
+            with (
+                mock.patch.object(routes_library.history, "resolve_media_path", return_value=str(spaced)),
+                mock.patch.object(routes_library.subprocess, "Popen") as popen,
+                mock.patch.object(sys, "platform", "win32"),
+            ):
+                res = routes_library.post_library_reveal("rec1", kind="out")
+            self.assertTrue(res["ok"])
+            popen.assert_called_once()
+            cmd = popen.call_args.args[0]
+            self.assertEqual(cmd, ["explorer", "/select,", str(spaced.resolve())])
+
+
 if __name__ == "__main__":
     unittest.main()

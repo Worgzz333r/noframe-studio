@@ -12,8 +12,8 @@ let lastDisconnectToastAt = 0;
 
 function extractApiErrorMessage(data, status) {
   if (data && typeof data === 'object') {
-    if (typeof data.error === 'string' && data.error) return data.error;
     if (typeof data.message === 'string' && data.message) return data.message;
+    if (typeof data.error === 'string' && data.error) return data.error;
     if (Array.isArray(data.detail) && data.detail.length > 0) {
       return data.detail
         .map((d) => (d && typeof d === 'object' ? `${(d.loc || []).slice(-1)[0] || 'field'}: ${d.msg}` : String(d)))

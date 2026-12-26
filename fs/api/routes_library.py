@@ -110,7 +110,7 @@ def post_library_reveal(gen_id: str, kind: str = Query("out")):
     if not path:
         return JSONResponse({"error": "not_found"}, status_code=404)
     if sys.platform == "win32":
-        subprocess.Popen(["explorer", f"/select,{os.path.normpath(path)}"])
+        subprocess.Popen(["explorer", "/select,", os.path.normpath(path)])
     return {"ok": True, "path": path}
 
 

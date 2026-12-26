@@ -485,7 +485,14 @@ class EngineNotInstalledError(RuntimeError):
 
 def is_comfy_engine_installed() -> bool:
     cdir = config.comfy_dir()
-    return bool(cdir and os.path.isfile(os.path.join(cdir, "main.py")))
+    if not cdir or not os.path.isfile(os.path.join(cdir, "main.py")):
+        return False
+    resolved_py = config.resolve_comfy_python(cdir, allow_app_fallback=False)
+    if not resolved_py:
+        return False
+    from fs.core import env_installer
+
+    return env_installer.is_python_home_valid(resolved_py)
 
 
 def is_llm_engine_installed() -> bool:
@@ -799,6 +806,10 @@ def _validate_target_filename(filename: str, slot_id: str) -> str:
     exts = MODEL_SLOTS[slot_id]["exts"]
     if not any(raw.lower().endswith(ext) for ext in exts):
         raise ValueError(f"Filename for '{slot_id}' must end with one of: {', '.join(exts)}")
+    if slot_id == "llm_model" and "mmproj" in raw.lower():
+        raise ValueError("Cannot download an mmproj file into the main LLM model slot")
+    if slot_id == "llm_mmproj" and "mmproj" not in raw.lower():
+        raise ValueError("Filename for 'llm_mmproj' must include 'mmproj'")
     return raw
 
 
@@ -3191,7 +3202,9 @@ class ModelDownloadManager:
                     except Exception as exc:
                         with state_lock:
                             bytes_in_flight = max(0, bytes_in_flight - added_in_flight)
-                        if requeued_auth or _is_aborted():
+                        if requeued_auth:
+                            continue
+                        if _is_aborted():
                             break
                         is_retryable = not isinstance(exc, urllib.error.HTTPError) and isinstance(
                             exc, (httpx.HTTPError, OSError, TimeoutError)
@@ -3849,13 +3862,26 @@ class ModelDownloadManager:
                         self._emit(rec)
                 return
 
+        slot_id = rec_snap["slot"]
+        safe_filename = rec_snap["filename"]
+        activate = rec_snap["activate"]
         url = rec_snap["url"]
         dest_dir = rec_snap["dest_dir"]
         dest_path = rec_snap["dest_path"]
         part_path = rec_snap["part_path"]
-        slot_id = rec_snap["slot"]
-        safe_filename = rec_snap["filename"]
-        activate = rec_snap["activate"]
+        fresh_base = _slot_base_dir(slot_id)
+        if fresh_base:
+            fresh_dir = os.path.join(fresh_base, MODEL_SLOTS[slot_id]["primary_dir"])
+            if os.path.normcase(os.path.abspath(fresh_dir)) != os.path.normcase(os.path.abspath(dest_dir)):
+                dest_dir = fresh_dir
+                dest_path = os.path.join(dest_dir, safe_filename)
+                part_path = dest_path + ".part"
+                with self._lock:
+                    rec = self._items.get(dl_id)
+                    if rec:
+                        rec["dest_dir"] = dest_dir
+                        rec["dest_path"] = dest_path
+                        rec["part_path"] = part_path
 
         def _on_prog(cur_b: int, tot_b: int, bps: float) -> None:
             if bps <= 0.0:
