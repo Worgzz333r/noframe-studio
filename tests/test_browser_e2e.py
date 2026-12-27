@@ -805,10 +805,17 @@ class TestBrowserE2E(unittest.TestCase):
               if (document.readyState !== 'complete') {
                 await new Promise(resolve => window.addEventListener('load', resolve, { once: true }));
               }
+              const el = id => document.getElementById(id);
+              const setupDeadline = Date.now() + 8000;
+              while (!el('setup-dialog')?.open && Date.now() < setupDeadline) {
+                await new Promise(resolve => setTimeout(resolve, 60));
+              }
+              if (el('setup-dialog')?.open) {
+                document.querySelector('[data-action="welcome-close"]')?.click();
+              }
               const canvas = await import('/js/canvas.js');
               const edit = await import('/js/edit.js');
               const { state } = await import('/js/state.js');
-              const el = id => document.getElementById(id);
               const png = (w, h, draw) => {
                 const c = document.createElement('canvas');
                 c.width = w;
@@ -836,15 +843,18 @@ class TestBrowserE2E(unittest.TestCase):
               const stage = el('mc-stage');
               const base = el('mc-base');
               const br = base.getBoundingClientRect();
+              const sr = stage.getBoundingClientRect();
               const cx = br.left + br.width * 0.5;
               const cy = br.top + br.height * 0.5;
               stage.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, clientX: cx, clientY: cy, pointerId: 1 }));
               stage.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, cancelable: true, button: 0, clientX: cx, clientY: cy, pointerId: 1 }));
-              const wandDeadline = Date.now() + 2500;
+              await canvas.waitForPendingMaskWork(8000);
+              const wandDeadline = Date.now() + 8000;
               while (!canvas.getCanvasState().hasMask && Date.now() < wandDeadline) {
                 await new Promise(r => setTimeout(r, 25));
               }
-              const colorWandHasMask = canvas.getCanvasState().hasMask;
+              const canvasAfterWand = canvas.getCanvasState();
+              const colorWandHasMask = canvasAfterWand.hasMask;
 
               // 2. Delayed SAM segment + immediate triggerGenerate must wait for mask and snapshot prompt
               canvas.clearCanvasMask();
@@ -901,6 +911,9 @@ class TestBrowserE2E(unittest.TestCase):
               window.fetch = realFetch;
               return {
                 colorWandHasMask,
+                canvasAfterWand,
+                baseRect: { x: br.left, y: br.top, w: br.width, h: br.height },
+                stageRect: { x: sr.left, y: sr.top, w: sr.width, h: sr.height },
                 topGroupHiddenWhenNoSam,
                 switchedToColorTopVisible,
                 switchedBackToSamHidden,
@@ -910,7 +923,11 @@ class TestBrowserE2E(unittest.TestCase):
             })()
             """
         )
-        self.assertTrue(result["colorWandHasMask"])
+        cdp.drain_events()
+        self.assertTrue(
+            result["colorWandHasMask"],
+            f"result={result!r}, exceptions={cdp.exceptions!r}, http_errors={cdp.http_errors!r}, failed_loads={cdp.failed_loads!r}",
+        )
         self.assertTrue(result["topGroupHiddenWhenNoSam"])
         self.assertTrue(result["switchedToColorTopVisible"])
         self.assertTrue(result["switchedBackToSamHidden"])
