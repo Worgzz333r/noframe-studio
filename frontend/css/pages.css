@@ -2493,7 +2493,7 @@ img[src=""] {
 #downloads-engine.hidden { display: none; }
 .fs-dl-engine-list { display: flex; flex-direction: column; gap: 8px; }
 .fs-dl-engine-card { padding: 10px 12px; border-radius: 10px; background: var(--fs-field); border: 1px solid var(--fs-line); display: flex; flex-direction: column; gap: 7px; }
-.fs-dl-engine-foot { display: flex; justify-content: flex-end; margin-top: 2px; }
+.fs-dl-engine-foot { display: flex; justify-content: flex-end; margin-top: 10px; }
 .fs-transfer-anchor { position: relative; }
 .fs-transfer-btn {
   width: 28px;

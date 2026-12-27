@@ -2465,11 +2465,12 @@ function renderTransfers(items) {
       </div>
     `;
   }).join('');
+  const hasEngineErr = jobs.some(j => j.status === 'error');
   const engEl = byId('downloads-engine');
   if (engEl) {
     engEl.classList.toggle('hidden', !jobsHtml);
     engEl.innerHTML = jobsHtml
-      ? `<div class="fs-dl-engine-list">${jobsHtml}</div><div class="fs-dl-engine-foot"><button type="button" class="btn btn-secondary btn-sm" data-action="settings-jump" data-section="services">Manage engines →</button></div>`
+      ? `<div class="fs-dl-engine-list">${jobsHtml}</div>${hasEngineErr ? '<div class="fs-dl-engine-foot"><button type="button" class="btn btn-secondary btn-sm" data-action="settings-jump" data-section="services">Manage engines →</button></div>' : ''}`
       : '';
   }
   updateModelsNavBadge();
@@ -2533,7 +2534,7 @@ function renderTransfers(items) {
   if (footer) {
     const fHtml =
       `<button type="button" class="btn btn-sm btn-secondary" data-action="settings-jump" data-section="models" data-expand-downloads="1">Manage in Models →</button>` +
-      (jobs.length ? `<button type="button" class="btn btn-sm btn-secondary" data-action="settings-jump" data-section="services">Manage engines →</button>` : '');
+      (errJobs.length ? `<button type="button" class="btn btn-sm btn-secondary" data-action="settings-jump" data-section="services">Manage engines →</button>` : '');
     if (footer.dataset.sig !== fHtml) {
       footer.dataset.sig = fHtml;
       footer.innerHTML = fHtml;
@@ -2645,13 +2646,14 @@ export function renderQuickSetupCard() {
   const manage = '<button type="button" class="btn btn-sm btn-secondary" data-action="model-downloads-show">View queue ↓</button>';
   const aiGb = size(['huihui_qwen3vl_4b_ablit_q4','qwen3vl_4b_mmproj_f16']);
   const aiSizeLabel = Number(aiGb) > 0 ? `~${aiGb} GB` : 'llama.cpp runtime';
+  const remainingLabel = !outstanding.length && task ? 'Queued in Downloads' : `~${size(ids)} GB remaining`;
   const html = `<div class="fs-sec">Recommended · ${esc(selectedVramProfile.toUpperCase())} profile</div>
     <h3>Qwen Image 2.1 · Base set</h3>
-    <p>UC INT8 · Qwen3-VL 8B ${high?'INT8':'W4A8'} · VAE &nbsp; / &nbsp; ~${size(ids)} GB remaining</p>
+    <p>UC INT8 · Qwen3-VL 8B ${high?'INT8':'W4A8'} · VAE &nbsp; / &nbsp; ${remainingLabel}</p>
     ${low ? '<p class="text-amber-300">Less than 8 GB VRAM detected. Generation may be slow or run out of memory.</p>':''}
     ${failed ? '<p class="text-amber-300">ComfyUI installation failed. Retry in Engines. Model downloads can continue.</p>':''}
     ${canQueue && aiMissing && !llmInstalling && outstanding.length ? `<label class="fs-qs-check-label"><input type="checkbox" id="include-ai" class="fs-check" ${includeAI?'checked':''}><span>Include AI Enhancer · llama.cpp + Qwen3-VL 4B + MMProj (${aiSizeLabel}). Auto-enhance stays off by default.</span></label>` : ''}
-    <div class="fs-setup-actions">${canQueue ? button('welcome-open','Setup wizard') : ''}
+    <div class="fs-setup-actions">${canQueue && !comfyInstalling && !task ? button('welcome-open','Setup wizard') : ''}
       ${task ? manage : ''}
       ${canQueue ? (outstanding.length ? button('setup-base', packBusy?'Queueing…':task?'Add missing files':'Install base set',true) : '') : button('welcome-open','Choose ComfyUI folder',true)}</div>`;
   if (card.dataset.signature !== html) {
