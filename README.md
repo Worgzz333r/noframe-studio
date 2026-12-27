@@ -4,9 +4,7 @@ Local Windows image generator & masked editor for **Qwen Image 2.1** — 100% of
 
 ## Download
 
-Beta 3 is a local test build. The link below points to the public Beta 2 release.
-
-> **[Download NoFrameStudio-Setup-0.1.0-beta.2.exe (Windows 10/11 64-bit)](https://github.com/Worgzz333r/noframe-studio/releases)**
+> **[Download NoFrameStudio-Setup-0.1.0-beta.3.exe (Windows 10/11 64-bit)](https://github.com/Worgzz333r/noframe-studio/releases)**
 
 - Per-user Windows installer — no Python or administrator rights required.
 - Download **`NoFrameStudio-Setup-*.exe`** from **Assets** (not `Source code`).
