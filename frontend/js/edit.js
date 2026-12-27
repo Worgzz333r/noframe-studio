@@ -7,7 +7,7 @@
  * Result Preview / Compare / Result -> Canvas, and Load from Library / Queue.
  */
 import { state, setState, subscribe, getLlmDisplayName } from './state.js';
-import { composePrompt, editComposition, promptBase, sliderKey } from './prompt.js';
+import { composePrompt, editComposition, promptBase, restoreComposition, sliderKey } from './prompt.js';
 import { apiFetch } from './api.js';
 import { esc, showToast, showConfirmModal, closeAllDropdowns, formatDuration, copyImageUrlToClipboard } from './dom.js';
 import { generationSetup, renderHeaderBusyDots, ensureLlmSidecarOrPrompt, ensureComfyBackendOrPrompt, getComfyReadinessMessage } from './settings.js';
@@ -297,7 +297,7 @@ async function restoreEditSessionFromIDB() {
       if (pIn) pIn.value = typeof promptRec.prompt === 'string' ? promptRec.prompt : '';
       if (fIn) fIn.value = typeof promptRec.finalPrompt === 'string' ? promptRec.finalPrompt : '';
       finalComposition = typeof promptRec.finalBase === 'string'
-        ? { base: promptRec.finalBase, rendered: fIn?.value.trim() || '' }
+        ? restoreComposition(promptRec.finalBase, fIn?.value.trim() || '', pillDefs, activePillIds, sliderDefs, sliderValues)
         : null;
       finalPromptManuallyEdited = Boolean(
         promptRec.finalPromptManuallyEdited && (fIn?.value || '').trim()
@@ -1677,14 +1677,36 @@ export async function onEditSseReconnected() {
     if (Array.isArray(q?.items) && q.items.some((it) => it?.job_id === expectedJobId)) {
       return;
     }
-    const lastDoneId = q?.last_done?.job_id === expectedJobId ? q?.last_done?.gen_id : null;
-    const lib = await apiFetch('/api/library?limit=1');
-    const latest = lib?.items?.[0];
-    const latestTs = latest?.ts ? Date.parse(String(latest.ts).replace(' ', 'T')) : NaN;
-    const isFreshAfterStart = Number.isFinite(latestTs) && typeof pendingActiveJobStartedAt === 'number' && latestTs >= pendingActiveJobStartedAt - 5000;
-    const targetId = lastDoneId || (latest?.id && latest.id !== lastResult?.genId && isFreshAfterStart ? latest.id : null);
-    if (targetId) {
-      const detail = await apiFetch(`/api/library/${encodeURIComponent(targetId)}`);
+    if (q?.last_done?.job_id === expectedJobId && q?.last_done?.gen_id) {
+      const detail = await apiFetch(`/api/library/${encodeURIComponent(q.last_done.gen_id)}`);
+      const outUrl = detail?.urls?.out || detail?.out_url;
+      if (detail && outUrl) {
+        onEditJobDone({
+          gen_id: detail.id,
+          out_url: outUrl,
+          raw_url: detail?.urls?.raw || detail?.raw_url || null,
+          ref_url: detail?.urls?.ref || detail?.ref_url || null,
+          seed: detail.params?.seed,
+          elapsed_s: detail.params?.generation_time_s ?? 0,
+          prompt: detail.prompt || '',
+        });
+        return;
+      }
+      if (q.last_done.out_url) {
+        onEditJobDone(q.last_done);
+        return;
+      }
+    }
+    if (q?.last_error?.job_id === expectedJobId) {
+      onEditJobError(q.last_error);
+      return;
+    }
+    const lib = await apiFetch('/api/library?limit=5');
+    const matched = Array.isArray(lib?.items)
+      ? lib.items.find((it) => it?.queue_job_id === expectedJobId)
+      : null;
+    if (matched?.id) {
+      const detail = await apiFetch(`/api/library/${encodeURIComponent(matched.id)}`);
       const outUrl = detail?.urls?.out || detail?.out_url;
       if (detail && outUrl) {
         onEditJobDone({
@@ -1708,15 +1730,26 @@ export async function onEditSseReconnected() {
 
 /* ---------------- Enhance & Generate Actions ---------------- */
 
-async function buildFormData(paramsObj, { commitSam = true } = {}) {
+async function captureEditorBlobs({ commitSam = true } = {}) {
+  const ref2Blob = refs.ref2.blob || null;
+  const ref3Blob = refs.ref3.blob || null;
+  const { image, mask } = await exportCanvasBlobs({ commitSam });
+  return { image, mask, ref2: ref2Blob, ref3: ref3Blob };
+}
+
+function buildFormDataFromBlobs(paramsObj, blobs) {
   const fd = new FormData();
   fd.append('params', JSON.stringify(paramsObj));
-  const { image, mask } = await exportCanvasBlobs({ commitSam });
-  if (image) fd.append('image', image, 'image.png');
-  if (mask) fd.append('mask', mask, 'mask.png');
-  if (refs.ref2.blob) fd.append('ref2', refs.ref2.blob, 'ref2.png');
-  if (refs.ref3.blob) fd.append('ref3', refs.ref3.blob, 'ref3.png');
+  if (blobs?.image) fd.append('image', blobs.image, 'image.png');
+  if (blobs?.mask) fd.append('mask', blobs.mask, 'mask.png');
+  if (blobs?.ref2) fd.append('ref2', blobs.ref2, 'ref2.png');
+  if (blobs?.ref3) fd.append('ref3', blobs.ref3, 'ref3.png');
   return fd;
+}
+
+async function buildFormData(paramsObj, { commitSam = true } = {}) {
+  const blobs = await captureEditorBlobs({ commitSam });
+  return buildFormDataFromBlobs(paramsObj, blobs);
 }
 
 function restoreIdleOrLastStatus() {
@@ -1790,8 +1823,17 @@ export async function triggerEnhance() {
   enhancePreparing = true;
   const enhBtn = document.getElementById('btn-enhance');
   if (enhBtn) enhBtn.disabled = true;
+  const snapshotParams = {
+    prompt: promptText,
+    final_prompt: effectiveFinal,
+    enhancer_mode: currentSettings.enhancer_mode || 'balanced',
+    pills: Array.from(activePillIds),
+    sliders: { ...sliderValues },
+  };
+  let capturedBlobs = null;
   let llmCheck;
   try {
+    capturedBlobs = await captureEditorBlobs({ commitSam: false });
     const q = state.queue;
     const comfyGenerating = Boolean(
       q?.running && q?.current_job && q.phase !== 'Enhancing prompt'
@@ -1837,15 +1879,6 @@ export async function triggerEnhance() {
     return;
   }
 
-  const freshPromptText = document.getElementById('prompt-input')?.value || '';
-  const freshFinalRaw = document.getElementById('final-prompt')?.value || '';
-  const freshEffectiveFinal = getEffectiveEnhanceFinal(freshPromptText, freshFinalRaw);
-  if (!freshPromptText.trim() && !freshEffectiveFinal) {
-    restoreIdleOrLastStatus();
-    syncEnhanceButtonState();
-    return;
-  }
-
   enhanceCancelled = false;
   enhancing = true;
   enhanceAbortController = new AbortController();
@@ -1856,14 +1889,7 @@ export async function triggerEnhance() {
   renderStatusRow('enhancing', `Enhancing prompt with ${getLlmDisplayName()}…`, '');
 
   try {
-    const params = {
-      prompt: freshPromptText,
-      final_prompt: freshEffectiveFinal,
-      enhancer_mode: currentSettings.enhancer_mode || 'balanced',
-      pills: Array.from(activePillIds),
-      sliders: { ...sliderValues },
-    };
-    const fd = await buildFormData(params, { commitSam: false });
+    const fd = buildFormDataFromBlobs(snapshotParams, capturedBlobs);
     try {
       const res = await apiFetch('/api/enhance', {
         method: 'POST',
@@ -1890,7 +1916,7 @@ export async function triggerEnhance() {
         if (retryCheck.ready) {
           enhanceAbortController = new AbortController();
           renderStatusRow('enhancing', `Enhancing prompt with ${getLlmDisplayName()}…`, '');
-          const retryFd = await buildFormData(params, { commitSam: false });
+          const retryFd = buildFormDataFromBlobs(snapshotParams, capturedBlobs);
           const res = await apiFetch('/api/enhance', {
             method: 'POST',
             body: retryFd,
@@ -1935,13 +1961,38 @@ export async function triggerGenerate() {
   const finalText = document.getElementById('final-prompt')?.value || '';
   const effectiveAutoEnhance = Boolean(currentSettings.auto_enhance && !isLlmBlocked());
   const willAutoEnhance = Boolean(effectiveAutoEnhance && promptText.trim() && !finalText.trim());
+  const seedRaw = (document.getElementById('input-seed')?.value ?? '').trim();
+  const parsedSeed = seedRaw === '' ? -1 : Number(seedRaw);
+  const seedNum = Number.isFinite(parsedSeed) && parsedSeed >= 0 ? Math.trunc(parsedSeed) : -1;
+  const snapshotParams = {
+    prompt: promptText,
+    final_prompt: finalText,
+    base_prompt: promptBase(finalText, finalComposition),
+    auto_enhance: effectiveAutoEnhance,
+    enhancer_mode: currentSettings.enhancer_mode || 'balanced',
+    mask_crop: Boolean(currentSettings.mask_crop),
+    upscale: Boolean(currentSettings.upscale),
+    upscale_method: currentSettings.upscale_method || 'lanczos',
+    pills: Array.from(activePillIds),
+    sliders: { ...sliderValues },
+    model: currentSettings.model || 'uc_int8',
+    lora: currentSettings.lora || null,
+    lora_strength: Number(currentSettings.lora_strength ?? 0.7),
+    resolution: normalizeResolutionPreset(currentSettings.resolution),
+    seed: seedNum,
+    steps: Math.round(Number(currentSettings.steps ?? 25)),
+    cfg: Number(currentSettings.cfg ?? 1.0),
+    denoise: Number(currentSettings.denoise ?? 0.9),
+    feathering: Number(currentSettings.feathering ?? 4.0),
+    source_gen_id: getCanvasState().sourceGenId,
+    batch_count: batchCount,
+  };
   const btn = document.getElementById('btn-generate');
   generatePreparing = true;
   if (btn) btn.disabled = true;
-  let submitPromptText = promptText;
-  let submitFinalText = finalText;
-  let submitAutoEnhance = effectiveAutoEnhance;
+  let capturedBlobs = null;
   try {
+    capturedBlobs = await captureEditorBlobs({ commitSam: true });
     const comfyCheck = await ensureComfyBackendOrPrompt({
       actionLabel: 'generate with Qwen',
       confirmLabel: 'Start & Generate',
@@ -1955,11 +2006,7 @@ export async function triggerGenerate() {
       }
       return;
     }
-    submitPromptText = document.getElementById('prompt-input')?.value || '';
-    submitFinalText = document.getElementById('final-prompt')?.value || '';
-    submitAutoEnhance = Boolean(currentSettings.auto_enhance && !isLlmBlocked());
-    const needsAutoEnhanceNow = Boolean(submitAutoEnhance && submitPromptText.trim() && !submitFinalText.trim());
-    if (willAutoEnhance || needsAutoEnhanceNow) {
+    if (willAutoEnhance) {
       const llmCheck = await ensureLlmSidecarOrPrompt({
         actionLabel: 'run Auto-enhance before generating (or cancel and turn off Auto-enhance)',
         confirmLabel: 'Start & Generate',
@@ -1973,9 +2020,6 @@ export async function triggerGenerate() {
         }
         return;
       }
-      submitPromptText = document.getElementById('prompt-input')?.value || '';
-      submitFinalText = document.getElementById('final-prompt')?.value || '';
-      submitAutoEnhance = Boolean(currentSettings.auto_enhance && !isLlmBlocked());
     }
   } finally {
     generatePreparing = false;
@@ -1988,35 +2032,7 @@ export async function triggerGenerate() {
   if (lbl) lbl.textContent = 'Submitting…';
 
   try {
-    const seedRaw = (document.getElementById('input-seed')?.value ?? '').trim();
-    const parsedSeed = seedRaw === '' ? -1 : Number(seedRaw);
-    const seedNum = Number.isFinite(parsedSeed) && parsedSeed >= 0 ? Math.trunc(parsedSeed) : -1;
-
-    const params = {
-      prompt: submitPromptText,
-      final_prompt: submitFinalText,
-      base_prompt: promptBase(submitFinalText, finalComposition),
-      auto_enhance: submitAutoEnhance,
-      enhancer_mode: currentSettings.enhancer_mode || 'balanced',
-      mask_crop: Boolean(currentSettings.mask_crop),
-      upscale: Boolean(currentSettings.upscale),
-      upscale_method: currentSettings.upscale_method || 'lanczos',
-      pills: Array.from(activePillIds),
-      sliders: { ...sliderValues },
-      model: currentSettings.model || 'uc_int8',
-      lora: currentSettings.lora || null,
-      lora_strength: Number(currentSettings.lora_strength ?? 0.7),
-      resolution: normalizeResolutionPreset(currentSettings.resolution),
-      seed: seedNum,
-      steps: Math.round(Number(currentSettings.steps ?? 25)),
-      cfg: Number(currentSettings.cfg ?? 1.0),
-      denoise: Number(currentSettings.denoise ?? 0.9),
-      feathering: Number(currentSettings.feathering ?? 4.0),
-      source_gen_id: getCanvasState().sourceGenId,
-      batch_count: batchCount,
-    };
-
-    const fd = await buildFormData(params, { commitSam: false });
+    const fd = buildFormDataFromBlobs(snapshotParams, capturedBlobs);
     const res = await apiFetch('/api/generate', { method: 'POST', body: fd });
     const pos = res?.position ?? 1;
     const qCnt = Number(res?.queued_count || 1);
@@ -2125,9 +2141,7 @@ function applyParamsToEditor(params, { promptRaw = '', finalPrompt = '', preserv
   const fIn = document.getElementById('final-prompt');
   const trimmedRaw = (promptRaw || '').trim();
   const trimmedFinal = (finalPrompt || '').trim();
-  finalComposition = preserveFinal && trimmedFinal && typeof params?.base_prompt === 'string'
-    ? { base: params.base_prompt, rendered: trimmedFinal }
-    : null;
+  finalComposition = null;
   if (pIn) pIn.value = trimmedRaw || (preserveFinal ? '' : trimmedFinal);
   if (fIn) {
     fIn.value = preserveFinal ? trimmedFinal : (!trimmedRaw && trimmedFinal ? trimmedFinal : '');
@@ -2136,7 +2150,6 @@ function applyParamsToEditor(params, { promptRaw = '', finalPrompt = '', preserv
   finalPromptManuallyEdited = false;
   promptUserTouched = true;
   syncClearButtons();
-  schedulePromptPersist();
 
   const finiteNum = (v) => (v != null && v !== '' && Number.isFinite(Number(v)) ? Number(v) : null);
   const p = params || {};
@@ -2176,6 +2189,10 @@ function applyParamsToEditor(params, { promptRaw = '', finalPrompt = '', preserv
       if (nv !== null) sliderValues[k] = nv;
     }
   }
+  finalComposition = preserveFinal && trimmedFinal && typeof p?.base_prompt === 'string'
+    ? restoreComposition(p.base_prompt, trimmedFinal, pillDefs, activePillIds, sliderDefs, sliderValues)
+    : null;
+  schedulePromptPersist();
 
   renderPills();
   renderSliders();

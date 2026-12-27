@@ -115,6 +115,7 @@
       max-width: calc(100% - 16px);
     }
     .mc-sam-wrap.hidden,
+    .mc-seg-group.hidden,
     .mc-seg-btn.hidden {
       display: none;
     }

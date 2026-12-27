@@ -224,7 +224,9 @@ class TestTrayIPC(unittest.TestCase):
             fs_tray._SERVICE_ERRORS.clear()
             with mock.patch.object(fs_tray, "_port_alive", return_value=False), mock.patch.object(
                 fs_tray, "_service_procs", return_value=[]
-            ), mock.patch.object(fs_tray, "_logs", return_value=tmp), mock.patch.object(
+            ), mock.patch.object(fs_tray, "_tcp_port_in_use", return_value=False), mock.patch.object(
+                fs_tray, "_logs", return_value=tmp
+            ), mock.patch.object(
                 fs_tray, "_get_comfy_dir", return_value=missing_dir
             ), mock.patch.object(
                 fs_tray, "_get_llm_dir", return_value=missing_dir
@@ -582,6 +584,107 @@ class TestTrayIPC(unittest.TestCase):
             raw = json.dumps(payload).encode("utf-8")
             with mock.patch.object(fs_tray, "urlopen", return_value=_FakeResp(raw)):
                 self.assertEqual(fs_tray._is_noframe_ui_alive(7870), expected, payload)
+
+    def test_foreign_comfy_and_llm_procs_are_not_adopted_or_killed(self):
+        import psutil
+
+        foreign_comfy = mock.MagicMock()
+        foreign_comfy.pid = 77771
+        foreign_comfy.name.return_value = "python.exe"
+        foreign_comfy.cmdline.return_value = [r"D:\ExternalTools\python.exe", "main.py", "--port", "8188"]
+        foreign_comfy.exe.return_value = r"D:\ExternalTools\python.exe"
+        foreign_comfy.cwd.return_value = r"D:\ExternalTools\ComfyUI"
+        foreign_comfy.children.return_value = []
+
+        foreign_llm = mock.MagicMock()
+        foreign_llm.pid = 77772
+        foreign_llm.name.return_value = "llama-server.exe"
+        foreign_llm.cmdline.return_value = [r"D:\OtherLLM\llama-server.exe", "--port", "8081"]
+        foreign_llm.exe.return_value = r"D:\OtherLLM\llama-server.exe"
+        foreign_llm.cwd.return_value = r"D:\OtherLLM"
+        foreign_llm.children.return_value = []
+
+        conn_comfy = mock.MagicMock(status=psutil.CONN_LISTEN, laddr=mock.MagicMock(port=8188), pid=77771)
+        conn_llm = mock.MagicMock(status=psutil.CONN_LISTEN, laddr=mock.MagicMock(port=8081), pid=77772)
+
+        with (
+            mock.patch.object(fs_tray, "_get_comfy_dir", return_value=r"D:\NoFrame\ComfyUI"),
+            mock.patch.object(fs_tray, "_get_llm_dir", return_value=r"D:\NoFrame\llm"),
+            mock.patch.object(fs_tray, "_JOB_HANDLE", 1),
+            mock.patch.object(fs_tray, "_job_assign_pid") as m_assign,
+            mock.patch("psutil.process_iter", return_value=[foreign_comfy, foreign_llm]),
+            mock.patch("psutil.net_connections", return_value=[conn_comfy, conn_llm]),
+            mock.patch("psutil.Process", side_effect=lambda pid: foreign_comfy if pid == 77771 else foreign_llm),
+        ):
+            fs_tray._adopt_orphans()
+            self.assertFalse(fs_tray._is_expected_service_proc(foreign_comfy, "comfy"))
+            self.assertFalse(fs_tray._is_expected_service_proc(foreign_llm, "llm"))
+            fs_tray._kill_port(8188, service_key="comfy")
+            fs_tray._kill_port(8081, service_key="llm")
+
+        m_assign.assert_not_called()
+        foreign_comfy.terminate.assert_not_called()
+        foreign_llm.terminate.assert_not_called()
+
+    def test_service_start_ipc_clears_error_and_repeated_error_increments_seq(self):
+        import shutil
+        import tempfile
+        from urllib.request import Request, urlopen
+
+        tmp = tempfile.mkdtemp(prefix="fs_tray_ipc_seq_")
+        ipc_file = os.path.join(tmp, "tray_ipc.json")
+        tray = fs_tray.FSTray.__new__(fs_tray.FSTray)
+        tray._enqueue_tk = mock.MagicMock()
+
+        orig_ipc_path = fs_tray.IPC_FILE_PATH
+        orig_port = fs_tray._IPC_PORT
+        orig_tok = fs_tray._IPC_TOKEN
+        srv = None
+        try:
+            fs_tray.IPC_FILE_PATH = ipc_file
+            fs_tray._SERVICE_ERRORS.clear()
+            fs_tray._SERVICE_ERROR_SEQ.clear()
+            with mock.patch.object(fs_tray, "_logs", return_value=tmp):
+                fs_tray._log_service_error("comfy", "comfy_log.txt", "same error")
+            tray._start_ipc_server()
+            srv = tray._ipc_server
+            port = fs_tray._IPC_PORT
+            token = fs_tray._IPC_TOKEN
+
+            def _ipc(path):
+                req = Request(
+                    f"http://127.0.0.1:{port}{path}",
+                    data=b"{}",
+                    headers={"Content-Type": "application/json", "X-FS-Token": token},
+                    method="POST",
+                )
+                with urlopen(req, timeout=3.0) as r:
+                    return json.loads(r.read().decode("utf-8"))
+
+            before = _ipc("/service-errors")
+            self.assertEqual(before["errors"]["comfy"], "same error")
+            seq1 = before["seqs"]["comfy"]
+            self.assertEqual(seq1, 1)
+
+            _ipc("/service/comfy/start")
+            cleared = _ipc("/service-errors")
+            self.assertNotIn("comfy", cleared["errors"])
+
+            with mock.patch.object(fs_tray, "_logs", return_value=tmp):
+                fs_tray._log_service_error("comfy", "comfy_log.txt", "same error")
+            after = _ipc("/service-errors")
+            self.assertEqual(after["errors"]["comfy"], "same error")
+            self.assertGreater(after["seqs"]["comfy"], seq1)
+        finally:
+            if srv is not None:
+                srv.shutdown()
+                srv.server_close()
+            fs_tray._SERVICE_ERRORS.clear()
+            fs_tray._SERVICE_ERROR_SEQ.clear()
+            fs_tray.IPC_FILE_PATH = orig_ipc_path
+            fs_tray._IPC_PORT = orig_port
+            fs_tray._IPC_TOKEN = orig_tok
+            shutil.rmtree(tmp, ignore_errors=True)
 
 
 if __name__ == "__main__":

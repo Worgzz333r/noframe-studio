@@ -222,6 +222,7 @@ class JobQueue:
         self._job_cancel_event: threading.Event | None = None
         self._inflight_staging_ids: set[str] = set()
         self._last_done: dict[str, Any] | None = None
+        self._last_error: dict[str, Any] | None = None
         self._batch_prompts: dict[str, str] = {}
         self._preview_seq: int = 0
         self._preview_data: tuple[int, str, str, bytes] | None = None
@@ -340,6 +341,7 @@ class JobQueue:
                 "finishing_current": bool(self._paused and has_current),
                 "current_job": self._serialize_job_summary(self._current) if has_current else None,
                 "last_done": dict(self._last_done) if self._last_done else None,
+                "last_error": dict(self._last_error) if self._last_error else None,
                 "progress_pct": self._progress_pct if has_current else 0,
                 "phase": self._phase if has_current else "",
                 "items": [
@@ -880,8 +882,9 @@ class JobQueue:
                 batch_id = str(job_params.get("_batch_id") or "").strip()
                 batch_auto = bool(job_params.get("auto_enhance", True))
                 has_manual_final = bool(str(job_params.get("final_prompt") or "").strip())
+                has_raw_prompt = bool(str(job_params.get("prompt") or "").strip())
                 cached_batch_prompt = ""
-                if batch_id and batch_auto and not has_manual_final:
+                if batch_id and batch_auto and not has_manual_final and has_raw_prompt:
                     with self._lock:
                         cached_batch_prompt = self._batch_prompts.get(batch_id, "")
                 job_for_submit = (
@@ -906,10 +909,12 @@ class JobQueue:
                     should_abort=lambda: self._stop_requested or self._stop_event.is_set(),
                     cancel_event=cancel_ev,
                 )
-                if batch_id and batch_auto and not has_manual_final and not cached_batch_prompt and ctx.get("prompt"):
+                if batch_id and batch_auto and not has_manual_final and has_raw_prompt and not cached_batch_prompt and ctx.get("prompt"):
                     with self._lock:
                         base = (ctx.get("log") or {}).get("base_prompt")
-                        self._batch_prompts[batch_id] = str(base or ctx["prompt"])
+                        cached_val = base if isinstance(base, str) else str(ctx["prompt"])
+                        if cached_val:
+                            self._batch_prompts[batch_id] = cached_val
                         while len(self._batch_prompts) > 24:
                             self._batch_prompts.pop(next(iter(self._batch_prompts)))
                 # Total generation time (Preparing/Enhance/Submit/Sampling) for the history record
@@ -951,18 +956,16 @@ class JobQueue:
             self._emit("queue_state", self.snapshot())
 
         except Exception as exc:
-            if self._stop_event.is_set() or not self._persist_terminal_state():
+            interrupted = isinstance(exc, pipeline.JobInterruptedError)
+            error_payload = {
+                "job_id": job["job_id"],
+                "interrupted": interrupted,
+                "message": str(exc) or ("Generation stopped" if interrupted else "Generation failed"),
+            }
+            if self._stop_event.is_set() or not self._persist_terminal_state(error_payload=error_payload):
                 return
             self._cleanup_staging(job)
-            interrupted = isinstance(exc, pipeline.JobInterruptedError)
-            self._emit(
-                "job_error",
-                {
-                    "job_id": job["job_id"],
-                    "interrupted": interrupted,
-                    "message": str(exc) or ("Generation stopped" if interrupted else "Generation failed"),
-                },
-            )
+            self._emit("job_error", error_payload)
             self._emit("queue_state", self.snapshot())
         finally:
             with self._lock:
@@ -970,7 +973,11 @@ class JobQueue:
                 self._preview_data = None
             self._close_active_ws()
 
-    def _persist_terminal_state(self, done_payload: dict[str, Any] | None = None) -> bool:
+    def _persist_terminal_state(
+        self,
+        done_payload: dict[str, Any] | None = None,
+        error_payload: dict[str, Any] | None = None,
+    ) -> bool:
         """Keep staging and the current job until its removal is durable."""
         while True:
             with self._lock:
@@ -983,7 +990,9 @@ class JobQueue:
                     self._phase = "Waiting to save queue"
                 else:
                     if done_payload is not None:
-                        self._last_done = done_payload
+                        self._last_done = dict(done_payload)
+                    if error_payload is not None:
+                        self._last_error = dict(error_payload)
                     self._progress_pct = 0
                     self._phase = ""
                     self._stop_requested = False

@@ -1329,6 +1329,8 @@ let wandWorkerFailed = false;
 let wandWorkerSeq = -1;
 let wandReqSeq = 0;
 let wandPending = 0;
+let samSegmentPromise = null;
+let wandIdleResolvers = [];
 let wandBusyTimer = 0;
 const wandInFlightMeta = new Map();
 
@@ -1374,11 +1376,15 @@ function updateWandToolbar() {
   els.sizeWrap?.classList.toggle('hidden', isWand);
   els.samWrap?.classList.toggle('hidden', !(isWand && samActive && S.hasImg));
   els.tolWrap?.classList.toggle('hidden', !isWand || samActive);
-  els.wandToAiBtn?.classList.toggle('hidden', !(isWand && !samActive && samAvailable === true));
+  els.wandModeGroupTop?.classList.toggle('hidden', !(isWand && !samActive && samAvailable === true));
 
-  if (els.wandModeBtn) {
-    els.wandModeBtn.textContent = wandMode === 'sam' ? 'AI' : 'Color';
-    els.wandModeBtn.classList.toggle('on', wandMode === 'sam');
+  const activeMode = samActive ? 'sam' : 'color';
+  if (Array.isArray(els.wandModeBtns)) {
+    for (const btn of els.wandModeBtns) {
+      const isOn = btn.dataset.mode === activeMode;
+      btn.classList.toggle('on', isOn);
+      btn.setAttribute('aria-pressed', isOn ? 'true' : 'false');
+    }
   }
   if (els.wandOpBtn) {
     const sub = samSession.active ? samSession.subtract : wandSubtractPref;
@@ -1411,6 +1417,31 @@ function setWandBusy(busy) {
     wandBusyTimer = 0;
   }
   els?.stage?.classList.toggle('wand-busy', Boolean(busy));
+  if (!busy && wandIdleResolvers.length) {
+    const resolvers = wandIdleResolvers.splice(0, wandIdleResolvers.length);
+    for (const resolve of resolvers) resolve();
+  }
+}
+
+export async function waitForPendingMaskWork(timeoutMs = 15000) {
+  const deadline = Date.now() + Math.max(0, Number(timeoutMs) || 0);
+  while (samSegmentPromise || wandPending > 0) {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) break;
+    const waiters = [];
+    if (samSegmentPromise) waiters.push(samSegmentPromise.catch(() => {}));
+    if (wandPending > 0) {
+      waiters.push(new Promise((resolve) => wandIdleResolvers.push(resolve)));
+    }
+    let timerId = 0;
+    await Promise.race([
+      Promise.allSettled(waiters),
+      new Promise((resolve) => {
+        timerId = setTimeout(resolve, remaining);
+      }),
+    ]);
+    if (timerId) clearTimeout(timerId);
+  }
 }
 
 function clearWandWorkerImage() {
@@ -1806,136 +1837,144 @@ function undoSamStep() {
   return true;
 }
 
-async function runSamSegment() {
-  if (!S.hasImg || !S.w || !S.h || !S.alpha || !samSession.active) return;
-  if (!samSession.points.length && !samSession.box) return;
+function runSamSegment() {
+  if (!S.hasImg || !S.w || !S.h || !S.alpha || !samSession.active) return Promise.resolve();
+  if (!samSession.points.length && !samSession.box) return Promise.resolve();
 
-  if (samSession.abortCtrl) {
-    try {
-      samSession.abortCtrl.abort();
-    } catch {
-      /* ignore */
-    }
-  }
-  const ctrl = new AbortController();
-  samSession.abortCtrl = ctrl;
-
-  const seq = S.loadSeq;
-  const maskEpoch = S.maskEpoch;
-  wandPending++;
-  if (!wandBusyTimer) {
-    wandBusyTimer = setTimeout(() => {
-      wandBusyTimer = 0;
-      if (wandPending > 0) els?.stage?.classList.add('wand-busy');
-    }, 80);
-  }
-
-  try {
-    const encoded = await ensureSamEncoded();
-    if (ctrl.signal.aborted || !S.hasImg || !S.alpha || seq !== S.loadSeq || maskEpoch !== S.maskEpoch || !samSession.active) {
-      return;
-    }
-    if (!encoded) {
-      const firstPt = samSession.points[0];
-      const wasSub = samSession.subtract;
-      cancelSamSession();
-      if (samAvailable === false) {
-        updateWandToolbar();
-        showToast('AI Wand unavailable — switched to Color Wand', 'warn', 2400);
-        if (firstPt) magicWandWithWorkerOrSync(Math.floor(firstPt.x), Math.floor(firstPt.y), wasSub);
+  const p = (async () => {
+    if (samSession.abortCtrl) {
+      try {
+        samSession.abortCtrl.abort();
+      } catch {
+        /* ignore */
       }
-      return;
+    }
+    const ctrl = new AbortController();
+    samSession.abortCtrl = ctrl;
+
+    const seq = S.loadSeq;
+    const maskEpoch = S.maskEpoch;
+    wandPending++;
+    if (!wandBusyTimer) {
+      wandBusyTimer = setTimeout(() => {
+        wandBusyTimer = 0;
+        if (wandPending > 0) els?.stage?.classList.add('wand-busy');
+      }, 80);
     }
 
-    const key = currentSamImageKey();
-    const payload = {
-      image_key: key,
-      points: samSession.points.map((pt) => ({ x: pt.x, y: pt.y, label: pt.label })),
-      box: samSession.box,
-      level: samSession.level,
-    };
+    try {
+      const encoded = await ensureSamEncoded();
+      if (ctrl.signal.aborted || !S.hasImg || !S.alpha || seq !== S.loadSeq || maskEpoch !== S.maskEpoch || !samSession.active) {
+        return;
+      }
+      if (!encoded) {
+        const firstPt = samSession.points[0];
+        const wasSub = samSession.subtract;
+        cancelSamSession();
+        if (samAvailable === false) {
+          updateWandToolbar();
+          showToast('AI Wand unavailable — switched to Color Wand', 'warn', 2400);
+          if (firstPt) magicWandWithWorkerOrSync(Math.floor(firstPt.x), Math.floor(firstPt.y), wasSub);
+        }
+        return;
+      }
 
-    let res = await fetch('/api/wand/segment', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-      signal: ctrl.signal,
-    });
+      const key = currentSamImageKey();
+      const payload = {
+        image_key: key,
+        points: samSession.points.map((pt) => ({ x: pt.x, y: pt.y, label: pt.label })),
+        box: samSession.box,
+        level: samSession.level,
+      };
 
-    if (res.status === 404 && !ctrl.signal.aborted && seq === S.loadSeq) {
-      samEncodedKey = '';
-      const reEncoded = await ensureSamEncoded();
-      if (!reEncoded || ctrl.signal.aborted || seq !== S.loadSeq || !samSession.active) return;
-      res = await fetch('/api/wand/segment', {
+      let res = await fetch('/api/wand/segment', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
         signal: ctrl.signal,
       });
-    }
 
-    if (ctrl.signal.aborted || seq !== S.loadSeq || maskEpoch !== S.maskEpoch || !samSession.active) {
-      return;
-    }
+      if (res.status === 404 && !ctrl.signal.aborted && seq === S.loadSeq) {
+        samEncodedKey = '';
+        const reEncoded = await ensureSamEncoded();
+        if (!reEncoded || ctrl.signal.aborted || seq !== S.loadSeq || !samSession.active) return;
+        res = await fetch('/api/wand/segment', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+          signal: ctrl.signal,
+        });
+      }
 
-    if (res.status === 204) {
-      samSession.preview = null;
-      samSession.resolvedLevel = null;
+      if (ctrl.signal.aborted || seq !== S.loadSeq || maskEpoch !== S.maskEpoch || !samSession.active) {
+        return;
+      }
+
+      if (res.status === 204) {
+        samSession.preview = null;
+        samSession.resolvedLevel = null;
+        renderSamOverlay();
+        updateWandToolbar();
+        updateButtonsAndBadges();
+        return;
+      }
+
+      if (!res.ok) {
+        if (res.status === 503) {
+          samAvailable = false;
+          const firstPt = samSession.points[0];
+          const wasSub = samSession.subtract;
+          cancelSamSession();
+          updateWandToolbar();
+          showToast('AI Wand unavailable — switched to Color Wand', 'warn', 2400);
+          if (firstPt) magicWandWithWorkerOrSync(Math.floor(firstPt.x), Math.floor(firstPt.y), wasSub);
+        }
+        return;
+      }
+
+      const x0 = Number(res.headers.get('X-Wand-X'));
+      const y0 = Number(res.headers.get('X-Wand-Y'));
+      const bw = Number(res.headers.get('X-Wand-W'));
+      const bh = Number(res.headers.get('X-Wand-H'));
+      const resolvedLvl = res.headers.get('X-Wand-Level') || null;
+      if (!Number.isFinite(x0) || !Number.isFinite(y0) || bw <= 0 || bh <= 0) return;
+
+      const blob = await res.blob();
+      const maskAlpha = await decodeMaskPngAlpha(blob, bw, bh);
+      if (ctrl.signal.aborted || !S.hasImg || !S.alpha || seq !== S.loadSeq || maskEpoch !== S.maskEpoch || !samSession.active) {
+        return;
+      }
+
+      samSession.preview = { bMinX: x0, bMinY: y0, bw, bh, maskAlpha };
+      samSession.resolvedLevel = resolvedLvl;
       renderSamOverlay();
       updateWandToolbar();
       updateButtonsAndBadges();
-      return;
-    }
-
-    if (!res.ok) {
-      if (res.status === 503) {
-        samAvailable = false;
+    } catch (err) {
+      if (err?.name === 'AbortError') return;
+      console.warn('[SAM wand failed]', err);
+      if (!ctrl.signal.aborted && S.hasImg && S.alpha && seq === S.loadSeq && maskEpoch === S.maskEpoch) {
         const firstPt = samSession.points[0];
         const wasSub = samSession.subtract;
         cancelSamSession();
-        updateWandToolbar();
-        showToast('AI Wand unavailable — switched to Color Wand', 'warn', 2400);
-        if (firstPt) magicWandWithWorkerOrSync(Math.floor(firstPt.x), Math.floor(firstPt.y), wasSub);
+        if (firstPt) {
+          magicWandWithWorkerOrSync(Math.floor(firstPt.x), Math.floor(firstPt.y), wasSub);
+        }
       }
-      return;
-    }
-
-    const x0 = Number(res.headers.get('X-Wand-X'));
-    const y0 = Number(res.headers.get('X-Wand-Y'));
-    const bw = Number(res.headers.get('X-Wand-W'));
-    const bh = Number(res.headers.get('X-Wand-H'));
-    const resolvedLvl = res.headers.get('X-Wand-Level') || null;
-    if (!Number.isFinite(x0) || !Number.isFinite(y0) || bw <= 0 || bh <= 0) return;
-
-    const blob = await res.blob();
-    const maskAlpha = await decodeMaskPngAlpha(blob, bw, bh);
-    if (ctrl.signal.aborted || !S.hasImg || !S.alpha || seq !== S.loadSeq || maskEpoch !== S.maskEpoch || !samSession.active) {
-      return;
-    }
-
-    samSession.preview = { bMinX: x0, bMinY: y0, bw, bh, maskAlpha };
-    samSession.resolvedLevel = resolvedLvl;
-    renderSamOverlay();
-    updateWandToolbar();
-    updateButtonsAndBadges();
-  } catch (err) {
-    if (err?.name === 'AbortError') return;
-    console.warn('[SAM wand failed]', err);
-    if (!ctrl.signal.aborted && S.hasImg && S.alpha && seq === S.loadSeq && maskEpoch === S.maskEpoch) {
-      const firstPt = samSession.points[0];
-      const wasSub = samSession.subtract;
-      cancelSamSession();
-      if (firstPt) {
-        magicWandWithWorkerOrSync(Math.floor(firstPt.x), Math.floor(firstPt.y), wasSub);
+    } finally {
+      if (samSession.abortCtrl === ctrl) {
+        samSession.abortCtrl = null;
       }
+      wandPending = Math.max(0, wandPending - 1);
+      if (wandPending === 0) setWandBusy(false);
     }
-  } finally {
-    if (samSession.abortCtrl === ctrl) {
-      samSession.abortCtrl = null;
-    }
-    wandPending = Math.max(0, wandPending - 1);
-    if (wandPending === 0) setWandBusy(false);
-  }
+  })();
+
+  samSegmentPromise = p;
+  p.finally(() => {
+    if (samSegmentPromise === p) samSegmentPromise = null;
+  });
+  return p;
 }
 
 function readBasePixelsFresh() {
@@ -2644,7 +2683,10 @@ export async function exportImageBlob() {
  * Exports binary black/white PNG Blob (white = painted red mask, black = untouched).
  * Returns null if no mask pixels exist.
  */
-export async function exportMaskBlob({ commitSam = true } = {}) {
+export async function exportMaskBlob({ commitSam = true, waitPending = true } = {}) {
+  if (waitPending) {
+    await waitForPendingMaskWork();
+  }
   if (!S.hasImg || !S.w || !S.h || !S.alpha) return null;
   let alpha = S.alpha;
   if (samSession.active && samSession.preview) {
@@ -2701,12 +2743,15 @@ export async function exportMaskBlob({ commitSam = true } = {}) {
   return blob;
 }
 
-export async function exportCanvasBlobs({ commitSam = true } = {}) {
+export async function exportCanvasBlobs({ commitSam = true, waitPending = true } = {}) {
+  if (waitPending) {
+    await waitForPendingMaskWork();
+  }
   for (let attempt = 0; attempt < 2; attempt++) {
     const seq = S.loadSeq;
     const w = S.w;
     const h = S.h;
-    const [image, mask] = await Promise.all([exportImageBlob(), exportMaskBlob({ commitSam })]);
+    const [image, mask] = await Promise.all([exportImageBlob(), exportMaskBlob({ commitSam, waitPending: false })]);
     if (S.loadSeq === seq) {
       return { image, mask, w, h };
     }
@@ -2775,9 +2820,19 @@ export function handleCanvasAction(action, el) {
     case 'mc-tool':
       setTool(el.dataset.tool);
       return;
-    case 'mc-wand-mode':
+    case 'mc-wand-mode': {
       if (samAvailable !== true) return;
-      if (wandMode === 'sam') {
+      const targetMode = el?.dataset?.mode;
+      if (targetMode === 'sam' || targetMode === 'color') {
+        if (targetMode === wandMode) return;
+        if (targetMode === 'color') {
+          if (samSession.active) commitSamSession();
+          wandMode = 'color';
+        } else {
+          wandMode = 'sam';
+          if (S.hasImg) ensureSamEncoded();
+        }
+      } else if (wandMode === 'sam') {
         if (samSession.active) commitSamSession();
         wandMode = 'color';
       } else {
@@ -2787,6 +2842,7 @@ export function handleCanvasAction(action, el) {
       updateWandToolbar();
       updateButtonsAndBadges();
       return;
+    }
     case 'mc-wand-op':
       if (samSession.active) {
         samSession.subtract = !samSession.subtract;
@@ -3607,8 +3663,8 @@ export function initCanvas({ autoRestore = true } = {}) {
     tolSlider: document.getElementById('mc-tol-slider'),
     tolVal: document.getElementById('wand-tol-val'),
     samWrap: document.getElementById('mc-sam-wrap'),
-    wandModeBtn: document.getElementById('mc-wand-mode-btn'),
-    wandToAiBtn: document.getElementById('mc-wand-to-ai-btn'),
+    wandModeGroupTop: document.getElementById('mc-wand-mode-group-top'),
+    wandModeBtns: Array.from(document.querySelectorAll('[data-action="mc-wand-mode"][data-mode]')),
     wandOpBtn: document.getElementById('mc-wand-op-btn'),
     wandApplyBtn: document.getElementById('mc-wand-apply'),
     wandCancelBtn: document.getElementById('mc-wand-cancel'),

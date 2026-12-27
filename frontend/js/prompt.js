@@ -79,6 +79,24 @@ export function editComposition(value, previous, pills, activeIds, sliders, valu
   return { base: authorText.slice(2, -2), rendered, additions: retained };
 }
 
+export function restoreComposition(base, rendered, pills, activeIds, sliders, values) {
+  const text = String(rendered || '').trim();
+  if (!text || typeof base !== 'string') return null;
+  const composed = composePrompt(base, pills, activeIds, sliders, values);
+  if (composed.rendered === text) return composed;
+  const framed = `, ${text}, `;
+  let authorText = framed;
+  const retained = [];
+  for (const phrase of composed.additions) {
+    const clause = `, ${phrase}, `;
+    const start = authorText.indexOf(clause);
+    if (start < 0 || framed.indexOf(clause) !== framed.lastIndexOf(clause)) continue;
+    authorText = authorText.slice(0, start) + authorText.slice(start + clause.length - 2);
+    retained.push(phrase);
+  }
+  return { base: authorText.slice(2, -2), rendered: text, additions: retained };
+}
+
 export function composePrompt(base, pills, activeIds, sliders, values) {
   let rendered = base.trim();
   const additions = [];

@@ -547,9 +547,9 @@ class TestAuditRegressions(unittest.TestCase):
         (cdir / "models" / "diffusion_models").mkdir(parents=True)
         (cdir / "models" / "text_encoders").mkdir(parents=True)
         (cdir / "models" / "vae").mkdir(parents=True)
-        (cdir / "models" / "diffusion_models" / comfy.QWEN_UNET_UC_INT8).write_text("", encoding="utf-8")
-        (cdir / "models" / "text_encoders" / comfy.QWEN_CLIP).write_text("", encoding="utf-8")
-        (cdir / "models" / "vae" / comfy.QWEN_VAE).write_text("", encoding="utf-8")
+        (cdir / "models" / "diffusion_models" / comfy.QWEN_UNET_UC_INT8).write_bytes(b"unet")
+        (cdir / "models" / "text_encoders" / comfy.QWEN_CLIP).write_bytes(b"clip")
+        (cdir / "models" / "vae" / comfy.QWEN_VAE).write_bytes(b"vae")
 
         with mock.patch.object(comfy, "check_comfy_online", return_value=False), mock.patch.object(
             comfy, "check_llm_online", return_value=False
@@ -593,9 +593,9 @@ class TestAuditRegressions(unittest.TestCase):
         (cdir / "models" / "text_encoders").mkdir(parents=True)
         (cdir / "models" / "vae").mkdir(parents=True)
         (cdir / "main.py").write_text("", encoding="utf-8")
-        (cdir / "models" / "diffusion_models" / comfy.QWEN_UNET_UC_INT8).write_text("", encoding="utf-8")
-        (cdir / "models" / "text_encoders" / comfy.QWEN_CLIP).write_text("", encoding="utf-8")
-        (cdir / "models" / "vae" / comfy.QWEN_VAE).write_text("", encoding="utf-8")
+        (cdir / "models" / "diffusion_models" / comfy.QWEN_UNET_UC_INT8).write_bytes(b"unet")
+        (cdir / "models" / "text_encoders" / comfy.QWEN_CLIP).write_bytes(b"clip")
+        (cdir / "models" / "vae" / comfy.QWEN_VAE).write_bytes(b"vae")
 
         py_exe = self._tmp / "ui_py" / "python.exe"
         py_exe.parent.mkdir(parents=True, exist_ok=True)

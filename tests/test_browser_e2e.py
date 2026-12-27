@@ -796,6 +796,242 @@ class TestBrowserE2E(unittest.TestCase):
         cdp.drain_events()
         self.assertEqual(cdp.exceptions, [], f"Uncaught JS exceptions: {cdp.exceptions}")
 
+    def test_color_wand_worker_and_generate_waits_for_sam_and_snapshots_state(self) -> None:
+        cdp = self._connect_cdp()
+        cdp.call("Page.navigate", {"url": f"http://127.0.0.1:{self._app_port}/"})
+        result = cdp.eval_js(
+            """
+            (async () => {
+              if (document.readyState !== 'complete') {
+                await new Promise(resolve => window.addEventListener('load', resolve, { once: true }));
+              }
+              const canvas = await import('/js/canvas.js');
+              const edit = await import('/js/edit.js');
+              const { state } = await import('/js/state.js');
+              const el = id => document.getElementById(id);
+              const png = (w, h, draw) => {
+                const c = document.createElement('canvas');
+                c.width = w;
+                c.height = h;
+                draw(c.getContext('2d'), w, h);
+                return c.toDataURL();
+              };
+              const imgUrl = png(64, 64, (ctx) => {
+                ctx.fillStyle = '#000000';
+                ctx.fillRect(0, 0, 64, 64);
+                ctx.fillStyle = '#ffffff';
+                ctx.fillRect(16, 16, 32, 32);
+              });
+              await canvas.loadCanvasImage(imgUrl);
+
+              // 1. Color Magic Wand via wand_worker.js must apply mask (wandEpoch round-trip)
+              const realFetch = window.fetch;
+              window.fetch = (url, opts) => {
+                if (url === '/api/wand/status') return Promise.resolve(Response.json({ available: false }));
+                return realFetch(url, opts);
+              };
+              await canvas.refreshSamAvailability();
+              canvas.handleCanvasAction('mc-tool', { dataset: { tool: 'wand' } });
+              const topGroupHiddenWhenNoSam = el('mc-wand-mode-group-top')?.classList.contains('hidden');
+              const stage = el('mc-stage');
+              const base = el('mc-base');
+              const br = base.getBoundingClientRect();
+              const cx = br.left + br.width * 0.5;
+              const cy = br.top + br.height * 0.5;
+              stage.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, clientX: cx, clientY: cy, pointerId: 1 }));
+              stage.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, cancelable: true, button: 0, clientX: cx, clientY: cy, pointerId: 1 }));
+              const wandDeadline = Date.now() + 2500;
+              while (!canvas.getCanvasState().hasMask && Date.now() < wandDeadline) {
+                await new Promise(r => setTimeout(r, 25));
+              }
+              const colorWandHasMask = canvas.getCanvasState().hasMask;
+
+              // 2. Delayed SAM segment + immediate triggerGenerate must wait for mask and snapshot prompt
+              canvas.clearCanvasMask();
+              const segMaskBlob = await (await fetch(png(20, 20, (ctx) => {
+                ctx.fillStyle = '#ffffff';
+                ctx.fillRect(0, 0, 20, 20);
+              }))).blob();
+              let capturedHasMask = false;
+              let capturedPrompt = null;
+              window.fetch = async (url, opts) => {
+                if (url === '/api/wand/status') return Response.json({ available: true });
+                if (url === '/api/wand/encode') return Response.json({ ok: true });
+                if (url === '/api/wand/segment') {
+                  await new Promise(r => setTimeout(r, 200));
+                  return new Response(segMaskBlob, {
+                    status: 200,
+                    headers: {
+                      'Content-Type': 'image/png',
+                      'X-Wand-X': '20',
+                      'X-Wand-Y': '20',
+                      'X-Wand-W': '20',
+                      'X-Wand-H': '20',
+                      'X-Wand-Level': 's',
+                    },
+                  });
+                }
+                if (url === '/api/system/status') {
+                  await new Promise(r => setTimeout(r, 120));
+                  return Response.json({ comfy_online: true, comfy_ready: true, llm_online: false, llm_ready: false });
+                }
+                if (url === '/api/generate') {
+                  const fd = opts.body;
+                  capturedHasMask = fd.has('mask');
+                  capturedPrompt = JSON.parse(fd.get('params')).prompt;
+                  return Response.json({ job_id: 'j_snap', position: 1, queued_count: 1 });
+                }
+                return realFetch(url, opts);
+              };
+              Object.assign(state.system, { comfy_online: true, comfy_ready: true, llm_online: false, llm_ready: false });
+              state.setupLabel = '';
+              await canvas.refreshSamAvailability();
+              document.querySelector('#mc-sam-wrap [data-action="mc-wand-mode"][data-mode="color"]').click();
+              const switchedToColorTopVisible = !el('mc-wand-mode-group-top')?.classList.contains('hidden');
+              document.querySelector('#mc-wand-mode-group-top [data-action="mc-wand-mode"][data-mode="sam"]').click();
+              const switchedBackToSamHidden = el('mc-wand-mode-group-top')?.classList.contains('hidden');
+              el('prompt-input').value = 'initial snapshot prompt';
+              el('final-prompt').value = '';
+              stage.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, clientX: cx, clientY: cy, pointerId: 2 }));
+              stage.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, cancelable: true, button: 0, clientX: cx, clientY: cy, pointerId: 2 }));
+              const genPromise = edit.triggerGenerate();
+              await new Promise(r => setTimeout(r, 30));
+              el('prompt-input').value = 'mutated while preparing';
+              await genPromise;
+              window.fetch = realFetch;
+              return {
+                colorWandHasMask,
+                topGroupHiddenWhenNoSam,
+                switchedToColorTopVisible,
+                switchedBackToSamHidden,
+                capturedHasMask,
+                capturedPrompt,
+              };
+            })()
+            """
+        )
+        self.assertTrue(result["colorWandHasMask"])
+        self.assertTrue(result["topGroupHiddenWhenNoSam"])
+        self.assertTrue(result["switchedToColorTopVisible"])
+        self.assertTrue(result["switchedBackToSamHidden"])
+        self.assertTrue(result["capturedHasMask"])
+        self.assertEqual(result["capturedPrompt"], "initial snapshot prompt")
+
+    def test_studio_autocomplete_preserves_slider_steps_and_never_puts_after_discard(self) -> None:
+        cdp = self._connect_cdp()
+        cdp.call("Page.navigate", {"url": f"http://127.0.0.1:{self._app_port}/"})
+        pill_rows = [{"id": "p1", "label": "Film", "text": "35mm grain", "tip": "film look"}]
+        slider_rows = [{
+            "id": "s1",
+            "label": "Temp",
+            "min": -1,
+            "max": 1,
+            "step": 1,
+            "default": 0,
+            "steps": {"-1": "user cool"},
+            "lock": "",
+            "uc": "",
+        }]
+        with (
+            mock.patch.object(pills, "load", return_value=pill_rows),
+            mock.patch.object(sliders, "load", return_value=slider_rows),
+        ):
+            result = cdp.eval_js(
+                """
+                (async () => {
+                  const el = id => document.getElementById(id);
+                  const deadline = Date.now() + 8000;
+                  while (!el('setup-dialog')?.open && Date.now() < deadline) {
+                    await new Promise(resolve => setTimeout(resolve, 60));
+                  }
+                  document.querySelector('[data-action="welcome-close"]')?.click();
+                  const { state } = await import('/js/state.js');
+                  Object.assign(state.system, { llm_online: true, llm_ready: true });
+
+                  let sentSliderSteps = null;
+                  let pillPutCalls = 0;
+                  let pillAutoCalls = 0;
+                  const realFetch = window.fetch;
+                  window.fetch = async (url, opts) => {
+                    const u = String(url);
+                    if (u === '/api/sliders/autocomplete') {
+                      const body = JSON.parse(opts.body);
+                      sentSliderSteps = body.steps;
+                      return Response.json({
+                        tip: 'warmth',
+                        steps: { '-1': 'user cool', '1': 'warm glow' },
+                        lock: '',
+                        uc: '',
+                      });
+                    }
+                    if (u === '/api/pills/autocomplete') {
+                      pillAutoCalls += 1;
+                      await new Promise(r => setTimeout(r, 220));
+                      return Response.json({
+                        label: 'AI Label',
+                        text: 'ai snippet',
+                        tip: 'ai tip',
+                      });
+                    }
+                    if (u === '/api/pills/p1' && (opts?.method || 'GET').toUpperCase() === 'PUT') {
+                      pillPutCalls += 1;
+                      return Response.json({ ok: true, items: [] });
+                    }
+                    return realFetch(url, opts);
+                  };
+
+                  // Navigate to Studio and wait for catalog load
+                  el('tab-btn-studio').click();
+                  const waitSel = async (sel) => {
+                    const dl = Date.now() + 4000;
+                    while (!document.querySelector(sel) && Date.now() < dl) {
+                      await new Promise(r => setTimeout(r, 40));
+                    }
+                    return document.querySelector(sel);
+                  };
+
+                  // 1. Slider autocomplete must send existing user-entered steps
+                  document.querySelector('[data-action="studio-subtab"][data-subtab="sliders"]').click();
+                  (await waitSel('[data-action="slider-select-row"][data-id="s1"]')).click();
+                  await new Promise(r => setTimeout(r, 60));
+                  el('btn-slider-complete').click();
+                  const slDl = Date.now() + 3000;
+                  while (!sentSliderSteps && Date.now() < slDl) {
+                    await new Promise(r => setTimeout(r, 30));
+                  }
+                  await new Promise(r => setTimeout(r, 80));
+                  const domStepNeg = document.querySelector('#sl-steps-container [data-step-key="-1"]')?.value || '';
+                  const domStepPos = document.querySelector('#sl-steps-container [data-step-key="1"]')?.value || '';
+
+                  // 2. Pill autocomplete + Discard (pill-reset) & New Pill must never PUT to disk or overwrite DOM
+                  document.querySelector('[data-action="studio-subtab"][data-subtab="pills"]').click();
+                  (await waitSel('[data-action="pill-select-row"][data-id="p1"]')).click();
+                  await new Promise(r => setTimeout(r, 60));
+                  el('btn-pill-complete').click();
+                  await new Promise(r => setTimeout(r, 25));
+                  document.querySelector('[data-action="pill-reset"]').click();
+                  await new Promise(r => setTimeout(r, 380));
+                  const pillNameAfterDiscard = el('pill-edit-name')?.value || '';
+
+                  window.fetch = realFetch;
+                  return {
+                    sentSliderSteps,
+                    domStepNeg,
+                    domStepPos,
+                    pillAutoCalls,
+                    pillPutCalls,
+                    pillNameAfterDiscard,
+                  };
+                })()
+                """
+            )
+        self.assertEqual(result["sentSliderSteps"], {"-1": "user cool"})
+        self.assertEqual(result["domStepNeg"], "user cool")
+        self.assertEqual(result["domStepPos"], "warm glow")
+        self.assertEqual(result["pillAutoCalls"], 1)
+        self.assertEqual(result["pillPutCalls"], 0)
+        self.assertNotEqual(result["pillNameAfterDiscard"], "AI Label")
+
 
 if __name__ == "__main__":
     unittest.main()

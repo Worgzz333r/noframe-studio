@@ -525,10 +525,14 @@ def _download_file_resumable_curl(
                 raise InterruptedError("Cancelled")
 
             if rc == 0:
-                if total > 0 and cur_bytes < total:
+                if cur_bytes <= 0 or (total > 0 and cur_bytes < total):
                     error_attempts += 1
                     if consec_failures >= len(_DOWNLOAD_RETRY_DELAYS):
-                        raise OSError(f"Incomplete download ({cur_bytes}/{total} bytes)")
+                        raise OSError(
+                            "Download returned 0 bytes"
+                            if cur_bytes <= 0
+                            else f"Incomplete download ({cur_bytes}/{total} bytes)"
+                        )
                     delay = _DOWNLOAD_RETRY_DELAYS[consec_failures]
                     consec_failures += 1
                     if cancel_ev.wait(delay):
@@ -679,6 +683,8 @@ def _download_file_resumable_urllib(
 
             if cancel_ev.is_set():
                 raise InterruptedError("Cancelled")
+            if downloaded <= 0:
+                raise OSError("Download returned 0 bytes")
             if total > 0 and downloaded < total:
                 raise OSError(f"Incomplete download ({downloaded}/{total} bytes)")
 
@@ -946,6 +952,50 @@ def inspect_comfy_folder(raw: str) -> dict[str, Any]:
     }
 
 
+def _has_running_process_in_dir(target_dir: Path, *, kind: str) -> bool:
+    try:
+        import psutil
+    except ImportError:
+        return False
+    norm_root = os.path.normcase(os.path.abspath(str(target_dir)))
+    for proc in psutil.process_iter(["name", "cmdline"]):
+        try:
+            name = (proc.info.get("name") or "").lower()
+            if kind == "comfy" and not name.startswith("python"):
+                continue
+            if kind == "llm" and name != "llama-server.exe":
+                continue
+            args = proc.info.get("cmdline") or []
+            matched = False
+            for arg in args:
+                if isinstance(arg, str) and os.path.isabs(arg):
+                    try:
+                        if os.path.commonpath([os.path.normcase(os.path.abspath(arg)), norm_root]) == norm_root:
+                            matched = True
+                            break
+                    except (ValueError, OSError):
+                        pass
+            if not matched:
+                try:
+                    exe = proc.exe()
+                    if isinstance(exe, str) and os.path.commonpath([os.path.normcase(os.path.abspath(exe)), norm_root]) == norm_root:
+                        matched = True
+                except Exception:
+                    pass
+            if not matched:
+                try:
+                    cwd = proc.cwd()
+                    if isinstance(cwd, str) and os.path.commonpath([os.path.normcase(os.path.abspath(cwd)), norm_root]) == norm_root:
+                        matched = True
+                except Exception:
+                    pass
+            if matched:
+                return True
+        except Exception:
+            continue
+    return False
+
+
 class EnvInstaller:
     """Thread-safe manager for ComfyUI and llama.cpp installation."""
 
@@ -1178,19 +1228,6 @@ class EnvInstaller:
 
         _check_free_space(Path(resolved_dir), _MIN_COMFY_FREE_BYTES)
 
-        if (Path(resolved_dir) / "main.py").is_file():
-            try:
-                q_url = config.comfy_url().rstrip("/") + "/queue"
-                with urllib.request.urlopen(q_url, timeout=1.0) as resp:
-                    if getattr(resp, "status", 0) == 200:
-                        raise InstallConflictError(
-                            "ComfyUI is currently running — stop it first before reinstalling or updating."
-                        )
-            except InstallConflictError:
-                raise
-            except Exception:
-                pass
-
         gpu = self.detect_gpu()
         tag = (cuda_tag or gpu.get("recommended_torch_cuda") or "cu124").strip().lower()
         if tag not in _ALLOWED_CUDA_TAGS:
@@ -1205,6 +1242,22 @@ class EnvInstaller:
             resolved_comfy_tag = raw_ctag
         else:
             raise ValueError(f"Unsupported comfy_tag: {raw_ctag}")
+
+        try:
+            q_url = config.comfy_url().rstrip("/") + "/queue"
+            with urllib.request.urlopen(q_url, timeout=1.0) as resp:
+                if getattr(resp, "status", 0) == 200:
+                    raise InstallConflictError(
+                        "ComfyUI is currently running — stop it first before reinstalling or updating."
+                    )
+        except InstallConflictError:
+            raise
+        except Exception:
+            pass
+        if _has_running_process_in_dir(Path(resolved_dir), kind="comfy"):
+            raise InstallConflictError(
+                "ComfyUI process from the target folder is currently running — stop it first before reinstalling or updating."
+            )
 
         with self._lock:
             cur = self._jobs.get("comfy")
@@ -1449,25 +1502,27 @@ class EnvInstaller:
         if not resolved_dir:
             raise ValueError("Invalid llm_dir")
 
-        if (Path(resolved_dir) / "llama-server.exe").is_file():
-            try:
-                m_url = config.llm_url().rstrip("/") + "/v1/models"
-                with urllib.request.urlopen(m_url, timeout=1.5) as resp:
-                    if 200 <= getattr(resp, "status", 0) < 400:
-                        raise InstallConflictError("LLM server is currently running; stop it before updating")
-            except InstallConflictError:
-                raise
-            except urllib.error.HTTPError as exc:
-                if exc.code == 503:
-                    raise InstallConflictError("LLM server is currently loading a model; stop it before updating")
-            except Exception:
-                pass
         _check_free_space(Path(resolved_dir), 512 * 1024 * 1024)
 
         gpu = self.detect_gpu()
         be = (backend or gpu.get("recommended_llama_backend") or "cpu").strip().lower()
         if be not in _ALLOWED_LLM_BACKENDS:
             raise ValueError(f"Unsupported backend: {be}")
+
+        try:
+            m_url = config.llm_url().rstrip("/") + "/v1/models"
+            with urllib.request.urlopen(m_url, timeout=1.5) as resp:
+                if 200 <= getattr(resp, "status", 0) < 400:
+                    raise InstallConflictError("LLM server is currently running; stop it before updating")
+        except InstallConflictError:
+            raise
+        except urllib.error.HTTPError as exc:
+            if exc.code == 503:
+                raise InstallConflictError("LLM server is currently loading a model; stop it before updating")
+        except Exception:
+            pass
+        if _has_running_process_in_dir(Path(resolved_dir), kind="llm"):
+            raise InstallConflictError("LLM server process from the target folder is currently running; stop it before updating")
 
         with self._lock:
             cur = self._jobs.get("llm")

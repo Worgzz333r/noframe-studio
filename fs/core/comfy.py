@@ -304,9 +304,27 @@ def list_loras() -> list[str]:
         for fname in fnames:
             full = os.path.join(root, fname)
             if os.path.isfile(full) and fname.lower().endswith((".safetensors", ".ckpt", ".pt")):
+                try:
+                    if os.path.getsize(full) <= 0:
+                        continue
+                except OSError:
+                    continue
                 rel = os.path.relpath(full, folder).replace("\\", "/")
                 files.append(rel)
     return sorted(files)
+
+
+def list_live_loras(base_url: str | None = None, timeout: float = 1.5) -> list[str] | None:
+    """Query live ComfyUI LoraLoader choices; return None if unreachable or unavailable."""
+    for node_name in ("LoraLoaderModelOnly", "LoraLoader"):
+        info = get_object_info(node_name, base_url=base_url, timeout=timeout)
+        if info is None:
+            continue
+        choices = extract_loader_choices(info, node_name, "lora_name")
+        if choices:
+            norm = sorted({str(c).replace("\\", "/") for c in choices if str(c).strip()})
+            return norm
+    return None
 
 
 def upload_image(path: str, timeout: float = 20.0) -> str:

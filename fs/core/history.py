@@ -567,6 +567,7 @@ def list_records(
                 "out_url": f"/media/history/{r['id']}/out",
                 "has_raw": bool(r.get("raw") and os.path.isfile(str(r["raw"]))),
                 "has_ref": bool(r.get("ref") and os.path.isfile(str(r["ref"]))),
+                "queue_job_id": r.get("queue_job_id"),
             }
         )
 

@@ -2967,6 +2967,7 @@ export async function ensureLlmSidecarOrPrompt({
   }
 
   const prevErr = sysStatus?.service_errors?.llm || lastPreflightData?.service_errors?.llm || '';
+  const prevErrSeq = Number(sysStatus?.service_error_seqs?.llm || state.system?.service_error_seqs?.llm || 0);
   try {
     await apiFetch('/api/system/service/llm/start', { method: 'POST' });
   } catch (err) {
@@ -2990,9 +2991,11 @@ export async function ensureLlmSidecarOrPrompt({
         showToast('LLM Sidecar is online', 'ok', 2000);
         return { ready: true, started: true };
       }
-      if (st?.service_errors?.llm && st.service_errors.llm !== prevErr) {
-        showToast(`LLM Sidecar failed to start: ${st.service_errors.llm}`, 'err', 5000);
-        return { ready: false, error: st.service_errors.llm };
+      const svcErr = st?.service_errors?.llm || '';
+      const curErrSeq = Number(st?.service_error_seqs?.llm || 0);
+      if (svcErr && (curErrSeq > prevErrSeq || (curErrSeq === 0 && svcErr !== prevErr))) {
+        showToast(`LLM Sidecar failed to start: ${svcErr}`, 'err', 5000);
+        return { ready: false, error: svcErr };
       }
     } catch (_) {}
   }
@@ -3001,10 +3004,9 @@ export async function ensureLlmSidecarOrPrompt({
   return { ready: false, error: 'timeout' };
 }
 
-async function waitForServiceOnline(svc, { action = 'start', timeoutMs = 90000, prevError = '' } = {}) {
+async function waitForServiceOnline(svc, { action = 'start', timeoutMs = 90000, prevError = '', prevErrorSeq = 0 } = {}) {
   const onlineKey = svc === 'comfy' ? 'comfy_online' : 'llm_online';
   const label = svc === 'comfy' ? 'ComfyUI' : 'LLM Sidecar';
-  const minWaitMs = action === 'restart' ? 2000 : 0;
   const startedAt = Date.now();
   const deadline = startedAt + timeoutMs;
 
@@ -3013,16 +3015,23 @@ async function waitForServiceOnline(svc, { action = 'start', timeoutMs = 90000, 
     try {
       const st = await apiFetch('/api/system/status');
       const svcErr = st?.service_errors?.[svc] || '';
-      if (svcErr && svcErr !== prevError) {
+      const curErrSeq = Number(st?.service_error_seqs?.[svc] || 0);
+      if (svcErr && (curErrSeq > prevErrorSeq || (curErrSeq === 0 && svcErr !== prevError))) {
         serviceTransition[svc] = null;
+        serviceTransitionSawDown[svc] = false;
         renderSystemStats(st);
         renderQuickSetupCard();
         loadPreflight({ autoExpandOnIssue: false, force: true });
         showToast(`${label} failed to start: ${svcErr}`, 'err', 5000);
         return { ready: false, error: svcErr };
       }
-      if (st?.[onlineKey] && (Date.now() - startedAt) >= minWaitMs) {
+      if (action === 'restart' && st?.[onlineKey] === false) {
+        serviceTransitionSawDown[svc] = true;
+      }
+      const restartReady = action !== 'restart' || serviceTransitionSawDown[svc] || (Date.now() - startedAt) >= 9000;
+      if (st?.[onlineKey] && restartReady) {
         serviceTransition[svc] = null;
+        serviceTransitionSawDown[svc] = false;
         renderSystemStats(st);
         renderQuickSetupCard();
         loadPreflight({ autoExpandOnIssue: false, force: true });
@@ -3039,6 +3048,7 @@ async function waitForServiceOnline(svc, { action = 'start', timeoutMs = 90000, 
   }
 
   serviceTransition[svc] = null;
+  serviceTransitionSawDown[svc] = false;
   await refreshSystemStatusOnly().catch(() => {});
   renderQuickSetupCard();
   showToast(`${label} did not come online within ${Math.round(timeoutMs / 1000)}s — check Settings → Advanced → Open Logs`, 'err', 5000);
@@ -3088,6 +3098,8 @@ export async function ensureComfyBackendOrPrompt({
     return { ready: false, cancelled: true };
   }
 
+  const prevErr = sysStatus?.service_errors?.comfy || lastPreflightData?.service_errors?.comfy || '';
+  const prevErrSeq = Number(sysStatus?.service_error_seqs?.comfy || state.system?.service_error_seqs?.comfy || 0);
   serviceTransition.comfy = 'starting';
   renderQuickSetupCard();
   try {
@@ -3104,13 +3116,14 @@ export async function ensureComfyBackendOrPrompt({
   }
 
   onStarting?.();
-  return await waitForServiceOnline('comfy', { action: 'start', timeoutMs: 90000 });
+  return await waitForServiceOnline('comfy', { action: 'start', timeoutMs: 90000, prevError: prevErr, prevErrorSeq: prevErrSeq });
 }
 
 async function handleServiceAction(svc, action) {
   if (serviceTransition[svc]) return;
   const label = svc === 'comfy' ? 'ComfyUI' : 'LLM Sidecar';
-  const prevErr = lastPreflightData?.service_errors?.[svc] || '';
+  const prevErr = state.system?.service_errors?.[svc] || lastPreflightData?.service_errors?.[svc] || '';
+  const prevErrSeq = Number(state.system?.service_error_seqs?.[svc] || 0);
   serviceTransition[svc] = action === 'restart' ? 'restarting' : action === 'start' ? 'starting' : 'stopping';
   serviceTransitionSawDown[svc] = false;
   if (state.system) renderSystemStats({ ...state.system });
@@ -3125,7 +3138,7 @@ async function handleServiceAction(svc, action) {
     }
     if (action === 'start' || action === 'restart') {
       showToast(`${label}: ${action === 'restart' ? 'restarting' : 'starting'}…`, 'info', 2500);
-      await waitForServiceOnline(svc, { action, timeoutMs: 90000, prevError: prevErr });
+      await waitForServiceOnline(svc, { action, timeoutMs: 90000, prevError: prevErr, prevErrorSeq: prevErrSeq });
     } else {
       showToast(`${label}: stop requested via tray`, 'ok', 2200);
       setTimeout(async () => {

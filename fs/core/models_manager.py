@@ -743,17 +743,17 @@ def scan_slot_files(slot_id: str) -> tuple[list[dict[str, Any]], dict[str, int]]
 
 
 def _active_file_exists(slot_id: str, active_val: str, local_files: list[dict[str, Any]]) -> bool:
-    if any(item["active"] for item in local_files):
+    if any(item["active"] and int(item.get("size_bytes") or 0) > 0 for item in local_files):
         return True
     base_dir = _slot_base_dir(slot_id)
     cleaned = (active_val or "").strip()
     if not cleaned:
         return False
     if os.path.isabs(cleaned):
-        return os.path.isfile(cleaned)
+        return config._is_nonempty_file(cleaned)
     if base_dir:
         for rel_dir in MODEL_SLOTS[slot_id]["scan_dirs"]:
-            if os.path.isfile(os.path.join(base_dir, rel_dir, cleaned)):
+            if config._is_nonempty_file(os.path.join(base_dir, rel_dir, cleaned)):
                 return True
     return False
 
@@ -2696,6 +2696,8 @@ class ModelDownloadManager:
                     return ("aborted", cur_bytes, total_bytes)
 
                 if rc == 0:
+                    if cur_bytes <= 0:
+                        raise OSError("Download returned 0 bytes")
                     if total_bytes > 0 and cur_bytes < total_bytes:
                         raise OSError(f"Download interrupted early ({cur_bytes} / {total_bytes} bytes)")
                     if expected_sha256:
@@ -3695,6 +3697,9 @@ class ModelDownloadManager:
                 if aborted_loop or cancel_ev.is_set() or self._stop_event.is_set():
                     return ("aborted", cur_bytes, total_bytes)
 
+                if cur_bytes <= 0:
+                    raise OSError("Download returned 0 bytes")
+
                 if total_bytes > 0 and cur_bytes < total_bytes:
                     raise OSError(f"Download interrupted early ({cur_bytes} / {total_bytes} bytes)")
 
@@ -4159,7 +4164,7 @@ def build_inventory() -> dict[str, Any]:
         aliases = [str(a).lower() for a in item.get("aliases", ())]
         candidate_names = [low, *aliases]
         candidate_set = set(candidate_names)
-        slot_files = all_local_names_by_slot[slot_id]
+        slot_files = [f for f in all_local_names_by_slot[slot_id] if int(f.get("size_bytes") or 0) > 0]
         local_match = next(
             (f for f in slot_files if f["filename"].lower() == low or f["name"].lower() == low),
             None,

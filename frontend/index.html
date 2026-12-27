@@ -144,7 +144,10 @@
                 <span class="font-mono text-[11px] text-[var(--fs-acc)] w-6 text-right" id="brush-size-val">64</span>
               </div>
               <div class="mc-size-inline hidden" id="mc-tol-wrap" title="Magic Wand color tolerance ([ / ])">
-                <button type="button" class="mc-seg-btn hidden" id="mc-wand-to-ai-btn" data-action="mc-wand-mode" title="Switch back to AI (SAM) Wand">AI</button>
+                <div class="mc-seg-group hidden" id="mc-wand-mode-group-top" role="group" aria-label="Magic Wand mode" title="Magic Wand mode: AI (SAM 2.1) or Color flood-fill">
+                  <button type="button" class="mc-seg-btn" data-action="mc-wand-mode" data-mode="sam" aria-pressed="false" title="Switch to AI Smart Wand (SAM 2.1)">AI</button>
+                  <button type="button" class="mc-seg-btn on" data-action="mc-wand-mode" data-mode="color" aria-pressed="true" title="Color Magic Wand (flood-fill by color tolerance)">Color</button>
+                </div>
                 <span class="text-[10px] font-mono text-[var(--fs-mut)] uppercase">Tol</span>
                 <input id="mc-tol-slider" class="mc-size" type="range" min="1" max="128" step="1" value="32" aria-label="Magic Wand tolerance">
                 <span class="font-mono text-[11px] text-[var(--fs-acc)] w-6 text-right" id="wand-tol-val">32</span>
@@ -188,7 +191,10 @@
             </div>
             <div class="mc-cursor" id="mc-cursor"></div>
             <div class="mc-sam-wrap hidden" id="mc-sam-wrap">
-              <button type="button" class="mc-seg-btn on" id="mc-wand-mode-btn" data-action="mc-wand-mode" title="Switch between AI (SAM) and Color Wand">AI</button>
+              <div class="mc-seg-group" id="mc-wand-mode-group" role="group" aria-label="Magic Wand mode" title="Magic Wand mode: AI (SAM 2.1) or Color flood-fill">
+                <button type="button" class="mc-seg-btn on" data-action="mc-wand-mode" data-mode="sam" aria-pressed="true" title="AI Smart Wand (SAM 2.1 object segmentation)">AI</button>
+                <button type="button" class="mc-seg-btn" data-action="mc-wand-mode" data-mode="color" aria-pressed="false" title="Color Magic Wand (flood-fill by color tolerance)">Color</button>
+              </div>
               <button type="button" class="mc-seg-btn" id="mc-wand-op-btn" data-action="mc-wand-op" title="Mask action: Add to red mask / Subtract from red mask">Add</button>
               <div class="mc-seg-group" title="SAM mask scale ([ / ])">
                 <button type="button" class="mc-seg-btn on" data-action="mc-wand-level" data-level="auto">Auto</button>

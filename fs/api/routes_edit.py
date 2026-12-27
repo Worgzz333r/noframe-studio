@@ -61,10 +61,9 @@ async def _read_upload_bytes_limited(upload: UploadFile, limit: int = MAX_UPLOAD
     return b"".join(chunks)
 
 
-def _list_available_models() -> tuple[list[dict[str, Any]], str]:
-    """Build dynamic UNET dropdown options from local files + active config."""
+def _list_available_models(online_choices: list[str] | None = None) -> tuple[list[dict[str, Any]], str]:
+    """Build dynamic UNET dropdown options from live ComfyUI choices or local files + active config."""
     active_unet = config.comfy_unet()
-    files, _ = models_manager.scan_slot_files("unet")
 
     catalog_labels: dict[str, str] = {}
     for item in models_manager.MODEL_CATALOG:
@@ -85,13 +84,20 @@ def _list_available_models() -> tuple[list[dict[str, Any]], str]:
             return catalog_labels[base]
         return _stem(rel_name)
 
+    if online_choices is not None:
+        norm_choices = sorted({str(c).replace("\\", "/") for c in online_choices if str(c).strip()})
+        entries = [{"name": n, "path": n} for n in norm_choices]
+    else:
+        files, _ = models_manager.scan_slot_files("unet")
+        entries = [f for f in files if int(f.get("size_bytes") or 0) > 0]
+
     models: list[dict[str, Any]] = [
         {"id": f["name"], "label": _label_for_unet(f["name"]), "installed": True}
-        for f in files
+        for f in entries
     ]
     matched_active = ""
     if active_unet:
-        for f in files:
+        for f in entries:
             if models_manager._matches_active(f["name"], f["path"], active_unet):
                 matched_active = f["name"]
                 break
@@ -109,11 +115,16 @@ def _list_available_models() -> tuple[list[dict[str, Any]], str]:
     return models, matched_active
 
 
-def _list_available_upscalers() -> tuple[list[dict[str, str]], str]:
-    """Return ONLY installed AI upscaler files from ComfyUI upscale_models/."""
+def _list_available_upscalers(online_choices: list[str] | None = None) -> tuple[list[dict[str, str]], str]:
+    """Return ONLY installed AI upscaler files from live ComfyUI or upscale_models/."""
     active_cfg = config.comfy_upscaler()
-    files, _ = models_manager.scan_slot_files("upscaler")
-    if not files:
+    if online_choices is not None:
+        norm_choices = sorted({str(c).replace("\\", "/") for c in online_choices if str(c).strip()})
+        entries = [{"name": n, "path": n} for n in norm_choices]
+    else:
+        files, _ = models_manager.scan_slot_files("upscaler")
+        entries = [f for f in files if int(f.get("size_bytes") or 0) > 0]
+    if not entries:
         return [], ""
 
     catalog_labels = {
@@ -131,10 +142,10 @@ def _list_available_upscalers() -> tuple[list[dict[str, str]], str]:
                 return rel_name[: -len(ext)]
         return rel_name
 
-    upscalers = [{"id": f["name"], "label": _label_for_up(f["name"])} for f in files]
-    active_up = files[0]["name"]
+    upscalers = [{"id": f["name"], "label": _label_for_up(f["name"])} for f in entries]
+    active_up = entries[0]["name"]
     if active_cfg:
-        for f in files:
+        for f in entries:
             if models_manager._matches_active(f["name"], f["path"], active_cfg):
                 active_up = f["name"]
                 break
@@ -258,12 +269,25 @@ def _run_enhance_sync(
 
 @router.get("/api/models")
 def get_models():
-    models, active_unet = _list_available_models()
-    upscalers, active_upscaler = _list_available_upscalers()
+    online_unets: list[str] | None = None
+    online_upscalers: list[str] | None = None
+    online_loras: list[str] | None = None
+    if comfy.check_comfy_online(timeout=1.0):
+        c_url = config.comfy_url()
+        unet_info = comfy.get_object_info("UNETLoader", base_url=c_url, timeout=1.2)
+        if unet_info is not None:
+            online_unets = comfy.extract_loader_choices(unet_info, "UNETLoader", "unet_name")
+        up_info = comfy.get_object_info("UpscaleModelLoader", base_url=c_url, timeout=1.2)
+        if up_info is not None:
+            online_upscalers = comfy.extract_loader_choices(up_info, "UpscaleModelLoader", "model_name")
+        online_loras = comfy.list_live_loras(base_url=c_url, timeout=1.2)
+    models, active_unet = _list_available_models(online_choices=online_unets)
+    upscalers, active_upscaler = _list_available_upscalers(online_choices=online_upscalers)
+    loras = online_loras if online_loras is not None else comfy.list_loras()
     return {
         "models": models,
         "active_model": active_unet,
-        "loras": comfy.list_loras(),
+        "loras": loras,
         "upscalers": upscalers,
         "active_upscaler": active_upscaler,
     }

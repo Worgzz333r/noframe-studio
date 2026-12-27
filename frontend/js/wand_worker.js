@@ -38,7 +38,7 @@ self.onmessage = (ev) => {
   }
 
   if (msg.type === 'run') {
-    const { reqId, seq, maskEpoch, w, h, ix, iy, tolerance, contiguous, subtract, buffer } = msg;
+    const { reqId, seq, maskEpoch, wandEpoch, w, h, ix, iy, tolerance, contiguous, subtract, buffer } = msg;
     if (buffer instanceof ArrayBuffer && w > 0 && h > 0) {
       const px = new Uint8ClampedArray(buffer);
       if (px.length === w * h * 4) {
@@ -56,13 +56,13 @@ self.onmessage = (ev) => {
       !cachedPixels ||
       cachedPixels.length !== w * h * 4
     ) {
-      self.postMessage({ type: 'result', reqId, seq, maskEpoch, empty: true, reason: 'stale-image' });
+      self.postMessage({ type: 'result', reqId, seq, maskEpoch, wandEpoch, empty: true, reason: 'stale-image' });
       return;
     }
 
     const res = computeWandMask({ ix, iy, w, h, tolerance, contiguous }, cachedPixels);
     if (res.empty) {
-      self.postMessage({ type: 'result', reqId, seq, maskEpoch, empty: true });
+      self.postMessage({ type: 'result', reqId, seq, maskEpoch, wandEpoch, empty: true });
       return;
     }
 
@@ -72,6 +72,7 @@ self.onmessage = (ev) => {
         reqId,
         seq,
         maskEpoch,
+        wandEpoch,
         subtract: Boolean(subtract),
         empty: false,
         bMinX: res.bMinX,

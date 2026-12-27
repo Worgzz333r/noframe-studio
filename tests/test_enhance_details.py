@@ -166,3 +166,28 @@ class TestEnhanceDetails(unittest.TestCase):
         sent_text = self.api.call_args_list[0].args[1]["messages"][1]["content"][-1]["text"]
         self.assertIn("shape from Image 2", sent_text)
         self.assertIn("do not describe unrequested colors or accessories from the reference", sent_text)
+
+    def test_inscriptions_with_punctuation_inside_quotes(self):
+        # 1. CJK with exclamation mark must not be rejected as CJK prose
+        self.api.side_effect = None
+        self.api.return_value = self.reply('{"observed":"cup","prompt":"Print \\"東京!\\" on the white cup"}')
+        self.assertEqual(enhancer.enhance_prompt('Write text "東京!" on the cup'), 'Print "東京!" on the white cup')
+
+        # 2. Decimal point inside Cyrillic measurement inscription stays literal
+        self.api.return_value = self.reply('{"observed":"ruler","prompt":"Print \\"3.5 см\\" on the wooden ruler"}')
+        self.assertEqual(enhancer.enhance_prompt('Напиши "3.5 см" на лінійці'), 'Print "3.5 см" на wooden ruler'.replace("на wooden", "on the wooden"))
+
+        # 3. #ref2.ua inside literal inscription must not be expanded
+        with patch.object(pipeline.os.path, "isfile", return_value=True):
+            expanded = pipeline.expand_ref_tokens('Напиши "#ref2.ua" на вивісці', image_path="a", ref2_path="b")
+        self.assertEqual(expanded, 'Напиши "#ref2.ua" на вивісці')
+
+        # 4. Dropped inscription containing punctuation must trigger retry/error
+        self.api.return_value = self.reply('{"observed":"door","prompt":"A wooden door with a blank sign"}')
+        with self.assertRaisesRegex(RuntimeError, "OPEN 24/7!"):
+            enhancer.enhance_prompt('Add sign "OPEN 24/7!" on the door')
+
+        # 5. Neighboring sentence must not leak inscription intent across period
+        spans = list(enhancer.inscription_spans('Write text "A!". Make the "red" hat blue.'))
+        self.assertEqual(len(spans), 1)
+        self.assertEqual('Write text "A!". Make the "red" hat blue.'[spans[0][0]:spans[0][1]], '"A!"')

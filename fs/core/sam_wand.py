@@ -41,12 +41,16 @@ _emb_cache: OrderedDict[str, tuple[int, int, int, tuple[np.ndarray, np.ndarray, 
 
 def _has_model_files(model_dir: Path) -> bool:
     onnx_dir = model_dir / "onnx"
-    return (
-        (onnx_dir / "vision_encoder.onnx").is_file()
-        and (onnx_dir / "vision_encoder.onnx_data").is_file()
-        and (onnx_dir / "prompt_encoder_mask_decoder.onnx").is_file()
-        and (onnx_dir / "prompt_encoder_mask_decoder.onnx_data").is_file()
+    required = (
+        onnx_dir / "vision_encoder.onnx",
+        onnx_dir / "vision_encoder.onnx_data",
+        onnx_dir / "prompt_encoder_mask_decoder.onnx",
+        onnx_dir / "prompt_encoder_mask_decoder.onnx_data",
     )
+    try:
+        return all(p.is_file() and p.stat().st_size > 0 for p in required)
+    except OSError:
+        return False
 
 
 def _resolve_model_dir() -> tuple[str, Path] | None:

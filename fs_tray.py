@@ -244,6 +244,41 @@ def _get_service_port(key: str, default_port: int) -> int:
     return int(default_port)
 
 
+def _is_path_under(path: str, root_dir: str) -> bool:
+    if not path or not root_dir or not isinstance(path, str) or not isinstance(root_dir, str):
+        return False
+    try:
+        norm_p = os.path.normcase(os.path.abspath(path))
+        norm_r = os.path.normcase(os.path.abspath(root_dir))
+        return os.path.commonpath([norm_p, norm_r]) == norm_r
+    except (ValueError, OSError):
+        return False
+
+
+def _proc_belongs_to_dir(proc, target_dir: str, args: list[str] | None = None) -> bool:
+    if not target_dir or not isinstance(target_dir, str):
+        return False
+    if args:
+        for arg in args:
+            if not isinstance(arg, str) or not arg:
+                continue
+            if os.path.isabs(arg) and _is_path_under(arg, target_dir):
+                return True
+    try:
+        exe = proc.exe()
+        if isinstance(exe, str) and _is_path_under(exe, target_dir):
+            return True
+    except Exception:
+        pass
+    try:
+        cwd = proc.cwd()
+        if isinstance(cwd, str) and _is_path_under(cwd, target_dir):
+            return True
+    except Exception:
+        pass
+    return False
+
+
 def _adopt_orphans():
     """Сервіси, що живуть БЕЗ трею (запущені з консолі / хвости після
     краху попереднього трею), привʼязуються до цього трею. UI і Comfy —
@@ -253,8 +288,8 @@ def _adopt_orphans():
     import psutil
     ui_target = os.path.normcase(os.path.join(APP_DIR, "app_comfy.py"))
     comfy_port = _get_service_port("comfy", COMFY_PORT)
-    llm_port = _get_service_port("llm", LLM_PORT)
-    llm_norm = os.path.normcase(_get_llm_dir()).lower()
+    comfy_dir = _get_comfy_dir()
+    llm_dir = _get_llm_dir()
     for pr in psutil.process_iter():
         try:
             name = pr.name().lower()
@@ -263,12 +298,15 @@ def _adopt_orphans():
                 args = pr.cmdline() or []
                 if any(os.path.normcase(a) == ui_target for a in args):
                     hit = "UI"
-                elif any(os.path.basename(a).lower() == "main.py" for a in args) and _has_port_arg(args, comfy_port):
+                elif (
+                    any(os.path.basename(a).lower() == "main.py" for a in args)
+                    and _has_port_arg(args, comfy_port)
+                    and _proc_belongs_to_dir(pr, comfy_dir, args)
+                ):
                     hit = "ComfyUI"
             elif name == "llama-server.exe":
                 args = pr.cmdline() or []
-                cl = " ".join(args).lower()
-                if (llm_norm and llm_norm in cl) or _has_port_arg(args, llm_port):
+                if _proc_belongs_to_dir(pr, llm_dir, args):
                     hit = "sidecar"
             if hit and _job_assign_pid(pr.pid):
                 print(f"[JOB] adopted orphan {hit} pid={pr.pid}", flush=True)
@@ -484,9 +522,13 @@ def _is_expected_service_proc(proc, key: str) -> bool:
         ui_target = os.path.normcase(os.path.join(APP_DIR, "app_comfy.py"))
         return any(os.path.normcase(a) == ui_target for a in args)
     if key == "comfy":
-        return name.startswith("python") and any(os.path.basename(a).lower() == "main.py" for a in args)
+        return (
+            name.startswith("python")
+            and any(os.path.basename(a).lower() == "main.py" for a in args)
+            and _proc_belongs_to_dir(proc, _get_comfy_dir(), args)
+        )
     if key == "llm":
-        return name == "llama-server.exe"
+        return name == "llama-server.exe" and _proc_belongs_to_dir(proc, _get_llm_dir(), args)
     return True
 
 
@@ -735,6 +777,7 @@ def _get_llm_dir() -> str:
 
 
 _SERVICE_ERRORS: dict[str, str] = {}
+_SERVICE_ERROR_SEQ: dict[str, int] = {}
 _SERVICE_ERR_LOCK = threading.Lock()
 _ICON_LOCK = threading.Lock()
 _SERVICE_LOCKS = {k: threading.Lock() for k in ("ui", "comfy", "llm")}
@@ -792,6 +835,7 @@ def _rotate_log_if_needed(log_path: str, max_bytes: int = 10 * 1024 * 1024, max_
 def _log_service_error(key: str, log_filename: str, msg: str) -> None:
     with _SERVICE_ERR_LOCK:
         _SERVICE_ERRORS[key] = msg
+        _SERVICE_ERROR_SEQ[key] = _SERVICE_ERROR_SEQ.get(key, 0) + 1
     stamp = time.strftime("%Y-%m-%d %H:%M:%S")
     line = f"[{stamp}] [FS-ERROR] {msg}\n"
     try:
@@ -949,9 +993,19 @@ def _comfy_splash_state() -> str:
 
 def _start_comfy() -> bool:
     comfy_port = _get_service_port("comfy", COMFY_PORT)
-    if _port_alive(comfy_port, "/queue") or _service_procs("comfy"):
+    if _port_alive(comfy_port, "/queue"):
         _clear_service_error("comfy")
         return True
+    if _service_procs("comfy"):
+        _clear_service_error("comfy")
+        return True
+    if _tcp_port_in_use(comfy_port):
+        _log_service_error(
+            "comfy",
+            "comfy_log.txt",
+            f"Port {comfy_port} is already in use by another application.",
+        )
+        return False
     cdir = _get_comfy_dir()
     cmd, err = _build_comfy_cmd(cdir)
     if err or not cmd:
@@ -978,9 +1032,19 @@ def _start_comfy() -> bool:
 
 def _start_llm() -> bool:
     llm_port = _get_service_port("llm", LLM_PORT)
-    if _port_alive(llm_port, "/health") or _service_procs("llm"):
+    if _port_alive(llm_port, "/health"):
         _clear_service_error("llm")
         return True
+    if _service_procs("llm"):
+        _clear_service_error("llm")
+        return True
+    if _tcp_port_in_use(llm_port):
+        _log_service_error(
+            "llm",
+            "llm_log.txt",
+            f"Port {llm_port} is already in use by another application.",
+        )
+        return False
     ldir = _get_llm_dir()
     cmd, err = _build_llm_cmd(ldir)
     if err or not cmd:
@@ -1009,9 +1073,8 @@ def _service_procs(key: str) -> list:
     try:
         import psutil
         ui_target = os.path.normcase(os.path.join(APP_DIR, "app_comfy.py")) if key == "ui" else ""
-        comfy_port = _get_service_port("comfy", COMFY_PORT) if key == "comfy" else 0
-        llm_port = _get_service_port("llm", LLM_PORT) if key == "llm" else 0
-        llm_norm = os.path.normcase(_get_llm_dir()).lower() if key == "llm" else ""
+        comfy_dir = _get_comfy_dir() if key == "comfy" else ""
+        llm_dir = _get_llm_dir() if key == "llm" else ""
         out = []
         for p in psutil.process_iter(["name", "cmdline"]):
             try:
@@ -1021,15 +1084,12 @@ def _service_procs(key: str) -> list:
                     if any(os.path.normcase(a) == ui_target for a in args):
                         out.append(p)
                 elif key == "comfy" and name.startswith("python"):
-                    comfy_norm = os.path.normcase(_get_comfy_dir()).lower()
-                    cl = " ".join(args).lower()
-                    if any(os.path.basename(a).lower() == "main.py" for a in args) and (
-                        _has_port_arg(args, comfy_port) or (comfy_norm and comfy_norm in cl)
+                    if any(os.path.basename(a).lower() == "main.py" for a in args) and _proc_belongs_to_dir(
+                        p, comfy_dir, args
                     ):
                         out.append(p)
                 elif key == "llm" and name == "llama-server.exe":
-                    cl = " ".join(args).lower()
-                    if (llm_norm and llm_norm in cl) or _has_port_arg(args, llm_port):
+                    if _proc_belongs_to_dir(p, llm_dir, args):
                         out.append(p)
             except Exception:
                 continue
@@ -1966,7 +2026,8 @@ class FSTray:
                 if self.path == "/service-errors":
                     with _SERVICE_ERR_LOCK:
                         errs_snap = dict(_SERVICE_ERRORS)
-                    self._send(200, {"ok": True, "errors": errs_snap})
+                        seqs_snap = dict(_SERVICE_ERROR_SEQ)
+                    self._send(200, {"ok": True, "errors": errs_snap, "seqs": seqs_snap})
                     return
 
                 if self.path == "/activate":
@@ -2000,6 +2061,8 @@ class FSTray:
                     if idx is None or act not in ("start", "stop", "restart"):
                         self._send(400, {"error": "invalid_request"})
                         return
+                    if act in ("start", "restart"):
+                        _clear_service_error(svc_key)
                     fn = {"start": tray._cb_start, "stop": tray._cb_stop, "restart": tray._cb_restart}[act]
                     tray._enqueue_tk(fn, idx)
                     self._send(200, {"ok": True, "service": svc_key, "action": act})

@@ -1295,6 +1295,50 @@ class TestJobQueue(_SandboxMixin, unittest.TestCase):
         self.assertIsNone(q._current)
         self.assertEqual(q._items, [])
 
+    def test_batch_empty_prompt_keeps_base_prompt_empty_and_last_error_recorded(self) -> None:
+        img_p = self._tmp / "batch_empty.png"
+        _make_png_file(img_p, (32, 32), (10, 20, 30))
+        q = self._make_queue(poll_interval=0.05)
+        seen: list[tuple[int, str, str]] = []
+
+        def _fake_finish(ctx, timeout=8.0):
+            seen.append((ctx["seed"], (ctx.get("log") or {}).get("base_prompt"), ctx["prompt"]))
+            return {
+                "gen_id": f"gen_{ctx['seed']}",
+                "out_path": str(img_p),
+                "raw_path": None,
+                "seed": ctx["seed"],
+                "prompt": ctx["prompt"],
+                "prompt_raw": ctx["prompt_raw"],
+                "params": ctx.get("log") or {},
+                "elapsed_s": 0.1,
+            }
+
+        with (
+            mock.patch("fs.core.pills.load", return_value=[{"id": "p_film", "label": "Film", "text": "35mm film grain", "hidden": False}]),
+            mock.patch("fs.core.sliders.load", return_value=[]),
+            mock.patch.object(comfy, "upload_image", return_value="up.png"),
+            mock.patch.object(comfy, "submit_prompt", side_effect=lambda wf, **kw: {"prompt_id": f"pid_{wf['21']['inputs']['seed']}"}),
+            mock.patch.object(pipeline, "check_and_finish", side_effect=_fake_finish),
+        ):
+            q.pause()
+            raw = img_p.read_bytes()
+            q.enqueue({"prompt": "", "final_prompt": "", "auto_enhance": True, "pills": ["p_film"], "seed": 201, "_batch_id": "b_empty"}, file_bytes={"image": raw})
+            q.enqueue({"prompt": "", "final_prompt": "", "auto_enhance": True, "pills": ["p_film"], "seed": 202, "_batch_id": "b_empty"}, file_bytes={"image": raw})
+            q.start(recover_async=False)
+            q.resume()
+            self.assertTrue(self._wait_until(lambda: len(seen) == 2, timeout=4.0))
+        self.assertEqual([row[1] for row in seen], ["", ""])
+
+        # Verify last_error is exposed in snapshot after failure
+        with mock.patch.object(pipeline, "prepare_and_submit", side_effect=RuntimeError("boom_oom")):
+            j_err = q.enqueue({"final_prompt": "fail me", "auto_enhance": False}, file_bytes={"image": img_p.read_bytes()})
+            self.assertTrue(self._wait_until(lambda: (q.snapshot().get("last_error") or {}).get("job_id") == j_err["job_id"], timeout=4.0))
+        last_err = q.snapshot()["last_error"]
+        self.assertEqual(last_err["job_id"], j_err["job_id"])
+        self.assertFalse(last_err["interrupted"])
+        self.assertIn("boom_oom", last_err["message"])
+
 
 if __name__ == "__main__":
     unittest.main()

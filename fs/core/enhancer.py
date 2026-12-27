@@ -891,7 +891,7 @@ def _post_llm_json(
 
 _QUOTED = re.compile(r"""«([^»]+)»|„([^“”]+)[“”]|“([^”]+)”|"([^"]+)"|(?<!\w)'(.+?)'(?!\w)|‘(.+?)’(?!\w)""")
 _INSCRIPTION = re.compile(
-    r"\b(?:text|inscription|caption|label|lettering|reads?|say[s]?|write|print|spell|"
+    r"\b(?:text|inscription|caption|label|lettering|signs?|signage|reads?|say[s]?|write|print|spell|"
     r"напис\w*|текст\w*|надпис\w*|напиш\w*|вивіск\w*|друкуй\w*|"
     r"napis\w*|tekst\w*|szyld\w*|etykiet\w*|wydrukuj\w*|"
     r"aufschrift\w*|inschrift\w*|beschrift\w*|schreib\w*|druck\w*|schild\w*|"
@@ -908,15 +908,23 @@ _SOURCE = re.compile(r"\bImage\s+(\d+)\b", re.I)
 
 def inscription_spans(instruction: str):
     """Keep reference aliases and measurements literal inside display text."""
-    for clause in re.finditer(r"[^.!?\n;]+", instruction):
-        c_start, c_end = clause.span()
-        c_text = clause.group(0)
-        for match in _QUOTED.finditer(c_text):
-            m_start, m_end = match.span()
-            inner = c_text[m_start + 1:m_end - 1]
-            context = c_text[:m_start] + " " + c_text[m_end:]
-            if _INSCRIPTION.search(context) or _CJK_RE.search(inner):
-                yield (c_start + m_start, c_start + m_end)
+    masked = _QUOTED.sub(lambda m: " " * len(m.group(0)), instruction)
+    for match in _QUOTED.finditer(instruction):
+        m_start, m_end = match.span()
+        inner = instruction[m_start + 1:m_end - 1]
+        c_start = 0
+        for idx in range(m_start - 1, -1, -1):
+            if masked[idx] in ".!?\n;":
+                c_start = idx + 1
+                break
+        c_end = len(instruction)
+        for idx in range(m_end, len(instruction)):
+            if masked[idx] in ".!?\n;":
+                c_end = idx
+                break
+        context = masked[c_start:m_start] + " " + masked[m_end:c_end]
+        if _INSCRIPTION.search(context) or _CJK_RE.search(inner):
+            yield (m_start, m_end)
 
 
 _ATTRIBUTE = (

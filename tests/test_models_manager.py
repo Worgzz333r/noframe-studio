@@ -3017,3 +3017,74 @@ class TestModelsManager(unittest.TestCase):
             srv.shutdown()
             srv.server_close()
             th.join(timeout=2.0)
+
+    def test_zero_byte_models_not_ready_and_empty_download_rejected(self) -> None:
+        from fs.core import sam_wand
+
+        # Create 0-byte model files for ComfyUI, LLM, and SAM
+        unet_p = self._comfy_dir / "models/diffusion_models/qwen-image-2.1-UC-int8_convrot.safetensors"
+        clip_p = self._comfy_dir / "models/text_encoders/qwen3vl_8b_w4a8.safetensors"
+        vae_p = self._comfy_dir / "models/vae/qwen_image_2.1_vae_bf16.safetensors"
+        for p in (unet_p, clip_p, vae_p):
+            p.write_bytes(b"")
+        (self._llm_dir / "models/Huihui-Qwen3-VL-4B-Instruct-abliterated-Q4_K_M.gguf").write_bytes(b"")
+        (self._llm_dir / "models/mmproj-F16.gguf").write_bytes(b"")
+
+        sam_dir = self._tmp / "sam_zero" / "onnx"
+        sam_dir.mkdir(parents=True, exist_ok=True)
+        for fn in (
+            "vision_encoder.onnx",
+            "vision_encoder.onnx_data",
+            "prompt_encoder_mask_decoder.onnx",
+            "prompt_encoder_mask_decoder.onnx_data",
+        ):
+            (sam_dir / fn).write_bytes(b"")
+
+        self.assertFalse(sam_wand._has_model_files(sam_dir.parent))
+        self.assertEqual(sorted(config.missing_comfy_models(str(self._comfy_dir))), ["clip", "unet", "vae"])
+        routes_system._comfy_ready_cache = None
+        self.assertEqual(routes_system._comfy_readiness(False), (False, "missing_models"))
+        self.assertEqual(routes_system._llm_readiness(False), (False, "missing_model"))
+
+        inv = models_manager.build_inventory()
+        self.assertFalse(inv["summary"]["all_comfy_ready"])
+        self.assertEqual(inv["summary"]["comfy_ready"], 0)
+        self.assertEqual(inv["summary"]["llm_ready"], 0)
+
+        # Empty 200 response without Content-Length must fail and not create a 0-byte file
+        class _EmptyNoCLHandler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, _fmt: str, *_args) -> None:
+                return
+
+            def do_GET(self) -> None:
+                self.send_response(200)
+                self.send_header("Connection", "close")
+                self.end_headers()
+
+        srv = _ThreadingHTTPServer(("127.0.0.1", 0), _EmptyNoCLHandler)
+        port = srv.server_address[1]
+        th = threading.Thread(target=srv.serve_forever, daemon=True)
+        th.start()
+        mgr = models_manager.ModelDownloadManager(allow_localhost_for_tests=True)
+        try:
+            with mock.patch.object(models_manager, "_RETRY_DELAYS_S", (0.0,)):
+                dl = mgr.enqueue(
+                    custom_url=f"http://127.0.0.1:{port}/zero.gguf",
+                    slot="llm_model",
+                    activate=False,
+                )
+                deadline = time.monotonic() + 5.0
+                final_rec = None
+                while time.monotonic() < deadline:
+                    cur = next((x for x in mgr.list_downloads() if x["id"] == dl["id"]), None)
+                    if cur and cur["status"] in ("done", "error"):
+                        final_rec = cur
+                        break
+                    time.sleep(0.03)
+            self.assertIsNotNone(final_rec)
+            self.assertEqual(final_rec["status"], "error")
+            self.assertFalse((self._llm_dir / "models/zero.gguf").exists())
+        finally:
+            mgr.stop(timeout=2.0)
+            srv.shutdown()
+            srv.server_close()

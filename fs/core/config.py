@@ -505,6 +505,13 @@ COMFY_REQUIRED_MODEL_FOLDERS: dict[str, tuple[str, ...]] = {
 }
 
 
+def _is_nonempty_file(path: str) -> bool:
+    try:
+        return bool(path) and os.path.isfile(path) and os.path.getsize(path) > 0
+    except OSError:
+        return False
+
+
 def find_comfy_model_file(
     base_dir: str,
     rel_folders: tuple[str, ...],
@@ -512,7 +519,7 @@ def find_comfy_model_file(
     *,
     recursive: bool = False,
 ) -> str | None:
-    """Locate a ComfyUI model file by its exact relative path under rel_folders."""
+    """Locate a non-empty ComfyUI model file by its exact relative path under rel_folders."""
     if not base_dir or not filename or not os.path.isdir(base_dir):
         return None
     norm_name = filename.replace("\\", "/").lstrip("/")
@@ -522,21 +529,23 @@ def find_comfy_model_file(
         if not os.path.isdir(folder):
             continue
         direct = os.path.join(folder, norm_name.replace("/", os.sep))
-        if os.path.isfile(direct):
+        if _is_nonempty_file(direct):
             return direct
         if recursive:
             try:
                 for root, _dirs, files in os.walk(folder):
                     for fname in files:
                         if fname.lower() == target:
-                            return os.path.join(root, fname)
+                            cand = os.path.join(root, fname)
+                            if _is_nonempty_file(cand):
+                                return cand
             except OSError:
                 continue
     return None
 
 
 def missing_comfy_models(cdir: str) -> list[str]:
-    """Return slot keys ('unet', 'clip', 'vae') whose configured file is not found."""
+    """Return slot keys ('unet', 'clip', 'vae') whose configured file is not found or empty."""
     missing: list[str] = []
     for slot, fname in (("unet", comfy_unet()), ("clip", comfy_clip()), ("vae", comfy_vae())):
         cleaned = (fname or "").strip()
@@ -544,7 +553,7 @@ def missing_comfy_models(cdir: str) -> list[str]:
             missing.append(slot)
             continue
         if os.path.isabs(cleaned):
-            if not os.path.isfile(cleaned):
+            if not _is_nonempty_file(cleaned):
                 missing.append(slot)
             continue
         if not find_comfy_model_file(cdir, COMFY_REQUIRED_MODEL_FOLDERS[slot], cleaned):

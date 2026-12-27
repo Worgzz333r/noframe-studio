@@ -50,6 +50,7 @@ class TestEditAndQueueAPI(unittest.TestCase):
             mock.patch.object(config, "save_format", return_value="png"),
             mock.patch.object(config, "history_limit", return_value=0),
             mock.patch.object(queue_mod, "get_queue", return_value=self._q),
+            mock.patch.object(comfy, "check_comfy_online", return_value=False),
         ]
         for p in self._patches:
             p.start()
@@ -114,6 +115,24 @@ class TestEditAndQueueAPI(unittest.TestCase):
         labels = [m["label"] for m in models]
         self.assertEqual(len(set(labels)), 2)
         self.assertIn("qwen-image-2.1-UC-Q6_K-int8", labels)
+
+    def test_get_models_uses_live_comfy_choices_when_online(self) -> None:
+        fake_infos = {
+            "UNETLoader": {"UNETLoader": {"input": {"required": {"unet_name": [["live/unet_a.safetensors"]]}}}},
+            "UpscaleModelLoader": {"UpscaleModelLoader": {"input": {"required": {"model_name": [["live_up.pth"]]}}}},
+        }
+        with (
+            mock.patch.object(comfy, "check_comfy_online", return_value=True),
+            mock.patch.object(comfy, "get_object_info", side_effect=lambda name, **kw: fake_infos.get(name)),
+            mock.patch.object(comfy, "list_live_loras", return_value=["live/lora_1.safetensors"]),
+            mock.patch.object(comfy, "list_loras", return_value=["disk_only_lora.safetensors"]),
+        ):
+            r = self.client.get("/api/models", headers={"Host": "127.0.0.1:7870"})
+        self.assertEqual(r.status_code, 200)
+        body = r.json()
+        self.assertIn("live/unet_a.safetensors", [m["id"] for m in body["models"]])
+        self.assertEqual(body["loras"], ["live/lora_1.safetensors"])
+        self.assertEqual([u["id"] for u in body["upscalers"]], ["live_up.pth"])
 
     def test_csrf_blocks_missing_origin_on_generate(self) -> None:
         r = self.client.post(

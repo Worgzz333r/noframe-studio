@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { composePrompt, editComposition, promptBase } from '../frontend/js/prompt.js';
+import { composePrompt, editComposition, promptBase, restoreComposition } from '../frontend/js/prompt.js';
 
 const pills = [{ id: 1, text: 'blue scarf' }, { id: 2, text: 'soft light' }];
 const sliders = [{ id: 'size', steps: { 1: 'large coat', 2: 'long coat' }, lock: 'keep pose' }];
@@ -88,4 +88,18 @@ test('clearing Final Prompt deactivates appended pills and sliders', () => {
   assert.equal(next, null);
   assert.equal(ids.size, 0);
   assert.deepEqual(values, {});
+});
+
+test('restoreComposition preserves removed or edited catalog phrases on toggle', () => {
+  const historical = 'portrait of a woman, soft window light, 35mm film grain';
+  const currentPills = [
+    { id: 'p2', text: '35mm film grain' },
+    { id: 'p3', text: 'kodak portra' },
+  ];
+  const ids = new Set(['p2']);
+  const restored = restoreComposition('portrait of a woman', historical, currentPills, ids, [], {});
+  assert.equal(restored.base, 'portrait of a woman, soft window light');
+  ids.add('p3');
+  const next = composePrompt(promptBase(restored.rendered, restored), currentPills, ids, [], {});
+  assert.equal(next.rendered, 'portrait of a woman, soft window light, 35mm film grain, kodak portra');
 });

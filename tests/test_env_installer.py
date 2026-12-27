@@ -696,3 +696,62 @@ class TestEnvInstaller(unittest.TestCase):
         ):
             res = inst.detect_gpu(force=False)
         self.assertEqual(res["gpu_name"], "Cached GPU")
+
+    def test_start_comfy_install_blocks_when_online_even_for_new_dir_and_rejects_empty_download(self) -> None:
+        inst = env_installer.EnvInstaller()
+        new_dir = self._tmp / "FreshComfyDir"
+
+        class _OkResp:
+            status = 200
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_a):
+                return False
+
+        with (
+            mock.patch.object(env_installer, "find_uv", return_value="uv.exe"),
+            mock.patch.object(env_installer.urllib.request, "urlopen", return_value=_OkResp()),
+        ):
+            with self.assertRaises(env_installer.InstallConflictError):
+                inst.start_comfy_install(target_dir=str(new_dir), cuda_tag="cu128")
+
+        # Live process check when port is not listening yet
+        with (
+            mock.patch.object(env_installer, "find_uv", return_value="uv.exe"),
+            mock.patch.object(env_installer.urllib.request, "urlopen", side_effect=OSError("refused")),
+            mock.patch.object(env_installer, "_has_running_process_in_dir", return_value=True),
+        ):
+            with self.assertRaises(env_installer.InstallConflictError):
+                inst.start_comfy_install(target_dir=str(new_dir), cuda_tag="cu128")
+
+        # 0-byte 200 OK response without Content-Length must fail instead of creating dest_path
+        class _EmptyResp:
+            status = 200
+            headers = {}
+
+            def read(self, _n: int) -> bytes:
+                return b""
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_a):
+                return False
+
+        dest = self._tmp / "empty.zip"
+        with (
+            mock.patch.object(env_installer, "_validate_https_url", side_effect=lambda u: u),
+            mock.patch.object(env_installer, "_find_system_curl", return_value=None),
+            mock.patch.object(env_installer._OPENER, "open", return_value=_EmptyResp()),
+            mock.patch.object(env_installer, "_DOWNLOAD_RETRY_DELAYS", (0.0,)),
+        ):
+            with self.assertRaises(RuntimeError):
+                env_installer._download_file_resumable(
+                    "https://github.com/a/b.zip",
+                    dest,
+                    lambda _d, _t: None,
+                    threading.Event(),
+                )
+        self.assertFalse(dest.exists())

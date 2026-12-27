@@ -148,7 +148,7 @@ def _comfy_readiness(comfy_online: bool = False, *, use_cache: bool = False) -> 
 
 
 def _llm_readiness(llm_online: bool = False) -> tuple[bool, str]:
-    """Return (runnable, missing_reason) for local LLM Sidecar (engine + model + mmproj)."""
+    """Return (runnable, missing_reason) for local LLM Sidecar (engine + non-empty model + mmproj)."""
     if llm_online:
         return (True, "")
     ldir = config.llm_dir()
@@ -157,7 +157,7 @@ def _llm_readiness(llm_online: bool = False) -> tuple[bool, str]:
         return (False, "missing_engine")
     m_path = config.resolve_llm_file(ldir, config.llm_model())
     mm_path = config.resolve_llm_file(ldir, config.llm_mmproj())
-    if not m_path or not os.path.isfile(m_path) or not mm_path or not os.path.isfile(mm_path):
+    if not config._is_nonempty_file(m_path) or not config._is_nonempty_file(mm_path):
         return (False, "missing_model")
     return (True, "")
 
@@ -194,6 +194,7 @@ def get_system_status():
     stats = collect_system_stats()
     h_count, h_mb = _count_history_records()
     port, token = _tray_ipc_config()
+    svc_errors, svc_error_seqs = _fetch_tray_service_error_state(timeout=0.4) if (port and token) else ({}, {})
     return {
         **stats,
         "version": APP_VERSION,
@@ -201,7 +202,8 @@ def get_system_status():
         "history_count": h_count,
         "history_size_mb": h_mb,
         "tray_ipc_available": bool(port and token),
-        "service_errors": _fetch_tray_service_errors(timeout=0.4) if (port and token) else {},
+        "service_errors": svc_errors,
+        "service_error_seqs": svc_error_seqs,
         "comfy_url": config.comfy_url(),
         "llm_url": config.llm_url(),
         "comfy_unet": config.comfy_unet(),
@@ -218,15 +220,28 @@ def post_free_vram():
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=502)
 
 
-def _fetch_tray_service_errors(timeout: float = 0.8) -> dict[str, str]:
+def _fetch_tray_service_error_state(timeout: float = 0.8) -> tuple[dict[str, str], dict[str, int]]:
     try:
         res = _call_tray_ipc("/service-errors", {}, timeout=timeout)
         errs = res.get("errors") if isinstance(res, dict) else None
-        if isinstance(errs, dict):
-            return {str(k): str(v) for k, v in errs.items() if v}
+        seqs = res.get("seqs") if isinstance(res, dict) else None
+        out_errs = {str(k): str(v) for k, v in errs.items() if v} if isinstance(errs, dict) else {}
+        out_seqs: dict[str, int] = {}
+        if isinstance(seqs, dict):
+            for k, v in seqs.items():
+                try:
+                    out_seqs[str(k)] = int(v)
+                except (TypeError, ValueError):
+                    pass
+        return out_errs, out_seqs
     except Exception:
         pass
-    return {}
+    return {}, {}
+
+
+def _fetch_tray_service_errors(timeout: float = 0.8) -> dict[str, str]:
+    errs, _seqs = _fetch_tray_service_error_state(timeout=timeout)
+    return errs
 
 
 def _match_model_in_choices(choices: list[str], filename: str) -> bool:
