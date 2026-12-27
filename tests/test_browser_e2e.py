@@ -798,6 +798,10 @@ class TestBrowserE2E(unittest.TestCase):
 
     def test_color_wand_worker_and_generate_waits_for_sam_and_snapshots_state(self) -> None:
         cdp = self._connect_cdp()
+        cdp.call(
+            "Emulation.setEmulatedMedia",
+            {"features": [{"name": "prefers-reduced-motion", "value": "reduce"}]},
+        )
         cdp.call("Page.navigate", {"url": f"http://127.0.0.1:{self._app_port}/"})
         result = cdp.eval_js(
             """
