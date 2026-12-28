@@ -58,6 +58,7 @@ import {
   onEditSseReconnected,
   registerEditNavCallbacks,
   restoreEditSession,
+  openModelInEditor,
 } from './edit.js';
 import { initQueue, renderQueue, setQueueExpanded, handleQueueAction, markQueueLiveUpdate } from './queue.js';
 
@@ -416,6 +417,9 @@ function bindDelegatedActions() {
       case 'setup-base':
       case 'transfer-toggle':
       case 'models-view':
+      case 'model-add-toggle':
+      case 'model-add-open':
+      case 'model-open-in-edit':
       case 'model-add-mode':
       case 'model-import-mode':
       case 'model-custom-download':
@@ -689,6 +693,10 @@ function init() {
   });
   registerSettingsNavCallbacks({
     onEditor: () => switchTab("qwen"),
+    onOpenModelInEdit: (modelId) => {
+      switchTab('qwen', { skipSettingsReload: true });
+      openModelInEditor(modelId);
+    },
     onRefreshEditorModels: refreshEditCatalogs,
     onNavigateSettings: (sec) => {
       switchTab('settings');

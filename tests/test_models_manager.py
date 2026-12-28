@@ -3414,3 +3414,39 @@ class TestModelsManager(unittest.TestCase):
         self.assertEqual([e["catalog_id"] for e in enqueued], ["z_image_turbo_int8", "flux_ae_vae"])
         self.assertTrue(all(e["activate"] is False for e in enqueued))
 
+    def test_lora_slot_scan_import_delete_and_qwen_family_readiness(self) -> None:
+        import json
+        import struct
+
+        self.assertIn("lora", models_manager.MODEL_SLOTS)
+        self.assertEqual(models_manager.MODEL_SLOTS["lora"]["config_key"], "")
+        self.assertEqual(models_manager.MODEL_SLOTS["lora"]["open_target"], "comfy_loras")
+
+        # Create minimal valid safetensors LoRA file
+        header = json.dumps({"__metadata__": {"test": "1"}}).encode("utf-8")
+        lora_bytes = struct.pack("<Q", len(header)) + header + b"\x00\x00"
+        src_lora = self._tmp / "demo_style.safetensors"
+        src_lora.write_bytes(lora_bytes)
+
+        prev_cfg = config.get_app_config()
+        res_imp = models_manager.import_local_model("lora", str(src_lora), mode="copy", activate=True)
+        self.assertTrue(res_imp["ok"])
+        self.assertFalse(res_imp["activated"])
+        self.assertEqual(res_imp["slot"], "lora")
+        self.assertEqual(config.get_app_config()["comfy_unet"], prev_cfg["comfy_unet"])
+        self.assertEqual(config.get_app_config()["comfy_vae"], prev_cfg["comfy_vae"])
+
+        files, _partials = models_manager.scan_slot_files("lora")
+        self.assertEqual([f["name"] for f in files], ["demo_style.safetensors"])
+
+        inv = models_manager.build_inventory()
+        self.assertIn("lora", inv["slots"])
+        self.assertEqual(inv["summary"]["lora_count"], 1)
+        self.assertIn("qwen21", inv["family_readiness"])
+        self.assertIn("flux2_klein", inv["family_readiness"])
+        self.assertIn("z_image_turbo", inv["family_readiness"])
+
+        res_del = models_manager.delete_local_model("lora", "demo_style.safetensors")
+        self.assertTrue(res_del["ok"])
+        self.assertEqual(models_manager.scan_slot_files("lora")[0], [])
+

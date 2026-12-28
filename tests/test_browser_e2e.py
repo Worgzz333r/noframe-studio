@@ -1518,6 +1518,97 @@ class TestBrowserE2E(unittest.TestCase):
             self.assertFalse(chk["genOverlapsQueue"], f"#btn-generate overlaps queue at {vp}: {chk}")
             self.assertFalse(chk["seedOverlapsQueueAtBottom"], f"#used-seed-row overlaps queue at bottom {vp}: {chk}")
 
+    def test_models_tab_redesign_unified_families_loras_and_open_in_edit(self) -> None:
+        cdp = self._connect_cdp()
+        comfy_dir = self._tmp / "ComfyUI_models_redesign"
+        for sub in ("diffusion_models", "text_encoders", "vae", "loras"):
+            (comfy_dir / "models" / sub).mkdir(parents=True, exist_ok=True)
+        (comfy_dir / "models" / "diffusion_models" / "qwen-image-2.1-UC-int8_convrot.safetensors").write_bytes(b"q")
+        (comfy_dir / "models" / "text_encoders" / "qwen3vl_8b_w4a8.safetensors").write_bytes(b"qt")
+        (comfy_dir / "models" / "vae" / "qwen_image_2.1_vae_bf16.safetensors").write_bytes(b"qv")
+        (comfy_dir / "models" / "loras" / "demo_style.safetensors").write_bytes(b"lora12345")
+
+        with (
+            mock.patch.object(config, "comfy_dir", return_value=str(comfy_dir)),
+            mock.patch.object(config, "comfy_unet", return_value="qwen-image-2.1-UC-int8_convrot.safetensors"),
+            mock.patch.object(config, "comfy_clip", return_value="qwen3vl_8b_w4a8.safetensors"),
+            mock.patch.object(config, "comfy_vae", return_value="qwen_image_2.1_vae_bf16.safetensors"),
+            mock.patch("fs.core.comfy.list_loras", return_value=["demo_style.safetensors"]),
+        ):
+            cdp.call("Page.navigate", {"url": f"http://127.0.0.1:{self._app_port}/#settings/models"})
+            res = cdp.eval_js(
+                """
+                (async () => {
+                  const waitSel = async (sel, ms = 8000) => {
+                    const dl = Date.now() + ms;
+                    while (Date.now() < dl) {
+                      const el = document.querySelector(sel);
+                      if (el) return el;
+                      await new Promise(r => setTimeout(r, 60));
+                    }
+                    throw new Error('Timed out waiting for ' + sel);
+                  };
+                  await waitSel('[data-family-card="qwen21"]');
+                  const welcomeClose = document.querySelector('[data-action="welcome-close"]');
+                  if (welcomeClose && document.getElementById('setup-dialog')?.open) welcomeClose.click();
+
+                  const famIds = Array.from(document.querySelectorAll('#set-models-comfy [data-family-card]')).map(el => el.dataset.familyCard);
+                  const filterLabels = Array.from(document.querySelectorAll('#set-models-filter-tabs [data-filter]')).map(el => [el.dataset.filter, el.textContent.trim()]);
+                  const lorasText = document.getElementById('set-models-loras')?.textContent || '';
+                  const lorasCount = document.getElementById('set-models-loras-count')?.textContent?.trim() || '';
+
+                  // Filter to LoRAs only
+                  document.querySelector('#set-models-filter-tabs [data-filter="loras"]').click();
+                  const qwenHidden = document.querySelector('[data-model-group="qwen"]').classList.contains('hidden');
+                  const lorasVisible = !document.querySelector('[data-model-group="loras"]').classList.contains('hidden');
+                  document.querySelector('#set-models-filter-tabs [data-filter="all"]').click();
+
+                  // Open Add LoRA -> box opens, slot=lora, activate checkbox hidden
+                  document.querySelector('[data-action="model-add-open"][data-slot="lora"]').click();
+                  const addBoxOpen = document.getElementById('set-models-add-box').open;
+                  const addSlotVal = document.getElementById('model-add-slot').value;
+                  const activateHiddenForLora = document.querySelector('.fs-model-add-activate-wrap').classList.contains('hidden');
+
+                  // Switch back to unet -> activate checkbox shown and unchecked by default
+                  const slotSel = document.getElementById('model-add-slot');
+                  slotSel.value = 'unet';
+                  slotSel.dispatchEvent(new Event('change'));
+                  const activateShownForUnet = !document.querySelector('.fs-model-add-activate-wrap').classList.contains('hidden');
+                  const activateDefaultUnchecked = !document.getElementById('model-custom-activate').checked;
+
+                  // Open in Edit button on ready qwen21 model switches to Edit tab
+                  const openEditBtn = document.querySelector('[data-family-card="qwen21"] [data-action="model-open-in-edit"]');
+                  const hasOpenEditBtn = Boolean(openEditBtn);
+                  if (openEditBtn) openEditBtn.click();
+                  await new Promise(r => setTimeout(r, 80));
+                  const activeTabAfterOpenEdit = document.getElementById('page-qwen')?.classList.contains('tab-active');
+
+                  return {
+                    famIds, filterLabels, lorasText, lorasCount,
+                    qwenHidden, lorasVisible,
+                    addBoxOpen, addSlotVal, activateHiddenForLora, activateShownForUnet, activateDefaultUnchecked,
+                    hasOpenEditBtn, activeTabAfterOpenEdit,
+                  };
+                })()
+                """
+            )
+        self.assertEqual(res["famIds"], ["qwen21", "flux2_klein", "z_image_turbo"])
+        self.assertEqual(
+            res["filterLabels"],
+            [["all", "All"], ["qwen", "Image Models"], ["loras", "LoRAs"], ["llm", "AI Enhancer"], ["tools", "Tools"]],
+        )
+        self.assertIn("demo_style.safetensors", res["lorasText"])
+        self.assertEqual(res["lorasCount"], "1 installed")
+        self.assertTrue(res["qwenHidden"])
+        self.assertTrue(res["lorasVisible"])
+        self.assertTrue(res["addBoxOpen"])
+        self.assertEqual(res["addSlotVal"], "lora")
+        self.assertTrue(res["activateHiddenForLora"])
+        self.assertTrue(res["activateShownForUnet"])
+        self.assertTrue(res["activateDefaultUnchecked"])
+        self.assertTrue(res["hasOpenEditBtn"])
+        self.assertTrue(res["activeTabAfterOpenEdit"])
+
 
 if __name__ == "__main__":
     unittest.main()

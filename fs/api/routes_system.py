@@ -666,6 +666,8 @@ def post_open_folder(body: OpenFolderBody):
         folder = os.path.join(config.comfy_dir(), "models", "vae")
     elif target == "comfy_upscaler":
         folder = os.path.join(config.comfy_dir(), "models", "upscale_models")
+    elif target == "comfy_loras":
+        folder = os.path.join(config.comfy_dir(), "models", "loras")
     elif target == "llm":
         folder = config.llm_dir()
     elif target == "llm_models":

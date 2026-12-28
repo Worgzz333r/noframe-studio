@@ -137,6 +137,18 @@ MODEL_SLOTS: dict[str, dict[str, Any]] = {
         "open_target": "comfy_upscaler",
         "hint": "Optional AI neural upscaler model. Built-in Lanczos requires no model file — choose between Lanczos and 4x-UltraSharp in Qwen Edit → Advanced Settings.",
     },
+    "lora": {
+        "id": "lora",
+        "group": "comfy",
+        "config_key": "",
+        "scan_dirs": ("models/loras",),
+        "primary_dir": "models/loras",
+        "exts": (".safetensors", ".ckpt", ".pt"),
+        "required": False,
+        "label": "LoRA Adapter",
+        "open_target": "comfy_loras",
+        "hint": "Optional LoRA adapters selected from the Edit tab top bar.",
+    },
     "llm_model": {
         "id": "llm_model",
         "group": "llm",
@@ -2509,9 +2521,10 @@ class ModelDownloadManager:
                     skipped.append({"catalog_id": cid, "slot": slot_id, "reason": "already_installed"})
                     continue
             elif active_ok or matched_local is not None or disk_ok:
-                if not active_ok:
+                cfg_key = slot_def.get("config_key") or ""
+                if not active_ok and cfg_key:
                     activate_name = str(matched_local["name"]) if matched_local is not None else item["filename"]
-                    config.save_app_config({slot_def["config_key"]: activate_name})
+                    config.save_app_config({cfg_key: activate_name})
                     active_map[slot_id] = activate_name
                     skipped.append({"catalog_id": cid, "slot": slot_id, "reason": "activated_existing"})
                 else:
@@ -4490,13 +4503,17 @@ class ModelDownloadManager:
 
     def _finish_success(self, dl_id: str, slot_id: str, filename: str, activate: bool, final_bytes: int) -> None:
         slot_def = MODEL_SLOTS[slot_id]
-        should_activate = bool(activate)
-        if not should_activate:
-            files, _ = scan_slot_files(slot_id)
-            active_val = get_active_model_map().get(slot_id, "")
-            should_activate = not _active_file_exists(slot_id, active_val, files)
-        if should_activate:
-            config.save_app_config({slot_def["config_key"]: filename})
+        cfg_key = slot_def.get("config_key") or ""
+        if not cfg_key:
+            should_activate = False
+        else:
+            should_activate = bool(activate)
+            if not should_activate:
+                files, _ = scan_slot_files(slot_id)
+                active_val = get_active_model_map().get(slot_id, "")
+                should_activate = not _active_file_exists(slot_id, active_val, files)
+            if should_activate:
+                config.save_app_config({cfg_key: filename})
 
         with self._lock:
             rec = self._items.get(dl_id)
@@ -4627,13 +4644,17 @@ def import_local_model(
             except OSError:
                 pass
 
-    should_activate = bool(activate)
-    if not should_activate:
-        files, _ = scan_slot_files(slot_id)
-        active_val = get_active_model_map().get(slot_id, "")
-        should_activate = not _active_file_exists(slot_id, active_val, files)
-    if should_activate:
-        config.save_app_config({slot_def["config_key"]: safe_filename})
+    cfg_key = slot_def.get("config_key") or ""
+    if not cfg_key:
+        should_activate = False
+    else:
+        should_activate = bool(activate)
+        if not should_activate:
+            files, _ = scan_slot_files(slot_id)
+            active_val = get_active_model_map().get(slot_id, "")
+            should_activate = not _active_file_exists(slot_id, active_val, files)
+        if should_activate:
+            config.save_app_config({cfg_key: safe_filename})
 
     return {
         "ok": True,
@@ -4803,12 +4824,20 @@ def build_inventory() -> dict[str, Any]:
 
     families_list = get_catalog_families()
     family_readiness: dict[str, dict[str, Any]] = {}
+    all_unet_files = [f for f in all_local_names_by_slot.get("unet", []) if int(f.get("size_bytes") or 0) > 0]
     for fam in families_list:
         fid = fam.get("id")
-        if fam.get("group") != "comfy" or not fam.get("optional"):
+        if fam.get("group") != "comfy" or fam.get("section") != "comfy":
             continue
         unet_items = [c for c in catalog_out if c.get("family") == fid and c.get("slot") == "unet"]
         installed_unets = [c["filename"] for c in unet_items if c.get("installed")]
+        if fid == "qwen21":
+            for f in all_unet_files:
+                fname = str(f.get("filename") or "")
+                rel = str(f.get("name") or "")
+                if rel and rel not in installed_unets and fname not in installed_unets:
+                    if resolve_model_family(rel).get("id") == "qwen21":
+                        installed_unets.append(rel)
         comp_req = fam.get("components") or {}
         missing_comps: list[str] = []
         for c_slot in ("clip", "vae"):
@@ -4820,6 +4849,8 @@ def build_inventory() -> dict[str, Any]:
                 str(f.get("filename") or "").lower() in cands or str(f.get("name") or "").lower() in cands
                 for f in slot_files
             )
+            if not found and fid == "qwen21":
+                found = bool(slots_out[c_slot]["active_exists"])
             if not found:
                 missing_comps.append(comp_req[c_slot][0])
         family_readiness[fid] = {
@@ -4854,6 +4885,9 @@ def build_inventory() -> dict[str, Any]:
             "llm_ready": llm_ready,
             "llm_total": len(llm_slots),
             "llm_exe_ok": llm_exe_ok,
+            "lora_count": len(slots_out["lora"]["files"]),
+            "image_families_ready": sum(1 for fr in family_readiness.values() if fr.get("ready")),
+            "image_families_total": len(family_readiness),
             "comfy_dir": config.comfy_dir(),
             "llm_dir": ldir,
         },

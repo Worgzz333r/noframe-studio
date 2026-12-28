@@ -15,11 +15,13 @@ let activeSection = 'services'; // services | models | storage | paths
 let activeModelFilter = 'all'; // all | qwen | llm | tools
 let settingsNavCb = null;
 let refreshEditorModels = null;
+let openModelInEditCb = null;
 
-export function registerSettingsNavCallbacks({ onNavigateSettings, onEditor, onRefreshEditorModels } = {}) {
+export function registerSettingsNavCallbacks({ onNavigateSettings, onEditor, onRefreshEditorModels, onOpenModelInEdit } = {}) {
   initWelcome(sec => sec === 'qwen' ? onEditor() : onNavigateSettings(sec), applyFolder);
   settingsNavCb = typeof onNavigateSettings === 'function' ? onNavigateSettings : null;
   refreshEditorModels = onRefreshEditorModels;
+  openModelInEditCb = typeof onOpenModelInEdit === 'function' ? onOpenModelInEdit : null;
 }
 const PREFLIGHT_DISMISSED_KEY = 'fs_preflight_dismissed_v1';
 let preflightOpen = true;
@@ -70,6 +72,7 @@ let envPollTimer = null;
 const envJobsMap = new Map();
 let initialHydrated = false;
 let downloadsExpanded = false;
+let downloadsUserCollapsed = false;
 let lastBarActionsSig = '';
 let onboardingDismissed = false;
 try {
@@ -651,7 +654,7 @@ function setSegmentedSelected(containerId, valAttr) {
 }
 
 function applyModelsFilter(filter) {
-  const valid = new Set(['all', 'qwen', 'llm', 'tools']);
+  const valid = new Set(['all', 'qwen', 'loras', 'llm', 'tools']);
   const target = valid.has(filter) ? filter : 'all';
   activeModelFilter = target;
   const tabs = document.getElementById('set-models-filter-tabs');
@@ -1308,6 +1311,30 @@ function updateDownloadsSummaryBar(items) {
   }
 }
 
+const DL_SLOT_LABELS = {
+  unet: 'UNET',
+  clip: 'Encoder',
+  vae: 'VAE',
+  lora: 'LoRA',
+  upscaler: 'Upscaler',
+  llm_model: 'LLM',
+  llm_mmproj: 'MMProj',
+  sam2: 'SAM 2.1',
+};
+
+function inferDownloadSourceLabel(dl) {
+  if (Array.isArray(dl?.source_labels) && dl.source_labels.length) {
+    const first = String(dl.source_labels[0]);
+    return first === 'Hugging Face' ? 'HF' : first;
+  }
+  const url = String(dl?.url || '').toLowerCase();
+  if (url.includes('huggingface.co') || url.includes('hf.co')) return 'HF';
+  if (url.includes('modelscope.')) return 'ModelScope';
+  if (url.includes('civitai.com')) return 'Civitai';
+  if (url.startsWith('https://')) return 'URL';
+  return '';
+}
+
 function renderDownloadsList() {
   renderQuickSetupCard();
   const wrap = document.getElementById('set-downloads-wrap');
@@ -1317,11 +1344,19 @@ function renderDownloadsList() {
   const items = Array.from(downloadsMap.values());
   if (!items.length) {
     downloadsExpanded = false;
+    downloadsUserCollapsed = false;
     lastBarActionsSig = '';
     wrap.classList.add('hidden');
     listEl.innerHTML = '';
     updateModelsNavBadge();
     return;
+  }
+
+  const hasUrgent = items.some(
+    (d) => ACTIVE_DL_STATUSES.has(d.status) || d.status === 'paused' || d.status === 'error',
+  );
+  if (hasUrgent && !downloadsUserCollapsed) {
+    downloadsExpanded = true;
   }
 
   wrap.classList.remove('hidden');
@@ -1341,6 +1376,12 @@ function renderDownloadsList() {
               : '';
       const bytesTxt = formatDownloadBytes(dl);
       const metaTxt = formatDownloadMeta(dl);
+      const slotTag = DL_SLOT_LABELS[dl.slot] || '';
+      const srcTag = inferDownloadSourceLabel(dl);
+      const tagsHtml = [
+        slotTag ? `<span class="fs-dl-tag">${esc(slotTag)}</span>` : '',
+        srcTag ? `<span class="fs-dl-tag is-src">${esc(srcTag)}</span>` : '',
+      ].filter(Boolean).join('');
 
       let actionBtns = '';
       if (st === 'downloading' || st === 'queued') {
@@ -1367,7 +1408,10 @@ function renderDownloadsList() {
         <div class="fs-dl-card" id="dl-card-${esc(dl.id)}">
           <div class="flex items-center justify-between gap-2">
             <div class="min-w-0">
-              <div class="text-xs font-medium text-[var(--fs-text-hi)] truncate">${esc(dl.label || dl.filename)}</div>
+              <div class="flex items-center gap-1.5 min-w-0 flex-wrap">
+                <span class="text-xs font-medium text-[var(--fs-text-hi)] truncate">${esc(dl.label || dl.filename)}</span>
+                ${tagsHtml}
+              </div>
               <div id="dl-meta-${esc(dl.id)}" class="text-[10.5px] font-mono ${st === 'error' ? 'text-rose-400' : 'text-[var(--fs-mut)]'} truncate">${esc(metaTxt)}</div>
             </div>
             <div class="flex items-center gap-1.5 shrink-0">
@@ -1407,6 +1451,7 @@ const MODEL_ICONS = {
   llm: '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8L12 3z"/><path d="M19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9L19 15z"/></svg>',
   upscaler: '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M16 4h4v4"/><path d="M14 10l6-6"/><path d="M8 20H4v-4"/><path d="M4 20l6-6"/></svg>',
   sam: '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M6 21l15-15l-3-3l-15 15l3 3"/><path d="M15 6l3 3"/><path d="M9 3a2 2 0 0 0 2 2a2 2 0 0 0-2 2a2 2 0 0 0-2-2a2 2 0 0 0 2-2"/><path d="M19 13a2 2 0 0 0 2 2a2 2 0 0 0-2 2a2 2 0 0 0-2-2a2 2 0 0 0 2-2"/></svg>',
+  lora: '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2l8 4.5-8 4.5-8-4.5L12 2z"/><path d="M4 12l8 4.5 8-4.5"/><path d="M4 17.5L12 22l8-4.5"/></svg>',
 };
 
 function renderExtLink(url) {
@@ -1767,6 +1812,175 @@ function renderSamVariantAction(v, dl) {
   return `<button type="button" data-action="model-download-sam" data-variant="${esc(v.id)}" class="btn btn-sm btn-primary text-xs !h-7 btn-compact">Download</button>`;
 }
 
+function renderFamilyUnetAction(item, dl, familyReady, engineReady, engineMissingTitle) {
+  if (dl && (dl.status === 'downloading' || dl.status === 'queued' || dl.status === 'pausing' || dl.status === 'cancelling')) {
+    return renderCatalogItemAction(item, dl, engineReady, engineMissingTitle);
+  }
+  if (item.installed) {
+    const primaryHtml = familyReady && item.local_name
+      ? `<button type="button" data-action="model-open-in-edit" data-value="${esc(item.local_name)}" class="btn btn-sm btn-secondary text-xs !h-7 btn-compact">Open in Edit</button>`
+      : `<span class="fs-model-status is-warn">Installed</span>`;
+    return `
+      ${primaryHtml}
+      <button type="button" data-action="model-delete-local" data-slot="${esc(item.slot)}" data-name="${esc(item.local_name)}" class="btn btn-sm btn-secondary fs-dl-cancel-btn text-xs !h-7 !px-2" title="Delete model file from disk">Delete</button>
+    `;
+  }
+  return renderCatalogItemAction(item, dl, engineReady, engineMissingTitle);
+}
+
+function estimatePackRemainingGb(itemIds, allCatalog, slots) {
+  const seen = new Set();
+  let total = 0;
+  for (const id of itemIds) {
+    const item = allCatalog.find((c) => c.id === id);
+    if (!item || seen.has(item.id)) continue;
+    seen.add(item.id);
+    const localOk = Boolean(item.installed) || Boolean((slots[item.slot]?.files || []).some((f) => f.filename.toLowerCase() === item.filename.toLowerCase() && Number(f.size_bytes || 0) > 0));
+    if (!localOk) total += Number(item.size_gb || 0);
+  }
+  return total;
+}
+
+function renderImageFamilyCard(fam, { allCatalog, slots, famReadiness, comfyDlAllowed }) {
+  const fid = fam.id;
+  const fr = famReadiness[fid] || {};
+  const famUnetsAll = allCatalog.filter((i) => i.family === fid && i.slot === 'unet');
+  const famUnets = famUnetsAll.filter((i) => showInModelView(i.installed, findDownloadForCatalogItem(i)));
+  const isInstalledLocal = Boolean(fr.unet_installed);
+  const anyDownloading = famUnetsAll.some((i) => ACTIVE_DL_STATUSES.has(findDownloadForCatalogItem(i)?.status));
+  if (modelsView === 'installed' && !isInstalledLocal && !anyDownloading) return '';
+
+  const isT2i = Array.isArray(fam.roles) && !fam.roles.includes('edit');
+  const roleLabel = isT2i ? 'T2I only' : 'Edit + T2I';
+  const stepHint = fid === 'flux2_klein'
+    ? `${fam.defaults?.steps ?? 4} steps · Fast`
+    : fid === 'z_image_turbo'
+      ? `${fam.defaults?.steps ?? 8} steps · Cyrillic`
+      : `${fam.defaults?.steps ?? 25} steps`;
+
+  const statusPill = fr.ready
+    ? `<span class="fs-model-status is-ok">Ready</span>`
+    : fr.unet_installed
+      ? `<span class="fs-model-status is-warn">Missing deps</span>`
+      : `<span class="fs-model-status is-opt">Not installed</span>`;
+
+  const highVram = ['12gb', '16gb+'].includes(selectedVramProfile);
+  const packActions = [];
+  if (!fr.ready && comfyDlAllowed && modelsView === 'discover') {
+    if (fid === 'qwen21') {
+      const rem = estimatePackRemainingGb(['qwen21_uc_int8', highVram ? 'qwen3vl_8b_int8' : 'qwen3vl_8b_w4a8', 'qwen21_vae_bf16'], allCatalog, slots);
+      if (rem > 0.01) {
+        packActions.push(`<button type="button" data-action="model-download-pack" data-pack="required" class="btn btn-sm btn-primary text-xs !h-7 btn-compact shrink-0">Install Pack (~${rem.toFixed(1)} GB)</button>`);
+      }
+    } else if (fid === 'flux2_klein') {
+      const remNv = estimatePackRemainingGb(['flux2_klein_4b_nvfp4', 'qwen3_4b_fp8_mixed', 'flux2_vae'], allCatalog, slots);
+      const remFp = estimatePackRemainingGb(['flux2_klein_4b_fp8', 'qwen3_4b_fp8_mixed', 'flux2_vae'], allCatalog, slots);
+      if (remNv > 0.01) {
+        packActions.push(`<button type="button" data-action="model-download-pack" data-pack="flux2_klein_nvfp4" class="btn btn-sm btn-primary text-xs !h-7 btn-compact shrink-0">Install NVFP4 (~${remNv.toFixed(1)} GB)</button>`);
+      }
+      if (remFp > 0.01) {
+        packActions.push(`<button type="button" data-action="model-download-pack" data-pack="flux2_klein_fp8" class="btn btn-sm btn-secondary text-xs !h-7 btn-compact shrink-0">FP8 (~${remFp.toFixed(1)} GB)</button>`);
+      }
+    } else if (fid === 'z_image_turbo') {
+      const remZi = estimatePackRemainingGb(['z_image_turbo_int8', 'qwen3_4b_fp8_mixed', 'flux_ae_vae'], allCatalog, slots);
+      if (remZi > 0.01) {
+        packActions.push(`<button type="button" data-action="model-download-pack" data-pack="z_image_turbo" class="btn btn-sm btn-primary text-xs !h-7 btn-compact shrink-0">Install Pack (~${remZi.toFixed(1)} GB)</button>`);
+      }
+    }
+  }
+
+  const engineMissingTitle = `Install ComfyUI first before downloading ${fam.name} models`;
+  const unetRowsHtml = famUnets
+    .map((item) => {
+      const dl = findDownloadForCatalogItem(item);
+      const srcLabels = Array.isArray(item.source_labels) && item.source_labels.length ? item.source_labels : [];
+      const srcShort = srcLabels.map((l) => (l === 'Hugging Face' ? 'HF' : l)).join(' · ');
+      return renderFlatModelRow({
+        iconSvg: MODEL_ICONS.unet,
+        muted: !item.installed,
+        title: item.display_name || item.name,
+        subtitle: item.variant || item.description,
+        specs: [item.precision || '', `${item.size_gb} GB`, item.vram_gb ? `${item.vram_gb} GB+ VRAM` : '', srcShort],
+        pageUrl: item.page_url,
+        actionHtml: renderFamilyUnetAction(item, dl, Boolean(fr.ready), comfyDlAllowed, engineMissingTitle),
+        inlineProgressHtml: renderInlineDlProgress(item.id, dl),
+      });
+    })
+    .join('');
+
+  // Custom local UNETs belonging to this family (not listed in catalog)
+  const catNames = new Set(famUnetsAll.map((i) => i.filename.toLowerCase()));
+  const localExtraHtml = fid === 'qwen21'
+    ? (fr.installed_unets || [])
+        .filter((name) => !catNames.has(name.split('/').pop().toLowerCase()))
+        .map((relName) => {
+          const fObj = (slots.unet?.files || []).find((f) => f.name === relName);
+          return renderFlatModelRow({
+            iconSvg: MODEL_ICONS.unet,
+            title: relName,
+            subtitle: 'Local diffusion model',
+            specs: [fObj ? `${fObj.size_gb} GB` : ''],
+            actionHtml: `${fr.ready ? `<button type="button" data-action="model-open-in-edit" data-value="${esc(relName)}" class="btn btn-sm btn-secondary text-xs !h-7 btn-compact">Open in Edit</button>` : ''}<button type="button" data-action="model-delete-local" data-slot="unet" data-name="${esc(relName)}" class="btn btn-sm btn-secondary fs-dl-cancel-btn text-xs !h-7 !px-2" title="Delete model file from disk">Delete</button>`,
+          });
+        })
+        .join('')
+    : '';
+
+  const clipCands = Array.isArray(fam.components?.clip) ? fam.components.clip : [];
+  const vaeCands = Array.isArray(fam.components?.vae) ? fam.components.vae : [];
+  const compPills = [];
+  if (clipCands.length) {
+    const matchedClip = clipCands.find((fn) =>
+      (slots.clip?.files || []).some((f) => f.filename.toLowerCase() === fn.toLowerCase() && Number(f.size_bytes || 0) > 0),
+    );
+    const dispClip = matchedClip || clipCands[0];
+    const clipItem = allCatalog.find((x) => x.slot === 'clip' && x.filename.toLowerCase() === dispClip.toLowerCase());
+    const isShared = Array.isArray(clipItem?.shared_families) && clipItem.shared_families.length > 1;
+    if (matchedClip) {
+      compPills.push(`<span class="fs-family-comp-pill is-ok">✓ Encoder: ${esc(dispClip)}${isShared ? ' (shared)' : ''}</span>`);
+    } else {
+      const dlBtn = clipItem && comfyDlAllowed && modelsView === 'discover'
+        ? ` <button type="button" data-action="model-download" data-catalog-id="${esc(clipItem.id)}" class="fs-model-missing-link">Download</button>`
+        : '';
+      compPills.push(`<span class="fs-family-comp-pill is-miss">! Encoder: ${esc(dispClip)}${isShared ? ' (shared)' : ''}${dlBtn}</span>`);
+    }
+  }
+  if (vaeCands.length) {
+    const matchedVae = vaeCands.find((fn) =>
+      (slots.vae?.files || []).some((f) => f.filename.toLowerCase() === fn.toLowerCase() && Number(f.size_bytes || 0) > 0),
+    );
+    const dispVae = matchedVae || vaeCands[0];
+    const vaeItem = allCatalog.find((x) => x.slot === 'vae' && x.filename.toLowerCase() === dispVae.toLowerCase());
+    if (matchedVae) {
+      compPills.push(`<span class="fs-family-comp-pill is-ok">✓ VAE: ${esc(dispVae)}</span>`);
+    } else {
+      const dlBtn = vaeItem && comfyDlAllowed && modelsView === 'discover'
+        ? ` <button type="button" data-action="model-download" data-catalog-id="${esc(vaeItem.id)}" class="fs-model-missing-link">Download</button>`
+        : '';
+      compPills.push(`<span class="fs-family-comp-pill is-miss">! VAE: ${esc(dispVae)}${dlBtn}</span>`);
+    }
+  }
+
+  return `
+    <div class="fs-family-card${fr.ready ? ' is-ready' : ''}" data-family-card="${esc(fid)}">
+      <div class="fs-family-head">
+        <div class="min-w-0">
+          <div class="fs-family-title-row">
+            <span class="fs-family-title">${esc(fam.name)}</span>
+            ${statusPill}
+            <span class="fs-model-mode-pill${isT2i ? ' is-t2i' : ''}">${esc(roleLabel)}</span>
+            <span class="fs-model-source-pill">${esc(stepHint)}</span>
+          </div>
+          <div class="fs-family-desc">${esc(fam.description || '')}</div>
+        </div>
+        ${packActions.length ? `<div class="flex items-center gap-1.5 shrink-0 flex-wrap">${packActions.join('')}</div>` : ''}
+      </div>
+      ${(unetRowsHtml || localExtraHtml) ? `<div class="fs-generator-list">${unetRowsHtml}${localExtraHtml}</div>` : ''}
+      ${compPills.length ? `<div class="fs-family-comps"><span class="fs-family-comps-lbl">Dependencies:</span>${compPills.join('')}</div>` : ''}
+    </div>
+  `;
+}
+
 function renderModelsTab(inv) {
   if (!inv) return;
   lastInventory = inv;
@@ -1781,12 +1995,17 @@ function renderModelsTab(inv) {
     pill.classList.remove('is-ok', 'is-warn', 'is-missing');
     if (sum.all_comfy_ready) {
       pill.classList.add('is-ok');
-      pill.textContent = sum.llm_ready >= sum.llm_total && sum.llm_total > 0
-        ? `Core ${sum.comfy_ready}/${sum.comfy_total} · Enhancer Ready`
-        : `Core ${sum.comfy_ready}/${sum.comfy_total} ready`;
+      const famCnt = Number(sum.image_families_ready ?? 0);
+      const loraCnt = Number(sum.lora_count ?? inv.slots?.lora?.files?.length ?? 0);
+      const parts = [];
+      if (famCnt > 0) parts.push(`${famCnt} Image Model${famCnt === 1 ? '' : 's'}`);
+      else parts.push(`Core ${sum.comfy_ready}/${sum.comfy_total} ready`);
+      if (loraCnt > 0) parts.push(`${loraCnt} LoRA${loraCnt === 1 ? '' : 's'}`);
+      if (sum.llm_ready >= sum.llm_total && sum.llm_total > 0) parts.push('Enhancer Ready');
+      pill.textContent = parts.join(' · ');
     } else {
       pill.classList.add('is-missing');
-      pill.textContent = `Missing required (${sum.comfy_ready}/${sum.comfy_total})`;
+      pill.textContent = `Setup needed (${sum.comfy_ready}/${sum.comfy_total})`;
     }
   }
 
@@ -1798,10 +2017,10 @@ function renderModelsTab(inv) {
   const missingRequired = required.some((k) => !inv.slots?.[k]?.active_exists);
   const comfyOptions = {
     engineReady: comfyDlAllowed,
-    engineMissingTitle: 'Install ComfyUI first before downloading Qwen 2.1 models',
+    engineMissingTitle: 'Install ComfyUI first before downloading image models',
   };
 
-  // --- Group 1: Image Generation (Qwen 2.1) ---
+  // --- Group 1: Image Models (unified family cards) ---
   const comfyBox = document.getElementById('set-models-comfy');
   if (comfyBox) {
     const comfyNotice = !comfyDlAllowed && modelsView !== 'installed' && !missingRequired
@@ -1809,7 +2028,7 @@ function renderModelsTab(inv) {
         <div class="p-3 rounded-xl bg-[var(--fs-field)] border border-[var(--fs-line-0)] flex items-center justify-between gap-2 flex-wrap">
           <div class="min-w-0">
             <div class="text-xs font-medium text-amber-300">ComfyUI engine is not installed yet</div>
-            <div class="text-[11px] text-[var(--fs-mut)] mt-0.5">Install ComfyUI (or select an existing ComfyUI folder) before downloading Qwen 2.1 weights.</div>
+            <div class="text-[11px] text-[var(--fs-mut)] mt-0.5">Install ComfyUI (or select an existing ComfyUI folder) before downloading image models.</div>
           </div>
           <div class="flex items-center gap-1.5 shrink-0">
             <button type="button" data-action="env-install-comfy" class="btn btn-sm btn-primary text-xs !h-7 btn-compact">Install ComfyUI</button>
@@ -1818,12 +2037,17 @@ function renderModelsTab(inv) {
         </div>
       `
       : '';
+    const families = Array.isArray(inv.families) ? inv.families : [];
+    const famReadiness = inv.family_readiness || {};
+    const imageFams = families.filter((f) => f && f.group === 'comfy' && f.section === 'comfy');
+    const familyCardsHtml = imageFams
+      .map((fam) => renderImageFamilyCard(fam, { allCatalog, slots, famReadiness, comfyDlAllowed }))
+      .filter(Boolean)
+      .join('');
+
     const qwenItems = catalog.filter((item) => !item.family || item.family === 'qwen21');
-    const generators = qwenItems.filter((item) => item.slot === 'unet');
-    const rows = renderCatalogRows(generators, comfyOptions.engineReady, comfyOptions.engineMissingTitle);
-    const localSelection = slots.unet?.active_exists && !generators.some((item) => item.active);
-    const localUnet = localSelection ? slots.unet.active : (!rows && slots.unet?.files?.[0]?.name);
     const missing = ['clip', 'vae'].some((id) => slots[id] && !slots[id].active_exists);
+    const localSelection = slots.unet?.active_exists && !allCatalog.some((i) => i.slot === 'unet' && i.active);
     const components = ['unet', 'clip', 'vae']
       .filter((id) => slots[id])
       .map((id) =>
@@ -1833,102 +2057,81 @@ function renderModelsTab(inv) {
         }),
       )
       .join('');
-    const open = userAdvancedOpen.qwen ?? (missing || localSelection || (modelsView === 'installed' && !rows));
-    const emptyRow = modelsView === 'installed' && !rows && !localUnet
-      ? renderMissingModelRow({ icon: 'unet', title: 'Qwen 2.1', target: comfyBox.id })
+    const open = userAdvancedOpen.qwen ?? (missing || localSelection);
+    const emptyRow = modelsView === 'installed' && !familyCardsHtml
+      ? renderMissingModelRow({ icon: 'unet', title: 'Image Models', target: comfyBox.id })
       : '';
 
-    // Optional model families (FLUX.2 Klein 4B, Z-Image-Turbo)
-    const families = Array.isArray(inv.families) ? inv.families : [];
-    const famReadiness = inv.family_readiness || {};
-    const optionalFams = families.filter((f) => f && f.group === 'comfy' && f.optional);
-    const optionalCardsHtml = optionalFams
-      .map((fam) => {
-        const fid = fam.id;
-        const fr = famReadiness[fid] || {};
-        const famUnetsAll = allCatalog.filter((i) => i.family === fid && i.slot === 'unet');
-        const famUnets = famUnetsAll.filter((i) => showInModelView(i.installed, findDownloadForCatalogItem(i)));
-        const compNames = [
-          ...((fam.components?.clip) || []).map((fn) => ({ slot: 'clip', filename: fn })),
-          ...((fam.components?.vae) || []).map((fn) => ({ slot: 'vae', filename: fn })),
-        ];
-        const compItems = compNames
-          .map(({ slot, filename }) => {
-            const ci = allCatalog.find((x) => x.slot === slot && x.filename.toLowerCase() === filename.toLowerCase());
-            const localOk = Boolean(ci?.installed) || Boolean((slots[slot]?.files || []).some((f) => f.filename.toLowerCase() === filename.toLowerCase()));
-            return { slot, filename, item: ci || null, installed: localOk };
-          });
-        const anyInstalledOrDl = famUnetsAll.some((i) => i.installed || ACTIVE_DL_STATUSES.has(findDownloadForCatalogItem(i)?.status));
-        if (modelsView === 'installed' && !anyInstalledOrDl) return '';
-
-        const isT2i = Array.isArray(fam.roles) && !fam.roles.includes('edit');
-        const roleLabel = isT2i
-          ? `T2I only · ${fam.defaults?.steps ?? 8} steps`
-          : `Edit + T2I · ${fam.defaults?.steps ?? 4} steps`;
-        const statusPill = fr.ready
-          ? `<span class="fs-model-mode-pill">Ready</span>`
-          : fr.unet_installed
-            ? `<span class="fs-model-mode-pill is-warn">Missing deps</span>`
-            : `<span class="fs-model-mode-pill is-t2i">${esc(roleLabel)}</span>`;
-
-        const packBtnId = fid === 'flux2_klein' ? 'flux2_klein_nvfp4' : fid === 'z_image_turbo' ? 'z_image_turbo' : '';
-        const packActionHtml =
-          packBtnId && !fr.ready && comfyDlAllowed && modelsView === 'discover'
-            ? `<button type="button" data-action="model-download-pack" data-pack="${esc(packBtnId)}" class="btn btn-sm btn-primary text-xs !h-7 btn-compact shrink-0">${fid === 'flux2_klein' ? 'Install Pack (NVFP4)' : 'Install Pack'}</button>`
-            : '';
-        const altPackHtml =
-          fid === 'flux2_klein' && !fr.ready && comfyDlAllowed && modelsView === 'discover'
-            ? `<button type="button" data-action="model-download-pack" data-pack="flux2_klein_fp8" class="btn btn-sm btn-secondary text-xs !h-7 btn-compact shrink-0">Install FP8</button>`
-            : '';
-
-        const compPillsHtml = compItems
-          .map((c) => {
-            if (c.installed) {
-              return `<span class="fs-family-comp-pill is-ok">✓ ${esc(c.filename)}</span>`;
-            }
-            const dlBtn = c.item && comfyDlAllowed && modelsView === 'discover'
-              ? ` <button type="button" data-action="model-download" data-catalog-id="${esc(c.item.id)}" class="fs-model-missing-link">Download</button>`
-              : '';
-            return `<span class="fs-family-comp-pill is-miss">! ${esc(c.filename)}${dlBtn}</span>`;
-          })
-          .join('');
-
-        const unetRowsHtml = renderCatalogRows(famUnets, comfyOptions.engineReady, 'Install ComfyUI first before downloading optional models');
-        return `
-          <div class="fs-family-card" data-family-card="${esc(fid)}">
-            <div class="fs-family-head">
-              <div class="min-w-0">
-                <div class="fs-family-title-row">
-                  <span class="fs-family-title">${esc(fam.name)}</span>
-                  ${statusPill}
-                  ${fr.ready ? `<span class="fs-model-source-pill">${esc(roleLabel)}</span>` : ''}
-                </div>
-                <div class="fs-family-desc">${esc(fam.description || '')}</div>
-              </div>
-              <div class="flex items-center gap-1.5 shrink-0">${packActionHtml}${altPackHtml}</div>
-            </div>
-            ${unetRowsHtml ? `<div class="fs-generator-list">${unetRowsHtml}</div>` : ''}
-            <div class="fs-family-comps">${compPillsHtml}</div>
-          </div>
-        `;
-      })
-      .filter(Boolean)
-      .join('');
-
     comfyBox.innerHTML = comfyNotice + `
-      <div class="fs-generator-list">
-        ${rows || emptyRow}
-        ${localUnet ? `<div class="fs-generator-local">${localSelection ? 'Active local model' : 'Installed local model'} · ${esc(localUnet)}</div>` : ''}
-        <details class="fs-generator-advanced" ${open ? 'open' : ''}>
-          <summary>Advanced · Local model, shared encoder (CLIP) &amp; VAE${missing ? ' · Setup required' : ''}</summary>
-          <div class="space-y-2.5">${components}</div>
-        </details>
+      <div class="fs-models-families">
+        ${familyCardsHtml || emptyRow}
       </div>
-      ${optionalCardsHtml ? `<div class="fs-optional-families">${optionalCardsHtml}</div>` : ''}
+      <details class="fs-generator-advanced" ${open ? 'open' : ''}>
+        <summary>Advanced · Folders, local files &amp; manual slot overrides${missing ? ' · Setup required' : ''}</summary>
+        <div class="space-y-2.5">${components}</div>
+      </details>
     `;
     comfyBox.querySelector('.fs-generator-advanced')?.addEventListener('toggle', (e) => {
       userAdvancedOpen.qwen = e.currentTarget.open;
     });
+  }
+
+  // --- Group 1b: LoRA Adapters ---
+  const lorasBox = document.getElementById('set-models-loras');
+  const lorasCntEl = document.getElementById('set-models-loras-count');
+  const loraFiles = Array.isArray(slots.lora?.files) ? slots.lora.files.filter((f) => Number(f.size_bytes || 0) > 0) : [];
+  if (lorasCntEl) lorasCntEl.textContent = `${loraFiles.length} installed`;
+  if (lorasBox) {
+    const loraDls = Array.from(downloadsMap.values()).filter(
+      (d) => d.slot === 'lora' && (ACTIVE_DL_STATUSES.has(d.status) || d.status === 'paused' || d.status === 'error'),
+    );
+    const loraFileRows = loraFiles
+      .map((f) =>
+        renderFlatModelRow({
+          iconSvg: MODEL_ICONS.lora,
+          title: f.name,
+          subtitle: 'LoRA adapter · select in Edit top bar',
+          specs: [formatBytesShort(f.size_bytes)],
+          actionHtml: `<button type="button" data-action="model-delete-local" data-slot="lora" data-name="${esc(f.name)}" class="btn btn-sm btn-secondary fs-dl-cancel-btn text-xs !h-7 !px-2" title="Delete LoRA file from disk">Delete</button>`,
+        }),
+      )
+      .join('');
+    const loraDlRows = loraDls
+      .map((dl) => {
+        const st = dl.status || 'queued';
+        let act = '';
+        if (st === 'downloading' || st === 'queued') {
+          act = `<button type="button" data-action="model-download-pause" data-dl-id="${esc(dl.id)}" class="btn btn-sm btn-secondary text-xs !h-7 !px-2.5">Pause</button><button type="button" data-action="model-download-cancel" data-dl-id="${esc(dl.id)}" class="btn btn-sm btn-secondary fs-dl-cancel-btn text-xs !h-7 !px-2">Cancel</button>`;
+        } else if (st === 'paused' || st === 'error') {
+          act = `<button type="button" data-action="model-download-resume" data-dl-id="${esc(dl.id)}" class="btn btn-sm btn-primary text-xs !h-7 !px-2.5">Resume</button><button type="button" data-action="model-download-cancel" data-dl-id="${esc(dl.id)}" class="btn btn-sm btn-secondary fs-dl-cancel-btn text-xs !h-7 !px-2">Cancel</button>`;
+        }
+        return renderFlatModelRow({
+          iconSvg: MODEL_ICONS.lora,
+          muted: true,
+          title: dl.label || dl.filename,
+          subtitle: formatDownloadMeta(dl),
+          specs: [inferDownloadSourceLabel(dl)],
+          actionHtml: act,
+          inlineProgressHtml: renderInlineDlProgress(dl.id, dl),
+        });
+      })
+      .join('');
+    if (!loraFileRows && !loraDlRows) {
+      lorasBox.innerHTML = `
+        <div class="fs-lora-empty">
+          <div class="min-w-0">
+            <div class="text-xs font-medium text-[var(--fs-text-hi)]">No LoRA adapters installed</div>
+            <div class="text-[11px] text-[var(--fs-mut)] mt-0.5">Drop <code>.safetensors</code> files into <code>models/loras</code> or add from URL / local disk.</div>
+          </div>
+          <div class="flex items-center gap-1.5 shrink-0">
+            <button type="button" data-action="model-add-open" data-slot="lora" class="btn btn-sm btn-primary text-xs !h-7 btn-compact">+ Add LoRA</button>
+            <button type="button" data-action="open-folder" data-target="comfy_loras" class="btn btn-sm btn-secondary text-xs !h-7 btn-compact">Open Folder</button>
+          </div>
+        </div>
+      `;
+    } else {
+      lorasBox.innerHTML = `<div class="fs-generator-list">${loraDlRows}${loraFileRows}</div>`;
+    }
   }
 
   // --- Group 2: AI Prompt Enhancer (unified 1-row LLM + mmproj) ---
@@ -2224,7 +2427,7 @@ function applyDownloadEvent(ev) {
     loadModelsInventory({ force: true });
     loadPreflight({ autoExpandOnIssue: false, force: true });
     if (ev.slot === 'sam2') refreshSamAvailability();
-    if (ev.slot === 'unet') refreshEditorModels?.();
+    if (ev.slot === 'unet' || ev.slot === 'lora' || ev.slot === 'upscaler') refreshEditorModels?.();
     apiFetch('/api/config').then((cfg) => {
       if (cfg) currentConfig = { ...cfg };
       refreshSystemStatusOnly();
@@ -3278,6 +3481,35 @@ export async function handleSettingsAction(action, el, ev) {
       setTimeout(() => section.classList.remove('is-highlighted'), 3000);
       return;
     }
+    case 'model-add-toggle': {
+      const box = byId('set-models-add-box');
+      if (!box) return;
+      box.open = !box.open;
+      syncModelAddActivateVisibility();
+      if (box.open) box.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      return;
+    }
+    case 'model-add-open': {
+      const box = byId('set-models-add-box');
+      const slotSel = byId('model-add-slot');
+      if (slotSel && el?.dataset?.slot) slotSel.value = el.dataset.slot;
+      syncModelAddActivateVisibility();
+      if (box) {
+        box.open = true;
+        box.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      }
+      requestAnimationFrame(() => {
+        const urlPane = byId('model-add-pane-url');
+        if (urlPane && !urlPane.classList.contains('hidden')) byId('model-custom-url')?.focus();
+        else byId('model-import-path')?.focus();
+      });
+      return;
+    }
+    case 'model-open-in-edit': {
+      const modelId = el?.dataset?.value;
+      if (modelId && openModelInEditCb) openModelInEditCb(modelId);
+      return;
+    }
     case 'model-add-mode': {
       const mode = el.dataset.mode === 'import' ? 'import' : 'url';
       document.querySelectorAll('#model-add-mode-seg .fs-seg-btn').forEach((b) => {
@@ -3389,7 +3621,7 @@ export async function handleSettingsAction(action, el, ev) {
           }
           await loadModelsInventory({ force: true });
           loadPreflight({ autoExpandOnIssue: false, force: true });
-          if (slot === 'unet') refreshEditorModels?.();
+          if (slot === 'unet' || slot === 'lora' || slot === 'upscaler') refreshEditorModels?.();
         }
       } catch (err) {
         showToast(err?.message || 'Model import failed', 'err', 4200);
@@ -3654,6 +3886,8 @@ export async function handleSettingsAction(action, el, ev) {
           json: { catalog_id: catId, activate: autoActivate },
         });
         if (res?.download) {
+          downloadsUserCollapsed = false;
+          downloadsExpanded = true;
           if (upsertDownload(res.download)) {
             renderDownloadsList();
             if (lastInventory) renderModelsTab(lastInventory);
@@ -3703,11 +3937,13 @@ export async function handleSettingsAction(action, el, ev) {
 
     case 'model-downloads-toggle': {
       downloadsExpanded = !downloadsExpanded;
+      downloadsUserCollapsed = !downloadsExpanded;
       renderDownloadsList();
       return;
     }
 
     case 'model-downloads-show': {
+      downloadsUserCollapsed = false;
       downloadsExpanded = true;
       renderDownloadsList();
       requestAnimationFrame(() => {
@@ -3966,6 +4202,7 @@ export async function handleSettingsAction(action, el, ev) {
         showToast(`Deleted ${res?.deleted || name}`, 'info', 2600);
         await loadModelsInventory({ force: true });
         await loadPreflight({ autoExpandOnIssue: false, force: true });
+        if (slot === 'unet' || slot === 'lora' || slot === 'upscaler') refreshEditorModels?.();
       } catch (err) {
         showToast(`Delete failed: ${err.message}`, 'err', 3500);
       } finally {
@@ -4160,7 +4397,29 @@ export async function handleSettingsAction(action, el, ev) {
   }
 }
 
+function syncModelAddActivateVisibility() {
+  const slot = byId('model-add-slot')?.value || 'unet';
+  const hideActivate = slot === 'lora';
+  document.querySelectorAll('.fs-model-add-activate-wrap').forEach((w) => {
+    w.classList.toggle('hidden', hideActivate);
+  });
+  if (hideActivate) {
+    const c1 = byId('model-custom-activate');
+    const c2 = byId('model-import-activate');
+    if (c1) c1.checked = false;
+    if (c2) c2.checked = false;
+  }
+}
+
 export function initSettings() {
+  byId('model-add-slot')?.addEventListener('change', () => {
+    const c1 = byId('model-custom-activate');
+    const c2 = byId('model-import-activate');
+    if (c1) c1.checked = false;
+    if (c2) c2.checked = false;
+    syncModelAddActivateVisibility();
+  });
+  syncModelAddActivateVisibility();
   document.addEventListener('click', e => {
     if (!e.target.closest('.fs-transfer-anchor')) transferOpen(false);
   },true);

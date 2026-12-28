@@ -2975,6 +2975,29 @@ export async function refreshEditCatalogs({ reloadSettings = false } = {}) {
   }
 }
 
+export async function openModelInEditor(modelId) {
+  if (!modelId) return;
+  if (!modelDefs.some((m) => m.id === modelId)) {
+    await refreshEditCatalogs({ reloadSettings: false });
+  }
+  const nextModelDef = modelDefs.find((m) => m.id === modelId);
+  if (!nextModelDef) return;
+  const prevModelDef = getActiveModelDef();
+  currentSettings.model = nextModelDef.id;
+  if (prevModelDef && nextModelDef.family && nextModelDef.family !== prevModelDef.family) {
+    const defs = nextModelDef.defaults || {};
+    if (Number.isFinite(Number(defs.steps))) currentSettings.steps = Number(defs.steps);
+    if (Number.isFinite(Number(defs.cfg))) currentSettings.cfg = Number(defs.cfg);
+    if (Number.isFinite(Number(defs.denoise))) currentSettings.denoise = Number(defs.denoise);
+    if (currentSettings.lora) {
+      currentSettings.lora = '';
+    }
+  }
+  syncSettingsToDOM();
+  scheduleSettingsSave();
+  showToast(`Opened ${nextModelDef.label} in Edit`, 'ok', 2200);
+}
+
 export function initEdit({ autoRestore = true } = {}) {
   bindStaticInputs();
   syncResolutionVramBadges(state.system?.vram_total_gb);

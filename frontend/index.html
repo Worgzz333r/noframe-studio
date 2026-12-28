@@ -1919,8 +1919,8 @@
           <div class="fs-card space-y-4">
             <div class="flex items-center justify-between pb-2.5 border-b border-[var(--fs-line-0)] gap-3 flex-wrap">
               <div>
-                <p class="fs-sec !m-0">Models &amp; Weights</p>
-                <p class="text-[11px] text-[var(--fs-mut)] m-0 mt-0.5">Select installed local files or download verified models directly from HuggingFace</p>
+                <p class="fs-sec !m-0">Models &amp; Downloads</p>
+                <p class="text-[11px] text-[var(--fs-mut)] m-0 mt-0.5">Manage installed models, LoRAs, and downloads from Hugging Face, ModelScope, or HTTPS URLs</p>
               </div>
               <div class="flex items-center gap-2 shrink-0 flex-wrap">
                 <span id="set-models-summary-pill" class="fs-preflight-summary">Scanning…</span>
@@ -1933,6 +1933,10 @@
                          class="fs-dl-speed-input w-10 text-center text-xs font-mono text-[var(--fs-text-hi)]" />
                   <span class="text-[var(--fs-mut)] select-none">MB/s</span>
                 </label>
+                <button type="button" id="btn-models-add-toggle" data-action="model-add-toggle" class="btn btn-sm btn-secondary text-xs !h-7 btn-compact flex items-center gap-1.5">
+                  <svg class="w-3.5 h-3.5 text-[var(--fs-acc)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 5v14M5 12h14"/></svg>
+                  <span>Add / Import</span>
+                </button>
                 <button type="button" data-action="models-refresh" class="btn btn-sm btn-secondary text-xs !h-7 btn-compact flex items-center gap-1.5">
                   <svg class="w-3.5 h-3.5 text-[var(--fs-acc)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4.067 13.041a8 8 0 1 0 9.925 -8.788c-3.899 -1 -7.935 1.007 -9.425 4.747"/><path d="M4 4v5h5"/></svg>
                   <span>Re-check</span>
@@ -1967,50 +1971,21 @@
             <div class="fs-models-toolbar">
               <div class="fs-seg" id="model-views" role="group" aria-label="Models view">
                 <button type="button" class="fs-seg-btn" data-action="models-view" data-view="installed" aria-pressed="false">Installed</button>
-                <button type="button" class="fs-seg-btn active" data-action="models-view" data-view="discover" aria-pressed="true">Discover</button>
+                <button type="button" class="fs-seg-btn active" data-action="models-view" data-view="discover" aria-pressed="true">Catalog</button>
               </div>
               <div class="fs-seg" id="set-models-filter-tabs">
                 <button type="button" class="fs-seg-btn active" data-action="models-filter" data-filter="all">All</button>
-                <button type="button" class="fs-seg-btn" data-action="models-filter" data-filter="qwen">Qwen 2.1</button>
+                <button type="button" class="fs-seg-btn" data-action="models-filter" data-filter="qwen">Image Models</button>
+                <button type="button" class="fs-seg-btn" data-action="models-filter" data-filter="loras">LoRAs</button>
                 <button type="button" class="fs-seg-btn" data-action="models-filter" data-filter="llm">AI Enhancer</button>
                 <button type="button" class="fs-seg-btn" data-action="models-filter" data-filter="tools">Tools</button>
               </div>
             </div>
             <p id="models-local-hint" class="fs-local-hint hidden">Already have compatible files? Open the folder for the model type, place your files there, then click Re-check.</p>
 
-            <!-- Image Generation: Qwen 2.1 -->
-            <div class="fs-model-group space-y-2" data-model-group="qwen">
-              <div class="flex items-center justify-between gap-2">
-                <span class="text-[11px] font-semibold uppercase tracking-wider text-[var(--fs-mut)]">Image Generation · Qwen 2.1</span>
-              </div>
-              <div id="set-models-comfy" class="space-y-2.5">
-                <div class="text-xs text-[var(--fs-mut)] p-3 rounded-xl bg-[var(--fs-field)] border border-[var(--fs-line-0)]">Scanning ComfyUI models…</div>
-              </div>
-            </div>
-
-            <!-- AI Prompt Enhancer -->
-            <div class="fs-model-group space-y-2" data-model-group="llm">
-              <div class="flex items-center justify-between gap-2">
-                <span class="text-[11px] font-semibold uppercase tracking-wider text-[var(--fs-mut)]">AI Prompt Enhancer</span>
-              </div>
-              <div id="set-models-llm" class="space-y-2.5">
-                <div class="text-xs text-[var(--fs-mut)] p-3 rounded-xl bg-[var(--fs-field)] border border-[var(--fs-line-0)]">Scanning AI Enhancer models…</div>
-              </div>
-            </div>
-
-            <!-- Tools: Upscaler & Smart Magic Wand -->
-            <div class="fs-model-group space-y-2" data-model-group="tools">
-              <div class="flex items-center justify-between gap-2">
-                <span class="text-[11px] font-semibold uppercase tracking-wider text-[var(--fs-mut)]">Tools · Upscaler &amp; Magic Wand</span>
-              </div>
-              <div id="set-models-tools" class="space-y-2.5">
-                <div class="text-xs text-[var(--fs-mut)] p-3 rounded-xl bg-[var(--fs-field)] border border-[var(--fs-line-0)]">Scanning tools…</div>
-              </div>
-            </div>
-
-            <!-- Add Custom Model (URL / Local File) -->
+            <!-- Add Custom Model / LoRA (URL / Local File) -->
             <details id="set-models-add-box" class="fs-generator-advanced fs-model-add-card">
-              <summary>Add Model · Download from HTTPS URL or Import Local File</summary>
+              <summary>Add Model or LoRA · Download from HTTPS URL or Import Local File</summary>
               <div class="fs-model-add-body">
                 <div class="fs-model-add-top">
                   <div class="fs-seg" id="model-add-mode-seg" role="group" aria-label="Add model mode">
@@ -2019,6 +1994,7 @@
                   </div>
                   <select id="model-add-slot" class="fs-model-add-select" aria-label="Target model slot">
                     <option value="unet">Diffusion UNET (models/diffusion_models)</option>
+                    <option value="lora">LoRA Adapter (models/loras)</option>
                     <option value="clip">Text / Vision Encoder (models/text_encoders)</option>
                     <option value="vae">VAE (models/vae)</option>
                     <option value="upscaler">Upscaler (models/upscale_models)</option>
@@ -2043,9 +2019,9 @@
                     </div>
                   </div>
                   <div class="fs-model-add-footer">
-                    <label class="fs-model-add-check">
-                      <input type="checkbox" id="model-custom-activate" checked>
-                      <span>Activate after download</span>
+                    <label class="fs-model-add-check fs-model-add-activate-wrap">
+                      <input type="checkbox" id="model-custom-activate">
+                      <span>Set as default slot after download</span>
                     </label>
                     <button type="button" id="btn-model-custom-download" data-action="model-custom-download" class="btn btn-sm btn-primary text-xs !h-7 btn-compact">Download</button>
                   </div>
@@ -2073,15 +2049,65 @@
                     </div>
                   </div>
                   <div class="fs-model-add-footer">
-                    <label class="fs-model-add-check">
-                      <input type="checkbox" id="model-import-activate" checked>
-                      <span>Activate after import</span>
+                    <label class="fs-model-add-check fs-model-add-activate-wrap">
+                      <input type="checkbox" id="model-import-activate">
+                      <span>Set as default slot after import</span>
                     </label>
                     <button type="button" id="btn-model-import-submit" data-action="model-import-submit" class="btn btn-sm btn-primary text-xs !h-7 btn-compact">Import File</button>
                   </div>
                 </div>
               </div>
             </details>
+
+            <!-- Image Models (Qwen 2.1, FLUX.2 Klein 4B, Z-Image-Turbo) -->
+            <div class="fs-model-group space-y-2" data-model-group="qwen">
+              <div class="flex items-center justify-between gap-2">
+                <span class="text-[11px] font-semibold uppercase tracking-wider text-[var(--fs-mut)]">Image Models</span>
+              </div>
+              <div id="set-models-comfy" class="space-y-2.5">
+                <div class="text-xs text-[var(--fs-mut)] p-3 rounded-xl bg-[var(--fs-field)] border border-[var(--fs-line-0)]">Scanning ComfyUI models…</div>
+              </div>
+            </div>
+
+            <!-- LoRA Adapters -->
+            <div class="fs-model-group space-y-2" data-model-group="loras">
+              <div class="flex items-center justify-between gap-2 flex-wrap">
+                <div class="flex items-center gap-2">
+                  <span class="text-[11px] font-semibold uppercase tracking-wider text-[var(--fs-mut)]">LoRA Adapters</span>
+                  <span id="set-models-loras-count" class="fs-model-source-pill">0 installed</span>
+                </div>
+                <div class="flex items-center gap-1.5">
+                  <button type="button" data-action="open-folder" data-target="comfy_loras" class="btn btn-sm btn-secondary fs-model-dir-btn" title="Open models/loras folder">
+                    <svg class="w-3.5 h-3.5 text-[var(--fs-mut)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+                    <span>Folder</span>
+                  </button>
+                  <button type="button" data-action="model-add-open" data-slot="lora" class="btn btn-sm btn-secondary text-xs !h-7 btn-compact">+ Add LoRA</button>
+                </div>
+              </div>
+              <div id="set-models-loras" class="space-y-2.5">
+                <div class="text-xs text-[var(--fs-mut)] p-3 rounded-xl bg-[var(--fs-field)] border border-[var(--fs-line-0)]">Scanning LoRAs…</div>
+              </div>
+            </div>
+
+            <!-- AI Prompt Enhancer -->
+            <div class="fs-model-group space-y-2" data-model-group="llm">
+              <div class="flex items-center justify-between gap-2">
+                <span class="text-[11px] font-semibold uppercase tracking-wider text-[var(--fs-mut)]">AI Prompt Enhancer</span>
+              </div>
+              <div id="set-models-llm" class="space-y-2.5">
+                <div class="text-xs text-[var(--fs-mut)] p-3 rounded-xl bg-[var(--fs-field)] border border-[var(--fs-line-0)]">Scanning AI Enhancer models…</div>
+              </div>
+            </div>
+
+            <!-- Tools: Upscaler & Smart Magic Wand -->
+            <div class="fs-model-group space-y-2" data-model-group="tools">
+              <div class="flex items-center justify-between gap-2">
+                <span class="text-[11px] font-semibold uppercase tracking-wider text-[var(--fs-mut)]">Tools · Upscaler &amp; Magic Wand</span>
+              </div>
+              <div id="set-models-tools" class="space-y-2.5">
+                <div class="text-xs text-[var(--fs-mut)] p-3 rounded-xl bg-[var(--fs-field)] border border-[var(--fs-line-0)]">Scanning tools…</div>
+              </div>
+            </div>
 
           </div>
         </section>
