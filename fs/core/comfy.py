@@ -1086,7 +1086,16 @@ def extract_loader_choices(node_info: dict[str, Any] | None, node_name: str, inp
     if not isinstance(spec, (list, tuple)) or not spec:
         return []
     choices = spec[0]
-    if not isinstance(choices, (list, tuple)):
-        return []
-    return [str(item) for item in choices if isinstance(item, str) and item.strip()]
+    if isinstance(choices, (list, tuple)):
+        return [str(item) for item in choices if isinstance(item, str) and item.strip()]
+    if (
+        isinstance(choices, str)
+        and choices.upper() == "COMBO"
+        and len(spec) >= 2
+        and isinstance(spec[1], dict)
+    ):
+        opts = spec[1].get("options")
+        if isinstance(opts, (list, tuple)):
+            return [str(item) for item in opts if isinstance(item, str) and item.strip()]
+    return []
 

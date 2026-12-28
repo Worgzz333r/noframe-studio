@@ -668,7 +668,8 @@ def build_enhancer_system_prompt(
             "Visual references: Image 1 is the base image to edit; Image 2 (and Image 3, if provided) are extra visual reference images. "
             "Apply only the requested attributes to the target in Image 1. Borrowing a shape leaves the target's color, material, and other attributes as they are unless the user asks to change them. "
             "Do not replace the whole target or copy unrelated objects from the reference. "
-            "For every requested transfer, state the exact Image N next to the attribute to take from it. Keep each attribute paired with its requested source."
+            "For every requested transfer, state the exact Image N next to the attribute to take from it. Keep each attribute paired with its requested source. "
+            'Always keep the exact labels Image 1, Image 2 (and Image 3, if used) verbatim in "prompt" — never replace them with vague phrases like "the scene" or "the reference".'
         )
 
     if is_nudity:
@@ -754,6 +755,15 @@ def build_enhancer_system_prompt(
             'Example 2:\n'
             '{"observed": "gray fabric with a fine diagonal weave", "prompt": "Remove the small mark in the selected area and match the diagonal weave to the surrounding fabric."}'
         )
+
+    if has_refs and not is_nudity:
+        if mode == "strict":
+            ref_ex2 = '{"observed": "indoor portrait in cool dim light; Image 2 shows warm golden sunset light", "prompt": "Change the lighting in Image 1 to match the warm golden glow of Image 2 while keeping identity, pose, and background unchanged."}'
+        elif mode == "rich":
+            ref_ex2 = '{"observed": "indoor portrait in cool dim ambient light; Image 2 shows warm golden sunset light from the right", "prompt": "Change the lighting in Image 1 to match the warm golden sunset mood of Image 2, casting soft directional amber highlights along the subject while deep cool shadows settle naturally on the opposite side. Keep facial identity, pose, clothing, and background unchanged."}'
+        else:
+            ref_ex2 = '{"observed": "indoor portrait in cool dim light; Image 2 shows warm golden sunset light", "prompt": "Change the lighting in Image 1 to match the warm golden sunset mood of Image 2, adding soft amber highlights across the face while keeping facial identity, pose, and background unchanged."}'
+        examples_block = re.sub(r"Example 2:\n.*", f"Example 2:\n{ref_ex2}", examples_block)
 
     sections.append(
         'Output format: Return ONLY a single valid JSON object with two string keys and nothing else:\n'
@@ -1145,6 +1155,12 @@ def enhance_prompt(
             "Keep all unrequested attributes of Image 1 unchanged, and do not mention "
             "unrequested colors or accessories from the reference."
         )
+    if sources:
+        req_refs = ", ".join(f"Image {n}" for n in sorted(sources))
+        hint += (
+            '\nRequired image references (include verbatim in "prompt", '
+            f'do not replace with "the scene" or "the reference"): {req_refs}'
+        )
     if details:
         hint += "\nRequired literal strings: " + json.dumps(details, ensure_ascii=False)
     if measures:
@@ -1192,9 +1208,12 @@ def enhance_prompt(
                     missing.extend(f"{attribute} from Image {n}" for n in sorted(expected))
         if missing:
             body["messages"][-1]["content"][-1]["text"] = (
-                hint + "\nRewrite the full prompt including these missing details: "
+                hint
+                + "\nYour previous draft omitted required exact strings: "
                 + json.dumps(missing, ensure_ascii=False)
+                + '. Rewrite the full JSON with every one of those exact strings appearing verbatim in "prompt".'
             )
+            body["temperature"] = max(float(body.get("temperature", 0.35)), 0.35)
             continue
         prose = candidate
         for detail in sorted(details, key=len, reverse=True):

@@ -199,6 +199,35 @@ class TestEditAndQueueAPI(unittest.TestCase):
         self.assertEqual(body["loras"], ["live/lora_1.safetensors"])
         self.assertEqual([u["id"] for u in body["upscalers"]], ["live_up.pth"])
 
+    def test_extract_loader_choices_supports_v3_combo_schema(self) -> None:
+        combo_payload = {
+            "UpscaleModelLoader": {
+                "input": {
+                    "required": {
+                        "model_name": ["COMBO", {"multiselect": False, "options": ["4x-UltraSharp.pth"]}]
+                    }
+                }
+            }
+        }
+        self.assertEqual(
+            comfy.extract_loader_choices(combo_payload, "UpscaleModelLoader", "model_name"),
+            ["4x-UltraSharp.pth"],
+        )
+        fake_infos = {
+            "UNETLoader": {"UNETLoader": {"input": {"required": {"unet_name": ["COMBO", {"options": ["m1.safetensors"]}]}}}},
+            "UpscaleModelLoader": combo_payload,
+        }
+        with (
+            mock.patch.object(comfy, "check_comfy_online", return_value=True),
+            mock.patch.object(comfy, "get_object_info", side_effect=lambda name, **kw: fake_infos.get(name)),
+            mock.patch.object(comfy, "list_live_loras", return_value=[]),
+        ):
+            r = self.client.get("/api/models", headers={"Host": "127.0.0.1:7870"})
+        self.assertEqual(r.status_code, 200)
+        body = r.json()
+        self.assertEqual([u["id"] for u in body["upscalers"]], ["4x-UltraSharp.pth"])
+        self.assertIn("m1.safetensors", [m["id"] for m in body["models"]])
+
     def test_csrf_blocks_missing_origin_on_generate(self) -> None:
         r = self.client.post(
             "/api/generate",

@@ -191,3 +191,43 @@ class TestEnhanceDetails(unittest.TestCase):
         spans = list(enhancer.inscription_spans('Write text "A!". Make the "red" hat blue.'))
         self.assertEqual(len(spans), 1)
         self.assertEqual('Write text "A!". Make the "red" hat blue.'[spans[0][0]:spans[0][1]], '"A!"')
+
+    def test_multiref_lighting_preserves_image_refs_and_bumps_retry_temp(self):
+        import tempfile
+        from pathlib import Path
+        from PIL import Image
+
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = []
+            for name in ("base.png", "ref2.png"):
+                p = Path(tmp) / name
+                Image.new("RGB", (8, 8), "#808080").save(p)
+                paths.append(str(p))
+
+            seen_temps = []
+            seen_hints = []
+
+            def fake_api(_url, body, **_kw):
+                seen_temps.append(body.get("temperature"))
+                seen_hints.append(body["messages"][1]["content"][-1]["text"])
+                if len(seen_temps) == 1:
+                    return self.reply('{"observed":"cool room","prompt":"Relight the scene with warm golden light."}')
+                return self.reply('{"observed":"cool room","prompt":"Change the lighting in Image 1 to match Image 2."}')
+
+            self.api.side_effect = fake_api
+            out = enhancer.enhance_prompt(
+                "change the lighting in Image 1 to match the warm mood of Image 2",
+                image_path=paths,
+                mode="strict",
+            )
+            self.assertEqual(out, "Change the lighting in Image 1 to match Image 2.")
+            self.assertEqual(len(seen_temps), 2)
+            self.assertEqual(seen_temps[0], 0.15)
+            self.assertGreaterEqual(seen_temps[1], 0.35)
+            sys_prompt = self.api.call_args_list[0].args[1]["messages"][0]["content"]
+            self.assertIn("Example 2:", sys_prompt)
+            self.assertIn("Image 1", sys_prompt)
+            self.assertIn("Image 2", sys_prompt)
+            self.assertIn("Required image references", seen_hints[0])
+            self.assertIn("Image 1, Image 2", seen_hints[0])
+            self.assertIn("omitted required exact strings", seen_hints[1])
