@@ -50,3 +50,4 @@ tools/
 # installer build outputs & staging
 dist/
 installer/stage/
+NoFrameStudio.exe

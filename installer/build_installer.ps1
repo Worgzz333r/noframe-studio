@@ -38,10 +38,19 @@ if (-not $Iscc) {
     throw "ISCC.exe (Inno Setup 6) not found. Install via: winget install JRSoftware.InnoSetup"
 }
 
-# 4. Compile installer
+# 4. Build native Win32 launcher (NoFrameStudio.exe)
+$LauncherBuild = Join-Path $RootDir "launcher\build_launcher.ps1"
+$LauncherExe = Join-Path $RootDir "dist\NoFrameStudio.exe"
+Write-Host "[NoFrame Studio] Building native launcher..."
+& powershell -ExecutionPolicy Bypass -File $LauncherBuild -OutPath $LauncherExe
+if ($LASTEXITCODE -ne 0 -or -not (Test-Path $LauncherExe)) {
+    throw "Native launcher build failed with exit code $LASTEXITCODE"
+}
+
+# 5. Compile installer
 $IssFile = Join-Path $ScriptDir "NoFrameStudio.iss"
 Write-Host "[NoFrame Studio] Building installer v$AppVersion using $Iscc ..."
-& $Iscc "/DMyAppVersion=$AppVersion" "/DUvExePath=$UvPath" $IssFile
+& $Iscc "/DMyAppVersion=$AppVersion" "/DUvExePath=$UvPath" "/DLauncherExePath=$LauncherExe" $IssFile
 if ($LASTEXITCODE -ne 0) {
     throw "ISCC.exe failed with exit code $LASTEXITCODE"
 }

@@ -9,6 +9,10 @@
   #define UvExePath "stage\tools\uv.exe"
 #endif
 
+#ifndef LauncherExePath
+  #define LauncherExePath "..\dist\NoFrameStudio.exe"
+#endif
+
 #define MyAppName "NoFrame Studio"
 #define MyAppPublisher "NoFrame Studio"
 #define MyAppURL "https://github.com/Worgzz333r/noframe-studio"
@@ -55,6 +59,7 @@ Name: "{app}\logs"
 [Files]
 Source: "..\app_comfy.py"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\fs_tray.py"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#LauncherExePath}"; DestDir: "{app}"; DestName: "NoFrameStudio.exe"; Flags: ignoreversion
 Source: "..\start_studio.bat"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\noframe_studio.vbs"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\setup.bat"; DestDir: "{app}"; Flags: ignoreversion
@@ -72,13 +77,13 @@ Source: "..\frontend\*"; DestDir: "{app}\frontend"; Flags: ignoreversion recurse
 Source: "{#UvExePath}"; DestDir: "{app}\tools"; DestName: "uv.exe"; Flags: ignoreversion
 
 [Icons]
-Name: "{autoprograms}\{#MyAppName}\{#MyAppName}"; Filename: "{sys}\wscript.exe"; Parameters: """{app}\noframe_studio.vbs"" --splash"; WorkingDir: "{app}"; IconFilename: "{app}\noframe_studio.ico"
+Name: "{autoprograms}\{#MyAppName}\{#MyAppName}"; Filename: "{app}\NoFrameStudio.exe"; WorkingDir: "{app}"; IconFilename: "{app}\NoFrameStudio.exe"
 Name: "{autoprograms}\{#MyAppName}\Uninstall {#MyAppName}"; Filename: "{uninstallexe}"
-Name: "{autodesktop}\{#MyAppName}"; Filename: "{sys}\wscript.exe"; Parameters: """{app}\noframe_studio.vbs"" --splash"; WorkingDir: "{app}"; IconFilename: "{app}\noframe_studio.ico"; Tasks: desktopicon
+Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\NoFrameStudio.exe"; WorkingDir: "{app}"; IconFilename: "{app}\NoFrameStudio.exe"; Tasks: desktopicon
 
 [Run]
 Filename: "{cmd}"; Parameters: "/C """"{app}\setup.bat"" {code:GetSetupParams} > ""{app}\logs\setup_log.txt"" 2>&1"""; WorkingDir: "{app}"; StatusMsg: "Setting up isolated Python 3.12 runtime and dependencies..."; Flags: runhidden waituntilterminated
-Filename: "{sys}\wscript.exe"; Parameters: """{app}\noframe_studio.vbs"" --splash"; WorkingDir: "{app}"; Description: "Launch {#MyAppName}"; Flags: postinstall nowait skipifsilent; Check: HasVenvReady
+Filename: "{app}\NoFrameStudio.exe"; WorkingDir: "{app}"; Description: "Launch {#MyAppName}"; Flags: postinstall nowait skipifsilent; Check: HasVenvReady
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{app}\.venv"
