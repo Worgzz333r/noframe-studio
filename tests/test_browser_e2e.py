@@ -1053,6 +1053,60 @@ class TestBrowserE2E(unittest.TestCase):
         self.assertEqual(result["pillPutCalls"], 0)
         self.assertNotEqual(result["pillNameAfterDiscard"], "AI Label")
 
+    def test_models_add_panel_toggles_computed_visibility(self) -> None:
+        cdp = self._connect_cdp()
+        cdp.call("Page.navigate", {"url": f"http://127.0.0.1:{self._app_port}/"})
+        res = cdp.eval_js(
+            """
+            (async () => {
+              const waitSel = async (sel) => {
+                const dl = Date.now() + 8000;
+                while (!document.querySelector(sel) && Date.now() < dl) {
+                  await new Promise(r => setTimeout(r, 40));
+                }
+                return document.querySelector(sel);
+              };
+              const dl0 = Date.now() + 8000;
+              while (!document.getElementById('setup-dialog')?.open && Date.now() < dl0) {
+                await new Promise(r => setTimeout(r, 60));
+              }
+              document.querySelector('[data-action="welcome-close"]')?.click();
+              document.querySelector('[data-action="switch-tab"][data-tab="settings"]').click();
+              (await waitSel('[data-action="settings-nav"][data-section="models"]')).click();
+              const box = await waitSel('#set-models-add-box');
+              box.open = true;
+              const urlPane = document.getElementById('model-add-pane-url');
+              const impPane = document.getElementById('model-add-pane-import');
+              const initDisplay = {
+                url: getComputedStyle(urlPane).display,
+                imp: getComputedStyle(impPane).display,
+              };
+              document.querySelector('[data-action="model-add-mode"][data-mode="import"]').click();
+              const afterImpDisplay = {
+                url: getComputedStyle(urlPane).display,
+                imp: getComputedStyle(impPane).display,
+              };
+              const seg = document.getElementById('model-import-mode-seg');
+              const segField = seg.closest('.fs-model-add-field');
+              document.querySelector('[data-action="model-import-mode"][data-mode="move"]').click();
+              const moveActive = seg.querySelector('.fs-seg-btn.active')?.dataset.mode;
+              const segWidth = seg.getBoundingClientRect().width;
+              const fieldWidth = segField.getBoundingClientRect().width;
+              document.querySelector('[data-action="model-add-mode"][data-mode="url"]').click();
+              const backUrlDisplay = {
+                url: getComputedStyle(urlPane).display,
+                imp: getComputedStyle(impPane).display,
+              };
+              return { initDisplay, afterImpDisplay, moveActive, segWidth, fieldWidth, backUrlDisplay };
+            })()
+            """
+        )
+        self.assertEqual(res["initDisplay"], {"url": "flex", "imp": "none"})
+        self.assertEqual(res["afterImpDisplay"], {"url": "none", "imp": "flex"})
+        self.assertEqual(res["moveActive"], "move")
+        self.assertLess(res["segWidth"], res["fieldWidth"] - 20)
+        self.assertEqual(res["backUrlDisplay"], {"url": "flex", "imp": "none"})
+
 
 if __name__ == "__main__":
     unittest.main()

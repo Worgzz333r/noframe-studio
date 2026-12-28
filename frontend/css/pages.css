@@ -2863,8 +2863,15 @@ img[src=""] {
 }
 
 /* Settings -> Models: Add Custom Model (URL / Local Import) & Source badges */
+#set-sec-models {
+  padding-bottom: 64px;
+}
 .fs-model-add-card {
   margin-top: 8px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--fs-card);
+  border: 1px solid var(--fs-line-0);
 }
 .fs-model-add-body {
   display: flex;
@@ -2893,6 +2900,7 @@ img[src=""] {
 }
 .fs-model-add-select {
   min-width: 240px;
+  color-scheme: dark;
 }
 .fs-model-add-input {
   width: 100%;
@@ -2907,6 +2915,9 @@ img[src=""] {
   flex-direction: column;
   gap: 10px;
 }
+.fs-model-add-pane.hidden {
+  display: none;
+}
 .fs-model-add-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
@@ -2916,6 +2927,10 @@ img[src=""] {
   display: flex;
   flex-direction: column;
   gap: 4px;
+}
+.fs-model-add-field .fs-seg {
+  width: fit-content;
+  align-self: flex-start;
 }
 .fs-model-add-field label {
   font-size: 11px;
