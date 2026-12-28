@@ -61,15 +61,20 @@ async def _read_upload_bytes_limited(upload: UploadFile, limit: int = MAX_UPLOAD
     return b"".join(chunks)
 
 
-def _list_available_models(online_choices: list[str] | None = None) -> tuple[list[dict[str, Any]], str]:
-    """Build dynamic UNET dropdown options from live ComfyUI choices or local files + active config."""
+def _list_available_models(
+    online_choices: list[str] | None = None,
+    *,
+    online_clips: list[str] | None = None,
+    online_vaes: list[str] | None = None,
+) -> tuple[list[dict[str, Any]], str]:
+    """Build dynamic UNET dropdown options enriched with family roles, defaults, and component readiness."""
     active_unet = config.comfy_unet()
 
     catalog_labels: dict[str, str] = {}
-    for item in models_manager.MODEL_CATALOG:
+    for item in models_manager.get_catalog_items():
         if item.get("slot") != "unet":
             continue
-        lbl = str(item.get("name") or item["filename"])
+        lbl = str(item.get("display_name") or item.get("name") or item["filename"])
         catalog_labels[str(item["filename"]).lower()] = lbl
 
     def _stem(rel_name: str) -> str:
@@ -91,10 +96,27 @@ def _list_available_models(online_choices: list[str] | None = None) -> tuple[lis
         files, _ = models_manager.scan_slot_files("unet")
         entries = [f for f in files if int(f.get("size_bytes") or 0) > 0]
 
-    models: list[dict[str, Any]] = [
-        {"id": f["name"], "label": _label_for_unet(f["name"]), "installed": True}
-        for f in entries
-    ]
+    def _build_entry(unet_id: str, installed: bool) -> dict[str, Any]:
+        comp = models_manager.resolve_family_components(
+            unet_id,
+            online_clips=online_clips,
+            online_vaes=online_vaes,
+        )
+        fam = comp["family"]
+        return {
+            "id": unet_id,
+            "label": _label_for_unet(unet_id),
+            "installed": installed,
+            "family": fam["id"],
+            "family_name": fam["name"],
+            "roles": list(fam["roles"]),
+            "max_refs": int(fam["max_refs"]),
+            "defaults": dict(fam["defaults"]),
+            "ready": bool(installed and comp["ready"]),
+            "missing_components": list(comp["missing_components"]),
+        }
+
+    models: list[dict[str, Any]] = [_build_entry(f["name"], True) for f in entries]
     matched_active = ""
     if active_unet:
         for idx, f in enumerate(entries):
@@ -104,7 +126,7 @@ def _list_available_models(online_choices: list[str] | None = None) -> tuple[lis
                     models.insert(0, models.pop(idx))
                 break
         if not matched_active:
-            models.insert(0, {"id": active_unet, "label": _label_for_unet(active_unet), "installed": False})
+            models.insert(0, _build_entry(active_unet, False))
             matched_active = active_unet
 
     # Guarantee unique display labels when multiple UNET files exist
@@ -272,6 +294,8 @@ def _run_enhance_sync(
 @router.get("/api/models")
 def get_models():
     online_unets: list[str] | None = None
+    online_clips: list[str] | None = None
+    online_vaes: list[str] | None = None
     online_upscalers: list[str] | None = None
     online_loras: list[str] | None = None
     if comfy.check_comfy_online(timeout=1.0):
@@ -279,11 +303,21 @@ def get_models():
         unet_info = comfy.get_object_info("UNETLoader", base_url=c_url, timeout=1.2)
         if unet_info is not None:
             online_unets = comfy.extract_loader_choices(unet_info, "UNETLoader", "unet_name")
+        clip_info = comfy.get_object_info("CLIPLoader", base_url=c_url, timeout=1.2)
+        if clip_info is not None:
+            online_clips = comfy.extract_loader_choices(clip_info, "CLIPLoader", "clip_name")
+        vae_info = comfy.get_object_info("VAELoader", base_url=c_url, timeout=1.2)
+        if vae_info is not None:
+            online_vaes = comfy.extract_loader_choices(vae_info, "VAELoader", "vae_name")
         up_info = comfy.get_object_info("UpscaleModelLoader", base_url=c_url, timeout=1.2)
         if up_info is not None:
             online_upscalers = comfy.extract_loader_choices(up_info, "UpscaleModelLoader", "model_name")
         online_loras = comfy.list_live_loras(base_url=c_url, timeout=1.2)
-    models, active_unet = _list_available_models(online_choices=online_unets)
+    models, active_unet = _list_available_models(
+        online_choices=online_unets,
+        online_clips=online_clips,
+        online_vaes=online_vaes,
+    )
     upscalers, active_upscaler = _list_available_upscalers(online_choices=online_upscalers)
     loras = online_loras if online_loras is not None else comfy.list_loras()
     return {

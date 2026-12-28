@@ -38,8 +38,10 @@ NODE_PHASES: dict[str, str] = {
     "16": "Encoding prompt & refs",
     "17": "Encoding prompt & refs",
     "20": "Encoding prompt & refs",
+    "20n": "Encoding prompt & refs",
     "25": "Encoding prompt & refs",
     "26": "Encoding prompt & refs",
+    "27": "Encoding prompt & refs",
     "30": "Encoding prompt & refs",
     "31": "Encoding prompt & refs",
     "32": "Encoding prompt & refs",
@@ -47,6 +49,17 @@ NODE_PHASES: dict[str, str] = {
     "34": "Encoding prompt & refs",
     "35": "Encoding prompt & refs",
     "36": "Encoding prompt & refs",
+    "50": "Encoding prompt & refs",
+    "51": "Encoding prompt & refs",
+    "52": "Encoding prompt & refs",
+    "53": "Encoding prompt & refs",
+    "54": "Encoding prompt & refs",
+    "55": "Encoding prompt & refs",
+    "60": "Encoding prompt & refs",
+    "61": "Sampling",
+    "62": "Sampling",
+    "63": "Sampling",
+    "64": "Sampling",
     "21": "Sampling",
     "22": "Decoding latent",
     "40": "Decoding latent",
@@ -631,6 +644,326 @@ def build_qwen_workflow(
     if upscale:
         wf["24"] = {"class_type": "SaveImage", "inputs": {"filename_prefix": "qwen_raw", "images": raw_img}}
     return wf
+
+
+def _attach_upscale_nodes(
+    wf: dict[str, Any],
+    image_ref: list[Any],
+    upscale: tuple[int, int] | None,
+    upscale_method: str,
+    upscaler_name: str | None,
+) -> list[Any]:
+    if not upscale:
+        return image_ref
+    ref_w, ref_h = int(upscale[0]), int(upscale[1])
+    if str(upscale_method).lower() == "ultrasharp":
+        wf["41"] = {
+            "class_type": "UpscaleModelLoader",
+            "inputs": {"model_name": _norm_comfy_model_path(upscaler_name or "4x-UltraSharp.pth")},
+        }
+        wf["42"] = {
+            "class_type": "ImageUpscaleWithModel",
+            "inputs": {"upscale_model": ["41", 0], "image": image_ref},
+        }
+        image_to_scale = ["42", 0]
+    else:
+        image_to_scale = image_ref
+    wf["43"] = {
+        "class_type": "ImageScale",
+        "inputs": {
+            "image": image_to_scale,
+            "upscale_method": "lanczos",
+            "width": ref_w,
+            "height": ref_h,
+            "crop": "disabled",
+        },
+    }
+    return ["43", 0]
+
+
+def build_flux2_klein_workflow(
+    image_names: list[str] | None,
+    prompt: str,
+    seed: int,
+    steps: int = 4,
+    cfg_scale: float = 1.0,
+    width: int = 1024,
+    height: int = 1024,
+    lora: str | None = None,
+    lora_strength: float = 1.0,
+    denoise: float = 1.0,
+    mask_name: str | None = None,
+    upscale: tuple[int, int] | None = None,
+    mask_feather_pct: float = 4.0,
+    upscale_method: str = "lanczos",
+    model: str = "flux-2-klein-4b-nvfp4.safetensors",
+    negative_prompt: str = "",
+    ref_sizes: list[tuple[int, int]] | None = None,
+    unet_name: str | None = None,
+    clip_name: str | None = None,
+    vae_name: str | None = None,
+    upscaler_name: str | None = None,
+) -> dict[str, Any]:
+    """Build FLUX.2 Klein 4B distilled workflow (T2I or multi-ref Edit via ReferenceLatent)."""
+    _ = (model, denoise, mask_name, mask_feather_pct)
+    width = max(256, round(int(width) / 32) * 32)
+    height = max(256, round(int(height) / 32) * 32)
+
+    wf: dict[str, Any] = {
+        "1": {
+            "class_type": "CLIPLoader",
+            "inputs": {
+                "clip_name": _norm_comfy_model_path(clip_name or "qwen_3_4b_fp8_mixed.safetensors"),
+                "type": "flux2",
+                "device": "default",
+            },
+        },
+        "2": {
+            "class_type": "VAELoader",
+            "inputs": {"vae_name": _norm_comfy_model_path(vae_name or "flux2-vae.safetensors")},
+        },
+        "3": {
+            "class_type": "UNETLoader",
+            "inputs": {
+                "unet_name": _norm_comfy_model_path(unet_name or "flux-2-klein-4b-nvfp4.safetensors"),
+                "weight_dtype": "default",
+            },
+        },
+    }
+    model_src: list[Any] = ["3", 0]
+    if lora:
+        wf["3b"] = {
+            "class_type": "LoraLoaderModelOnly",
+            "inputs": {
+                "model": model_src,
+                "lora_name": _norm_comfy_model_path(lora),
+                "strength_model": float(lora_strength),
+            },
+        }
+        model_src = ["3b", 0]
+
+    wf["20"] = {
+        "class_type": "CLIPTextEncode",
+        "inputs": {"clip": ["1", 0], "text": prompt},
+    }
+    if negative_prompt and float(cfg_scale) > 1.0 + 1e-6:
+        wf["20n"] = {
+            "class_type": "CLIPTextEncode",
+            "inputs": {"clip": ["1", 0], "text": negative_prompt},
+        }
+    else:
+        wf["20n"] = {
+            "class_type": "ConditioningZeroOut",
+            "inputs": {"conditioning": ["20", 0]},
+        }
+
+    pos_ref: list[Any] = ["20", 0]
+    neg_ref: list[Any] = ["20n", 0]
+    imgs = list(image_names or [])[:3]
+    for i, name in enumerate(imgs):
+        if i == 0:
+            rw, rh = width, height
+        elif ref_sizes and i < len(ref_sizes) and ref_sizes[i]:
+            rw = max(256, round(int(ref_sizes[i][0]) / 32) * 32)
+            rh = max(256, round(int(ref_sizes[i][1]) / 32) * 32)
+        else:
+            rw, rh = width, height
+        wf[str(10 + i)] = {"class_type": "LoadImage", "inputs": {"image": name}}
+        wf[str(15 + i)] = {
+            "class_type": "ImageScale",
+            "inputs": {
+                "image": [str(10 + i), 0],
+                "upscale_method": "lanczos",
+                "width": rw,
+                "height": rh,
+                "crop": "disabled",
+            },
+        }
+        wf[str(25 + i)] = {
+            "class_type": "VAEEncode",
+            "inputs": {"pixels": [str(15 + i), 0], "vae": ["2", 0]},
+        }
+        wf[str(50 + i)] = {
+            "class_type": "ReferenceLatent",
+            "inputs": {"conditioning": pos_ref, "latent": [str(25 + i), 0]},
+        }
+        wf[str(53 + i)] = {
+            "class_type": "ReferenceLatent",
+            "inputs": {"conditioning": neg_ref, "latent": [str(25 + i), 0]},
+        }
+        pos_ref = [str(50 + i), 0]
+        neg_ref = [str(53 + i), 0]
+
+    wf["60"] = {
+        "class_type": "EmptyFlux2LatentImage",
+        "inputs": {"width": width, "height": height, "batch_size": 1},
+    }
+    wf["61"] = {
+        "class_type": "Flux2Scheduler",
+        "inputs": {"steps": int(steps), "width": width, "height": height},
+    }
+    wf["62"] = {
+        "class_type": "KSamplerSelect",
+        "inputs": {"sampler_name": "euler"},
+    }
+    wf["63"] = {
+        "class_type": "RandomNoise",
+        "inputs": {"noise_seed": int(seed)},
+    }
+    wf["64"] = {
+        "class_type": "CFGGuider",
+        "inputs": {
+            "model": model_src,
+            "positive": pos_ref,
+            "negative": neg_ref,
+            "cfg": float(cfg_scale),
+        },
+    }
+    wf["21"] = {
+        "class_type": "SamplerCustomAdvanced",
+        "inputs": {
+            "noise": ["63", 0],
+            "guider": ["64", 0],
+            "sampler": ["62", 0],
+            "sigmas": ["61", 0],
+            "latent_image": ["60", 0],
+        },
+    }
+    wf["22"] = {
+        "class_type": "VAEDecode",
+        "inputs": {"samples": ["21", 0], "vae": ["2", 0]},
+    }
+
+    raw_img: list[Any] = ["22", 0]
+    out_img = _attach_upscale_nodes(wf, raw_img, upscale, upscale_method, upscaler_name)
+    wf["23"] = {"class_type": "SaveImage", "inputs": {"filename_prefix": "flux2", "images": out_img}}
+    if upscale:
+        wf["24"] = {"class_type": "SaveImage", "inputs": {"filename_prefix": "flux2_raw", "images": raw_img}}
+    return wf
+
+
+def build_zimage_turbo_workflow(
+    image_names: list[str] | None,
+    prompt: str,
+    seed: int,
+    steps: int = 8,
+    cfg_scale: float = 1.0,
+    width: int = 1024,
+    height: int = 1024,
+    lora: str | None = None,
+    lora_strength: float = 1.0,
+    denoise: float = 1.0,
+    mask_name: str | None = None,
+    upscale: tuple[int, int] | None = None,
+    mask_feather_pct: float = 4.0,
+    upscale_method: str = "lanczos",
+    model: str = "z_image_turbo_int8_convrot.safetensors",
+    negative_prompt: str = "",
+    ref_sizes: list[tuple[int, int]] | None = None,
+    unet_name: str | None = None,
+    clip_name: str | None = None,
+    vae_name: str | None = None,
+    upscaler_name: str | None = None,
+    shift: float = 3.0,
+) -> dict[str, Any]:
+    """Build Z-Image-Turbo INT8 text-to-image workflow (AuraFlow shift + res_multistep/simple)."""
+    _ = (image_names, denoise, mask_name, mask_feather_pct, model, ref_sizes)
+    width = max(256, round(int(width) / 32) * 32)
+    height = max(256, round(int(height) / 32) * 32)
+
+    wf: dict[str, Any] = {
+        "1": {
+            "class_type": "CLIPLoader",
+            "inputs": {
+                "clip_name": _norm_comfy_model_path(clip_name or "qwen_3_4b_fp8_mixed.safetensors"),
+                "type": "lumina2",
+                "device": "default",
+            },
+        },
+        "2": {
+            "class_type": "VAELoader",
+            "inputs": {"vae_name": _norm_comfy_model_path(vae_name or "ae.safetensors")},
+        },
+        "3": {
+            "class_type": "UNETLoader",
+            "inputs": {
+                "unet_name": _norm_comfy_model_path(unet_name or "z_image_turbo_int8_convrot.safetensors"),
+                "weight_dtype": "default",
+            },
+        },
+    }
+    model_src: list[Any] = ["3", 0]
+    if lora:
+        wf["3b"] = {
+            "class_type": "LoraLoaderModelOnly",
+            "inputs": {
+                "model": model_src,
+                "lora_name": _norm_comfy_model_path(lora),
+                "strength_model": float(lora_strength),
+            },
+        }
+        model_src = ["3b", 0]
+
+    wf["4"] = {
+        "class_type": "ModelSamplingAuraFlow",
+        "inputs": {"model": model_src, "shift": float(shift)},
+    }
+    wf["20"] = {
+        "class_type": "CLIPTextEncode",
+        "inputs": {"clip": ["1", 0], "text": prompt},
+    }
+    if negative_prompt and float(cfg_scale) > 1.0 + 1e-6:
+        wf["20n"] = {
+            "class_type": "CLIPTextEncode",
+            "inputs": {"clip": ["1", 0], "text": negative_prompt},
+        }
+    else:
+        wf["20n"] = {
+            "class_type": "ConditioningZeroOut",
+            "inputs": {"conditioning": ["20", 0]},
+        }
+    wf["60"] = {
+        "class_type": "EmptySD3LatentImage",
+        "inputs": {"width": width, "height": height, "batch_size": 1},
+    }
+    wf["21"] = {
+        "class_type": "KSampler",
+        "inputs": {
+            "model": ["4", 0],
+            "positive": ["20", 0],
+            "negative": ["20n", 0],
+            "latent_image": ["60", 0],
+            "seed": int(seed),
+            "steps": int(steps),
+            "cfg": float(cfg_scale),
+            "sampler_name": "res_multistep",
+            "scheduler": "simple",
+            "denoise": 1.0,
+        },
+    }
+    wf["22"] = {
+        "class_type": "VAEDecode",
+        "inputs": {"samples": ["21", 0], "vae": ["2", 0]},
+    }
+
+    raw_img: list[Any] = ["22", 0]
+    out_img = _attach_upscale_nodes(wf, raw_img, upscale, upscale_method, upscaler_name)
+    wf["23"] = {"class_type": "SaveImage", "inputs": {"filename_prefix": "zimage", "images": out_img}}
+    if upscale:
+        wf["24"] = {"class_type": "SaveImage", "inputs": {"filename_prefix": "zimage_raw", "images": raw_img}}
+    return wf
+
+
+def build_workflow(family: str = "qwen21", **kwargs: Any) -> dict[str, Any]:
+    """Dispatch ComfyUI workflow graph construction by model family ID."""
+    fid = str(family or "qwen21").strip().lower()
+    if fid == "qwen21":
+        return build_qwen_workflow(**kwargs)
+    if fid == "flux2_klein":
+        return build_flux2_klein_workflow(**kwargs)
+    if fid == "z_image_turbo":
+        return build_zimage_turbo_workflow(**kwargs)
+    raise ValueError(f"Unsupported model family workflow: {family}")
 
 
 def grab_image(entry: dict[str, Any], node_id: str, timeout: float = 60.0) -> str | None:

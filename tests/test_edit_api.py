@@ -15,7 +15,7 @@ from fastapi.testclient import TestClient
 from PIL import Image
 
 from fs.api import app as app_mod
-from fs.core import comfy, config, history as history_core, queue as queue_mod
+from fs.core import comfy, config, history as history_core, pipeline, queue as queue_mod
 
 HEADERS = {
     "Host": "127.0.0.1:7870",
@@ -91,6 +91,56 @@ class TestEditAndQueueAPI(unittest.TestCase):
         body = r.json()
         self.assertEqual(body["active_model"], "z_active.safetensors")
         self.assertEqual([m["id"] for m in body["models"]], ["z_active.safetensors", "a_other.safetensors"])
+
+    def test_get_models_includes_family_metadata_and_t2i_only_pipeline_strips_inputs(self) -> None:
+        cdir = self._tmp / "ComfyUI_fam"
+        mdir = cdir / "models" / "diffusion_models"
+        tdir = cdir / "models" / "text_encoders"
+        vdir = cdir / "models" / "vae"
+        mdir.mkdir(parents=True)
+        tdir.mkdir(parents=True)
+        vdir.mkdir(parents=True)
+        (mdir / "z_image_turbo_int8_convrot.safetensors").write_bytes(b"z")
+        (mdir / "flux-2-klein-4b-nvfp4.safetensors").write_bytes(b"f")
+        with mock.patch.object(config, "comfy_dir", return_value=str(cdir)), mock.patch.object(
+            config, "comfy_unet", return_value="flux-2-klein-4b-nvfp4.safetensors"
+        ), mock.patch.object(comfy, "list_loras", return_value=[]):
+            r = self.client.get("/api/models", headers={"Host": "127.0.0.1:7870"})
+        self.assertEqual(r.status_code, 200)
+        by_id = {m["id"]: m for m in r.json()["models"]}
+        self.assertEqual(by_id["z_image_turbo_int8_convrot.safetensors"]["family"], "z_image_turbo")
+        self.assertEqual(by_id["z_image_turbo_int8_convrot.safetensors"]["roles"], ["t2i"])
+        self.assertFalse(by_id["z_image_turbo_int8_convrot.safetensors"]["ready"])
+
+        # Missing component raises clear error in pipeline
+        with mock.patch.object(config, "comfy_dir", return_value=str(cdir)):
+            with self.assertRaises(RuntimeError) as ctx:
+                pipeline.prepare_and_submit({
+                    "params": {"model": "z_image_turbo_int8_convrot.safetensors", "prompt": "hello"},
+                    "files": {},
+                    "staging_dir": str(self._tmp),
+                })
+        self.assertIn("missing required model component", str(ctx.exception).lower())
+
+        # Once components exist, T2I-only strips image/mask/refs & dispatches z_image_turbo workflow
+        (tdir / "qwen_3_4b_fp8_mixed.safetensors").write_bytes(b"te")
+        (vdir / "ae.safetensors").write_bytes(b"ae")
+        src_img = self._tmp / "unused.png"
+        Image.new("RGB", (64, 64), (10, 20, 30)).save(src_img)
+        captured_wf: dict = {}
+        with mock.patch.object(config, "comfy_dir", return_value=str(cdir)), mock.patch.object(
+            comfy, "upload_image", side_effect=AssertionError("Must not upload image for T2I-only")
+        ), mock.patch.object(
+            comfy, "submit_prompt", side_effect=lambda wf, **kw: captured_wf.update(wf) or {"prompt_id": "p_zi"}
+        ):
+            res = pipeline.prepare_and_submit({
+                "params": {"model": "z_image_turbo_int8_convrot.safetensors", "prompt": "cafe sign", "auto_enhance": False},
+                "files": {"image": str(src_img)},
+                "staging_dir": str(self._tmp),
+            })
+        self.assertEqual(res["log"]["family"], "z_image_turbo")
+        self.assertIsNone(res["original_ref_path"])
+        self.assertEqual(captured_wf["4"]["class_type"], "ModelSamplingAuraFlow")
 
     def test_get_models_upscalers_reflects_disk(self) -> None:
         cdir = self._tmp / "ComfyUI_upscale"

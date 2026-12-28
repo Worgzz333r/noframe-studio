@@ -111,6 +111,7 @@ export function switchTab(tabKey, { animate = true, skipSettingsReload = false }
       if (active) updateTabSlider(btn);
     }
   }
+  document.getElementById('edit-model-bar')?.classList.toggle('hidden', tabKey !== 'qwen');
   setState({ activeTab: tabKey });
   try {
     const curHash = (location.hash || '').replace(/^#/, '');
@@ -309,6 +310,7 @@ function bindDelegatedActions() {
         switchSettingsSection('models');
         break;
       case 'toggle-section':
+        if (actionEl.getAttribute('aria-disabled') === 'true') break;
         toggleSection(actionEl.dataset.target, actionEl);
         break;
       case 'toggle-dropdown':
@@ -336,6 +338,7 @@ function bindDelegatedActions() {
       case 'edit-clear-prompt':
       case 'edit-clear-final-prompt':
       case 'edit-clear-workspace':
+      case 'edit-toggle-canvas':
       case 'edit-insert-ref':
       case 'edit-toggle-pill':
       case 'edit-reset-pills':
@@ -391,6 +394,7 @@ function bindDelegatedActions() {
       case 'models-refresh':
       case 'model-select-local':
       case 'model-download':
+      case 'model-download-pack':
       case 'model-download-pause':
       case 'model-download-cancel':
       case 'model-partial-discard':

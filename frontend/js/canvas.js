@@ -819,7 +819,8 @@ function updateButtonsAndBadges() {
       : 'Remove base image (asks confirmation)';
   }
   if (els.dimsBadge) {
-    els.dimsBadge.textContent = S.hasImg ? `${S.w} × ${S.h}` : '—';
+    els.dimsBadge.textContent = S.hasImg ? `${S.w} × ${S.h}` : '';
+    els.dimsBadge.classList.toggle('hidden', !S.hasImg);
   }
   if (els.statusDot && els.statusBadge) {
     if (!S.hasImg) {
@@ -2785,7 +2786,25 @@ export function onCanvasChange(fn) {
 
 /* ---------------- Delegated Actions & Shortcuts ---------------- */
 
+let inputLockedReason = '';
+
+export function setCanvasInputLocked(locked, reason = '') {
+  inputLockedReason = locked ? (reason || 'Input image is not available with the selected model') : '';
+}
+
+export function loadCanvasFile(file) {
+  if (inputLockedReason) {
+    showToast(inputLockedReason, 'warn', 2800);
+    return Promise.resolve(false);
+  }
+  return handleFileLoad(file);
+}
+
 export async function pasteImageFromClipboard() {
+  if (inputLockedReason) {
+    showToast(inputLockedReason, 'warn', 2800);
+    return;
+  }
   if (!navigator.clipboard?.read) {
     showToast('Press Ctrl+V to paste an image from clipboard', 'info', 2400);
     return;
@@ -2813,6 +2832,10 @@ export function handleCanvasAction(action, el) {
   if (!els) return;
   switch (action) {
     case 'mc-open':
+      if (inputLockedReason) {
+        showToast(inputLockedReason, 'warn', 2800);
+        return;
+      }
       els.fileInput?.click();
       return;
     case 'mc-paste':
@@ -3442,6 +3465,10 @@ function bindEvents() {
   stage.addEventListener('drop', (e) => {
     e.preventDefault();
     stage.classList.remove('drag');
+    if (inputLockedReason) {
+      showToast(inputLockedReason, 'warn', 2800);
+      return;
+    }
     const f = e.dataTransfer?.files?.[0];
     if (f) handleFileLoad(f);
   });
@@ -3525,6 +3552,10 @@ function bindEvents() {
     const file = imgItem.getAsFile();
     if (file) {
       e.preventDefault();
+      if (inputLockedReason) {
+        showToast(inputLockedReason, 'warn', 2800);
+        return;
+      }
       handleFileLoad(file);
     }
   });

@@ -1142,6 +1142,121 @@ class TestBrowserE2E(unittest.TestCase):
             self.assertEqual(entry["ct"], "application/json")
             self.assertIsInstance(entry["parsed"], dict)
 
+    def test_edit_multimodel_collapsible_canvas_and_t2i_lock(self) -> None:
+        cdp = self._connect_cdp()
+        comfy_dir = self._tmp / "ComfyUI_e2e"
+        (comfy_dir / "models" / "diffusion_models").mkdir(parents=True, exist_ok=True)
+        (comfy_dir / "models" / "text_encoders").mkdir(parents=True, exist_ok=True)
+        (comfy_dir / "models" / "vae").mkdir(parents=True, exist_ok=True)
+        (comfy_dir / "models" / "diffusion_models" / "qwen-image-2.1-UC-int8_convrot.safetensors").write_bytes(b"q")
+        (comfy_dir / "models" / "diffusion_models" / "z_image_turbo_int8_convrot.safetensors").write_bytes(b"z")
+        (comfy_dir / "models" / "text_encoders" / "qwen3vl_8b_w4a8.safetensors").write_bytes(b"qt")
+        (comfy_dir / "models" / "vae" / "qwen_image_2.1_vae_bf16.safetensors").write_bytes(b"qv")
+        (comfy_dir / "models" / "text_encoders" / "qwen_3_4b_fp8_mixed.safetensors").write_bytes(b"zt")
+        (comfy_dir / "models" / "vae" / "ae.safetensors").write_bytes(b"zv")
+        with mock.patch.object(config, "comfy_dir", return_value=str(comfy_dir)), mock.patch.object(
+            config, "comfy_unet", return_value="qwen-image-2.1-UC-int8_convrot.safetensors"
+        ), mock.patch("fs.core.comfy.list_loras", return_value=["test_lora.safetensors"]):
+            cdp.call("Page.navigate", {"url": f"http://127.0.0.1:{self._app_port}/"})
+            res = cdp.eval_js(
+                """
+                (async () => {
+                  if (document.readyState !== 'complete') {
+                    await new Promise(resolve => window.addEventListener('load', resolve, { once: true }));
+                  }
+                  const deadline = Date.now() + 8000;
+                  while (!document.querySelector('#select-model-menu [data-value="z_image_turbo_int8_convrot.safetensors"]') && Date.now() < deadline) {
+                    await new Promise(resolve => setTimeout(resolve, 60));
+                  }
+                  const welcomeClose = document.querySelector('[data-action="welcome-close"]');
+                  if (welcomeClose && document.getElementById('setup-dialog')?.open) welcomeClose.click();
+
+                  const canvas = await import('/js/canvas.js');
+                  const mcCard = document.getElementById('mc-card');
+                  const refsBar = document.getElementById('refs-toggle-bar');
+                  const refsSection = document.getElementById('mc-refs-section');
+                  const refsInsideMcCard = Boolean(refsSection && mcCard.contains(refsSection));
+                  const refsVisibleQwen = refsSection ? getComputedStyle(refsSection).display !== 'none' : false;
+                  const enhInPrompt = Boolean(document.getElementById('btn-enhance')?.closest('.fs-card')?.querySelector('#prompt-input'));
+                  const batchInAdv = Boolean(document.getElementById('edit-batch-seg')?.closest('#wrap-adv'));
+                  const initCollapsed = mcCard.classList.contains('is-collapsed');
+
+                  const modelBar = document.getElementById('edit-model-bar');
+                  const modelBarVisibleOnEdit = modelBar ? getComputedStyle(modelBar).display !== 'none' : false;
+                  document.getElementById('tab-btn-settings')?.click();
+                  const modelBarHiddenOnSettings = modelBar ? getComputedStyle(modelBar).display === 'none' : false;
+                  document.getElementById('tab-btn-qwen')?.click();
+                  const loraHiddenInit = document.getElementById('lora-strength-wrap').classList.contains('hidden');
+
+                  // Load image -> auto-expands Base Image card
+                  const c = document.createElement('canvas');
+                  c.width = 32; c.height = 32;
+                  c.getContext('2d').fillStyle = '#336699';
+                  c.getContext('2d').fillRect(0, 0, 32, 32);
+                  await canvas.loadCanvasImage(c.toDataURL('image/png'));
+                  const expandedAfterLoad = !mcCard.classList.contains('is-collapsed');
+                  const promptTopWithImage = document.getElementById('prompt-input').getBoundingClientRect().top;
+
+                  // Select LoRA, then switch to Z-Image-Turbo (T2I-only)
+                  document.querySelector('#select-lora-menu [data-value="test_lora.safetensors"]').click();
+                  const loraBefore = document.getElementById('selected-lora-text').textContent;
+                  const loraStrengthVisible = !document.getElementById('lora-strength-wrap').classList.contains('hidden');
+                  document.querySelector('#select-model-menu [data-value="z_image_turbo_int8_convrot.safetensors"]').click();
+                  const lockedState = {
+                    isLocked: mcCard.classList.contains('is-locked'),
+                    isCollapsed: mcCard.classList.contains('is-collapsed'),
+                    badgeText: document.getElementById('mc-collapsed-title').textContent,
+                    subText: document.getElementById('mc-collapsed-sub').textContent,
+                    refsLocked: refsBar.getAttribute('aria-disabled') === 'true',
+                    refsHiddenT2i: refsSection ? getComputedStyle(refsSection).display === 'none' : false,
+                    steps: document.getElementById('val-steps').textContent,
+                    loraAfter: document.getElementById('selected-lora-text').textContent,
+                    modePill: document.getElementById('edit-model-mode-pill').textContent,
+                    upscaleHidden: document.getElementById('upscale-toggle-wrap').classList.contains('hidden'),
+                    hasImagePreserved: canvas.getCanvasState().hasImage,
+                  };
+
+                  // Switch back to Qwen -> image preserved & Base Image expands again
+                  document.querySelector('#select-model-menu [data-value="qwen-image-2.1-UC-int8_convrot.safetensors"]').click();
+                  const restoredState = {
+                    isLocked: mcCard.classList.contains('is-locked'),
+                    isCollapsed: mcCard.classList.contains('is-collapsed'),
+                    steps: document.getElementById('val-steps').textContent,
+                    hasImage: canvas.getCanvasState().hasImage,
+                  };
+
+                  return { modelBarVisibleOnEdit, modelBarHiddenOnSettings, loraHiddenInit, loraStrengthVisible, promptTopWithImage, refsInsideMcCard, refsVisibleQwen, enhInPrompt, batchInAdv, initCollapsed, expandedAfterLoad, loraBefore, lockedState, restoredState };
+                })()
+                """
+            )
+        self.assertTrue(res["modelBarVisibleOnEdit"])
+        self.assertTrue(res["modelBarHiddenOnSettings"])
+        self.assertTrue(res["loraHiddenInit"])
+        self.assertTrue(res["loraStrengthVisible"])
+        self.assertLess(res["promptTopWithImage"], 680)
+        self.assertTrue(res["refsInsideMcCard"])
+        self.assertTrue(res["refsVisibleQwen"])
+        self.assertTrue(res["enhInPrompt"])
+        self.assertTrue(res["batchInAdv"])
+        self.assertTrue(res["initCollapsed"])
+        self.assertTrue(res["expandedAfterLoad"])
+        self.assertEqual(res["loraBefore"], "test_lora.safetensors")
+        self.assertTrue(res["lockedState"]["isLocked"])
+        self.assertTrue(res["lockedState"]["isCollapsed"])
+        self.assertEqual(res["lockedState"]["badgeText"], "Not available with this model")
+        self.assertIn("preserved", res["lockedState"]["subText"].lower())
+        self.assertTrue(res["lockedState"]["refsLocked"])
+        self.assertTrue(res["lockedState"]["refsHiddenT2i"])
+        self.assertEqual(res["lockedState"]["steps"], "8")
+        self.assertEqual(res["lockedState"]["loraAfter"], "(No LoRA)")
+        self.assertEqual(res["lockedState"]["modePill"], "T2I only")
+        self.assertTrue(res["lockedState"]["upscaleHidden"])
+        self.assertTrue(res["lockedState"]["hasImagePreserved"])
+        self.assertFalse(res["restoredState"]["isLocked"])
+        self.assertFalse(res["restoredState"]["isCollapsed"])
+        self.assertEqual(res["restoredState"]["steps"], "25")
+        self.assertTrue(res["restoredState"]["hasImage"])
+
 
 if __name__ == "__main__":
     unittest.main()

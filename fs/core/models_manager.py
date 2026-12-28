@@ -316,6 +316,202 @@ def get_catalog_item(catalog_id: str | None) -> dict[str, Any] | None:
     return _CATALOG_BY_ID.get(cid)
 
 
+def get_catalog_family(family_id: str | None) -> dict[str, Any] | None:
+    fid = (family_id or "").strip()
+    if not fid:
+        return None
+    _refresh_catalog_if_changed()
+    for fam in MODEL_FAMILIES:
+        if fam.get("id") == fid:
+            return dict(fam)
+    return None
+
+
+_DEFAULT_FAMILY_FALLBACK: dict[str, dict[str, Any]] = {
+    "qwen21": {
+        "id": "qwen21",
+        "name": "Qwen Image 2.1",
+        "workflow": "qwen21",
+        "roles": ["t2i", "edit"],
+        "max_refs": 2,
+        "clip_type": "qwen_image",
+        "defaults": {"steps": 25, "cfg": 1.0, "denoise": 0.9},
+        "optional": False,
+        "components": {
+            "clip": ["qwen3vl_8b_w4a8.safetensors", "qwen3vl_8b_int8_convrot.safetensors"],
+            "vae": ["qwen_image_2.1_vae_bf16.safetensors"],
+        },
+    },
+    "flux2_klein": {
+        "id": "flux2_klein",
+        "name": "FLUX.2 Klein 4B",
+        "workflow": "flux2_klein",
+        "roles": ["t2i", "edit"],
+        "max_refs": 2,
+        "clip_type": "flux2",
+        "defaults": {"steps": 4, "cfg": 1.0, "denoise": 1.0},
+        "optional": True,
+        "components": {
+            "clip": ["qwen_3_4b_fp8_mixed.safetensors"],
+            "vae": ["flux2-vae.safetensors"],
+        },
+    },
+    "z_image_turbo": {
+        "id": "z_image_turbo",
+        "name": "Z-Image-Turbo",
+        "workflow": "z_image_turbo",
+        "roles": ["t2i"],
+        "max_refs": 0,
+        "clip_type": "lumina2",
+        "defaults": {"steps": 8, "cfg": 1.0, "denoise": 1.0},
+        "optional": True,
+        "components": {
+            "clip": ["qwen_3_4b_fp8_mixed.safetensors"],
+            "vae": ["ae.safetensors"],
+        },
+    },
+}
+
+
+def _normalize_family_dict(fam_id: str, raw: dict[str, Any] | None) -> dict[str, Any]:
+    fb = _DEFAULT_FAMILY_FALLBACK.get(fam_id) or _DEFAULT_FAMILY_FALLBACK["qwen21"]
+    src = raw or {}
+    roles_raw = src.get("roles")
+    roles = [str(r).strip().lower() for r in roles_raw if str(r).strip()] if isinstance(roles_raw, (list, tuple)) else list(fb["roles"])
+    defaults_raw = src.get("defaults") if isinstance(src.get("defaults"), dict) else {}
+    defaults = {
+        "steps": int(defaults_raw.get("steps", fb["defaults"]["steps"])),
+        "cfg": float(defaults_raw.get("cfg", fb["defaults"]["cfg"])),
+        "denoise": float(defaults_raw.get("denoise", fb["defaults"]["denoise"])),
+    }
+    comp_raw = src.get("components") if isinstance(src.get("components"), dict) else {}
+    components = {
+        "clip": [str(x) for x in (comp_raw.get("clip") or fb["components"]["clip"]) if str(x).strip()],
+        "vae": [str(x) for x in (comp_raw.get("vae") or fb["components"]["vae"]) if str(x).strip()],
+    }
+    return {
+        "id": str(src.get("id") or fb["id"]),
+        "name": str(src.get("name") or fb["name"]),
+        "workflow": str(src.get("workflow") or fb["workflow"]),
+        "roles": roles or list(fb["roles"]),
+        "max_refs": int(src.get("max_refs", fb["max_refs"])),
+        "clip_type": str(src.get("clip_type") or fb["clip_type"]),
+        "defaults": defaults,
+        "optional": bool(src.get("optional", fb["optional"])),
+        "components": components,
+    }
+
+
+def resolve_model_family(unet_name: str | None) -> dict[str, Any]:
+    """Resolve a diffusion model filename to its normalized catalog family metadata."""
+    _refresh_catalog_if_changed()
+    raw = str(unet_name or "").strip().replace("\\", "/")
+    low_rel = raw.lower()
+    low_base = os.path.basename(low_rel)
+
+    if low_base and low_base != "uc_int8":
+        for item in MODEL_CATALOG:
+            if item.get("slot") != "unet":
+                continue
+            cand_names = {str(item.get("filename") or "").lower(), *(str(a).lower() for a in item.get("aliases", ()))}
+            if low_base in cand_names or low_rel in cand_names:
+                fid = str(item.get("family") or "qwen21")
+                return _normalize_family_dict(fid, get_catalog_family(fid))
+
+        if any(tok in low_base for tok in ("flux-2-klein", "flux2-klein", "flux2_klein")):
+            return _normalize_family_dict("flux2_klein", get_catalog_family("flux2_klein"))
+        if any(tok in low_base for tok in ("z_image", "z-image", "zimage")):
+            return _normalize_family_dict("z_image_turbo", get_catalog_family("z_image_turbo"))
+
+    return _normalize_family_dict("qwen21", get_catalog_family("qwen21"))
+
+
+def _catalog_entry_for_filename(slot_id: str, filename: str) -> dict[str, Any] | None:
+    low = filename.lower()
+    for item in get_catalog_items():
+        if item.get("slot") != slot_id:
+            continue
+        cands = {str(item.get("filename") or "").lower(), *(str(a).lower() for a in item.get("aliases", ()))}
+        if low in cands:
+            return item
+    return None
+
+
+def resolve_family_components(
+    unet_name: str | None,
+    *,
+    online_clips: list[str] | None = None,
+    online_vaes: list[str] | None = None,
+) -> dict[str, Any]:
+    """Resolve required CLIP/VAE components for a diffusion model and report missing files."""
+    fam = resolve_model_family(unet_name)
+    is_qwen = fam["id"] == "qwen21"
+
+    def _find_component(slot_id: str, candidates: list[str], online_choices: list[str] | None) -> str:
+        cands_norm = [str(c).strip() for c in candidates if str(c).strip()]
+        if online_choices is not None:
+            norm_online = [str(c).replace("\\", "/") for c in online_choices if str(c).strip()]
+            for cand in cands_norm:
+                cand_low = cand.replace("\\", "/").lower()
+                cand_base = os.path.basename(cand_low)
+                for choice in norm_online:
+                    ch_low = choice.lower()
+                    if ch_low == cand_low or os.path.basename(ch_low) == cand_base:
+                        return choice
+        files, _ = scan_slot_files(slot_id)
+        local = [f for f in files if int(f.get("size_bytes") or 0) > 0]
+        for cand in cands_norm:
+            cand_low = cand.replace("\\", "/").lower()
+            cand_base = os.path.basename(cand_low)
+            for f in local:
+                rel_low = str(f.get("name") or "").replace("\\", "/").lower()
+                fn_low = str(f.get("filename") or "").lower()
+                if rel_low == cand_low or fn_low == cand_base:
+                    return str(f["name"])
+        return ""
+
+    clip_cands = list(fam["components"].get("clip") or [])
+    vae_cands = list(fam["components"].get("vae") or [])
+    if is_qwen:
+        cfg_clip = config.comfy_clip()
+        cfg_vae = config.comfy_vae()
+        if cfg_clip and cfg_clip not in clip_cands:
+            clip_cands.insert(0, cfg_clip)
+        if cfg_vae and cfg_vae not in vae_cands:
+            vae_cands.insert(0, cfg_vae)
+
+    clip_rel = _find_component("clip", clip_cands, online_clips)
+    vae_rel = _find_component("vae", vae_cands, online_vaes)
+
+    missing_components: list[dict[str, str]] = []
+    if not clip_rel and clip_cands:
+        pref = clip_cands[0]
+        entry = _catalog_entry_for_filename("clip", os.path.basename(pref))
+        missing_components.append({
+            "slot": "clip",
+            "filename": os.path.basename(pref),
+            "catalog_id": str(entry["id"]) if entry else "",
+            "name": str(entry["name"]) if entry else os.path.basename(pref),
+        })
+    if not vae_rel and vae_cands:
+        pref = vae_cands[0]
+        entry = _catalog_entry_for_filename("vae", os.path.basename(pref))
+        missing_components.append({
+            "slot": "vae",
+            "filename": os.path.basename(pref),
+            "catalog_id": str(entry["id"]) if entry else "",
+            "name": str(entry["name"]) if entry else os.path.basename(pref),
+        })
+
+    return {
+        "family": fam,
+        "clip": clip_rel,
+        "vae": vae_rel,
+        "ready": len(missing_components) == 0,
+        "missing_components": missing_components,
+    }
+
+
 _CATALOG_MTIME_SIG = (_stat_mtime_ns(CATALOG_PATH), _stat_mtime_ns(USER_MODELS_PATH))
 
 SAM2_TINY_BASE_URL = "https://huggingface.co/onnx-community/sam2.1-hiera-tiny-ONNX/resolve/main"
@@ -2241,23 +2437,34 @@ class ModelDownloadManager:
         return cur or os.path.abspath(path)
 
     def enqueue_pack(self, pack: str = "required", *, require_engine: bool = False) -> dict[str, Any]:
-        """Enqueue a curated model pack ('required' or 'llm'), skipping installed or active items."""
+        """Enqueue a curated model pack ('required', 'llm', or optional comfy family packs)."""
         pack_key = (pack or "").strip().lower()
+        is_optional_comfy = False
         if pack_key == "required":
             profile = config.vram_profile()
             clip_id = "qwen3vl_8b_int8" if profile in ("12gb", "16gb+") else "qwen3vl_8b_w4a8"
             catalog_ids = ["qwen21_uc_int8", clip_id, "qwen21_vae_bf16"]
         elif pack_key == "llm":
             catalog_ids = ["huihui_qwen3vl_4b_ablit_q4", "qwen3vl_4b_mmproj_f16"]
+        elif pack_key == "flux2_klein_nvfp4":
+            catalog_ids = ["flux2_klein_4b_nvfp4", "qwen3_4b_fp8_mixed", "flux2_vae"]
+            is_optional_comfy = True
+        elif pack_key == "flux2_klein_fp8":
+            catalog_ids = ["flux2_klein_4b_fp8", "qwen3_4b_fp8_mixed", "flux2_vae"]
+            is_optional_comfy = True
+        elif pack_key == "z_image_turbo":
+            catalog_ids = ["z_image_turbo_int8", "qwen3_4b_fp8_mixed", "flux_ae_vae"]
+            is_optional_comfy = True
         else:
             raise ValueError(f"Unknown model pack: {pack}")
 
         if require_engine:
-            if pack_key == "required" and not (is_comfy_engine_installed() or _COORD.is_env_target_active("comfy")):
-                raise EngineNotInstalledError("Install ComfyUI engine first before downloading Qwen 2.1 models.")
+            if (pack_key == "required" or is_optional_comfy) and not (is_comfy_engine_installed() or _COORD.is_env_target_active("comfy")):
+                raise EngineNotInstalledError("Install ComfyUI engine first before downloading image generation models.")
             if pack_key == "llm" and not (is_llm_engine_installed() or _COORD.is_env_target_active("llm")):
                 raise EngineNotInstalledError("Install llama.cpp first before downloading LLM Prompt Enhancer models.")
 
+        _refresh_catalog_if_changed()
         active_map = get_active_model_map()
         to_enqueue: list[tuple[str, str, int]] = []
         skipped: list[dict[str, str]] = []
@@ -2296,7 +2503,12 @@ class ModelDownloadManager:
             )
             disk_ok = os.path.isfile(dest_path) and os.path.getsize(dest_path) > 0
 
-            if active_ok or matched_local is not None or disk_ok:
+            if is_optional_comfy:
+                # Never skip or activate based on another family's active slot.
+                if matched_local is not None or disk_ok:
+                    skipped.append({"catalog_id": cid, "slot": slot_id, "reason": "already_installed"})
+                    continue
+            elif active_ok or matched_local is not None or disk_ok:
                 if not active_ok:
                     activate_name = str(matched_local["name"]) if matched_local is not None else item["filename"]
                     config.save_app_config({slot_def["config_key"]: activate_name})
@@ -2346,9 +2558,10 @@ class ModelDownloadManager:
                 raise ValueError(f"Insufficient disk space: {free_gb} GB free, need at least {need_gb} GB")
 
         downloads: list[dict[str, Any]] = []
+        enqueue_activate = not is_optional_comfy
         for cid, _dest_dir, _remaining in to_enqueue:
             try:
-                dl = self.enqueue(catalog_id=cid, activate=True, require_engine=require_engine)
+                dl = self.enqueue(catalog_id=cid, activate=enqueue_activate, require_engine=require_engine)
                 downloads.append(dl)
             except DownloadConflictError as exc:
                 item = _CATALOG_BY_ID[cid]
@@ -4588,9 +4801,40 @@ def build_inventory() -> dict[str, Any]:
             }
         )
 
+    families_list = get_catalog_families()
+    family_readiness: dict[str, dict[str, Any]] = {}
+    for fam in families_list:
+        fid = fam.get("id")
+        if fam.get("group") != "comfy" or not fam.get("optional"):
+            continue
+        unet_items = [c for c in catalog_out if c.get("family") == fid and c.get("slot") == "unet"]
+        installed_unets = [c["filename"] for c in unet_items if c.get("installed")]
+        comp_req = fam.get("components") or {}
+        missing_comps: list[str] = []
+        for c_slot in ("clip", "vae"):
+            cands = [str(x).lower() for x in (comp_req.get(c_slot) or ())]
+            if not cands:
+                continue
+            slot_files = [f for f in all_local_names_by_slot.get(c_slot, []) if int(f.get("size_bytes") or 0) > 0]
+            found = any(
+                str(f.get("filename") or "").lower() in cands or str(f.get("name") or "").lower() in cands
+                for f in slot_files
+            )
+            if not found:
+                missing_comps.append(comp_req[c_slot][0])
+        family_readiness[fid] = {
+            "id": fid,
+            "unet_installed": bool(installed_unets),
+            "installed_unets": installed_unets,
+            "components_ready": len(missing_comps) == 0,
+            "missing_components": missing_comps,
+            "ready": bool(installed_unets) and len(missing_comps) == 0,
+        }
+
     return {
         "active": active_map,
-        "families": get_catalog_families(),
+        "families": families_list,
+        "family_readiness": family_readiness,
         "slots": slots_out,
         "catalog": catalog_out,
         "downloads": get_downloader().list_downloads(),

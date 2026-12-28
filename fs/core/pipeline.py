@@ -18,7 +18,7 @@ import cv2
 import numpy as np
 from PIL import Image, ImageFile, ImageOps
 
-from fs.core import comfy, config, enhancer, history as history_core, pills as pills_mod, sliders as sliders_mod
+from fs.core import comfy, config, enhancer, history as history_core, models_manager, pills as pills_mod, sliders as sliders_mod
 
 ImageFile.LOAD_TRUNCATED_IMAGES = True
 
@@ -1025,47 +1025,6 @@ def prepare_and_submit(
     staging_dir = job_spec.get("staging_dir")
     files = dict(job_spec.get("files") or {})
 
-    image_paths, raw_mask_path = resolve_inputs(
-        image_path=files.get("image"),
-        mask_path=files.get("mask"),
-        ref2_path=files.get("ref2"),
-        ref3_path=files.get("ref3"),
-    )
-
-    original_ref_path = image_paths[0] if image_paths else None
-    orig_ref_files: list[str | None] = list(image_paths[1:])
-    if original_ref_path == files.get("image") and orig_ref_files and orig_ref_files[0] != files.get("ref2"):
-        orig_ref_files.insert(0, None)
-
-    # Binarize mask (validating matching size if base image exists)
-    mask_path: str | None = None
-    if raw_mask_path and image_paths:
-        validate_mask_dimensions(image_paths[0], raw_mask_path)
-        bin_target = (
-            os.path.join(staging_dir, "mask_binary.png")
-            if staging_dir
-            else os.path.join(tempfile.gettempdir(), f"qwen_mask_{uuid.uuid4().hex[:8]}.png")
-        )
-        mask_path = mask_to_binary(raw_mask_path, bin_target)
-
-    orig_mask_path = mask_path
-
-    # Numeric params
-    seed = _safe_int(params.get("seed", -1), -1)
-    if seed < 0:
-        seed = random.randint(0, 2**32 - 1)
-
-    steps = _safe_int(params.get("steps", 25), 25, 1, 100)
-    denoise = _safe_float(params.get("denoise", 1.0), 1.0, 0.05, 1.0)
-    lora_strength = _safe_float(params.get("lora_strength", 1.0), 1.0, 0.0, 2.0)
-    feathering = _safe_float(params.get("feathering", 4.0), 4.0, 1.0, 6.0)
-    cfg_scale = round(_safe_float(params.get("cfg", 1.0), 1.0, 1.0, 5.0), 2)
-
-    upscale_flag = bool(params.get("upscale", False))
-    upscale_method = str(params.get("upscale_method") or "lanczos").strip().lower()
-    if upscale_method not in ("lanczos", "ultrasharp"):
-        upscale_method = "lanczos"
-
     raw_model = str(params.get("model") or "").strip()
     if raw_model and raw_model.lower() != "uc_int8":
         try:
@@ -1075,10 +1034,74 @@ def prepare_and_submit(
     else:
         effective_unet = config.comfy_unet()
     model = effective_unet
+
+    comp = models_manager.resolve_family_components(effective_unet)
+    fam = comp["family"]
+    family_id = str(fam.get("id") or "qwen21")
+    is_t2i_only = "edit" not in (fam.get("roles") or [])
+    if family_id != "qwen21" and not comp["ready"]:
+        missing_names = ", ".join(m["filename"] for m in (comp.get("missing_components") or []))
+        raise RuntimeError(
+            f"{fam.get('name', family_id)} is missing required model component(s): {missing_names}. "
+            "Download them in Settings -> Models -> Discover."
+        )
+
+    if is_t2i_only:
+        image_paths: list[str] = []
+        raw_mask_path: str | None = None
+        original_ref_path: str | None = None
+        orig_ref_files: list[str | None] = []
+        mask_path: str | None = None
+        orig_mask_path: str | None = None
+    else:
+        image_paths, raw_mask_path = resolve_inputs(
+            image_path=files.get("image"),
+            mask_path=files.get("mask"),
+            ref2_path=files.get("ref2"),
+            ref3_path=files.get("ref3"),
+        )
+
+        original_ref_path = image_paths[0] if image_paths else None
+        orig_ref_files = list(image_paths[1:])
+        if original_ref_path == files.get("image") and orig_ref_files and orig_ref_files[0] != files.get("ref2"):
+            orig_ref_files.insert(0, None)
+
+        # Binarize mask (validating matching size if base image exists)
+        mask_path = None
+        if raw_mask_path and image_paths:
+            validate_mask_dimensions(image_paths[0], raw_mask_path)
+            bin_target = (
+                os.path.join(staging_dir, "mask_binary.png")
+                if staging_dir
+                else os.path.join(tempfile.gettempdir(), f"qwen_mask_{uuid.uuid4().hex[:8]}.png")
+            )
+            mask_path = mask_to_binary(raw_mask_path, bin_target)
+
+        orig_mask_path = mask_path
+
+    # Numeric params
+    seed = _safe_int(params.get("seed", -1), -1)
+    if seed < 0:
+        seed = random.randint(0, 2**32 - 1)
+
+    fam_defaults = fam.get("defaults") or {}
+    def_steps = _safe_int(fam_defaults.get("steps", 25), 25, 1, 100)
+    def_denoise = _safe_float(fam_defaults.get("denoise", 1.0), 1.0, 0.05, 1.0)
+    steps = _safe_int(params.get("steps", def_steps), def_steps, 1, 100)
+    denoise = _safe_float(params.get("denoise", def_denoise), def_denoise, 0.05, 1.0)
+    lora_strength = _safe_float(params.get("lora_strength", 1.0), 1.0, 0.0, 2.0)
+    feathering = _safe_float(params.get("feathering", 4.0), 4.0, 1.0, 6.0)
+    cfg_scale = round(_safe_float(params.get("cfg", 1.0), 1.0, 1.0, 5.0), 2)
+
+    upscale_flag = False if is_t2i_only else bool(params.get("upscale", False))
+    upscale_method = str(params.get("upscale_method") or "lanczos").strip().lower()
+    if upscale_method not in ("lanczos", "ultrasharp"):
+        upscale_method = "lanczos"
+
     lora_name = _norm_lora(params.get("lora"))
     auto_enhance = bool(params.get("auto_enhance", True))
     enhancer_mode = enhancer.normalize_enhancer_mode(params.get("enhancer_mode", "balanced"))
-    use_mask_crop = bool(params.get("mask_crop", False))
+    use_mask_crop = False if is_t2i_only else bool(params.get("mask_crop", False))
     res_preset = normalize_resolution(params.get("resolution", "1024"))
 
     # Local masked crop (stores work_image inside staging_dir for restart safety)
@@ -1133,20 +1156,23 @@ def prepare_and_submit(
     # 1. Final Prompt wins as base (skips 4B enhance) -> deterministically sync active pills & sliders.
     # 2. Else if Auto-enhance & non-empty raw Prompt -> 4B enhances ONLY raw Prompt -> assemble pills & sliders.
     # 3. Else -> assemble raw Prompt (or neutral preservation if image + modifiers) + pills & sliders.
+    ref_img_for_tokens = None if is_t2i_only else files.get("image")
+    ref2_for_tokens = None if is_t2i_only else files.get("ref2")
+    ref3_for_tokens = None if is_t2i_only else files.get("ref3")
     prompt_raw = expand_ref_tokens(
         str(params.get("prompt") or ""),
-        image_path=files.get("image"),
-        ref2_path=files.get("ref2"),
-        ref3_path=files.get("ref3"),
+        image_path=ref_img_for_tokens,
+        ref2_path=ref2_for_tokens,
+        ref3_path=ref3_for_tokens,
     )
     final_prompt_in = str(params.get("final_prompt") or "").strip()
     recorded_base = params.get("base_prompt")
     if final_prompt_in:
         base_prompt = expand_ref_tokens(
             recorded_base.strip() if isinstance(recorded_base, str) else final_prompt_in,
-            image_path=files.get("image"),
-            ref2_path=files.get("ref2"),
-            ref3_path=files.get("ref3"),
+            image_path=ref_img_for_tokens,
+            ref2_path=ref2_for_tokens,
+            ref3_path=ref3_for_tokens,
         )
     elif auto_enhance and prompt_raw.strip():
         if on_phase:
@@ -1173,9 +1199,9 @@ def prepare_and_submit(
         # A saved Final Prompt may outlive the catalog entries used to compose it.
         prompt = expand_ref_tokens(
             final_prompt_in,
-            image_path=files.get("image"),
-            ref2_path=files.get("ref2"),
-            ref3_path=files.get("ref3"),
+            image_path=ref_img_for_tokens,
+            ref2_path=ref2_for_tokens,
+            ref3_path=ref3_for_tokens,
         )
     else:
         prompt = enhancer.assemble_prompt(
@@ -1206,7 +1232,8 @@ def prepare_and_submit(
         wf_mask_name = None
 
         _check_abort()
-        wf = comfy.build_qwen_workflow(
+        wf = comfy.build_workflow(
+            family=family_id,
             image_names=uploaded_names,
             prompt=prompt,
             seed=seed,
@@ -1225,8 +1252,8 @@ def prepare_and_submit(
             negative_prompt=negative_prompt,
             ref_sizes=ref_sizes,
             unet_name=effective_unet,
-            clip_name=config.comfy_clip(),
-            vae_name=config.comfy_vae(),
+            clip_name=comp["clip"] or config.comfy_clip(),
+            vae_name=comp["vae"] or config.comfy_vae(),
             upscaler_name=config.comfy_upscaler(),
         )
 
@@ -1267,7 +1294,7 @@ def prepare_and_submit(
             "steps": steps,
             "cfg": cfg_scale,
             "seed": seed,
-            "denoise": 1.0 if not uploaded_names else denoise,
+            "denoise": 1.0 if (not uploaded_names or is_t2i_only or family_id == "flux2_klein") else denoise,
             "lora": lora_name,
             "lora_strength": lora_strength,
             "enhance": auto_enhance,
@@ -1282,6 +1309,7 @@ def prepare_and_submit(
             "upscale": bool(up_size),
             "upscale_method": upscale_method if up_size else "off",
             "model": model,
+            "family": family_id,
             "refs": max(0, len(image_paths) - 1),
             "ref_slots": [i for i, path in enumerate(orig_ref_files, start=2) if path],
         },
@@ -1497,6 +1525,7 @@ def build_regenerate_spec(gen_id: str) -> tuple[dict[str, Any], dict[str, str | 
             else {}
         ),
         "model": norm.get("model") or "uc_int8",
+        "family": norm.get("family") or models_manager.resolve_model_family(norm.get("model") or "uc_int8")["id"],
         "lora": norm.get("lora"),
         "lora_strength": _safe_float(norm.get("lora_strength", 1.0), 1.0, 0.0, 2.0),
         "resolution": normalize_resolution(norm.get("resolution") or norm.get("max_side") or "1024"),

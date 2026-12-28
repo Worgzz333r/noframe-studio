@@ -6,11 +6,60 @@
       "name": "Qwen Image 2.1",
       "group": "comfy",
       "section": "comfy",
+      "optional": false,
       "roles": ["t2i", "edit"],
+      "max_refs": 2,
+      "workflow": "qwen21",
+      "clip_type": "qwen_image",
+      "defaults": {"steps": 25, "cfg": 1.0, "denoise": 0.9},
       "enabled": true,
       "slots": ["unet", "clip", "vae"],
       "required_slots": ["unet", "clip", "vae"],
+      "components": {
+        "clip": ["qwen3vl_8b_w4a8.safetensors", "qwen3vl_8b_int8_convrot.safetensors"],
+        "vae": ["qwen_image_2.1_vae_bf16.safetensors"]
+      },
       "description": "Uncensored instruction-based editing and text-to-image (default Studio workflow)."
+    },
+    {
+      "id": "flux2_klein",
+      "name": "FLUX.2 Klein 4B",
+      "group": "comfy",
+      "section": "comfy",
+      "optional": true,
+      "roles": ["t2i", "edit"],
+      "max_refs": 2,
+      "workflow": "flux2_klein",
+      "clip_type": "flux2",
+      "defaults": {"steps": 4, "cfg": 1.0, "denoise": 1.0},
+      "enabled": true,
+      "slots": ["unet", "clip", "vae"],
+      "required_slots": ["unet", "clip", "vae"],
+      "components": {
+        "clip": ["qwen_3_4b_fp8_mixed.safetensors"],
+        "vae": ["flux2-vae.safetensors"]
+      },
+      "description": "Fast 4-step distilled text-to-image and editing (~6x faster than Qwen 2.1)."
+    },
+    {
+      "id": "z_image_turbo",
+      "name": "Z-Image-Turbo",
+      "group": "comfy",
+      "section": "comfy",
+      "optional": true,
+      "roles": ["t2i"],
+      "max_refs": 0,
+      "workflow": "z_image_turbo",
+      "clip_type": "lumina2",
+      "defaults": {"steps": 8, "cfg": 1.0, "denoise": 1.0},
+      "enabled": true,
+      "slots": ["unet", "clip", "vae"],
+      "required_slots": ["unet", "clip", "vae"],
+      "components": {
+        "clip": ["qwen_3_4b_fp8_mixed.safetensors"],
+        "vae": ["ae.safetensors"]
+      },
+      "description": "Fast 8-step text-to-image generator with crisp Cyrillic & multilingual text rendering."
     },
     {
       "id": "qwen3vl_enhancer",
@@ -249,6 +298,181 @@
         {
           "label": "Hugging Face",
           "url": "https://huggingface.co/noctrex/Huihui-Qwen3-VL-4B-Instruct-abliterated-GGUF/resolve/main/mmproj-F16.gguf"
+        }
+      ]
+    },
+    {
+      "id": "flux2_klein_4b_nvfp4",
+      "family": "flux2_klein",
+      "slot": "unet",
+      "group": "comfy",
+      "name": "FLUX.2 Klein 4B Distilled (NVFP4)",
+      "display_name": "FLUX.2 Klein 4B NVFP4",
+      "variant": "Distilled NVFP4",
+      "precision": "NVFP4",
+      "format": "safetensors",
+      "vram_gb": 8,
+      "gpu_arch": "sm_120",
+      "license": "Apache-2.0",
+      "gated": false,
+      "filename": "flux-2-klein-4b-nvfp4.safetensors",
+      "size_gb": 2.3,
+      "sha256": "",
+      "badge": "Fast · RTX 50 (NVFP4)",
+      "description": "4-step distilled FLUX.2 Klein (NVFP4 for RTX 50 / Blackwell). ~6x faster T2I and Edit than Qwen 2.1.",
+      "page_url": "https://huggingface.co/black-forest-labs/FLUX.2-klein-4b-nvfp4",
+      "sources": [
+        {
+          "label": "Hugging Face",
+          "url": "https://huggingface.co/black-forest-labs/FLUX.2-klein-4b-nvfp4/resolve/main/flux-2-klein-4b-nvfp4.safetensors"
+        },
+        {
+          "label": "ModelScope",
+          "url": "https://modelscope.cn/models/black-forest-labs/FLUX.2-klein-4b-nvfp4/resolve/master/flux-2-klein-4b-nvfp4.safetensors"
+        }
+      ]
+    },
+    {
+      "id": "flux2_klein_4b_fp8",
+      "family": "flux2_klein",
+      "slot": "unet",
+      "group": "comfy",
+      "name": "FLUX.2 Klein 4B Distilled (FP8)",
+      "display_name": "FLUX.2 Klein 4B FP8",
+      "variant": "Distilled FP8",
+      "precision": "FP8",
+      "format": "safetensors",
+      "vram_gb": 8,
+      "gpu_arch": "any",
+      "license": "Apache-2.0",
+      "gated": false,
+      "filename": "flux-2-klein-4b-fp8.safetensors",
+      "size_gb": 3.8,
+      "sha256": "",
+      "badge": "Fast · RTX 30/40+ (FP8)",
+      "description": "4-step distilled FLUX.2 Klein (FP8 build compatible with RTX 30/40/50 GPUs).",
+      "page_url": "https://huggingface.co/black-forest-labs/FLUX.2-klein-4b-fp8",
+      "sources": [
+        {
+          "label": "Hugging Face",
+          "url": "https://huggingface.co/black-forest-labs/FLUX.2-klein-4b-fp8/resolve/main/flux-2-klein-4b-fp8.safetensors"
+        },
+        {
+          "label": "ModelScope",
+          "url": "https://modelscope.cn/models/black-forest-labs/FLUX.2-klein-4b-fp8/resolve/master/flux-2-klein-4b-fp8.safetensors"
+        }
+      ]
+    },
+    {
+      "id": "qwen3_4b_fp8_mixed",
+      "family": "flux2_klein",
+      "shared_families": ["flux2_klein", "z_image_turbo"],
+      "slot": "clip",
+      "group": "comfy",
+      "name": "Qwen3 4B Text Encoder (FP8 Mixed)",
+      "format": "safetensors",
+      "gpu_arch": "any",
+      "license": "Apache-2.0",
+      "gated": false,
+      "filename": "qwen_3_4b_fp8_mixed.safetensors",
+      "size_gb": 5.25,
+      "sha256": "",
+      "badge": "Shared · FLUX.2 & Z-Image",
+      "description": "Shared text encoder used by both FLUX.2 Klein 4B and Z-Image-Turbo.",
+      "page_url": "https://huggingface.co/Comfy-Org/z_image_turbo",
+      "sources": [
+        {
+          "label": "Hugging Face",
+          "url": "https://huggingface.co/Comfy-Org/z_image_turbo/resolve/main/split_files/text_encoders/qwen_3_4b_fp8_mixed.safetensors"
+        },
+        {
+          "label": "ModelScope",
+          "url": "https://modelscope.cn/models/Comfy-Org/z_image_turbo/resolve/master/split_files/text_encoders/qwen_3_4b_fp8_mixed.safetensors"
+        }
+      ]
+    },
+    {
+      "id": "flux2_vae",
+      "family": "flux2_klein",
+      "slot": "vae",
+      "group": "comfy",
+      "name": "FLUX.2 VAE",
+      "format": "safetensors",
+      "gpu_arch": "any",
+      "license": "Apache-2.0",
+      "gated": false,
+      "filename": "flux2-vae.safetensors",
+      "size_gb": 0.31,
+      "sha256": "",
+      "badge": "FLUX.2 VAE",
+      "description": "Required variational autoencoder for FLUX.2 Klein 4B.",
+      "page_url": "https://huggingface.co/Comfy-Org/flux2-dev",
+      "sources": [
+        {
+          "label": "Hugging Face",
+          "url": "https://huggingface.co/Comfy-Org/flux2-dev/resolve/main/split_files/vae/flux2-vae.safetensors"
+        },
+        {
+          "label": "ModelScope",
+          "url": "https://modelscope.cn/models/Comfy-Org/flux2-dev/resolve/master/split_files/vae/flux2-vae.safetensors"
+        }
+      ]
+    },
+    {
+      "id": "z_image_turbo_int8",
+      "family": "z_image_turbo",
+      "slot": "unet",
+      "group": "comfy",
+      "name": "Z-Image-Turbo (INT8 ConvRot)",
+      "display_name": "Z-Image-Turbo INT8",
+      "variant": "Turbo INT8",
+      "precision": "INT8",
+      "format": "safetensors",
+      "vram_gb": 8,
+      "gpu_arch": "any",
+      "license": "Apache-2.0",
+      "gated": false,
+      "filename": "z_image_turbo_int8_convrot.safetensors",
+      "size_gb": 5.78,
+      "sha256": "",
+      "badge": "T2I Only · Cyrillic · INT8",
+      "description": "8-step text-to-image model with strong Ukrainian Cyrillic & multilingual typography (no image editing).",
+      "page_url": "https://huggingface.co/Comfy-Org/z_image_turbo",
+      "sources": [
+        {
+          "label": "Hugging Face",
+          "url": "https://huggingface.co/Comfy-Org/z_image_turbo/resolve/main/split_files/diffusion_models/z_image_turbo_int8_convrot.safetensors"
+        },
+        {
+          "label": "ModelScope",
+          "url": "https://modelscope.cn/models/Comfy-Org/z_image_turbo/resolve/master/split_files/diffusion_models/z_image_turbo_int8_convrot.safetensors"
+        }
+      ]
+    },
+    {
+      "id": "flux_ae_vae",
+      "family": "z_image_turbo",
+      "slot": "vae",
+      "group": "comfy",
+      "name": "Z-Image / FLUX AE VAE",
+      "format": "safetensors",
+      "gpu_arch": "any",
+      "license": "Apache-2.0",
+      "gated": false,
+      "filename": "ae.safetensors",
+      "size_gb": 0.31,
+      "sha256": "",
+      "badge": "Z-Image VAE",
+      "description": "Required variational autoencoder for Z-Image-Turbo.",
+      "page_url": "https://huggingface.co/Comfy-Org/z_image_turbo",
+      "sources": [
+        {
+          "label": "Hugging Face",
+          "url": "https://huggingface.co/Comfy-Org/z_image_turbo/resolve/main/split_files/vae/ae.safetensors"
+        },
+        {
+          "label": "ModelScope",
+          "url": "https://modelscope.cn/models/Comfy-Org/z_image_turbo/resolve/master/split_files/vae/ae.safetensors"
         }
       ]
     }

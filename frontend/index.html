@@ -62,7 +62,7 @@
   </header>
 
   <!-- TAB NAVIGATION -->
-  <div class="flex items-center justify-between border-b border-[var(--fs-line)] mb-4">
+  <div class="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--fs-line)] mb-4">
     <div class="fs-tab-bar" role="tablist" aria-label="Main sections">
       <button id="tab-btn-qwen" type="button" role="tab" aria-selected="true" data-action="switch-tab" data-tab="qwen" class="main-tab active">
         <svg class="w-4 h-4 flex-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 21l15 -15l-3 -3l-15 15l3 3"/><path d="M15 6l3 3"/><path d="M9 3a2 2 0 0 0 2 2a2 2 0 0 0 -2 2a2 2 0 0 0 -2 -2a2 2 0 0 0 2 -2"/><path d="M19 13a2 2 0 0 0 2 2a2 2 0 0 0 -2 2a2 2 0 0 0 -2 -2a2 2 0 0 0 2 -2"/></svg>
@@ -82,6 +82,32 @@
       </button>
       <div id="fs-tab-slider" class="fs-tab-slider" style="left: 0px; width: 112px;"></div>
     </div>
+
+    <!-- Inline Model & LoRA selector (Edit tab only) -->
+    <div id="edit-model-bar" class="fs-tab-model-bar">
+      <span id="edit-model-mode-pill" class="fs-model-mode-pill">Edit + T2I</span>
+      <div class="custom-select fs-tab-model-select" title="Diffusion Model">
+        <div class="select-btn py-1 px-2 text-xs" data-action="toggle-dropdown" data-menu="select-model-menu">
+          <span id="selected-model-text" class="truncate">Loading…</span>
+          <svg class="w-3 h-3 text-[var(--fs-mut)] shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M19 9l-7 7-7-7"/></svg>
+        </div>
+        <div class="select-menu fs-tab-select-menu" id="select-model-menu">
+          <div class="select-opt selected" data-action="edit-select-opt" data-field="model" data-value="">Loading…</div>
+        </div>
+      </div>
+      <div class="custom-select fs-tab-lora-select" title="LoRA Adapter">
+        <div class="select-btn py-1 px-2 text-xs" data-action="toggle-dropdown" data-menu="select-lora-menu">
+          <span id="selected-lora-text" class="truncate">(No LoRA)</span>
+          <svg class="w-3 h-3 text-[var(--fs-mut)] shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M19 9l-7 7-7-7"/></svg>
+        </div>
+        <div class="select-menu fs-tab-select-menu" id="select-lora-menu">
+          <div class="select-opt selected" data-action="edit-select-opt" data-field="lora" data-value="">(No LoRA)</div>
+        </div>
+      </div>
+      <button type="button" id="edit-model-missing-banner" data-action="settings-jump" data-section="models" class="fs-model-missing-banner fs-model-missing-pill hidden" title="Missing required model component">
+        <span id="edit-model-missing-text">Missing deps →</span>
+      </button>
+    </div>
   </div>
 
   <div id="fs-onboarding-banner" class="fs-onboarding-banner hidden" role="status">
@@ -99,19 +125,87 @@
   <div id="page-qwen" class="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start" style="display:grid;">
     
     <!-- Left Column: Input & Canvas (50% Equal Split) -->
-    <div class="space-y-5">
+    <div class="space-y-3">
 
-      <!-- Card 1: Mask Canvas Editor (Unified Lightroom/Photoshop Frame) -->
-      <div class="fs-card space-y-4">
+      <!-- Conditional LoRA Strength strip (0 px when No LoRA selected) -->
+      <div id="lora-strength-wrap" class="fs-card fs-lora-strength-card space-y-0.5 hidden">
+        <div class="flex justify-between items-center text-[11px]">
+          <span class="text-[var(--fs-text)] flex items-center gap-1.5">
+            LoRA strength
+            <span class="fs-info-tip" tabindex="0" data-tip-title="LoRA strength" data-tip="Adapter weight multiplier (0.70 typical). Lower it if the LoRA overpowers lighting, identity, or pose.">
+              <svg class="w-3.5 h-3.5 text-[var(--fs-mut)] hover:text-[var(--fs-acc)] transition-colors cursor-help" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="16" x2="12" y2="12"></line><line x1="12" y1="8" x2="12.01" y2="8"></line></svg>
+            </span>
+          </span>
+          <span class="text-[var(--fs-acc)] font-mono" id="val-lora-s">0.70</span>
+        </div>
+        <div class="slider-box">
+          <input id="slider-lora-s" type="range" min="0.0" max="1.5" step="0.05" value="0.70">
+          <div class="fs-ticks fs-ticks-pos">
+            <div class="fs-tick major" style="left: 0.0%" title="0.00 (off)"></div>
+            <div class="fs-tick" style="left: 3.3%" title="0.05"></div>
+            <div class="fs-tick" style="left: 6.7%" title="0.10"></div>
+            <div class="fs-tick" style="left: 10.0%" title="0.15"></div>
+            <div class="fs-tick" style="left: 13.3%" title="0.20"></div>
+            <div class="fs-tick major" style="left: 16.7%" title="0.25"></div>
+            <div class="fs-tick" style="left: 20.0%" title="0.30"></div>
+            <div class="fs-tick" style="left: 23.3%" title="0.35"></div>
+            <div class="fs-tick" style="left: 26.7%" title="0.40"></div>
+            <div class="fs-tick" style="left: 30.0%" title="0.45"></div>
+            <div class="fs-tick major" style="left: 33.3%" title="0.50"></div>
+            <div class="fs-tick" style="left: 36.7%" title="0.55"></div>
+            <div class="fs-tick" style="left: 40.0%" title="0.60"></div>
+            <div class="fs-tick" style="left: 43.3%" title="0.65"></div>
+            <div class="fs-tick" style="left: 46.7%" title="0.70"></div>
+            <div class="fs-tick major" style="left: 50.0%" title="0.75"></div>
+            <div class="fs-tick" style="left: 53.3%" title="0.80"></div>
+            <div class="fs-tick" style="left: 56.7%" title="0.85"></div>
+            <div class="fs-tick" style="left: 60.0%" title="0.90"></div>
+            <div class="fs-tick" style="left: 63.3%" title="0.95"></div>
+            <div class="fs-tick major" style="left: 66.7%" title="1.00"></div>
+            <div class="fs-tick" style="left: 70.0%" title="1.05"></div>
+            <div class="fs-tick" style="left: 73.3%" title="1.10"></div>
+            <div class="fs-tick" style="left: 76.7%" title="1.15"></div>
+            <div class="fs-tick" style="left: 80.0%" title="1.20"></div>
+            <div class="fs-tick major" style="left: 83.3%" title="1.25"></div>
+            <div class="fs-tick" style="left: 86.7%" title="1.30"></div>
+            <div class="fs-tick" style="left: 90.0%" title="1.35"></div>
+            <div class="fs-tick" style="left: 93.3%" title="1.40"></div>
+            <div class="fs-tick" style="left: 96.7%" title="1.45"></div>
+            <div class="fs-tick major" style="left: 100.0%" title="1.50 (max)"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Card 1: Mask Canvas Editor (Collapsible for T2I, lockable for T2I-only models) -->
+      <div class="fs-card space-y-2.5 is-collapsed" id="mc-card">
         <div class="flex items-center justify-between gap-2 pb-0.5 fs-preview-hdr">
-          <p class="fs-sec !m-0 fs-sec-row"><span>Base Image</span><span class="fs-sec-sub">Ref 1 · Mask Editor</span></p>
+          <p class="fs-sec !m-0 fs-sec-row"><span>Base Image</span><span class="fs-sec-sub" id="mc-sec-sub">Ref 1 · Mask Editor</span></p>
           <div class="flex items-center gap-2 shrink-0">
-            <span id="mc-dims-badge" class="text-[10.5px] font-mono px-2 py-0.5 rounded-md bg-[var(--fs-field)] border border-[var(--fs-line)] text-[var(--fs-mut)]">—</span>
+            <span id="mc-dims-badge" class="hidden text-[10.5px] font-mono px-2 py-0.5 rounded-md bg-[var(--fs-field)] border border-[var(--fs-line)] text-[var(--fs-mut)]"></span>
             <button type="button" id="btn-clear-workspace" data-action="edit-clear-workspace" disabled class="fs-ws-clear-btn" title="Clear canvas, mask, refs, prompts &amp; result preview (keeps all settings)">
               <svg class="w-3 h-3 flex-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>
               <span>Clear workspace</span>
             </button>
+            <button type="button" id="btn-mc-toggle" data-action="edit-toggle-canvas" class="mc-collapse-btn" title="Expand or collapse Base Image canvas" aria-expanded="false" aria-controls="mc-root">
+              <svg class="w-3.5 h-3.5 fs-chevron" id="mc-toggle-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
+            </button>
           </div>
+        </div>
+
+        <div id="mc-collapsed-bar" class="mc-collapsed-bar">
+          <div class="mc-collapsed-info min-w-0">
+            <svg class="w-4 h-4 text-[var(--fs-mut)] flex-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M15 8h.01"/><path d="M12.5 21H6a3 3 0 0 1-3-3V6a3 3 0 0 1 3-3h12a3 3 0 0 1 3 3v6.5"/><path d="M3 16l5-5c.928-.893 2.072-.893 3 0l3.5 3.5"/><path d="M14 14l1-1c.679-.653 1.473-.829 2.214-.526"/></svg>
+            <div class="min-w-0">
+              <div id="mc-collapsed-title" class="mc-collapsed-title">No image — Text-to-Image mode</div>
+              <div id="mc-collapsed-sub" class="mc-collapsed-sub">Drop an image here, paste (Ctrl+V), or upload to edit.</div>
+            </div>
+          </div>
+          <div id="mc-collapsed-actions" class="mc-collapsed-actions">
+            <button type="button" data-action="mc-open" class="btn btn-sm btn-secondary text-xs !h-7 btn-compact">Upload</button>
+            <button type="button" data-action="mc-paste" class="btn btn-sm btn-secondary text-xs !h-7 btn-compact">Paste</button>
+            <button type="button" data-action="edit-toggle-canvas" class="btn btn-sm btn-secondary text-xs !h-7 btn-compact">Expand</button>
+          </div>
+          <span id="mc-collapsed-locked-badge" class="mc-locked-badge hidden">Not available with this model</span>
         </div>
 
         <div class="mc" id="mc-root">
@@ -228,11 +322,85 @@
             </div>
           </div>
         </div>
+
+        <!-- References (optional) — grouped inside Base Image card -->
+        <div id="mc-refs-section" class="mc-refs-section space-y-1.5">
+          <div role="button" tabindex="0" id="refs-toggle-bar" class="fs-toggle-bar" data-action="toggle-section" data-target="wrap-refs">
+            <span class="fs-toggle-title">
+              <svg class="w-4 h-4 fs-toggle-ico flex-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 8h.01"/><path d="M12.5 21H6a3 3 0 0 1-3-3V6a3 3 0 0 1 3-3h12a3 3 0 0 1 3 3v6.5"/><path d="M3 16l5-5c.928-.893 2.072-.893 3 0l3.5 3.5"/><path d="M14 14l1-1c.679-.653 1.473-.829 2.214-.526"/><path d="M19 22v-6"/><path d="m16 19 3-3 3 3"/></svg>
+              <span>References (optional)</span>
+              <span id="badge-refs-summary" class="fs-acc-summary is-active" style="display:none;"></span>
+            </span>
+            <svg class="w-3.5 h-3.5 fs-chevron flex-none" id="arr-refs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
+          </div>
+
+          <div id="wrap-refs" class="fs-expand-wrapper">
+            <div class="fs-expand-inner">
+              <div class="fs-expand-content space-y-2.5">
+                <div id="refs-promote-hint" class="hidden text-[11px] text-amber-300 border rounded-lg px-2.5 py-1.5">
+                  Base canvas is empty — <strong>Ref 2</strong> will be used as the Base image (Image 1), and Ref 3 will shift to Image 2.
+                </div>
+                <div class="grid grid-cols-2 gap-2.5">
+                  <!-- Ref 2 -->
+                  <div class="bg-[var(--fs-card)] border border-[var(--fs-line)] rounded-xl p-2.5 flex flex-col" data-ref-slot="ref2">
+                    <div class="flex items-center justify-between mb-1.5">
+                      <span class="text-[11px] font-semibold text-[var(--fs-mid)] uppercase tracking-wider">Ref 2</span>
+                      <button type="button" id="ref2-clear" data-action="ref-clear" data-slot="ref2" class="hidden w-5 h-5 rounded hover:bg-[var(--fs-hover)] text-[var(--fs-mut)] hover:text-[var(--fs-danger)] flex items-center justify-center transition-colors" title="Clear Ref 2">✕</button>
+                    </div>
+                    <div role="button" tabindex="0" class="fs-ref-dropzone relative overflow-hidden" id="ref2-dropzone" data-action="ref-upload" data-slot="ref2">
+                      <img id="ref2-preview" alt="Ref 2" class="hidden absolute inset-0 w-full h-full object-contain bg-[#0c0c0f]">
+                      <div id="ref2-placeholder" class="flex flex-col items-center justify-center">
+                        <svg class="w-7 h-7 text-[var(--fs-acc)] mb-1" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M15 8h.01"/><path d="M12.5 21H6a3 3 0 0 1-3-3V6a3 3 0 0 1 3-3h12a3 3 0 0 1 3 3v6.5"/><path d="M3 16l5-5c.928-.893 2.072-.893 3 0l3.5 3.5"/><path d="M14 14l1-1c.679-.653 1.473-.829 2.214-.526"/><path d="M19 22v-6"/><path d="m16 19 3-3 3 3"/></svg>
+                        <span class="text-xs text-[var(--fs-text)] font-semibold leading-tight">Drop Ref 2 here</span>
+                        <span class="text-[10px] text-[var(--fs-mut)] my-0.5">- or -</span>
+                        <span class="text-[11px] font-semibold text-[var(--fs-text)]">Click to upload</span>
+                      </div>
+                    </div>
+                    <input type="file" id="ref2-file-input" accept="image/*" class="hidden">
+                    <div class="flex items-center justify-center gap-3 pt-2 text-[var(--fs-mut)]">
+                      <button type="button" data-action="ref-upload" data-slot="ref2" class="p-1 hover:text-[var(--fs-acc)] transition-colors" title="Upload file"><svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" x2="12" y1="3" y2="15"/></svg></button>
+                      <button type="button" data-action="ref-paste" data-slot="ref2" class="p-1 hover:text-[var(--fs-acc)] transition-colors" title="Paste from clipboard"><svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="8" height="4" x="8" y="2" rx="1" ry="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/></svg></button>
+                    </div>
+                  </div>
+
+                  <!-- Ref 3 -->
+                  <div class="bg-[var(--fs-card)] border border-[var(--fs-line)] rounded-xl p-2.5 flex flex-col" data-ref-slot="ref3">
+                    <div class="flex items-center justify-between mb-1.5">
+                      <span class="text-[11px] font-semibold text-[var(--fs-mid)] uppercase tracking-wider">Ref 3</span>
+                      <button type="button" id="ref3-clear" data-action="ref-clear" data-slot="ref3" class="hidden w-5 h-5 rounded hover:bg-[var(--fs-hover)] text-[var(--fs-mut)] hover:text-[var(--fs-danger)] flex items-center justify-center transition-colors" title="Clear Ref 3">✕</button>
+                    </div>
+                    <div role="button" tabindex="0" class="fs-ref-dropzone relative overflow-hidden" id="ref3-dropzone" data-action="ref-upload" data-slot="ref3">
+                      <img id="ref3-preview" alt="Ref 3" class="hidden absolute inset-0 w-full h-full object-contain bg-[#0c0c0f]">
+                      <div id="ref3-placeholder" class="flex flex-col items-center justify-center">
+                        <svg class="w-7 h-7 text-[var(--fs-acc)] mb-1" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M15 8h.01"/><path d="M12.5 21H6a3 3 0 0 1-3-3V6a3 3 0 0 1 3-3h12a3 3 0 0 1 3 3v6.5"/><path d="M3 16l5-5c.928-.893 2.072-.893 3 0l3.5 3.5"/><path d="M14 14l1-1c.679-.653 1.473-.829 2.214-.526"/><path d="M19 22v-6"/><path d="m16 19 3-3 3 3"/></svg>
+                        <span class="text-xs text-[var(--fs-text)] font-semibold leading-tight">Drop Ref 3 here</span>
+                        <span class="text-[10px] text-[var(--fs-mut)] my-0.5">- or -</span>
+                        <span class="text-[11px] font-semibold text-[var(--fs-text)]">Click to upload</span>
+                      </div>
+                    </div>
+                    <input type="file" id="ref3-file-input" accept="image/*" class="hidden">
+                    <div class="flex items-center justify-center gap-3 pt-2 text-[var(--fs-mut)]">
+                      <button type="button" data-action="ref-upload" data-slot="ref3" class="p-1 hover:text-[var(--fs-acc)] transition-colors" title="Upload file"><svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" x2="12" y1="3" y2="15"/></svg></button>
+                      <button type="button" data-action="ref-paste" data-slot="ref3" class="p-1 hover:text-[var(--fs-acc)] transition-colors" title="Paste from clipboard"><svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="8" height="4" x="8" y="2" rx="1" ry="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/></svg></button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
       </div>
 
       <!-- Card 2: Prompt & Modifiers -->
       <div class="fs-card space-y-4">
-        <p class="fs-sec">Prompt</p>
+        <div class="flex items-center justify-between gap-2">
+          <p class="fs-sec !m-0">Prompt</p>
+          <button type="button" id="btn-enhance" data-action="edit-enhance" disabled class="btn btn-sm btn-secondary fs-prompt-enhance-btn flex items-center justify-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed" title="Enter a prompt instruction first">
+            <svg id="btn-enhance-ico-spark" class="w-3.5 h-3.5 text-[var(--fs-acc)] flex-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5l1.8 5.2L19 12l-5.2 1.8L12 19l-1.8-5.2L5 12l5.2-1.8z"/></svg>
+            <svg id="btn-enhance-ico-cancel" class="w-3.5 h-3.5 flex-none hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+            <span id="btn-enhance-label" class="truncate">Enhance Prompt</span>
+          </button>
+        </div>
         <div id="prompt-input-wrap">
           <div class="flex justify-between items-center mb-1">
             <label for="prompt-input" class="text-xs text-[var(--fs-text)] font-medium">Describe the image</label>
@@ -261,7 +429,7 @@
               <svg class="w-3.5 h-3.5 text-[var(--fs-mut)] hover:text-[var(--fs-acc)] transition-colors cursor-help" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="16" x2="12" y2="12"></line><line x1="12" y1="8" x2="12.01" y2="8"></line></svg>
             </span>
           </span>
-          <span class="fs-qtoggle-item">
+          <span id="upscale-toggle-wrap" class="fs-qtoggle-item">
             <label class="flex items-center gap-2 cursor-pointer select-none hover:text-[var(--fs-text-hi)] transition-colors">
               <input type="checkbox" id="q-upscale" class="fs-check">
               <span class="text-[11.5px]">Upscale</span>
@@ -270,7 +438,7 @@
               <svg class="w-3.5 h-3.5 text-[var(--fs-mut)] hover:text-[var(--fs-acc)] transition-colors cursor-help" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="16" x2="12" y2="12"></line><line x1="12" y1="8" x2="12.01" y2="8"></line></svg>
             </span>
           </span>
-          <span class="fs-qtoggle-item">
+          <span id="mask-crop-toggle-wrap" class="fs-qtoggle-item">
             <label class="flex items-center gap-2 cursor-pointer select-none hover:text-[var(--fs-text-hi)] transition-colors">
               <input type="checkbox" id="q-mask-crop" class="fs-check">
               <span class="text-[11.5px]">Local mask crop</span>
@@ -358,73 +526,7 @@
         </div>
       </div>
 
-      <!-- Accordions: References & Advanced Settings -->
-      <div class="space-y-1.5">
-        <div role="button" tabindex="0" class="fs-toggle-bar" data-action="toggle-section" data-target="wrap-refs">
-          <span class="fs-toggle-title">
-            <svg class="w-4 h-4 fs-toggle-ico flex-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 8h.01"/><path d="M12.5 21H6a3 3 0 0 1-3-3V6a3 3 0 0 1 3-3h12a3 3 0 0 1 3 3v6.5"/><path d="M3 16l5-5c.928-.893 2.072-.893 3 0l3.5 3.5"/><path d="M14 14l1-1c.679-.653 1.473-.829 2.214-.526"/><path d="M19 22v-6"/><path d="m16 19 3-3 3 3"/></svg>
-            <span>References (optional)</span>
-            <span id="badge-refs-summary" class="fs-acc-summary is-active" style="display:none;"></span>
-          </span>
-          <svg class="w-3.5 h-3.5 fs-chevron flex-none" id="arr-refs" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
-        </div>
-
-        <div id="wrap-refs" class="fs-expand-wrapper">
-          <div class="fs-expand-inner">
-            <div class="fs-expand-content space-y-2.5">
-              <div id="refs-promote-hint" class="hidden text-[11px] text-amber-300 border rounded-lg px-2.5 py-1.5">
-                Base canvas is empty — <strong>Ref 2</strong> will be used as the Base image (Image 1), and Ref 3 will shift to Image 2.
-              </div>
-              <div class="grid grid-cols-2 gap-2.5">
-                <!-- Ref 2 -->
-                <div class="bg-[var(--fs-card)] border border-[var(--fs-line)] rounded-xl p-2.5 flex flex-col" data-ref-slot="ref2">
-                  <div class="flex items-center justify-between mb-1.5">
-                    <span class="text-[11px] font-semibold text-[var(--fs-mid)] uppercase tracking-wider">Ref 2</span>
-                    <button type="button" id="ref2-clear" data-action="ref-clear" data-slot="ref2" class="hidden w-5 h-5 rounded hover:bg-[var(--fs-hover)] text-[var(--fs-mut)] hover:text-[var(--fs-danger)] flex items-center justify-center transition-colors" title="Clear Ref 2">✕</button>
-                  </div>
-                  <div role="button" tabindex="0" class="fs-ref-dropzone relative overflow-hidden" id="ref2-dropzone" data-action="ref-upload" data-slot="ref2">
-                    <img id="ref2-preview" alt="Ref 2" class="hidden absolute inset-0 w-full h-full object-contain bg-[#0c0c0f]">
-                    <div id="ref2-placeholder" class="flex flex-col items-center justify-center">
-                      <svg class="w-7 h-7 text-[var(--fs-acc)] mb-1" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M15 8h.01"/><path d="M12.5 21H6a3 3 0 0 1-3-3V6a3 3 0 0 1 3-3h12a3 3 0 0 1 3 3v6.5"/><path d="M3 16l5-5c.928-.893 2.072-.893 3 0l3.5 3.5"/><path d="M14 14l1-1c.679-.653 1.473-.829 2.214-.526"/><path d="M19 22v-6"/><path d="m16 19 3-3 3 3"/></svg>
-                      <span class="text-xs text-[var(--fs-text)] font-semibold leading-tight">Drop Ref 2 here</span>
-                      <span class="text-[10px] text-[var(--fs-mut)] my-0.5">- or -</span>
-                      <span class="text-[11px] font-semibold text-[var(--fs-text)]">Click to upload</span>
-                    </div>
-                  </div>
-                  <input type="file" id="ref2-file-input" accept="image/*" class="hidden">
-                  <div class="flex items-center justify-center gap-3 pt-2 text-[var(--fs-mut)]">
-                    <button type="button" data-action="ref-upload" data-slot="ref2" class="p-1 hover:text-[var(--fs-acc)] transition-colors" title="Upload file"><svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" x2="12" y1="3" y2="15"/></svg></button>
-                    <button type="button" data-action="ref-paste" data-slot="ref2" class="p-1 hover:text-[var(--fs-acc)] transition-colors" title="Paste from clipboard"><svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="8" height="4" x="8" y="2" rx="1" ry="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/></svg></button>
-                  </div>
-                </div>
-
-                <!-- Ref 3 -->
-                <div class="bg-[var(--fs-card)] border border-[var(--fs-line)] rounded-xl p-2.5 flex flex-col" data-ref-slot="ref3">
-                  <div class="flex items-center justify-between mb-1.5">
-                    <span class="text-[11px] font-semibold text-[var(--fs-mid)] uppercase tracking-wider">Ref 3</span>
-                    <button type="button" id="ref3-clear" data-action="ref-clear" data-slot="ref3" class="hidden w-5 h-5 rounded hover:bg-[var(--fs-hover)] text-[var(--fs-mut)] hover:text-[var(--fs-danger)] flex items-center justify-center transition-colors" title="Clear Ref 3">✕</button>
-                  </div>
-                  <div role="button" tabindex="0" class="fs-ref-dropzone relative overflow-hidden" id="ref3-dropzone" data-action="ref-upload" data-slot="ref3">
-                    <img id="ref3-preview" alt="Ref 3" class="hidden absolute inset-0 w-full h-full object-contain bg-[#0c0c0f]">
-                    <div id="ref3-placeholder" class="flex flex-col items-center justify-center">
-                      <svg class="w-7 h-7 text-[var(--fs-acc)] mb-1" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M15 8h.01"/><path d="M12.5 21H6a3 3 0 0 1-3-3V6a3 3 0 0 1 3-3h12a3 3 0 0 1 3 3v6.5"/><path d="M3 16l5-5c.928-.893 2.072-.893 3 0l3.5 3.5"/><path d="M14 14l1-1c.679-.653 1.473-.829 2.214-.526"/><path d="M19 22v-6"/><path d="m16 19 3-3 3 3"/></svg>
-                      <span class="text-xs text-[var(--fs-text)] font-semibold leading-tight">Drop Ref 3 here</span>
-                      <span class="text-[10px] text-[var(--fs-mut)] my-0.5">- or -</span>
-                      <span class="text-[11px] font-semibold text-[var(--fs-text)]">Click to upload</span>
-                    </div>
-                  </div>
-                  <input type="file" id="ref3-file-input" accept="image/*" class="hidden">
-                  <div class="flex items-center justify-center gap-3 pt-2 text-[var(--fs-mut)]">
-                    <button type="button" data-action="ref-upload" data-slot="ref3" class="p-1 hover:text-[var(--fs-acc)] transition-colors" title="Upload file"><svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" x2="12" y1="3" y2="15"/></svg></button>
-                    <button type="button" data-action="ref-paste" data-slot="ref3" class="p-1 hover:text-[var(--fs-acc)] transition-colors" title="Paste from clipboard"><svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="8" height="4" x="8" y="2" rx="1" ry="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/></svg></button>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
-
+      <!-- Accordion: Advanced Settings -->
       <div class="space-y-1.5">
         <div role="button" tabindex="0" class="fs-toggle-bar" data-action="toggle-section" data-target="wrap-adv">
           <span class="fs-toggle-title min-w-0">
@@ -440,36 +542,7 @@
         <div id="wrap-adv" class="fs-expand-wrapper">
           <div class="fs-expand-inner">
             <div class="fs-expand-content space-y-3">
-              <!-- Row 1: Model & LoRA -->
-              <div class="grid grid-cols-2 gap-2">
-                <div class="space-y-1">
-                  <label class="fs-adv-label">Diffusion Model</label>
-                  <div class="custom-select">
-                    <div class="select-btn py-1 px-2 text-xs" data-action="toggle-dropdown" data-menu="select-model-menu">
-                      <span id="selected-model-text" class="truncate">Loading…</span>
-                      <svg class="w-3 h-3 text-[var(--fs-mut)]" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M19 9l-7 7-7-7"/></svg>
-                    </div>
-                    <div class="select-menu" id="select-model-menu">
-                      <div class="select-opt selected" data-action="edit-select-opt" data-field="model" data-value="">Loading…</div>
-                    </div>
-                  </div>
-                </div>
-
-                <div class="space-y-1">
-                  <label class="fs-adv-label">LoRA Adapter</label>
-                  <div class="custom-select">
-                    <div class="select-btn py-1 px-2 text-xs" data-action="toggle-dropdown" data-menu="select-lora-menu">
-                      <span id="selected-lora-text" class="truncate">(No LoRA)</span>
-                      <svg class="w-3 h-3 text-[var(--fs-mut)]" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M19 9l-7 7-7-7"/></svg>
-                    </div>
-                    <div class="select-menu" id="select-lora-menu">
-                      <div class="select-opt selected" data-action="edit-select-opt" data-field="lora" data-value="">(No LoRA)</div>
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              <!-- Row 2: Resolution & Upscale Method -->
+              <!-- Row 1: Resolution & Upscale Method -->
               <div class="grid grid-cols-2 gap-2">
                 <div class="space-y-1">
                   <label class="fs-adv-label">
@@ -524,23 +597,34 @@
 
               <div id="res-preview-text" class="text-[11px] font-mono text-[var(--fs-mut)] px-0.5">Source: — → Qwen render: 1024 × 1024 px (1.05 MP, t2i)</div>
 
-              <!-- Row 3: Enhancer Mode -->
-              <div class="space-y-1">
-                <label class="fs-adv-label">
-                  Enhancer Mode
-                  <span class="fs-info-tip" tabindex="0" data-tip-title="Enhancer Mode" data-tip="Strict: minimal surgical edit (best for masks). Balanced: default photographic detail. Rich: vivid scene &amp; lighting detail (great for text-to-image).">
-                    <svg class="w-3.5 h-3.5 text-[var(--fs-mut)] hover:text-[var(--fs-acc)] transition-colors cursor-help" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="16" x2="12" y2="12"></line><line x1="12" y1="8" x2="12.01" y2="8"></line></svg>
-                  </span>
-                </label>
-                <div class="custom-select">
-                  <div class="select-btn py-1 px-2 text-xs" data-action="toggle-dropdown" data-menu="select-enhancer-mode-menu">
-                    <span id="selected-enhancer-mode-text" class="truncate">Balanced</span>
-                    <svg class="w-3 h-3 text-[var(--fs-mut)]" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M19 9l-7 7-7-7"/></svg>
+              <!-- Row 2: Enhancer Mode & Batch Variations -->
+              <div class="grid grid-cols-2 gap-2">
+                <div class="space-y-1">
+                  <label class="fs-adv-label">
+                    Enhancer Mode
+                    <span class="fs-info-tip" tabindex="0" data-tip-title="Enhancer Mode" data-tip="Strict: minimal surgical edit (best for masks). Balanced: default photographic detail. Rich: vivid scene &amp; lighting detail (great for text-to-image).">
+                      <svg class="w-3.5 h-3.5 text-[var(--fs-mut)] hover:text-[var(--fs-acc)] transition-colors cursor-help" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="16" x2="12" y2="12"></line><line x1="12" y1="8" x2="12.01" y2="8"></line></svg>
+                    </span>
+                  </label>
+                  <div class="custom-select">
+                    <div class="select-btn py-1 px-2 text-xs" data-action="toggle-dropdown" data-menu="select-enhancer-mode-menu">
+                      <span id="selected-enhancer-mode-text" class="truncate">Balanced</span>
+                      <svg class="w-3 h-3 text-[var(--fs-mut)]" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M19 9l-7 7-7-7"/></svg>
+                    </div>
+                    <div class="select-menu" id="select-enhancer-mode-menu">
+                      <div class="select-opt" data-action="edit-select-opt" data-field="enhancer_mode" data-value="strict">Strict (surgical)</div>
+                      <div class="select-opt selected" data-action="edit-select-opt" data-field="enhancer_mode" data-value="balanced">Balanced (default)</div>
+                      <div class="select-opt" data-action="edit-select-opt" data-field="enhancer_mode" data-value="rich">Rich (vivid detail)</div>
+                    </div>
                   </div>
-                  <div class="select-menu" id="select-enhancer-mode-menu">
-                    <div class="select-opt" data-action="edit-select-opt" data-field="enhancer_mode" data-value="strict">Strict (surgical)</div>
-                    <div class="select-opt selected" data-action="edit-select-opt" data-field="enhancer_mode" data-value="balanced">Balanced (default)</div>
-                    <div class="select-opt" data-action="edit-select-opt" data-field="enhancer_mode" data-value="rich">Rich (vivid detail)</div>
+                </div>
+
+                <div class="space-y-1">
+                  <label class="fs-adv-label">Batch variations</label>
+                  <div id="edit-batch-seg" class="fs-batch-seg fs-batch-seg-adv" role="group" aria-label="Batch variations" title="Queue 1, 2, or 4 seed variations in one click">
+                    <button type="button" class="fs-batch-btn active" data-action="edit-batch-count" data-count="1" aria-pressed="true">×1</button>
+                    <button type="button" class="fs-batch-btn" data-action="edit-batch-count" data-count="2" aria-pressed="false">×2</button>
+                    <button type="button" class="fs-batch-btn" data-action="edit-batch-count" data-count="4" aria-pressed="false">×4</button>
                   </div>
                 </div>
               </div>
@@ -548,7 +632,7 @@
               <!-- Advanced Sliders -->
               <div class="space-y-2 pt-1 border-t border-[var(--fs-line-0)]">
                 <!-- Denoise -->
-                <div class="space-y-0.5">
+                <div id="denoise-slider-wrap" class="space-y-0.5">
                   <div class="flex justify-between items-center text-[11px]">
                     <span class="text-[var(--fs-text)] flex items-center gap-1.5">
                       Denoise strength
@@ -663,57 +747,8 @@
                   </div>
                 </div>
 
-                <!-- LoRA Strength (auto-hidden when No LoRA selected) -->
-                <div id="lora-strength-wrap" class="space-y-0.5 hidden">
-                  <div class="flex justify-between items-center text-[11px]">
-                    <span class="text-[var(--fs-text)] flex items-center gap-1.5">
-                      LoRA strength
-                      <span class="fs-info-tip" tabindex="0" data-tip-title="LoRA strength" data-tip="Adapter weight multiplier (0.70 typical). Lower it if the LoRA overpowers lighting, identity, or pose.">
-                        <svg class="w-3.5 h-3.5 text-[var(--fs-mut)] hover:text-[var(--fs-acc)] transition-colors cursor-help" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="16" x2="12" y2="12"></line><line x1="12" y1="8" x2="12.01" y2="8"></line></svg>
-                      </span>
-                    </span>
-                    <span class="text-[var(--fs-acc)] font-mono" id="val-lora-s">0.70</span>
-                  </div>
-                  <div class="slider-box">
-                    <input id="slider-lora-s" type="range" min="0.0" max="1.5" step="0.05" value="0.70">
-                    <div class="fs-ticks fs-ticks-pos">
-                      <div class="fs-tick major" style="left: 0.0%" title="0.00 (off)"></div>
-                      <div class="fs-tick" style="left: 3.3%" title="0.05"></div>
-                      <div class="fs-tick" style="left: 6.7%" title="0.10"></div>
-                      <div class="fs-tick" style="left: 10.0%" title="0.15"></div>
-                      <div class="fs-tick" style="left: 13.3%" title="0.20"></div>
-                      <div class="fs-tick major" style="left: 16.7%" title="0.25"></div>
-                      <div class="fs-tick" style="left: 20.0%" title="0.30"></div>
-                      <div class="fs-tick" style="left: 23.3%" title="0.35"></div>
-                      <div class="fs-tick" style="left: 26.7%" title="0.40"></div>
-                      <div class="fs-tick" style="left: 30.0%" title="0.45"></div>
-                      <div class="fs-tick major" style="left: 33.3%" title="0.50"></div>
-                      <div class="fs-tick" style="left: 36.7%" title="0.55"></div>
-                      <div class="fs-tick" style="left: 40.0%" title="0.60"></div>
-                      <div class="fs-tick" style="left: 43.3%" title="0.65"></div>
-                      <div class="fs-tick" style="left: 46.7%" title="0.70"></div>
-                      <div class="fs-tick major" style="left: 50.0%" title="0.75"></div>
-                      <div class="fs-tick" style="left: 53.3%" title="0.80"></div>
-                      <div class="fs-tick" style="left: 56.7%" title="0.85"></div>
-                      <div class="fs-tick" style="left: 60.0%" title="0.90"></div>
-                      <div class="fs-tick" style="left: 63.3%" title="0.95"></div>
-                      <div class="fs-tick major" style="left: 66.7%" title="1.00"></div>
-                      <div class="fs-tick" style="left: 70.0%" title="1.05"></div>
-                      <div class="fs-tick" style="left: 73.3%" title="1.10"></div>
-                      <div class="fs-tick" style="left: 76.7%" title="1.15"></div>
-                      <div class="fs-tick" style="left: 80.0%" title="1.20"></div>
-                      <div class="fs-tick major" style="left: 83.3%" title="1.25"></div>
-                      <div class="fs-tick" style="left: 86.7%" title="1.30"></div>
-                      <div class="fs-tick" style="left: 90.0%" title="1.35"></div>
-                      <div class="fs-tick" style="left: 93.3%" title="1.40"></div>
-                      <div class="fs-tick" style="left: 96.7%" title="1.45"></div>
-                      <div class="fs-tick major" style="left: 100.0%" title="1.50 (max)"></div>
-                    </div>
-                  </div>
-                </div>
-
                 <!-- Mask Feather -->
-                <div class="space-y-0.5">
+                <div id="feather-slider-wrap" class="space-y-0.5">
                   <div class="flex justify-between items-center text-[11px]">
                     <span class="text-[var(--fs-text)] flex items-center gap-1.5">
                       Mask edge feather (%)
@@ -749,7 +784,7 @@
     </div>
 
     <!-- Right Column: Result & Actions (50% Equal Split, Sticky on Desktop) -->
-    <div id="qwen-right-col" class="space-y-5 lg:sticky lg:top-4">
+    <div id="qwen-right-col" class="space-y-3 lg:sticky lg:top-4">
       <div class="fs-card space-y-4">
         <div class="flex items-center justify-between pb-0.5 gap-2 fs-preview-hdr">
           <p class="fs-sec !m-0">Result Preview</p>
@@ -785,24 +820,12 @@
           </div>
         </div>
 
-        <div class="fs-gen-action-row">
-          <button type="button" id="btn-enhance" data-action="edit-enhance" disabled class="btn btn-lg btn-secondary fs-gen-enhance-btn min-w-0 flex items-center justify-center gap-2 disabled:opacity-40 disabled:cursor-not-allowed" title="Enter a prompt instruction first">
-            <svg id="btn-enhance-ico-spark" class="w-4 h-4 text-[var(--fs-acc)] flex-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5l1.8 5.2L19 12l-5.2 1.8L12 19l-1.8-5.2L5 12l5.2-1.8z"/></svg>
-            <svg id="btn-enhance-ico-cancel" class="w-4 h-4 flex-none hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
-            <span id="btn-enhance-label" class="truncate">Enhance Prompt</span>
+        <div class="fs-gen-action-row fs-gen-action-single">
+          <button type="button" id="btn-generate" data-action="edit-generate" class="btn btn-lg btn-primary w-full flex items-center justify-center gap-2" title="Generate (Ctrl+Enter)">
+            <svg id="btn-gen-ico-play" class="w-4 h-4 flex-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 4v16l13 -8z"/></svg>
+            <svg id="btn-gen-ico-queue" class="w-4 h-4 flex-none hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg>
+            <span id="btn-generate-label" class="truncate">Generate</span>
           </button>
-          <div class="fs-gen-primary-wrap flex items-stretch gap-1.5 min-w-0">
-            <button type="button" id="btn-generate" data-action="edit-generate" class="btn btn-lg btn-primary flex-1 min-w-0 flex items-center justify-center gap-2" title="Generate with Qwen (Ctrl+Enter)">
-              <svg id="btn-gen-ico-play" class="w-4 h-4 flex-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 4v16l13 -8z"/></svg>
-              <svg id="btn-gen-ico-queue" class="w-4 h-4 flex-none hidden" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg>
-              <span id="btn-generate-label" class="truncate">Generate</span>
-            </button>
-            <div id="edit-batch-seg" class="fs-batch-seg shrink-0" role="group" aria-label="Batch variations" title="Queue 1, 2, or 4 seed variations in one click">
-              <button type="button" class="fs-batch-btn active" data-action="edit-batch-count" data-count="1" aria-pressed="true">×1</button>
-              <button type="button" class="fs-batch-btn" data-action="edit-batch-count" data-count="2" aria-pressed="false">×2</button>
-              <button type="button" class="fs-batch-btn" data-action="edit-batch-count" data-count="4" aria-pressed="false">×4</button>
-            </div>
-          </div>
         </div>
 
         <div class="grid grid-cols-2 gap-2 w-full">

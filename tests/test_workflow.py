@@ -13,7 +13,10 @@ from fs.core.comfy import (
     QWEN_CLIP,
     QWEN_UNET_UC_INT8,
     QWEN_VAE,
+    build_flux2_klein_workflow,
     build_qwen_workflow,
+    build_workflow,
+    build_zimage_turbo_workflow,
     fit_dimensions,
 )
 
@@ -180,6 +183,92 @@ class TestWorkflowGolden(unittest.TestCase):
         # Extreme aspect ratio must still cap max side to <= 2048
         w_pan, h_pan = fit_dimensions(4000, 300, "1024")
         self.assertLessEqual(max(w_pan, h_pan), 2048)
+
+    def test_flux2_klein_t2i_and_edit_workflows_golden(self):
+        wf_t2i = build_workflow(
+            "flux2_klein",
+            image_names=[],
+            prompt="minimalist studio portrait",
+            seed=7,
+            steps=4,
+            cfg_scale=1.0,
+            width=1024,
+            height=1024,
+            unet_name="flux-2-klein-4b-nvfp4.safetensors",
+            clip_name="qwen_3_4b_fp8_mixed.safetensors",
+            vae_name="flux2-vae.safetensors",
+        )
+        self._assert_all_nodes_mapped(wf_t2i)
+        self.assertEqual(wf_t2i["1"]["class_type"], "CLIPLoader")
+        self.assertEqual(wf_t2i["1"]["inputs"]["type"], "flux2")
+        self.assertEqual(wf_t2i["2"]["inputs"]["vae_name"], "flux2-vae.safetensors")
+        self.assertEqual(wf_t2i["20n"]["class_type"], "ConditioningZeroOut")
+        self.assertEqual(wf_t2i["60"]["class_type"], "EmptyFlux2LatentImage")
+        self.assertEqual(wf_t2i["61"]["class_type"], "Flux2Scheduler")
+        self.assertEqual(wf_t2i["21"]["class_type"], "SamplerCustomAdvanced")
+        self.assertEqual(wf_t2i["23"]["inputs"]["images"], ["22", 0])
+        self.assertNotIn("24", wf_t2i)
+
+        wf_edit = build_flux2_klein_workflow(
+            image_names=["base.png", "ref2.png", "ref3.png"],
+            prompt="change jacket to green",
+            seed=99,
+            steps=4,
+            cfg_scale=2.0,
+            width=896,
+            height=1024,
+            lora="flux_style.safetensors",
+            lora_strength=0.6,
+            upscale=(1792, 2048),
+            upscale_method="ultrasharp",
+            negative_prompt="blurry",
+            ref_sizes=[(896, 1024), (768, 768), (512, 768)],
+        )
+        self._assert_all_nodes_mapped(wf_edit)
+        self.assertEqual(wf_edit["3b"]["class_type"], "LoraLoaderModelOnly")
+        self.assertEqual(wf_edit["20n"]["class_type"], "CLIPTextEncode")
+        self.assertEqual(wf_edit["50"]["class_type"], "ReferenceLatent")
+        self.assertEqual(wf_edit["52"]["class_type"], "ReferenceLatent")
+        self.assertEqual(wf_edit["55"]["class_type"], "ReferenceLatent")
+        self.assertEqual(wf_edit["64"]["inputs"]["model"], ["3b", 0])
+        self.assertEqual(wf_edit["64"]["inputs"]["positive"], ["52", 0])
+        self.assertEqual(wf_edit["64"]["inputs"]["negative"], ["55", 0])
+        self.assertEqual(wf_edit["41"]["class_type"], "UpscaleModelLoader")
+        self.assertEqual(wf_edit["23"]["inputs"]["images"], ["43", 0])
+        self.assertEqual(wf_edit["24"]["inputs"]["images"], ["22", 0])
+
+    def test_zimage_turbo_workflow_golden_and_dispatcher(self):
+        wf = build_workflow(
+            "z_image_turbo",
+            image_names=["ignored.png"],
+            prompt="Кав'ярня №7",
+            seed=1001,
+            steps=8,
+            cfg_scale=1.0,
+            width=1024,
+            height=1024,
+            lora="zi_lora.safetensors",
+            lora_strength=0.8,
+            unet_name="z_image_turbo_int8_convrot.safetensors",
+            clip_name="qwen_3_4b_fp8_mixed.safetensors",
+            vae_name="ae.safetensors",
+        )
+        self._assert_all_nodes_mapped(wf)
+        self.assertEqual(wf["1"]["inputs"]["type"], "lumina2")
+        self.assertEqual(wf["2"]["inputs"]["vae_name"], "ae.safetensors")
+        self.assertEqual(wf["3b"]["class_type"], "LoraLoaderModelOnly")
+        self.assertEqual(wf["4"]["class_type"], "ModelSamplingAuraFlow")
+        self.assertEqual(wf["4"]["inputs"]["model"], ["3b", 0])
+        self.assertEqual(wf["4"]["inputs"]["shift"], 3.0)
+        self.assertEqual(wf["60"]["class_type"], "EmptySD3LatentImage")
+        self.assertEqual(wf["21"]["inputs"]["sampler_name"], "res_multistep")
+        self.assertEqual(wf["21"]["inputs"]["scheduler"], "simple")
+        self.assertEqual(wf["21"]["inputs"]["denoise"], 1.0)
+        self.assertNotIn("10", wf)
+        self.assertEqual(wf["23"]["inputs"]["images"], ["22", 0])
+
+        with self.assertRaises(ValueError):
+            build_workflow("unknown_family", image_names=[], prompt="x", seed=1)
 
 
 if __name__ == "__main__":

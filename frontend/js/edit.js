@@ -19,6 +19,9 @@ import {
   undoCanvasReplacement,
   getCanvasState,
   onCanvasChange,
+  handleCanvasAction,
+  setCanvasInputLocked,
+  loadCanvasFile,
   sessionIdbGet,
   sessionIdbPut,
   sessionIdbDelete,
@@ -98,6 +101,8 @@ const refs = {
 
 let pendingActiveJobId = null;
 let pendingActiveJobStartedAt = null;
+let userCanvasExpanded = false;
+let prevCanvasHasImage = false;
 let lastResult = null; // { genId, outUrl, rawUrl, refUrl, seed, elapsedS }
 let lastUsedPrompt = '';
 let enhancing = false;
@@ -349,12 +354,126 @@ export function restoreEditSession() {
   return restoreEditSessionFromIDB();
 }
 
+function getActiveModelDef() {
+  if (!modelDefs.length) return null;
+  return modelDefs.find((m) => m.id === currentSettings.model) || modelDefs[0];
+}
+
+function activeModelSupportsEdit() {
+  const m = getActiveModelDef();
+  if (!m || !Array.isArray(m.roles) || !m.roles.length) return true;
+  return m.roles.includes('edit');
+}
+
+function activeFamilyUsesDenoise() {
+  const m = getActiveModelDef();
+  if (!m) return true;
+  return m.family !== 'flux2_klein' && m.family !== 'z_image_turbo';
+}
+
+function syncBaseImagePanelState() {
+  const card = document.getElementById('mc-card');
+  const collapsedBar = document.getElementById('mc-collapsed-bar');
+  const collapsedTitle = document.getElementById('mc-collapsed-title');
+  const collapsedSub = document.getElementById('mc-collapsed-sub');
+  const collapsedActions = document.getElementById('mc-collapsed-actions');
+  const lockedBadge = document.getElementById('mc-collapsed-locked-badge');
+  const toggleBtn = document.getElementById('btn-mc-toggle');
+  const refsSection = document.getElementById('mc-refs-section');
+  const refsBar = document.getElementById('refs-toggle-bar');
+  const refsWrap = document.getElementById('wrap-refs');
+  const refsSummary = document.getElementById('badge-refs-summary');
+  const cv = getCanvasState();
+  const isT2iOnly = !activeModelSupportsEdit();
+  const mObj = getActiveModelDef();
+  const famLabel = mObj?.family_name || 'This model';
+
+  setCanvasInputLocked(
+    isT2iOnly,
+    `${famLabel} is Text-to-Image only — switch to Qwen or FLUX.2 to edit images`,
+  );
+
+  if (card) {
+    const wasCollapsed = card.classList.contains('is-collapsed');
+    card.classList.toggle('is-locked', isT2iOnly);
+    const shouldCollapse = isT2iOnly || (!cv.hasImage && !userCanvasExpanded);
+    card.classList.toggle('is-collapsed', shouldCollapse);
+    if (collapsedBar) collapsedBar.classList.toggle('hidden', !shouldCollapse);
+    if (toggleBtn) {
+      toggleBtn.classList.toggle('hidden', isT2iOnly);
+      toggleBtn.setAttribute('aria-expanded', shouldCollapse ? 'false' : 'true');
+    }
+    if (collapsedActions) collapsedActions.classList.toggle('hidden', isT2iOnly);
+    if (lockedBadge) lockedBadge.classList.toggle('hidden', !isT2iOnly);
+    if (collapsedTitle && collapsedSub) {
+      if (isT2iOnly) {
+        const hasAnyImage = Boolean(cv.hasImage || refs.ref2.blob || refs.ref3.blob);
+        collapsedTitle.textContent = 'Not available with this model';
+        collapsedSub.textContent = hasAnyImage
+          ? 'Your loaded images & mask are preserved, but unused in Text-to-Image mode.'
+          : `${famLabel} generates from text prompts only.`;
+      } else {
+        collapsedTitle.textContent = 'No image — Text-to-Image mode';
+        collapsedSub.textContent = 'Drop an image here, paste (Ctrl+V), or upload to edit.';
+      }
+    }
+    if (wasCollapsed && !shouldCollapse && cv.hasImage) {
+      handleCanvasAction('mc-zoom-fit');
+    }
+  }
+
+  if (refsSection) {
+    refsSection.classList.toggle('hidden', isT2iOnly);
+  }
+  if (refsBar) {
+    refsBar.classList.toggle('is-locked', isT2iOnly);
+    refsBar.setAttribute('aria-disabled', isT2iOnly ? 'true' : 'false');
+    if (isT2iOnly) refsWrap?.classList.remove('open');
+  }
+  if (refsSummary && isT2iOnly) refsSummary.style.display = 'none';
+
+  // Hide/disable image-only controls cleanly
+  document.getElementById('upscale-toggle-wrap')?.classList.toggle('hidden', isT2iOnly);
+  document.getElementById('mask-crop-toggle-wrap')?.classList.toggle('hidden', isT2iOnly);
+  document.getElementById('feather-slider-wrap')?.classList.toggle('hidden', isT2iOnly);
+  document.getElementById('denoise-slider-wrap')?.classList.toggle('hidden', isT2iOnly || !activeFamilyUsesDenoise());
+
+  // Mode pill & missing-components banner in top model bar
+  const modePill = document.getElementById('edit-model-mode-pill');
+  if (modePill) {
+    modePill.classList.remove('is-t2i', 'is-warn');
+    if (mObj && mObj.ready === false) {
+      modePill.textContent = 'Missing deps';
+      modePill.classList.add('is-warn');
+    } else if (isT2iOnly) {
+      modePill.textContent = 'T2I only';
+      modePill.classList.add('is-t2i');
+    } else {
+      modePill.textContent = 'Edit + T2I';
+    }
+  }
+  const missBanner = document.getElementById('edit-model-missing-banner');
+  const missText = document.getElementById('edit-model-missing-text');
+  const missingList = Array.isArray(mObj?.missing_components) ? mObj.missing_components : [];
+  if (missBanner) {
+    const showMiss = missingList.length > 0;
+    missBanner.classList.toggle('hidden', !showMiss);
+    if (showMiss) {
+      missBanner.title = `Missing: ${missingList.map((x) => x.filename).join(', ')}`;
+      if (missText) missText.textContent = 'Missing deps →';
+    } else {
+      missBanner.title = '';
+    }
+  }
+}
+
 function updateAccordionSummaries() {
+  const isT2iOnly = !activeModelSupportsEdit();
   const refsBadge = document.getElementById('badge-refs-summary');
   const promoteHint = document.getElementById('refs-promote-hint');
   const refCount = (refs.ref2.blob ? 1 : 0) + (refs.ref3.blob ? 1 : 0);
   if (refsBadge) {
-    if (refCount > 0) {
+    if (!isT2iOnly && refCount > 0) {
       refsBadge.textContent = `${refCount} loaded`;
       refsBadge.style.display = 'inline-block';
     } else {
@@ -364,12 +483,12 @@ function updateAccordionSummaries() {
   const cv = getCanvasState();
   if (promoteHint) {
     syncPromptHint();
-    promoteHint.classList.toggle('hidden', Boolean(cv.hasImage || (!refs.ref2.blob && !refs.ref3.blob)));
+    promoteHint.classList.toggle('hidden', isT2iOnly || Boolean(cv.hasImage || (!refs.ref2.blob && !refs.ref3.blob)));
   }
 
   const refChipsBar = document.getElementById('prompt-ref-chips');
   if (refChipsBar) {
-    const showBar = refCount > 0;
+    const showBar = !isT2iOnly && refCount > 0;
     refChipsBar.classList.toggle('hidden', !showBar);
     document.getElementById('btn-insert-ref1')?.classList.toggle('hidden', !cv.hasImage);
     document.getElementById('btn-insert-ref2')?.classList.toggle('hidden', !Boolean(refs.ref2.blob));
@@ -379,17 +498,18 @@ function updateAccordionSummaries() {
   const advBadge = document.getElementById('badge-adv-summary');
   if (advBadge) {
     const parts = [];
-    if (currentSettings.lora) {
-      const shortLora = String(currentSettings.lora).replace(/\.safetensors$/i, '');
-      parts.push(`LoRA: ${shortLora}`);
-    }
+    if (batchCount > 1) parts.push(`×${batchCount}`);
     parts.push(`${Math.round(Number(currentSettings.steps ?? 25))} st`);
     const cfgVal = Number(currentSettings.cfg ?? 1.0);
     if (cfgVal > 1.0 + 1e-6) parts.push(`CFG ${formatNum(cfgVal, 1)}`);
-    parts.push(`${formatNum(currentSettings.denoise ?? 0.9, 2)} den`);
+    if (!isT2iOnly && activeFamilyUsesDenoise()) {
+      parts.push(`${formatNum(currentSettings.denoise ?? 0.9, 2)} den`);
+    }
     advBadge.textContent = parts.join(' · ');
-    advBadge.className = currentSettings.lora ? 'fs-acc-summary is-active' : 'fs-acc-summary';
+    advBadge.className = batchCount > 1 ? 'fs-acc-summary is-active' : 'fs-acc-summary';
   }
+  syncBaseImagePanelState();
+  syncResultToCanvasBtn();
   syncSeedRowUI();
 }
 
@@ -595,13 +715,15 @@ function syncGenerateButtonState(q = state.queue) {
       ? `Add ${batchCount > 1 ? `×${batchCount} variations` : 'another generation'} to queue (Ctrl+Enter)`
       : `${batchCount > 1 ? `Generate ×${batchCount} variations` : 'Generate'} (Ctrl+Enter)`;
   }
+  updateAccordionSummaries();
 }
 
 let generated = false;
 try { generated = Boolean(localStorage.getItem('nf_generated')); } catch {}
 
 function syncPromptHint() {
-  const image = getCanvasState().hasImage;
+  const isT2iOnly = !activeModelSupportsEdit();
+  const image = !isT2iOnly && getCanvasState().hasImage;
   const input = document.getElementById('prompt-input');
   document.querySelector('label[for="prompt-input"]').textContent = image ? 'What should change?' : 'Describe the image';
   input.placeholder = image ? 'Change the sky to a warm sunset…' : 'Describe a scene in your own words…';
@@ -710,32 +832,37 @@ export function updateResolutionPreview() {
   const el = document.getElementById('res-preview-text');
   if (!el) return;
 
+  const isT2iOnly = !activeModelSupportsEdit();
+  const mObj = getActiveModelDef();
+  const famLabel = mObj?.family_name || 'Qwen 2.1';
   const cv = getCanvasState();
   let sw = 0;
   let sh = 0;
   let srcLabel = '';
-  if (cv.hasImage && cv.w > 0 && cv.h > 0) {
-    sw = cv.w;
-    sh = cv.h;
-  } else if (refs.ref2.w > 0 && refs.ref2.h > 0) {
-    sw = refs.ref2.w;
-    sh = refs.ref2.h;
-    srcLabel = ' (Ref 2)';
-  } else if (refs.ref3.w > 0 && refs.ref3.h > 0) {
-    sw = refs.ref3.w;
-    sh = refs.ref3.h;
-    srcLabel = ' (Ref 3)';
+  if (!isT2iOnly) {
+    if (cv.hasImage && cv.w > 0 && cv.h > 0) {
+      sw = cv.w;
+      sh = cv.h;
+    } else if (refs.ref2.w > 0 && refs.ref2.h > 0) {
+      sw = refs.ref2.w;
+      sh = refs.ref2.h;
+      srcLabel = ' (Ref 2)';
+    } else if (refs.ref3.w > 0 && refs.ref3.h > 0) {
+      sw = refs.ref3.w;
+      sh = refs.ref3.h;
+      srcLabel = ' (Ref 3)';
+    }
   }
 
   const { w: rw, h: rh } = computeRenderDims(sw, sh, currentSettings.resolution);
   const mp = ((rw * rh) / 1_000_000).toFixed(2);
   if (!sw || !sh) {
-    el.textContent = `Source: — → Qwen render: ${rw} × ${rh} px (${mp} MP, t2i)`;
+    el.textContent = `Source: — → ${famLabel} render: ${rw} × ${rh} px (${mp} MP, t2i)`;
     return;
   }
 
   const upNote = currentSettings.upscale ? ` → upscale ${sw} × ${sh}` : '';
-  el.textContent = `Source${srcLabel}: ${sw} × ${sh} px → Qwen render: ${rw} × ${rh} px (${mp} MP)${upNote}`;
+  el.textContent = `Source${srcLabel}: ${sw} × ${sh} px → ${famLabel} render: ${rw} × ${rh} px (${mp} MP)${upNote}`;
 }
 
 /* ---------------- Pills & Sliders Rendering ---------------- */
@@ -946,7 +1073,16 @@ function renderModelsAndLoras() {
         .map((m) => {
           const sel = m.id === currentSettings.model ? ' selected' : '';
           const suffix = m.installed === false ? ' (missing)' : '';
-          return `<div class="select-opt${sel}" data-action="edit-select-opt" data-field="model" data-value="${esc(m.id)}">${esc(m.label + suffix)}</div>`;
+          const isT2i = Array.isArray(m.roles) && m.roles.length > 0 && !m.roles.includes('edit');
+          let tagHtml = '';
+          if (m.ready === false && m.installed !== false) {
+            tagHtml = `<span class="fs-model-opt-tag is-miss">missing deps</span>`;
+          } else if (isT2i) {
+            tagHtml = `<span class="fs-model-opt-tag is-t2i">T2I</span>`;
+          } else if (Array.isArray(m.roles) && m.roles.includes('edit')) {
+            tagHtml = `<span class="fs-model-opt-tag">Edit+T2I</span>`;
+          }
+          return `<div class="select-opt${sel}" data-action="edit-select-opt" data-field="model" data-value="${esc(m.id)}"><div class="fs-model-opt-row"><span class="truncate">${esc(m.label + suffix)}</span>${tagHtml}</div></div>`;
         })
         .join('');
     }
@@ -1370,6 +1506,7 @@ async function clearWorkspace() {
 
   if (enhancing) cancelEnhance();
   editorLoadSeq += 1;
+  userCanvasExpanded = false;
 
   clearCanvasAll({ persist: true });
   await Promise.all([setRefBlob('ref2', null), setRefBlob('ref3', null)]);
@@ -1833,7 +1970,9 @@ export async function triggerEnhance() {
   let capturedBlobs = null;
   let llmCheck;
   try {
-    capturedBlobs = await captureEditorBlobs({ commitSam: false });
+    capturedBlobs = activeModelSupportsEdit()
+      ? await captureEditorBlobs({ commitSam: false })
+      : { image: null, mask: null, ref2: null, ref3: null };
     const q = state.queue;
     const comfyGenerating = Boolean(
       q?.running && q?.current_job && q.phase !== 'Enhancing prompt'
@@ -1964,14 +2103,15 @@ export async function triggerGenerate() {
   const seedRaw = (document.getElementById('input-seed')?.value ?? '').trim();
   const parsedSeed = seedRaw === '' ? -1 : Number(seedRaw);
   const seedNum = Number.isFinite(parsedSeed) && parsedSeed >= 0 ? Math.trunc(parsedSeed) : -1;
+  const isT2iOnly = !activeModelSupportsEdit();
   const snapshotParams = {
     prompt: promptText,
     final_prompt: finalText,
     base_prompt: promptBase(finalText, finalComposition),
     auto_enhance: effectiveAutoEnhance,
     enhancer_mode: currentSettings.enhancer_mode || 'balanced',
-    mask_crop: Boolean(currentSettings.mask_crop),
-    upscale: Boolean(currentSettings.upscale),
+    mask_crop: isT2iOnly ? false : Boolean(currentSettings.mask_crop),
+    upscale: isT2iOnly ? false : Boolean(currentSettings.upscale),
     upscale_method: currentSettings.upscale_method || 'lanczos',
     pills: Array.from(activePillIds),
     sliders: { ...sliderValues },
@@ -1982,9 +2122,9 @@ export async function triggerGenerate() {
     seed: seedNum,
     steps: Math.round(Number(currentSettings.steps ?? 25)),
     cfg: Number(currentSettings.cfg ?? 1.0),
-    denoise: Number(currentSettings.denoise ?? 0.9),
+    denoise: isT2iOnly ? 1.0 : Number(currentSettings.denoise ?? 0.9),
     feathering: Number(currentSettings.feathering ?? 4.0),
-    source_gen_id: getCanvasState().sourceGenId,
+    source_gen_id: isT2iOnly ? null : getCanvasState().sourceGenId,
     batch_count: batchCount,
   };
   const btn = document.getElementById('btn-generate');
@@ -1992,7 +2132,9 @@ export async function triggerGenerate() {
   if (btn) btn.disabled = true;
   let capturedBlobs = null;
   try {
-    capturedBlobs = await captureEditorBlobs({ commitSam: true });
+    capturedBlobs = isT2iOnly
+      ? { image: null, mask: null, ref2: null, ref3: null }
+      : await captureEditorBlobs({ commitSam: true });
     const comfyCheck = await ensureComfyBackendOrPrompt({
       actionLabel: 'generate with Qwen',
       confirmLabel: 'Start & Generate',
@@ -2068,6 +2210,11 @@ function canUndoResultToCanvas() {
 function syncResultToCanvasBtn() {
   const btn = document.getElementById('btn-result-to-canvas');
   if (!btn) return;
+  if (!activeModelSupportsEdit()) {
+    btn.disabled = true;
+    btn.title = 'Not available with this model (Text-to-Image only)';
+    return;
+  }
   if (canUndoResultToCanvas()) {
     btn.disabled = false;
     const title = 'Undo Result → Canvas (restore previous canvas & mask)';
@@ -2311,6 +2458,14 @@ export async function handleEditAction(action, el, ev) {
     case 'edit-clear-workspace':
       await clearWorkspace();
       return;
+    case 'edit-toggle-canvas': {
+      if (!activeModelSupportsEdit()) return;
+      const card = document.getElementById('mc-card');
+      const isCollapsed = Boolean(card?.classList.contains('is-collapsed'));
+      userCanvasExpanded = isCollapsed;
+      syncBaseImagePanelState();
+      return;
+    }
     case 'edit-insert-ref':
       insertRefTokenInPrompt(el.dataset.refToken);
       return;
@@ -2368,7 +2523,24 @@ export async function handleEditAction(action, el, ev) {
       const field = el.dataset.field;
       const val = el.dataset.value ?? '';
       if (field && field in currentSettings) {
+        const prevModelDef = field === 'model' ? getActiveModelDef() : null;
         currentSettings[field] = val;
+        if (field === 'model') {
+          const nextModelDef = modelDefs.find((m) => m.id === val) || null;
+          if (nextModelDef && prevModelDef && nextModelDef.family && nextModelDef.family !== prevModelDef.family) {
+            const defs = nextModelDef.defaults || {};
+            if (Number.isFinite(Number(defs.steps))) currentSettings.steps = Number(defs.steps);
+            if (Number.isFinite(Number(defs.cfg))) currentSettings.cfg = Number(defs.cfg);
+            if (Number.isFinite(Number(defs.denoise))) currentSettings.denoise = Number(defs.denoise);
+            let loraNote = '';
+            if (currentSettings.lora) {
+              currentSettings.lora = '';
+              loraNote = ' — LoRA reset';
+            }
+            const famLbl = nextModelDef.family_name || nextModelDef.label;
+            showToast(`Switched to ${famLbl} (${currentSettings.steps} steps)${loraNote}`, 'info', 2800);
+          }
+        }
         syncSettingsToDOM();
         scheduleSettingsSave();
       }
@@ -2693,7 +2865,28 @@ function bindStaticInputs() {
     });
   }
 
+  // Collapsed Base Image bar supports drag & drop to load + auto-expand (or warns when T2I-only)
+  const mcBar = document.getElementById('mc-collapsed-bar');
+  mcBar?.addEventListener('dragover', (e) => {
+    e.preventDefault();
+    if (activeModelSupportsEdit()) mcBar.classList.add('is-drag');
+  });
+  mcBar?.addEventListener('dragleave', () => {
+    mcBar.classList.remove('is-drag');
+  });
+  mcBar?.addEventListener('drop', (e) => {
+    e.preventDefault();
+    mcBar.classList.remove('is-drag');
+    const f = e.dataTransfer?.files?.[0];
+    if (f) loadCanvasFile(f);
+  });
+
   onCanvasChange(() => {
+    const cv = getCanvasState();
+    if (cv.hasImage && !prevCanvasHasImage && activeModelSupportsEdit()) {
+      userCanvasExpanded = true;
+    }
+    prevCanvasHasImage = Boolean(cv.hasImage);
     syncResultToCanvasBtn();
     updateAccordionSummaries();
     updateResolutionPreview();

@@ -114,8 +114,9 @@ async def post_models_import(body: ModelImportBody):
 async def post_models_download_pack(body: ModelPackBody):
     try:
         inst = env_installer.get_installer()
+        comfy_packs = {"required", "flux2_klein_nvfp4", "flux2_klein_fp8", "z_image_turbo"}
         allow_pack = (
-            (body.pack == "required" and inst.comfy_download_target())
+            (body.pack in comfy_packs and inst.comfy_download_target())
             or (body.pack == "llm" and inst.is_installing("llm"))
         )
         res = await asyncio.to_thread(

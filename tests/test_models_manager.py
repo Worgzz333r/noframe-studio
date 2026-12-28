@@ -3376,3 +3376,41 @@ class TestModelsManager(unittest.TestCase):
             json={"slot": "unet", "source_path": str(src_bad), "mode": "copy", "activate": False},
         )
         self.assertEqual(r_bad.status_code, 400)
+
+    def test_family_resolution_and_optional_packs_do_not_clobber_qwen(self) -> None:
+        self.assertEqual(models_manager.resolve_model_family("flux-2-klein-4b-nvfp4.safetensors")["id"], "flux2_klein")
+        self.assertEqual(models_manager.resolve_model_family("custom-flux2-klein-fp8.safetensors")["id"], "flux2_klein")
+        self.assertEqual(models_manager.resolve_model_family("z_image_turbo_int8_convrot.safetensors")["id"], "z_image_turbo")
+        self.assertEqual(models_manager.resolve_model_family("uc_int8")["id"], "qwen21")
+
+        # Missing clip/vae reported for FLUX.2 Klein
+        comp_miss = models_manager.resolve_family_components("flux-2-klein-4b-nvfp4.safetensors")
+        self.assertFalse(comp_miss["ready"])
+        self.assertEqual({m["filename"] for m in comp_miss["missing_components"]}, {"qwen_3_4b_fp8_mixed.safetensors", "flux2-vae.safetensors"})
+
+        # Installing shared encoder + flux2-vae marks FLUX.2 ready, while Z-Image still misses ae.safetensors
+        te_dir = self._comfy_dir / "models" / "text_encoders"
+        vae_dir = self._comfy_dir / "models" / "vae"
+        te_dir.mkdir(parents=True, exist_ok=True)
+        vae_dir.mkdir(parents=True, exist_ok=True)
+        (te_dir / "qwen_3_4b_fp8_mixed.safetensors").write_bytes(b"te")
+        (vae_dir / "flux2-vae.safetensors").write_bytes(b"vae")
+
+        comp_flux = models_manager.resolve_family_components("flux-2-klein-4b-nvfp4.safetensors")
+        self.assertTrue(comp_flux["ready"])
+        self.assertEqual(comp_flux["clip"], "qwen_3_4b_fp8_mixed.safetensors")
+        self.assertEqual(comp_flux["vae"], "flux2-vae.safetensors")
+
+        comp_zi = models_manager.resolve_family_components("z_image_turbo_int8_convrot.safetensors")
+        self.assertFalse(comp_zi["ready"])
+        self.assertEqual([m["filename"] for m in comp_zi["missing_components"]], ["ae.safetensors"])
+
+        # Optional pack skips already-installed shared encoder & enqueues remaining items with activate=False
+        mgr = models_manager.ModelDownloadManager()
+        enqueued = []
+        with mock.patch.object(mgr, "enqueue", side_effect=lambda **kw: enqueued.append(kw) or {"id": kw["catalog_id"], "status": "queued"}):
+            res = mgr.enqueue_pack("z_image_turbo", require_engine=False)
+        self.assertTrue(res["ok"])
+        self.assertEqual([e["catalog_id"] for e in enqueued], ["z_image_turbo_int8", "flux_ae_vae"])
+        self.assertTrue(all(e["activate"] is False for e in enqueued))
+

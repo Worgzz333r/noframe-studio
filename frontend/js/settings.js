@@ -1818,7 +1818,8 @@ function renderModelsTab(inv) {
         </div>
       `
       : '';
-    const generators = catalog.filter((item) => item.slot === 'unet');
+    const qwenItems = catalog.filter((item) => !item.family || item.family === 'qwen21');
+    const generators = qwenItems.filter((item) => item.slot === 'unet');
     const rows = renderCatalogRows(generators, comfyOptions.engineReady, comfyOptions.engineMissingTitle);
     const localSelection = slots.unet?.active_exists && !generators.some((item) => item.active);
     const localUnet = localSelection ? slots.unet.active : (!rows && slots.unet?.files?.[0]?.name);
@@ -1826,7 +1827,7 @@ function renderModelsTab(inv) {
     const components = ['unet', 'clip', 'vae']
       .filter((id) => slots[id])
       .map((id) =>
-        renderSlotCard(slots[id], id === 'unet' ? [] : catalog.filter((item) => item.slot === id), {
+        renderSlotCard(slots[id], id === 'unet' ? [] : qwenItems.filter((item) => item.slot === id), {
           ...comfyOptions,
           hiddenDiscoverCount: id === 'unet' ? 0 : hiddenCountFor(id),
         }),
@@ -1836,6 +1837,84 @@ function renderModelsTab(inv) {
     const emptyRow = modelsView === 'installed' && !rows && !localUnet
       ? renderMissingModelRow({ icon: 'unet', title: 'Qwen 2.1', target: comfyBox.id })
       : '';
+
+    // Optional model families (FLUX.2 Klein 4B, Z-Image-Turbo)
+    const families = Array.isArray(inv.families) ? inv.families : [];
+    const famReadiness = inv.family_readiness || {};
+    const optionalFams = families.filter((f) => f && f.group === 'comfy' && f.optional);
+    const optionalCardsHtml = optionalFams
+      .map((fam) => {
+        const fid = fam.id;
+        const fr = famReadiness[fid] || {};
+        const famUnetsAll = allCatalog.filter((i) => i.family === fid && i.slot === 'unet');
+        const famUnets = famUnetsAll.filter((i) => showInModelView(i.installed, findDownloadForCatalogItem(i)));
+        const compNames = [
+          ...((fam.components?.clip) || []).map((fn) => ({ slot: 'clip', filename: fn })),
+          ...((fam.components?.vae) || []).map((fn) => ({ slot: 'vae', filename: fn })),
+        ];
+        const compItems = compNames
+          .map(({ slot, filename }) => {
+            const ci = allCatalog.find((x) => x.slot === slot && x.filename.toLowerCase() === filename.toLowerCase());
+            const localOk = Boolean(ci?.installed) || Boolean((slots[slot]?.files || []).some((f) => f.filename.toLowerCase() === filename.toLowerCase()));
+            return { slot, filename, item: ci || null, installed: localOk };
+          });
+        const anyInstalledOrDl = famUnetsAll.some((i) => i.installed || ACTIVE_DL_STATUSES.has(findDownloadForCatalogItem(i)?.status));
+        if (modelsView === 'installed' && !anyInstalledOrDl) return '';
+
+        const isT2i = Array.isArray(fam.roles) && !fam.roles.includes('edit');
+        const roleLabel = isT2i
+          ? `T2I only · ${fam.defaults?.steps ?? 8} steps`
+          : `Edit + T2I · ${fam.defaults?.steps ?? 4} steps`;
+        const statusPill = fr.ready
+          ? `<span class="fs-model-mode-pill">Ready</span>`
+          : fr.unet_installed
+            ? `<span class="fs-model-mode-pill is-warn">Missing deps</span>`
+            : `<span class="fs-model-mode-pill is-t2i">${esc(roleLabel)}</span>`;
+
+        const packBtnId = fid === 'flux2_klein' ? 'flux2_klein_nvfp4' : fid === 'z_image_turbo' ? 'z_image_turbo' : '';
+        const packActionHtml =
+          packBtnId && !fr.ready && comfyDlAllowed && modelsView === 'discover'
+            ? `<button type="button" data-action="model-download-pack" data-pack="${esc(packBtnId)}" class="btn btn-sm btn-primary text-xs !h-7 btn-compact shrink-0">${fid === 'flux2_klein' ? 'Install Pack (NVFP4)' : 'Install Pack'}</button>`
+            : '';
+        const altPackHtml =
+          fid === 'flux2_klein' && !fr.ready && comfyDlAllowed && modelsView === 'discover'
+            ? `<button type="button" data-action="model-download-pack" data-pack="flux2_klein_fp8" class="btn btn-sm btn-secondary text-xs !h-7 btn-compact shrink-0">Install FP8</button>`
+            : '';
+
+        const compPillsHtml = compItems
+          .map((c) => {
+            if (c.installed) {
+              return `<span class="fs-family-comp-pill is-ok">✓ ${esc(c.filename)}</span>`;
+            }
+            const dlBtn = c.item && comfyDlAllowed && modelsView === 'discover'
+              ? ` <button type="button" data-action="model-download" data-catalog-id="${esc(c.item.id)}" class="fs-model-missing-link">Download</button>`
+              : '';
+            return `<span class="fs-family-comp-pill is-miss">! ${esc(c.filename)}${dlBtn}</span>`;
+          })
+          .join('');
+
+        const unetRowsHtml = renderCatalogRows(famUnets, comfyOptions.engineReady, 'Install ComfyUI first before downloading optional models');
+        return `
+          <div class="fs-family-card" data-family-card="${esc(fid)}">
+            <div class="fs-family-head">
+              <div class="min-w-0">
+                <div class="fs-family-title-row">
+                  <span class="fs-family-title">${esc(fam.name)}</span>
+                  ${statusPill}
+                  ${fr.ready ? `<span class="fs-model-source-pill">${esc(roleLabel)}</span>` : ''}
+                </div>
+                <div class="fs-family-desc">${esc(fam.description || '')}</div>
+              </div>
+              <div class="flex items-center gap-1.5 shrink-0">${packActionHtml}${altPackHtml}</div>
+            </div>
+            ${unetRowsHtml ? `<div class="fs-generator-list">${unetRowsHtml}</div>` : ''}
+            <div class="fs-family-comps">${compPillsHtml}</div>
+          </div>
+        `;
+      })
+      .filter(Boolean)
+      .join('');
+
     comfyBox.innerHTML = comfyNotice + `
       <div class="fs-generator-list">
         ${rows || emptyRow}
@@ -1845,6 +1924,7 @@ function renderModelsTab(inv) {
           <div class="space-y-2.5">${components}</div>
         </details>
       </div>
+      ${optionalCardsHtml ? `<div class="fs-optional-families">${optionalCardsHtml}</div>` : ''}
     `;
     comfyBox.querySelector('.fs-generator-advanced')?.addEventListener('toggle', (e) => {
       userAdvancedOpen.qwen = e.currentTarget.open;
@@ -3567,7 +3647,8 @@ export async function handleSettingsAction(action, el, ev) {
           : null;
         if (catItem?.slot) catalogSlotOverrides.delete(catItem.slot);
         const slotObj = catItem ? lastInventory?.slots?.[catItem.slot] : null;
-        const autoActivate = !(slotObj && slotObj.active_exists);
+        const isOptionalComfy = Boolean(catItem?.group === 'comfy' && catItem?.family && catItem.family !== 'qwen21');
+        const autoActivate = isOptionalComfy ? false : !(slotObj && slotObj.active_exists);
         const res = await apiFetch('/api/models/download', {
           method: 'POST',
           json: { catalog_id: catId, activate: autoActivate },
@@ -3583,6 +3664,37 @@ export async function handleSettingsAction(action, el, ev) {
         }
       } catch (err) {
         showToast(`Download failed: ${err.message}`, 'err', 4000);
+      } finally {
+        if (el) el.disabled = false;
+      }
+      return;
+    }
+    case 'model-download-pack': {
+      const pack = el?.dataset?.pack;
+      if (!pack) return;
+      if (el) el.disabled = true;
+      try {
+        const res = await apiFetch('/api/models/download-pack', {
+          method: 'POST',
+          json: { pack },
+        });
+        const dls = Array.isArray(res?.downloads) ? res.downloads : [];
+        let changed = false;
+        for (const d of dls) {
+          if (upsertDownload(d)) changed = true;
+        }
+        if (changed) {
+          renderDownloadsList();
+          if (lastInventory) renderModelsTab(lastInventory);
+        }
+        syncDownloadPolling();
+        if (dls.length) {
+          showToast(`Queued ${dls.length} download(s) for ${pack}`, 'info', 2600);
+        } else {
+          showToast('All files for this pack are already installed or queued', 'ok', 2400);
+        }
+      } catch (err) {
+        showToast(`Pack download failed: ${err.message}`, 'err', 4000);
       } finally {
         if (el) el.disabled = false;
       }
