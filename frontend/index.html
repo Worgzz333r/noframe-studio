@@ -1936,6 +1936,81 @@
               </div>
             </div>
 
+            <!-- Add Custom Model (URL / Local File) -->
+            <details id="set-models-add-box" class="fs-generator-advanced fs-model-add-card">
+              <summary>Add Model · Download from HTTPS URL or Import Local File</summary>
+              <div class="fs-model-add-body">
+                <div class="fs-model-add-top">
+                  <div class="fs-seg" id="model-add-mode-seg" role="group" aria-label="Add model mode">
+                    <button type="button" class="fs-seg-btn active" data-action="model-add-mode" data-mode="url">From URL</button>
+                    <button type="button" class="fs-seg-btn" data-action="model-add-mode" data-mode="import">Import Local File</button>
+                  </div>
+                  <select id="model-add-slot" class="fs-model-add-select" aria-label="Target model slot">
+                    <option value="unet">Diffusion UNET (models/diffusion_models)</option>
+                    <option value="clip">Text / Vision Encoder (models/text_encoders)</option>
+                    <option value="vae">VAE (models/vae)</option>
+                    <option value="upscaler">Upscaler (models/upscale_models)</option>
+                    <option value="llm_model">LLM Prompt Enhancer (llm/models)</option>
+                    <option value="llm_mmproj">Vision Projector MMProj (llm/models)</option>
+                  </select>
+                </div>
+
+                <div id="model-add-pane-url" class="fs-model-add-pane">
+                  <div class="fs-model-add-field">
+                    <label for="model-custom-url">Public HTTPS URL</label>
+                    <input type="url" id="model-custom-url" class="fs-model-add-input" placeholder="https://huggingface.co/... or https://modelscope.cn/... or direct https:// link">
+                  </div>
+                  <div class="fs-model-add-grid">
+                    <div class="fs-model-add-field">
+                      <label for="model-custom-filename">Filename (optional)</label>
+                      <input type="text" id="model-custom-filename" class="fs-model-add-input" placeholder="Auto-detected from URL">
+                    </div>
+                    <div class="fs-model-add-field">
+                      <label for="model-custom-sha256">SHA256 checksum (optional)</label>
+                      <input type="text" id="model-custom-sha256" class="fs-model-add-input" placeholder="64-char hex">
+                    </div>
+                  </div>
+                  <div class="fs-model-add-footer">
+                    <label class="fs-model-add-check">
+                      <input type="checkbox" id="model-custom-activate" checked>
+                      <span>Activate after download</span>
+                    </label>
+                    <button type="button" id="btn-model-custom-download" data-action="model-custom-download" class="btn btn-sm btn-primary text-xs !h-7 btn-compact">Download</button>
+                  </div>
+                </div>
+
+                <div id="model-add-pane-import" class="fs-model-add-pane hidden">
+                  <div class="fs-model-add-field">
+                    <label for="model-import-path">Local file path</label>
+                    <div class="fs-model-add-row">
+                      <input type="text" id="model-import-path" class="fs-model-add-input" placeholder="Select a .safetensors, .gguf, .pth, or .ckpt file on disk">
+                      <button type="button" data-action="model-import-browse" class="btn btn-sm btn-secondary text-xs !h-7 btn-compact">Browse…</button>
+                    </div>
+                  </div>
+                  <div class="fs-model-add-grid">
+                    <div class="fs-model-add-field">
+                      <label for="model-import-filename">Target filename (optional)</label>
+                      <input type="text" id="model-import-filename" class="fs-model-add-input" placeholder="Keep original filename">
+                    </div>
+                    <div class="fs-model-add-field">
+                      <label>Import mode</label>
+                      <div class="fs-seg" id="model-import-mode-seg" role="group" aria-label="Import mode">
+                        <button type="button" class="fs-seg-btn active" data-action="model-import-mode" data-mode="copy">Copy</button>
+                        <button type="button" class="fs-seg-btn" data-action="model-import-mode" data-mode="move">Move</button>
+                      </div>
+                    </div>
+                  </div>
+                  <div class="fs-model-add-footer">
+                    <label class="fs-model-add-check">
+                      <input type="checkbox" id="model-import-activate" checked>
+                      <span>Activate after import</span>
+                    </label>
+                    <button type="button" id="btn-model-import-submit" data-action="model-import-submit" class="btn btn-sm btn-primary text-xs !h-7 btn-compact">Import File</button>
+                  </div>
+                </div>
+              </div>
+            </details>
+
           </div>
         </section>
 

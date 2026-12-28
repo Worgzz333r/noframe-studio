@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""NoFrame Studio — Models inventory and resumable HuggingFace download API routes."""
+"""NoFrame Studio — Models inventory, local import, and resumable downloader API routes."""
 from __future__ import annotations
 
 import asyncio
@@ -17,6 +17,15 @@ class ModelDownloadBody(BaseModel):
     catalog_id: str | None = None
     custom_url: str | None = None
     slot: str | None = None
+    filename: str | None = None
+    sha256: str | None = None
+    activate: bool = True
+
+
+class ModelImportBody(BaseModel):
+    slot: str
+    source_path: str
+    mode: str = "copy"
     filename: str | None = None
     activate: bool = True
 
@@ -48,7 +57,8 @@ async def get_models_downloads():
 @router.post("/models/download")
 async def post_models_download(body: ModelDownloadBody):
     try:
-        slot = models_manager._CATALOG_BY_ID.get(body.catalog_id, {}).get("slot") or body.slot
+        cat_item = models_manager.get_catalog_item(body.catalog_id) or {}
+        slot = cat_item.get("slot") or body.slot
         grp = models_manager.MODEL_SLOTS.get(slot, {}).get("group")
         inst = env_installer.get_installer()
         allow_weights = (
@@ -61,6 +71,7 @@ async def post_models_download(body: ModelDownloadBody):
             custom_url=body.custom_url,
             slot=body.slot,
             filename=body.filename,
+            expected_sha256=body.sha256,
             activate=body.activate,
             require_engine=not allow_weights,
         )
@@ -71,6 +82,30 @@ async def post_models_download(body: ModelDownloadBody):
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=409)
     except ValueError as exc:
         return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+    except OSError as exc:
+        return JSONResponse({"ok": False, "error": "file_in_use", "message": str(exc)}, status_code=409)
+
+
+@router.post("/models/import")
+async def post_models_import(body: ModelImportBody):
+    try:
+        res = await asyncio.to_thread(
+            models_manager.import_local_model,
+            body.slot,
+            body.source_path,
+            mode=body.mode,
+            filename=body.filename,
+            activate=body.activate,
+        )
+        return res
+    except FileNotFoundError as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=404)
+    except models_manager.DownloadConflictError as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=409)
+    except ValueError as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=400)
+    except RuntimeError as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=409)
     except OSError as exc:
         return JSONResponse({"ok": False, "error": "file_in_use", "message": str(exc)}, status_code=409)
 

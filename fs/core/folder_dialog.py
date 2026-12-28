@@ -90,11 +90,70 @@ def pick_directory(initial_dir: str = "") -> str:
             pass
 
 
+def pick_file(initial_dir: str = "", exts_csv: str = "") -> str:
+    """Open a foreground Windows/Tk file picker and return normalized path (or empty string)."""
+    import tkinter as tk
+    from tkinter import filedialog
+
+    if sys.platform == "win32":
+        try:
+            ctypes.windll.shcore.SetProcessDpiAwareness(1)
+        except Exception:
+            try:
+                ctypes.windll.user32.SetProcessDPIAware()
+            except Exception:
+                pass
+
+    initial = os.path.normpath(initial_dir) if initial_dir and os.path.isdir(initial_dir) else os.getcwd()
+    exts = [e.strip().lower() for e in (exts_csv or "").split(",") if e.strip().startswith(".")]
+    filetypes: list[tuple[str, str]] = []
+    if exts:
+        patterns = " ".join(f"*{e}" for e in exts)
+        filetypes.append(("Supported model files", patterns))
+    filetypes.append(("All files", "*.*"))
+
+    r = tk.Tk()
+    try:
+        r.overrideredirect(True)
+        r.geometry("1x1+0+0")
+        try:
+            r.attributes("-alpha", 0.0)
+        except Exception:
+            pass
+        r.attributes("-topmost", True)
+        r.deiconify()
+        r.lift()
+        r.update()
+        if sys.platform == "win32":
+            u32 = ctypes.WinDLL("user32")
+            u32.GetParent.argtypes = (ctypes.c_void_p,)
+            u32.GetParent.restype = ctypes.c_void_p
+            hwnd = u32.GetParent(r.winfo_id()) or r.winfo_id()
+            _force_foreground(hwnd)
+        picked = filedialog.askopenfilename(
+            parent=r,
+            initialdir=initial,
+            title="Select Model File",
+            filetypes=filetypes,
+        )
+        return os.path.normpath(picked) if picked else ""
+    finally:
+        try:
+            r.destroy()
+        except Exception:
+            pass
+
+
 if __name__ == "__main__":
     if sys.stdout and hasattr(sys.stdout, "reconfigure"):
         try:
             sys.stdout.reconfigure(encoding="utf-8", errors="replace")
         except (ValueError, OSError):
             pass
-    arg_dir = sys.argv[1] if len(sys.argv) > 1 else ""
-    print(pick_directory(arg_dir), end="", flush=True)
+    if len(sys.argv) >= 2 and sys.argv[1] == "--file":
+        arg_dir = sys.argv[2] if len(sys.argv) > 2 else ""
+        arg_exts = sys.argv[3] if len(sys.argv) > 3 else ""
+        print(pick_file(arg_dir, arg_exts), end="", flush=True)
+    else:
+        arg_dir = sys.argv[1] if len(sys.argv) > 1 else ""
+        print(pick_directory(arg_dir), end="", flush=True)

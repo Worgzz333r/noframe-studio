@@ -97,9 +97,11 @@ def _list_available_models(online_choices: list[str] | None = None) -> tuple[lis
     ]
     matched_active = ""
     if active_unet:
-        for f in entries:
+        for idx, f in enumerate(entries):
             if models_manager._matches_active(f["name"], f["path"], active_unet):
                 matched_active = f["name"]
+                if idx > 0:
+                    models.insert(0, models.pop(idx))
                 break
         if not matched_active:
             models.insert(0, {"id": active_unet, "label": _label_for_unet(active_unet), "installed": False})

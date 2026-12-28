@@ -1534,12 +1534,14 @@ function renderCatalogRows(catalogItems, engineReady, engineMissingTitle) {
       const inlineProgressHtml = renderInlineDlProgress(item.id, dl);
 
       if (item.slot === 'unet') {
+        const srcLabels = Array.isArray(item.source_labels) && item.source_labels.length ? item.source_labels : [];
+        const srcShort = srcLabels.map((l) => (l === 'Hugging Face' ? 'HF' : l)).join(' · ');
         return renderFlatModelRow({
           iconSvg: MODEL_ICONS.unet,
           muted: !item.installed && !item.active,
           title: item.display_name || item.name,
           subtitle: `${item.variant || item.badge} · Generation & editing`,
-          specs: [item.precision || '', `${item.size_gb} GB`, item.vram_gb ? `${item.vram_gb} GB+ VRAM` : ''],
+          specs: [item.precision || '', `${item.size_gb} GB`, item.vram_gb ? `${item.vram_gb} GB+ VRAM` : '', srcShort],
           pageUrl: item.page_url,
           actionHtml,
           inlineProgressHtml,
@@ -1548,6 +1550,10 @@ function renderCatalogRows(catalogItems, engineReady, engineMissingTitle) {
 
       const rawBadge = String(item.badge || '').trim();
       const showBadge = rawBadge && !/^(optional|required)$/i.test(rawBadge) && !item.active;
+      const srcLabels = Array.isArray(item.source_labels) ? item.source_labels : [];
+      const srcPillsHtml = srcLabels
+        .map((l) => `<span class="fs-model-source-pill">${esc(l === 'Hugging Face' ? 'HF' : l)}</span>`)
+        .join('');
       return `
         <div class="fs-model-cat-row">
           <div class="fs-model-cat-main">
@@ -1555,6 +1561,7 @@ function renderCatalogRows(catalogItems, engineReady, engineMissingTitle) {
               <div class="fs-model-cat-top">
                 <span class="text-xs font-medium text-[var(--fs-text-hi)]">${esc(item.name)}</span>
                 ${showBadge ? `<span class="fs-model-badge">${esc(rawBadge)}</span>` : ''}
+                ${srcPillsHtml}
                 <span class="text-[10.5px] font-mono text-[var(--fs-mut)]">${esc(item.size_gb)} GB</span>
               </div>
               <div class="text-[11px] text-[var(--fs-mut)] mt-0.5">${esc(item.description)}</div>
@@ -1598,7 +1605,7 @@ function renderSlotCard(slot, catalogItems, { engineReady = true, engineMissingT
   const toggleHtml = catalogItems.length
     ? `
       <button type="button" data-action="model-toggle-catalog" data-slot="${esc(slot.id)}" data-open="${showCatalog ? '1' : '0'}" aria-expanded="${showCatalog ? 'true' : 'false'}" class="fs-model-cat-toggle">
-        <span>${showCatalog ? 'Hide HuggingFace options' : `Available downloads & variants (${catalogItems.length})`}</span>
+        <span>${showCatalog ? 'Hide catalog options' : `Available downloads & variants (${catalogItems.length})`}</span>
       </button>
     `
     : '';
@@ -3189,6 +3196,119 @@ export async function handleSettingsAction(action, el, ev) {
       const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
       section.scrollIntoView({ behavior: reducedMotion ? 'instant' : 'smooth', block: 'center' });
       setTimeout(() => section.classList.remove('is-highlighted'), 3000);
+      return;
+    }
+    case 'model-add-mode': {
+      const mode = el.dataset.mode === 'import' ? 'import' : 'url';
+      document.querySelectorAll('#model-add-mode-seg .fs-seg-btn').forEach((b) => {
+        b.classList.toggle('active', b.dataset.mode === mode);
+      });
+      document.getElementById('model-add-pane-url')?.classList.toggle('hidden', mode !== 'url');
+      document.getElementById('model-add-pane-import')?.classList.toggle('hidden', mode !== 'import');
+      return;
+    }
+    case 'model-import-mode': {
+      const mode = el.dataset.mode === 'move' ? 'move' : 'copy';
+      document.querySelectorAll('#model-import-mode-seg .fs-seg-btn').forEach((b) => {
+        b.classList.toggle('active', b.dataset.mode === mode);
+      });
+      return;
+    }
+    case 'model-custom-download': {
+      const slot = document.getElementById('model-add-slot')?.value || 'unet';
+      const customUrl = (document.getElementById('model-custom-url')?.value || '').trim();
+      const filename = (document.getElementById('model-custom-filename')?.value || '').trim() || undefined;
+      const sha256 = (document.getElementById('model-custom-sha256')?.value || '').trim() || undefined;
+      const activate = Boolean(document.getElementById('model-custom-activate')?.checked);
+      if (!customUrl) {
+        showToast('Enter a public HTTPS URL to download', 'warn', 2600);
+        return;
+      }
+      el.disabled = true;
+      try {
+        const res = await apiFetch('/api/models/download', {
+          method: 'POST',
+          body: { custom_url: customUrl, slot, filename, sha256, activate },
+        });
+        if (res?.download) {
+          upsertDownload(res.download);
+          renderDownloadsList();
+          syncDownloadPolling();
+          showToast(`Queued download: ${res.download.filename || slot}`, 'ok', 2800);
+          const urlEl = document.getElementById('model-custom-url');
+          const fnEl = document.getElementById('model-custom-filename');
+          const shaEl = document.getElementById('model-custom-sha256');
+          if (urlEl) urlEl.value = '';
+          if (fnEl) fnEl.value = '';
+          if (shaEl) shaEl.value = '';
+        }
+      } catch (err) {
+        showToast(err?.message || 'Failed to queue custom download', 'err', 4000);
+      } finally {
+        el.disabled = false;
+      }
+      return;
+    }
+    case 'model-import-browse': {
+      const slot = document.getElementById('model-add-slot')?.value || 'unet';
+      el.disabled = true;
+      try {
+        const res = await apiFetch('/api/system/browse-file', {
+          method: 'POST',
+          body: { slot },
+        });
+        if (res?.ok && res.path) {
+          const pathEl = document.getElementById('model-import-path');
+          if (pathEl) pathEl.value = res.path;
+        }
+      } catch (err) {
+        showToast(err?.message || 'Could not open file picker', 'err', 3200);
+      } finally {
+        el.disabled = false;
+      }
+      return;
+    }
+    case 'model-import-submit': {
+      const slot = document.getElementById('model-add-slot')?.value || 'unet';
+      const sourcePath = (document.getElementById('model-import-path')?.value || '').trim();
+      const filename = (document.getElementById('model-import-filename')?.value || '').trim() || undefined;
+      const activate = Boolean(document.getElementById('model-import-activate')?.checked);
+      const activeModeBtn = document.querySelector('#model-import-mode-seg .fs-seg-btn.active');
+      const mode = activeModeBtn?.dataset.mode === 'move' ? 'move' : 'copy';
+      if (!sourcePath) {
+        showToast('Select a local model file first', 'warn', 2600);
+        return;
+      }
+      el.disabled = true;
+      try {
+        const res = await apiFetch('/api/models/import', {
+          method: 'POST',
+          body: { slot, source_path: sourcePath, mode, filename, activate },
+        });
+        if (res?.ok) {
+          showToast(
+            `${res.filename} imported (${mode === 'move' ? 'moved' : 'copied'})${res.activated ? ' & activated' : ''}`,
+            'ok',
+            3200,
+          );
+          const pathEl = document.getElementById('model-import-path');
+          const fnEl = document.getElementById('model-import-filename');
+          if (pathEl) pathEl.value = '';
+          if (fnEl) fnEl.value = '';
+          if (res.activated) {
+            const grp = ['llm_model', 'llm_mmproj'].includes(slot) ? 'llm' : 'comfy';
+            if (grp === 'llm' && state.system?.llm_online) pendingRestartServices.llm = true;
+            if (grp === 'comfy' && state.system?.comfy_online) pendingRestartServices.comfy = true;
+          }
+          await loadModelsInventory({ force: true });
+          loadPreflight({ autoExpandOnIssue: false, force: true });
+          if (slot === 'unet') refreshEditorModels?.();
+        }
+      } catch (err) {
+        showToast(err?.message || 'Model import failed', 'err', 4200);
+      } finally {
+        el.disabled = false;
+      }
       return;
     }
     case 'transfer-toggle': return transferOpen(byId('transfer-popover').classList.contains('hidden'));

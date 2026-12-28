@@ -714,6 +714,11 @@ class BrowseDirBody(BaseModel):
     initial_dir: str | None = None
 
 
+class BrowseFileBody(BaseModel):
+    initial_dir: str | None = None
+    slot: str | None = None
+
+
 @router.post("/system/browse-dir")
 def post_browse_dir(body: BrowseDirBody):
     if not _BROWSE_LOCK.acquire(blocking=False):
@@ -723,6 +728,30 @@ def post_browse_dir(body: BrowseDirBody):
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
         out = subprocess.check_output(
             [sys.executable, "-X", "utf8", "-m", "fs.core.folder_dialog", initial],
+            cwd=str(config.ROOT_DIR),
+            timeout=120,
+            creationflags=flags,
+            text=True,
+            encoding="utf-8",
+        )
+        return {"ok": True, "path": out.strip()}
+    except Exception as exc:
+        return JSONResponse({"ok": False, "error": str(exc)}, status_code=500)
+    finally:
+        _BROWSE_LOCK.release()
+
+
+@router.post("/system/browse-file")
+def post_browse_file(body: BrowseFileBody):
+    if not _BROWSE_LOCK.acquire(blocking=False):
+        return JSONResponse({"ok": False, "error": "dialog_already_open"}, status_code=409)
+    try:
+        initial = _resolve_existing_browse_dir(body.initial_dir)
+        slot_def = models_manager.MODEL_SLOTS.get((body.slot or "").strip())
+        exts_csv = ",".join(slot_def["exts"]) if slot_def else ".safetensors,.gguf,.ckpt,.pth,.pt,.bin"
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
+        out = subprocess.check_output(
+            [sys.executable, "-X", "utf8", "-m", "fs.core.folder_dialog", "--file", initial, exts_csv],
             cwd=str(config.ROOT_DIR),
             timeout=120,
             creationflags=flags,

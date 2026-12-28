@@ -1,0 +1,256 @@
+{
+  "version": 1,
+  "families": [
+    {
+      "id": "qwen21",
+      "name": "Qwen Image 2.1",
+      "group": "comfy",
+      "section": "comfy",
+      "roles": ["t2i", "edit"],
+      "enabled": true,
+      "slots": ["unet", "clip", "vae"],
+      "required_slots": ["unet", "clip", "vae"],
+      "description": "Uncensored instruction-based editing and text-to-image (default Studio workflow)."
+    },
+    {
+      "id": "qwen3vl_enhancer",
+      "name": "AI Prompt Enhancer",
+      "group": "llm",
+      "section": "llm",
+      "roles": ["enhance"],
+      "enabled": true,
+      "slots": ["llm_model", "llm_mmproj"],
+      "required_slots": ["llm_model", "llm_mmproj"],
+      "description": "Local Qwen3-VL 4B sidecar for multilingual prompt rewriting and vision."
+    },
+    {
+      "id": "tools",
+      "name": "Tools · Upscaler & Magic Wand",
+      "group": "comfy",
+      "section": "tools",
+      "roles": ["upscale", "segment"],
+      "enabled": true,
+      "slots": ["upscaler"],
+      "required_slots": [],
+      "description": "Optional upscaler and CPU segmentation tools."
+    }
+  ],
+  "items": [
+    {
+      "id": "qwen21_uc_int8",
+      "family": "qwen21",
+      "slot": "unet",
+      "group": "comfy",
+      "name": "Qwen 2.1 Uncensored (INT8 ConvRot)",
+      "display_name": "Qwen Image 2.1 UC",
+      "variant": "Uncensored",
+      "precision": "INT8",
+      "format": "safetensors",
+      "vram_gb": 8,
+      "gpu_arch": "any",
+      "license": "Community",
+      "gated": false,
+      "filename": "qwen-image-2.1-UC-int8_convrot.safetensors",
+      "size_gb": 6.8,
+      "sha256": "",
+      "badge": "Uncensored · 8 GB+",
+      "description": "Uncensored community INT8 ConvRot build for Qwen Image 2.1 editing.",
+      "page_url": "https://huggingface.co/KasugaiSakura/Qwen-Image-2.1-Uncensored-Abenzerps-GGUF",
+      "sources": [
+        {
+          "label": "Hugging Face",
+          "url": "https://huggingface.co/KasugaiSakura/Qwen-Image-2.1-Uncensored-Abenzerps-GGUF/resolve/main/qwen-image-2.1-UC-int8_convrot.safetensors"
+        }
+      ]
+    },
+    {
+      "id": "qwen21_official_int8",
+      "family": "qwen21",
+      "slot": "unet",
+      "group": "comfy",
+      "name": "Qwen 2.1 Official (INT8 ConvRot)",
+      "display_name": "Qwen Image 2.1 Official",
+      "variant": "Official release",
+      "precision": "INT8",
+      "format": "safetensors",
+      "vram_gb": 8,
+      "gpu_arch": "any",
+      "license": "Apache-2.0",
+      "gated": false,
+      "filename": "qwen_image_2.1_int8_convrot.safetensors",
+      "size_gb": 6.8,
+      "sha256": "",
+      "badge": "Official · 8 GB+",
+      "description": "Official Comfy-Org INT8 ConvRot quantized diffusion model.",
+      "page_url": "https://huggingface.co/Comfy-Org/Qwen-Image-2.1",
+      "sources": [
+        {
+          "label": "Hugging Face",
+          "url": "https://huggingface.co/Comfy-Org/Qwen-Image-2.1/resolve/main/diffusion_models/qwen_image_2.1_int8_convrot.safetensors"
+        }
+      ]
+    },
+    {
+      "id": "qwen3vl_8b_w4a8",
+      "family": "qwen21",
+      "slot": "clip",
+      "group": "comfy",
+      "name": "Qwen3-VL 8B Encoder (W4A8)",
+      "format": "safetensors",
+      "gpu_arch": "any",
+      "license": "Apache-2.0",
+      "gated": false,
+      "filename": "qwen3vl_8b_w4a8.safetensors",
+      "size_gb": 5.9,
+      "sha256": "",
+      "badge": "Recommended · 8 GB+",
+      "description": "Compact W4A8 text/vision encoder for 8 GB+ GPUs.",
+      "page_url": "https://huggingface.co/Comfy-Org/Qwen-Image-2.1",
+      "sources": [
+        {
+          "label": "Hugging Face",
+          "url": "https://huggingface.co/Comfy-Org/Qwen-Image-2.1/resolve/main/text_encoders/qwen3vl_8b_w4a8.safetensors"
+        }
+      ]
+    },
+    {
+      "id": "qwen3vl_8b_int8",
+      "family": "qwen21",
+      "slot": "clip",
+      "group": "comfy",
+      "name": "Qwen3-VL 8B Encoder (INT8)",
+      "format": "safetensors",
+      "gpu_arch": "any",
+      "license": "Apache-2.0",
+      "gated": false,
+      "filename": "qwen3vl_8b_int8_convrot.safetensors",
+      "size_gb": 8.7,
+      "sha256": "",
+      "badge": "12 GB+ VRAM",
+      "description": "Higher-precision INT8 encoder for 12 GB+ GPUs.",
+      "page_url": "https://huggingface.co/Comfy-Org/Qwen-Image-2.1",
+      "sources": [
+        {
+          "label": "Hugging Face",
+          "url": "https://huggingface.co/Comfy-Org/Qwen-Image-2.1/resolve/main/text_encoders/qwen3vl_8b_int8_convrot.safetensors"
+        }
+      ]
+    },
+    {
+      "id": "qwen21_vae_bf16",
+      "family": "qwen21",
+      "slot": "vae",
+      "group": "comfy",
+      "name": "Qwen 2.1 VAE (BF16)",
+      "format": "safetensors",
+      "gpu_arch": "any",
+      "license": "Apache-2.0",
+      "gated": false,
+      "filename": "qwen_image_2.1_vae_bf16.safetensors",
+      "size_gb": 0.63,
+      "sha256": "",
+      "badge": "Required",
+      "description": "Official Qwen Image 2.1 BF16 variational autoencoder.",
+      "page_url": "https://huggingface.co/Comfy-Org/Qwen-Image-2.1",
+      "sources": [
+        {
+          "label": "Hugging Face",
+          "url": "https://huggingface.co/Comfy-Org/Qwen-Image-2.1/resolve/main/vae/qwen_image_2.1_vae_bf16.safetensors"
+        }
+      ]
+    },
+    {
+      "id": "ultrasharp_4x",
+      "family": "tools",
+      "slot": "upscaler",
+      "group": "comfy",
+      "name": "4x-UltraSharp",
+      "format": "pth",
+      "gpu_arch": "any",
+      "license": "Community",
+      "gated": false,
+      "filename": "4x-UltraSharp.pth",
+      "size_gb": 0.06,
+      "sha256": "",
+      "badge": "Optional",
+      "description": "ESRGAN detail upscaler used when 4x-UltraSharp upscale is selected.",
+      "page_url": "https://huggingface.co/Kim2091/UltraSharp",
+      "sources": [
+        {
+          "label": "Hugging Face",
+          "url": "https://huggingface.co/Kim2091/UltraSharp/resolve/main/4x-UltraSharp.pth"
+        }
+      ]
+    },
+    {
+      "id": "huihui_qwen3vl_4b_ablit_q4",
+      "family": "qwen3vl_enhancer",
+      "slot": "llm_model",
+      "group": "llm",
+      "name": "Huihui Qwen3-VL 4B Abliterated (Q4_K_M)",
+      "format": "gguf",
+      "gpu_arch": "any",
+      "license": "Community",
+      "gated": false,
+      "filename": "Huihui-Qwen3-VL-4B-Instruct-abliterated-Q4_K_M.gguf",
+      "size_gb": 2.3,
+      "sha256": "",
+      "badge": "Recommended · Uncensored",
+      "description": "Abliterated Qwen3-VL 4B prompt enhancer without safety refusals.",
+      "page_url": "https://huggingface.co/noctrex/Huihui-Qwen3-VL-4B-Instruct-abliterated-GGUF",
+      "sources": [
+        {
+          "label": "Hugging Face",
+          "url": "https://huggingface.co/noctrex/Huihui-Qwen3-VL-4B-Instruct-abliterated-GGUF/resolve/main/Huihui-Qwen3-VL-4B-Instruct-abliterated-Q4_K_M.gguf"
+        }
+      ]
+    },
+    {
+      "id": "stock_qwen3vl_4b_q4",
+      "family": "qwen3vl_enhancer",
+      "slot": "llm_model",
+      "group": "llm",
+      "name": "Qwen3-VL 4B Official (Q4_K_M)",
+      "format": "gguf",
+      "gpu_arch": "any",
+      "license": "Apache-2.0",
+      "gated": false,
+      "filename": "Qwen3VL-4B-Instruct-Q4_K_M.gguf",
+      "aliases": ["Qwen3-VL-4B-Q4_K_M.gguf"],
+      "size_gb": 2.3,
+      "sha256": "",
+      "badge": "Official",
+      "description": "Official Qwen3-VL 4B Instruct GGUF (may refuse NSFW prompts).",
+      "page_url": "https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct-GGUF",
+      "sources": [
+        {
+          "label": "Hugging Face",
+          "url": "https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct-GGUF/resolve/main/Qwen3VL-4B-Instruct-Q4_K_M.gguf"
+        }
+      ]
+    },
+    {
+      "id": "qwen3vl_4b_mmproj_f16",
+      "family": "qwen3vl_enhancer",
+      "slot": "llm_mmproj",
+      "group": "llm",
+      "name": "Qwen3-VL 4B Vision MMProj (F16)",
+      "format": "gguf",
+      "gpu_arch": "any",
+      "license": "Apache-2.0",
+      "gated": false,
+      "filename": "mmproj-F16.gguf",
+      "size_gb": 0.78,
+      "sha256": "",
+      "badge": "Required for Vision",
+      "description": "Multimodal vision projector required by Qwen3-VL 4B in llama-server.",
+      "page_url": "https://huggingface.co/noctrex/Huihui-Qwen3-VL-4B-Instruct-abliterated-GGUF",
+      "sources": [
+        {
+          "label": "Hugging Face",
+          "url": "https://huggingface.co/noctrex/Huihui-Qwen3-VL-4B-Instruct-abliterated-GGUF/resolve/main/mmproj-F16.gguf"
+        }
+      ]
+    }
+  ]
+}

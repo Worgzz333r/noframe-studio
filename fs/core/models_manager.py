@@ -7,6 +7,8 @@ import ctypes
 import errno
 import hashlib
 import http.client
+import ipaddress
+import json
 import os
 import re
 import shutil
@@ -37,6 +39,9 @@ except Exception:  # pragma: no cover
     psutil = None  # type: ignore[assignment]
 
 _ALLOWED_HF_HOSTS = {"huggingface.co", "www.huggingface.co", "hf.co"}
+_ALLOWED_CIVITAI_HOSTS = {"civitai.com", "www.civitai.com"}
+CATALOG_PATH = config.ROOT_DIR / "fs" / "data" / "model_catalog.json"
+USER_MODELS_PATH = config.ROOT_DIR / "user_models.json"
 _MIN_FREE_BUFFER_BYTES = 100 * 1024 * 1024  # 100 MB safety buffer
 _CHUNK_BYTES = 256 * 1024
 _WRITE_BUFFER_BYTES = 4 * 1024 * 1024
@@ -156,127 +161,162 @@ MODEL_SLOTS: dict[str, dict[str, Any]] = {
     },
 }
 
-MODEL_CATALOG: list[dict[str, Any]] = [
-    {
-        "id": "qwen21_uc_int8",
-        "slot": "unet",
-        "group": "comfy",
-        "name": "Qwen 2.1 Uncensored (INT8 ConvRot)",
-        "display_name": "Qwen Image 2.1 UC",
-        "variant": "Uncensored",
-        "precision": "INT8",
-        "vram_gb": 8,
-        "filename": "qwen-image-2.1-UC-int8_convrot.safetensors",
-        "size_gb": 6.8,
-        "badge": "Uncensored · 8 GB+",
-        "description": "Uncensored community INT8 ConvRot build for Qwen Image 2.1 editing.",
-        "url": "https://huggingface.co/KasugaiSakura/Qwen-Image-2.1-Uncensored-Abenzerps-GGUF/resolve/main/qwen-image-2.1-UC-int8_convrot.safetensors",
-        "page_url": "https://huggingface.co/KasugaiSakura/Qwen-Image-2.1-Uncensored-Abenzerps-GGUF",
-    },
-    {
-        "id": "qwen21_official_int8",
-        "slot": "unet",
-        "group": "comfy",
-        "name": "Qwen 2.1 Official (INT8 ConvRot)",
-        "display_name": "Qwen Image 2.1 Official",
-        "variant": "Official release",
-        "precision": "INT8",
-        "vram_gb": 8,
-        "filename": "qwen_image_2.1_int8_convrot.safetensors",
-        "size_gb": 6.8,
-        "badge": "Official · 8 GB+",
-        "description": "Official Comfy-Org INT8 ConvRot quantized diffusion model.",
-        "url": "https://huggingface.co/Comfy-Org/Qwen-Image-2.1/resolve/main/diffusion_models/qwen_image_2.1_int8_convrot.safetensors",
-        "page_url": "https://huggingface.co/Comfy-Org/Qwen-Image-2.1",
-    },
-    {
-        "id": "qwen3vl_8b_w4a8",
-        "slot": "clip",
-        "group": "comfy",
-        "name": "Qwen3-VL 8B Encoder (W4A8)",
-        "filename": "qwen3vl_8b_w4a8.safetensors",
-        "size_gb": 5.9,
-        "badge": "Recommended · 8 GB+",
-        "description": "Compact W4A8 text/vision encoder for 8 GB+ GPUs.",
-        "url": "https://huggingface.co/Comfy-Org/Qwen-Image-2.1/resolve/main/text_encoders/qwen3vl_8b_w4a8.safetensors",
-        "page_url": "https://huggingface.co/Comfy-Org/Qwen-Image-2.1",
-    },
-    {
-        "id": "qwen3vl_8b_int8",
-        "slot": "clip",
-        "group": "comfy",
-        "name": "Qwen3-VL 8B Encoder (INT8)",
-        "filename": "qwen3vl_8b_int8_convrot.safetensors",
-        "size_gb": 8.7,
-        "badge": "12 GB+ VRAM",
-        "description": "Higher-precision INT8 encoder for 12 GB+ GPUs.",
-        "url": "https://huggingface.co/Comfy-Org/Qwen-Image-2.1/resolve/main/text_encoders/qwen3vl_8b_int8_convrot.safetensors",
-        "page_url": "https://huggingface.co/Comfy-Org/Qwen-Image-2.1",
-    },
-    {
-        "id": "qwen21_vae_bf16",
-        "slot": "vae",
-        "group": "comfy",
-        "name": "Qwen 2.1 VAE (BF16)",
-        "filename": "qwen_image_2.1_vae_bf16.safetensors",
-        "size_gb": 0.63,
-        "badge": "Required",
-        "description": "Official Qwen Image 2.1 BF16 variational autoencoder.",
-        "url": "https://huggingface.co/Comfy-Org/Qwen-Image-2.1/resolve/main/vae/qwen_image_2.1_vae_bf16.safetensors",
-        "page_url": "https://huggingface.co/Comfy-Org/Qwen-Image-2.1",
-    },
-    {
-        "id": "ultrasharp_4x",
-        "slot": "upscaler",
-        "group": "comfy",
-        "name": "4x-UltraSharp",
-        "filename": "4x-UltraSharp.pth",
-        "size_gb": 0.06,
-        "badge": "Optional",
-        "description": "ESRGAN detail upscaler used when 4x-UltraSharp upscale is selected.",
-        "url": "https://huggingface.co/Kim2091/UltraSharp/resolve/main/4x-UltraSharp.pth",
-        "page_url": "https://huggingface.co/Kim2091/UltraSharp",
-    },
-    {
-        "id": "huihui_qwen3vl_4b_ablit_q4",
-        "slot": "llm_model",
-        "group": "llm",
-        "name": "Huihui Qwen3-VL 4B Abliterated (Q4_K_M)",
-        "filename": "Huihui-Qwen3-VL-4B-Instruct-abliterated-Q4_K_M.gguf",
-        "size_gb": 2.3,
-        "badge": "Recommended · Uncensored",
-        "description": "Abliterated Qwen3-VL 4B prompt enhancer without safety refusals.",
-        "url": "https://huggingface.co/noctrex/Huihui-Qwen3-VL-4B-Instruct-abliterated-GGUF/resolve/main/Huihui-Qwen3-VL-4B-Instruct-abliterated-Q4_K_M.gguf",
-        "page_url": "https://huggingface.co/noctrex/Huihui-Qwen3-VL-4B-Instruct-abliterated-GGUF",
-    },
-    {
-        "id": "stock_qwen3vl_4b_q4",
-        "slot": "llm_model",
-        "group": "llm",
-        "name": "Qwen3-VL 4B Official (Q4_K_M)",
-        "filename": "Qwen3VL-4B-Instruct-Q4_K_M.gguf",
-        "aliases": ("Qwen3-VL-4B-Q4_K_M.gguf",),
-        "size_gb": 2.3,
-        "badge": "Official",
-        "description": "Official Qwen3-VL 4B Instruct GGUF (may refuse NSFW prompts).",
-        "url": "https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct-GGUF/resolve/main/Qwen3VL-4B-Instruct-Q4_K_M.gguf",
-        "page_url": "https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct-GGUF",
-    },
-    {
-        "id": "qwen3vl_4b_mmproj_f16",
-        "slot": "llm_mmproj",
-        "group": "llm",
-        "name": "Qwen3-VL 4B Vision MMProj (F16)",
-        "filename": "mmproj-F16.gguf",
-        "size_gb": 0.78,
-        "badge": "Required for Vision",
-        "description": "Multimodal vision projector required by Qwen3-VL 4B in llama-server.",
-        "url": "https://huggingface.co/noctrex/Huihui-Qwen3-VL-4B-Instruct-abliterated-GGUF/resolve/main/mmproj-F16.gguf",
-        "page_url": "https://huggingface.co/noctrex/Huihui-Qwen3-VL-4B-Instruct-abliterated-GGUF",
-    },
-]
+def _infer_source_label(url: str) -> str:
+    host = (urlparse(str(url or "")).hostname or "").lower()
+    if host in _ALLOWED_HF_HOSTS:
+        return "Hugging Face"
+    if host == "modelscope.cn" or host.endswith(".modelscope.cn") or host == "modelscope.ai" or host.endswith(".modelscope.ai"):
+        return "ModelScope"
+    if host in _ALLOWED_CIVITAI_HOSTS:
+        return "Civitai"
+    return host or "Custom"
 
+
+def _normalize_catalog_sources(raw_item: dict[str, Any]) -> list[dict[str, str]]:
+    out: list[dict[str, str]] = []
+    raw_sources = raw_item.get("sources")
+    if isinstance(raw_sources, list):
+        for entry in raw_sources:
+            if isinstance(entry, str) and entry.strip():
+                u = entry.strip()
+                out.append({"label": _infer_source_label(u), "url": u})
+            elif isinstance(entry, dict) and str(entry.get("url") or "").strip():
+                u = str(entry["url"]).strip()
+                lbl = str(entry.get("label") or "").strip() or _infer_source_label(u)
+                out.append({"label": lbl, "url": u})
+    if not out and str(raw_item.get("url") or "").strip():
+        u = str(raw_item["url"]).strip()
+        out.append({"label": _infer_source_label(u), "url": u})
+    return out
+
+
+def _normalize_catalog_item(raw: dict[str, Any], *, user_defined: bool = False) -> dict[str, Any] | None:
+    if not isinstance(raw, dict):
+        return None
+    cid = str(raw.get("id") or "").strip()
+    slot_id = str(raw.get("slot") or "").strip()
+    filename = str(raw.get("filename") or "").strip()
+    if not cid or slot_id not in MODEL_SLOTS or not filename:
+        return None
+    sources = _normalize_catalog_sources(raw)
+    if not sources:
+        return None
+    slot_def = MODEL_SLOTS[slot_id]
+    aliases_raw = raw.get("aliases") or ()
+    aliases = tuple(str(a) for a in aliases_raw if str(a).strip()) if isinstance(aliases_raw, (list, tuple)) else ()
+    item: dict[str, Any] = {
+        **raw,
+        "id": cid,
+        "slot": slot_id,
+        "group": str(raw.get("group") or slot_def["group"]),
+        "name": str(raw.get("name") or filename),
+        "filename": filename,
+        "aliases": aliases,
+        "sources": sources,
+        "source_labels": list(dict.fromkeys(s["label"] for s in sources)),
+        "url": sources[0]["url"],
+        "sha256": str(raw.get("sha256") or "").strip().lower(),
+        "gated": bool(raw.get("gated", False)),
+        "user_defined": bool(user_defined or raw.get("user_defined", False)),
+    }
+    return item
+
+
+def load_catalog_data() -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Load declarative model catalog JSON and merge optional user_models.json overrides."""
+    families_by_id: dict[str, dict[str, Any]] = {}
+    items_by_id: dict[str, dict[str, Any]] = {}
+
+    if CATALOG_PATH.is_file():
+        try:
+            data = json.loads(CATALOG_PATH.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                for fam in data.get("families") or []:
+                    if isinstance(fam, dict) and str(fam.get("id") or "").strip():
+                        fid = str(fam["id"]).strip()
+                        families_by_id[fid] = dict(fam, id=fid)
+                for raw_item in data.get("items") or []:
+                    norm = _normalize_catalog_item(raw_item, user_defined=False)
+                    if norm is not None:
+                        items_by_id[norm["id"]] = norm
+        except Exception as exc:
+            _log_dl(f"Failed to load {CATALOG_PATH}: {exc}")
+
+    if USER_MODELS_PATH.is_file():
+        try:
+            udata = json.loads(USER_MODELS_PATH.read_text(encoding="utf-8"))
+            if isinstance(udata, dict):
+                for fam in udata.get("families") or []:
+                    if isinstance(fam, dict) and str(fam.get("id") or "").strip():
+                        fid = str(fam["id"]).strip()
+                        base_fam = dict(families_by_id.get(fid) or {})
+                        base_fam.update(fam)
+                        base_fam["id"] = fid
+                        base_fam["user_defined"] = True
+                        families_by_id[fid] = base_fam
+                for raw_item in udata.get("items") or []:
+                    norm = _normalize_catalog_item(raw_item, user_defined=True)
+                    if norm is not None:
+                        items_by_id[norm["id"]] = norm
+            elif isinstance(udata, list):
+                for raw_item in udata:
+                    norm = _normalize_catalog_item(raw_item, user_defined=True)
+                    if norm is not None:
+                        items_by_id[norm["id"]] = norm
+        except Exception as exc:
+            _log_dl(f"Ignoring invalid {USER_MODELS_PATH}: {exc}")
+
+    return list(families_by_id.values()), list(items_by_id.values())
+
+
+_CATALOG_LOCK = threading.Lock()
+_CATALOG_MTIME_SIG: tuple[int | None, int | None] = (None, None)
+MODEL_FAMILIES, MODEL_CATALOG = load_catalog_data()
 _CATALOG_BY_ID: dict[str, dict[str, Any]] = {item["id"]: item for item in MODEL_CATALOG}
+
+
+def _stat_mtime_ns(path: Any) -> int | None:
+    try:
+        return int(os.stat(path).st_mtime_ns)
+    except OSError:
+        return None
+
+
+def _refresh_catalog_if_changed() -> None:
+    global _CATALOG_MTIME_SIG, MODEL_FAMILIES, MODEL_CATALOG, _CATALOG_BY_ID
+    sig = (_stat_mtime_ns(CATALOG_PATH), _stat_mtime_ns(USER_MODELS_PATH))
+    if sig == _CATALOG_MTIME_SIG:
+        return
+    with _CATALOG_LOCK:
+        sig = (_stat_mtime_ns(CATALOG_PATH), _stat_mtime_ns(USER_MODELS_PATH))
+        if sig == _CATALOG_MTIME_SIG:
+            return
+        fams, items = load_catalog_data()
+        MODEL_FAMILIES = fams
+        MODEL_CATALOG = items
+        _CATALOG_BY_ID = {item["id"]: item for item in items}
+        _CATALOG_MTIME_SIG = sig
+
+
+def get_catalog_families() -> list[dict[str, Any]]:
+    _refresh_catalog_if_changed()
+    return [dict(f) for f in MODEL_FAMILIES]
+
+
+def get_catalog_items() -> list[dict[str, Any]]:
+    _refresh_catalog_if_changed()
+    return list(MODEL_CATALOG)
+
+
+def get_catalog_item(catalog_id: str | None) -> dict[str, Any] | None:
+    cid = (catalog_id or "").strip()
+    if not cid:
+        return None
+    _refresh_catalog_if_changed()
+    return _CATALOG_BY_ID.get(cid)
+
+
+_CATALOG_MTIME_SIG = (_stat_mtime_ns(CATALOG_PATH), _stat_mtime_ns(USER_MODELS_PATH))
 
 SAM2_TINY_BASE_URL = "https://huggingface.co/onnx-community/sam2.1-hiera-tiny-ONNX/resolve/main"
 SAM2_TINY_FILES: tuple[tuple[str, int], ...] = (
@@ -324,13 +364,72 @@ SAM2_VARIANTS: dict[str, dict[str, Any]] = {
 _SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$", re.IGNORECASE)
 
 
-def _hf_auth_headers(url: str) -> dict[str, str]:
+def _auth_headers_for_url(url: str) -> dict[str, str]:
     headers = {"User-Agent": "NoFrameStudio/1.0"}
-    token = (os.environ.get("HF_TOKEN") or os.environ.get("HUGGINGFACE_HUB_TOKEN") or "").strip()
-    host = (urlparse(url).hostname or "").lower()
-    if token and host in _ALLOWED_HF_HOSTS:
-        headers["Authorization"] = f"Bearer {token}"
+    parsed = urlparse(str(url or ""))
+    if (parsed.scheme or "").lower() != "https":
+        return headers
+    host = (parsed.hostname or "").lower()
+    if host in _ALLOWED_HF_HOSTS:
+        token = (os.environ.get("HF_TOKEN") or os.environ.get("HUGGINGFACE_HUB_TOKEN") or "").strip()
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+    elif host in _ALLOWED_CIVITAI_HOSTS:
+        token = (os.environ.get("CIVITAI_TOKEN") or "").strip()
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
     return headers
+
+
+_hf_auth_headers = _auth_headers_for_url
+
+
+def _is_blocked_ip(ip_str: str) -> bool:
+    try:
+        ip = ipaddress.ip_address(ip_str)
+    except ValueError:
+        return False
+    mapped = getattr(ip, "ipv4_mapped", None)
+    if mapped is not None:
+        ip = mapped
+    return bool(
+        ip.is_private
+        or ip.is_loopback
+        or ip.is_link_local
+        or ip.is_multicast
+        or ip.is_reserved
+        or ip.is_unspecified
+    )
+
+
+def _validate_public_host(host: str, *, allow_localhost_for_tests: bool = False) -> None:
+    h = (host or "").strip().lower().rstrip(".")
+    if not h:
+        raise ValueError("Download URL must include a valid hostname")
+    if allow_localhost_for_tests and h in ("127.0.0.1", "localhost"):
+        return
+    if h == "localhost" or h.endswith((".localhost", ".local", ".internal")):
+        raise ValueError(f"Refusing local or private host: {h}")
+    if _is_blocked_ip(h):
+        raise ValueError(f"Refusing private or local IP address: {h}")
+
+
+def _assert_resolved_host_public(host: str, port: int = 443, *, allow_localhost_for_tests: bool = False) -> None:
+    h = (host or "").strip().lower().rstrip(".")
+    _validate_public_host(h, allow_localhost_for_tests=allow_localhost_for_tests)
+    if allow_localhost_for_tests and h in ("127.0.0.1", "localhost"):
+        return
+    try:
+        infos = socket.getaddrinfo(h, port or 443, type=socket.SOCK_STREAM)
+    except OSError:
+        return
+    for info in infos:
+        sockaddr = info[4]
+        if not sockaddr:
+            continue
+        ip_str = str(sockaddr[0])
+        if _is_blocked_ip(ip_str):
+            raise ValueError(f"Refusing host '{h}' resolving to private or local IP {ip_str}")
 
 
 def _extract_expected_sha256(headers: Any) -> str | None:
@@ -347,11 +446,12 @@ def _extract_expected_sha256(headers: Any) -> str | None:
 
 
 class _HFRedirectHandler(urllib.request.HTTPRedirectHandler):
-    """Capture X-Linked-Etag from HF 302 redirects, reject HTTP downgrade redirects, and strip Bearer token off-HF."""
+    """Capture X-Linked-Etag from HF 302 redirects, block SSRF/HTTP downgrades, and isolate domain tokens."""
 
     def __init__(self, *, allow_localhost: bool = False) -> None:
         super().__init__()
         self.linked_sha256: str | None = None
+        self.final_url: str | None = None
         self._allow_localhost = allow_localhost
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
@@ -359,16 +459,24 @@ class _HFRedirectHandler(urllib.request.HTTPRedirectHandler):
             sha = _extract_expected_sha256(headers)
             if sha:
                 self.linked_sha256 = sha
-        parsed = urlparse(str(newurl or ""))
+        resolved_new = urljoin(req.full_url, str(newurl or ""))
+        parsed = urlparse(resolved_new)
         scheme = (parsed.scheme or "").lower()
         host = (parsed.hostname or "").lower()
         is_allowed_local = self._allow_localhost and scheme == "http" and host in ("127.0.0.1", "localhost")
         if scheme != "https" and not is_allowed_local:
             raise urllib.error.URLError(f"Refusing non-HTTPS redirect to {scheme}://{host}")
-        new_req = super().redirect_request(req, fp, code, msg, headers, newurl)
+        try:
+            _assert_resolved_host_public(host, parsed.port or 443, allow_localhost_for_tests=self._allow_localhost)
+        except ValueError as exc:
+            raise urllib.error.URLError(str(exc)) from exc
+        self.final_url = resolved_new
+        new_req = super().redirect_request(req, fp, code, msg, headers, resolved_new)
         if new_req is not None:
-            if scheme != "https" or host not in _ALLOWED_HF_HOSTS:
-                new_req.remove_header("Authorization")
+            new_req.remove_header("Authorization")
+            auth_hdr = _auth_headers_for_url(resolved_new).get("Authorization")
+            if auth_hdr:
+                new_req.add_header("Authorization", auth_hdr)
         return new_req
 
 
@@ -763,8 +871,16 @@ def normalize_and_validate_download_url(raw_url: str, *, allow_localhost_for_tes
     if not cleaned:
         raise ValueError("Download URL cannot be empty")
     parsed = urlparse(cleaned)
+    scheme = (parsed.scheme or "").lower()
     host = (parsed.hostname or "").lower()
-    if parsed.scheme == "https" and host in _ALLOWED_HF_HOSTS:
+    if parsed.username or parsed.password:
+        raise ValueError("Download URL cannot contain embedded credentials")
+    if allow_localhost_for_tests and scheme in ("http", "https") and host in ("127.0.0.1", "localhost"):
+        return urlunparse(parsed)
+    if scheme != "https":
+        raise ValueError("Only public https:// model file URLs are allowed")
+    _validate_public_host(host, allow_localhost_for_tests=allow_localhost_for_tests)
+    if host in _ALLOWED_HF_HOSTS:
         parts = parsed.path.split("/")
         # Convert HuggingFace /owner/repo/blob/<rev>/file -> /owner/repo/resolve/<rev>/file
         if len(parts) >= 6 and parts[3] == "blob":
@@ -781,9 +897,46 @@ def normalize_and_validate_download_url(raw_url: str, *, allow_localhost_for_tes
         ):
             raise ValueError("URL must point to a model file (/owner/repo/resolve/<rev>/<file>)")
         return urlunparse(parsed)
-    if allow_localhost_for_tests and parsed.scheme in ("http", "https") and host in ("127.0.0.1", "localhost"):
-        return urlunparse(parsed)
-    raise ValueError("Only https://huggingface.co/... or https://hf.co/... model file URLs are allowed")
+    if not parsed.path or parsed.path == "/":
+        raise ValueError("Download URL must point to a model file path")
+    return urlunparse(parsed)
+
+
+def validate_model_file_format(path: str, filename: str = "", *, strict: bool = True) -> None:
+    """Reject empty files, HTML/XML/JSON error pages, and malformed safetensors/GGUF headers."""
+    if not os.path.isfile(path):
+        raise ValueError("Model file does not exist")
+    size = os.path.getsize(path)
+    if size <= 0:
+        raise ValueError("Model file is empty (0 bytes)")
+    target = (filename or os.path.basename(path)).lower()
+    with open(path, "rb") as f:
+        head = f.read(512)
+    head_l = head.lstrip().lower()
+    if head_l.startswith((b"<!doctype html", b"<html", b"<head", b"<?xml")):
+        raise ValueError("File appears to be an HTML/XML page instead of a model file")
+    if size < 65536 and head_l.startswith((b'{"error"', b'{"message"', b'{"detail"')):
+        raise ValueError("File appears to be a JSON error response instead of a model file")
+    if not strict:
+        return
+    if target.endswith(".safetensors"):
+        if size < 10:
+            raise ValueError("Invalid .safetensors file (too small)")
+        hlen = struct.unpack("<Q", head[:8])[0]
+        if hlen < 2 or hlen > min(64 * 1024 * 1024, size - 8):
+            raise ValueError("Invalid .safetensors header length")
+        with open(path, "rb") as f:
+            f.seek(8)
+            raw_hdr = f.read(hlen)
+        try:
+            parsed = json.loads(raw_hdr.decode("utf-8"))
+        except Exception as exc:
+            raise ValueError("Invalid .safetensors JSON header") from exc
+        if not isinstance(parsed, dict):
+            raise ValueError("Invalid .safetensors header structure")
+    elif target.endswith(".gguf"):
+        if size < 4 or head[:4] != b"GGUF":
+            raise ValueError("Invalid .gguf file (missing GGUF magic header)")
 
 
 def _validate_target_filename(filename: str, slot_id: str) -> str:
@@ -872,11 +1025,16 @@ def _is_retryable_download_error(exc: BaseException) -> bool:
     return False
 
 
-def _format_download_error(exc: BaseException) -> str:
+def _format_download_error(exc: BaseException, url: str = "") -> str:
     """Return a clean, actionable user-facing error message for download failures."""
     if isinstance(exc, urllib.error.HTTPError):
         if exc.code in (401, 403):
-            return f"Access denied (HTTP {exc.code}) — check HF_TOKEN if this model requires authentication"
+            host = (urlparse(str(url or getattr(exc, "url", "") or "")).hostname or "").lower()
+            if host in _ALLOWED_CIVITAI_HOSTS:
+                return f"Access denied (HTTP {exc.code}) — check CIVITAI_TOKEN if this model requires authentication"
+            if host in _ALLOWED_HF_HOSTS:
+                return f"Access denied (HTTP {exc.code}) — check HF_TOKEN if this model requires authentication"
+            return f"Access denied (HTTP {exc.code}) — server rejected the request"
         if exc.code == 404:
             return "Model file not found on server (HTTP 404)"
         return f"Server error (HTTP {exc.code}) — click Resume to retry"
@@ -1739,20 +1897,35 @@ class ModelDownloadManager:
         custom_url: str | None = None,
         slot: str | None = None,
         filename: str | None = None,
+        expected_sha256: str | None = None,
         activate: bool = True,
         require_engine: bool = False,
     ) -> dict[str, Any]:
         cat_id = (catalog_id or "").strip() or None
         expected_total = 0
+        explicit_sha = (expected_sha256 or "").strip().lower()
+        if explicit_sha and not _SHA256_HEX_RE.fullmatch(explicit_sha):
+            raise ValueError("Expected SHA256 must be a 64-character hexadecimal string")
+        urls: list[str] = []
+        source_labels: list[str] = []
         if cat_id:
-            item = _CATALOG_BY_ID.get(cat_id)
+            item = get_catalog_item(cat_id)
             if not item:
                 raise ValueError(f"Unknown catalog model id: {cat_id}")
             slot_id = item["slot"]
             safe_filename = item["filename"]
-            norm_url = normalize_and_validate_download_url(
-                item["url"], allow_localhost_for_tests=self._allow_localhost_for_tests
-            )
+            item_sources = item.get("sources") or [{"label": _infer_source_label(item["url"]), "url": item["url"]}]
+            for src in item_sources:
+                nu = normalize_and_validate_download_url(
+                    src["url"], allow_localhost_for_tests=self._allow_localhost_for_tests
+                )
+                urls.append(nu)
+                source_labels.append(str(src.get("label") or _infer_source_label(nu)))
+            norm_url = urls[0]
+            if not explicit_sha and item.get("sha256"):
+                cand_sha = str(item["sha256"]).strip().lower()
+                if _SHA256_HEX_RE.fullmatch(cand_sha):
+                    explicit_sha = cand_sha
             label = item["name"]
             expected_total = int(float(item.get("size_gb") or 0) * (1024 ** 3))
         else:
@@ -1762,6 +1935,8 @@ class ModelDownloadManager:
             norm_url = normalize_and_validate_download_url(
                 custom_url or "", allow_localhost_for_tests=self._allow_localhost_for_tests
             )
+            urls = [norm_url]
+            source_labels = [_infer_source_label(norm_url)]
             raw_fname = (filename or "").strip()
             if not raw_fname:
                 raw_fname = unquote(os.path.basename(urlparse(norm_url).path))
@@ -1801,7 +1976,8 @@ class ModelDownloadManager:
                 raise DownloadConflictError(f"{safe_filename} already exists on disk")
 
             if cat_id:
-                for alias_name in _CATALOG_BY_ID[cat_id].get("aliases", ()):
+                cat_entry = get_catalog_item(cat_id) or {}
+                for alias_name in cat_entry.get("aliases", ()):
                     for rel_dir in slot_def["scan_dirs"]:
                         alias_path = os.path.join(base_dir, rel_dir, str(alias_name))
                         if os.path.isfile(alias_path) and os.path.getsize(alias_path) > 0:
@@ -1823,6 +1999,9 @@ class ModelDownloadManager:
                 "label": label,
                 "filename": safe_filename,
                 "url": norm_url,
+                "urls": urls,
+                "source_labels": source_labels,
+                "expected_sha256": explicit_sha,
                 "dest_dir": dest_dir,
                 "dest_path": dest_path,
                 "part_path": part_path,
@@ -2322,24 +2501,32 @@ class ModelDownloadManager:
             finally:
                 _COORD.end_model_transfer()
 
-    def _probe_download_head(self, url: str) -> tuple[int, str | None]:
-        """Lightweight HEAD probe to fetch total size and X-Linked-Etag SHA256."""
-        req = urllib.request.Request(url, headers=_hf_auth_headers(url), method="HEAD")
+    def _probe_download_head(self, url: str) -> tuple[int, str | None, str]:
+        """Lightweight HEAD probe to fetch total size, X-Linked-Etag SHA256, and SSRF-checked final URL."""
+        parsed0 = urlparse(url)
+        _assert_resolved_host_public(
+            parsed0.hostname or "",
+            parsed0.port or 443,
+            allow_localhost_for_tests=self._allow_localhost_for_tests,
+        )
+        req = urllib.request.Request(url, headers=_auth_headers_for_url(url), method="HEAD")
         redir_handler = _HFRedirectHandler(allow_localhost=self._allow_localhost_for_tests)
         opener = urllib.request.build_opener(redir_handler)
         try:
             with opener.open(req, timeout=8.0) as resp:
                 c_len = int(resp.headers.get("Content-Length") or 0)
                 sha = redir_handler.linked_sha256 or _extract_expected_sha256(resp.headers)
-                return (max(0, c_len), sha)
+                final_u = str(redir_handler.final_url or resp.geturl() or url)
+                return (max(0, c_len), sha, final_u)
         except urllib.error.HTTPError as exc:
             code = exc.code
+            final_u = str(redir_handler.final_url or getattr(exc, "url", "") or url)
             try:
                 exc.close()
             except Exception:
                 pass
             if code in (405, 501):
-                return (0, redir_handler.linked_sha256)
+                return (0, redir_handler.linked_sha256, final_u)
             raise
 
     def _verify_part_sha(
@@ -2383,6 +2570,19 @@ class ModelDownloadManager:
             return None
         return hasher.hexdigest()
 
+    def _finalize_part_to_dest(self, part_path: str, dest_path: str) -> None:
+        """Validate downloaded file format before atomically promoting .part to final destination."""
+        try:
+            validate_model_file_format(
+                part_path,
+                os.path.basename(dest_path),
+                strict=not self._allow_localhost_for_tests,
+            )
+        except ValueError as exc:
+            self._remove_part_file_safe(part_path)
+            raise RuntimeError(f"Downloaded file failed format check: {exc}") from exc
+        _replace_with_retry(part_path, dest_path)
+
     def _stream_http_to_part_curl(
         self,
         dl_id: str,
@@ -2393,6 +2593,7 @@ class ModelDownloadManager:
         part_path: str,
         cancel_ev: threading.Event,
         *,
+        expected_sha256: str | None = None,
         on_progress: Callable[[int, int, float], None] | None = None,
         on_retry: Callable[[int, int, str], None] | None = None,
     ) -> tuple[str, int, int] | None:
@@ -2401,7 +2602,8 @@ class ModelDownloadManager:
         cur_bytes = os.path.getsize(part_path) if os.path.isfile(part_path) else 0
         hasher = _PartHasher(part_path)
         total_bytes = 0
-        expected_sha256: str | None = None
+        expected_sha256 = (expected_sha256 or "").strip().lower() or None
+        effective_url = url
         probe_done = False
         is_wifi = _is_wifi_default_route()
         with self._lock:
@@ -2428,11 +2630,18 @@ class ModelDownloadManager:
             try:
                 if not probe_done:
                     try:
-                        probed_total, probed_sha = self._probe_download_head(url)
+                        probe_res = self._probe_download_head(url)
+                        if len(probe_res) >= 3:
+                            probed_total, probed_sha, final_u = probe_res
+                        else:
+                            probed_total, probed_sha = probe_res
+                            final_u = url
                         if probed_total > 0:
                             total_bytes = probed_total
-                        if probed_sha:
+                        if probed_sha and not expected_sha256:
                             expected_sha256 = probed_sha
+                        if final_u:
+                            effective_url = final_u
                     except urllib.error.HTTPError as exc:
                         if exc.code in (401, 403, 404):
                             raise
@@ -2440,7 +2649,7 @@ class ModelDownloadManager:
                             f"HEAD probe skipped for {os.path.basename(dest_path)} (HTTP {exc.code}) — continuing with curl.exe"
                         )
                     except Exception as exc:
-                        if "Refusing non-HTTPS redirect" in str(exc):
+                        if "Refusing non-HTTPS redirect" in str(exc) or "Refusing " in str(exc):
                             raise
                         _log_dl(
                             f"HEAD probe skipped for {os.path.basename(dest_path)} "
@@ -2461,7 +2670,7 @@ class ModelDownloadManager:
                             )
                     if cancel_ev.is_set() or self._stop_event.is_set():
                         return ("aborted", cur_bytes, total_bytes)
-                    os.replace(part_path, dest_path)
+                    self._finalize_part_to_dest(part_path, dest_path)
                     _log_dl(f"Done {os.path.basename(dest_path)} ({total_bytes} bytes)")
                     return ("ok", total_bytes, total_bytes)
 
@@ -2483,16 +2692,22 @@ class ModelDownloadManager:
                 fd, header_tmp_path = tempfile.mkstemp(prefix="fs_curl_hdr_", suffix=".txt")
                 os.close(fd)
 
+                eff_parsed = urlparse(effective_url)
+                _assert_resolved_host_public(
+                    eff_parsed.hostname or "",
+                    eff_parsed.port or 443,
+                    allow_localhost_for_tests=self._allow_localhost_for_tests,
+                )
                 cfg_limit = config.download_speed_limit_mbps()
                 active_limit_mbps = _compute_curl_limit_mbps(cfg_limit, is_wifi, cur_drop_step)
                 cmd, stdin_cfg = _build_curl_invocation(
                     curl_exe,
-                    url,
+                    effective_url,
                     part_path,
                     header_tmp_path,
                     offset=offset,
                     limit_mbps=active_limit_mbps,
-                    auth_headers=_hf_auth_headers(url),
+                    auth_headers=_auth_headers_for_url(effective_url),
                 )
                 creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(
                     subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0x00004000
@@ -2712,7 +2927,7 @@ class ModelDownloadManager:
                             )
                     if cancel_ev.is_set() or self._stop_event.is_set():
                         return ("aborted", cur_bytes, total_bytes)
-                    _replace_with_retry(part_path, dest_path)
+                    self._finalize_part_to_dest(part_path, dest_path)
                     final_total = total_bytes if total_bytes > 0 else cur_bytes
                     _log_dl(f"Done {os.path.basename(dest_path)} ({final_total} bytes)")
                     return ("ok", final_total, final_total)
@@ -2730,7 +2945,7 @@ class ModelDownloadManager:
                                 raise RuntimeError(
                                     "Integrity check failed (SHA256 mismatch) — corrupted partial file removed. Please retry."
                                 )
-                        _replace_with_retry(part_path, dest_path)
+                        self._finalize_part_to_dest(part_path, dest_path)
                         _log_dl(f"Done {os.path.basename(dest_path)} ({total_bytes} bytes)")
                         return ("ok", total_bytes, total_bytes)
                     self._remove_part_file_safe(part_path)
@@ -2844,7 +3059,13 @@ class ModelDownloadManager:
         try:
             with httpx.Client(http2=False, follow_redirects=False, timeout=httpx.Timeout(10.0)) as client:
                 for _ in range(11):
-                    resp = client.head(cur_url, headers=_hf_auth_headers(cur_url))
+                    p0 = urlparse(cur_url)
+                    _assert_resolved_host_public(
+                        p0.hostname or "",
+                        p0.port or 443,
+                        allow_localhost_for_tests=self._allow_localhost_for_tests,
+                    )
+                    resp = client.head(cur_url, headers=_auth_headers_for_url(cur_url))
                     if resp.status_code in (301, 302, 303, 307, 308):
                         loc = resp.headers.get("location")
                         if not loc:
@@ -2862,6 +3083,11 @@ class ModelDownloadManager:
                         )
                         if scheme != "https" and not is_allowed_local:
                             raise urllib.error.URLError(f"Refusing non-HTTPS redirect to {scheme}://{host}")
+                        _assert_resolved_host_public(
+                            host,
+                            parsed.port or 443,
+                            allow_localhost_for_tests=self._allow_localhost_for_tests,
+                        )
                         cur_url = next_url
                         continue
                     if resp.status_code in (401, 403) and raise_auth_errors:
@@ -2895,6 +3121,7 @@ class ModelDownloadManager:
         part_path: str,
         cancel_ev: threading.Event,
         *,
+        expected_sha256: str | None = None,
         on_progress: Callable[[int, int, float], None] | None = None,
         on_retry: Callable[[int, int, str], None] | None = None,
     ) -> tuple[str, int, int] | None:
@@ -2905,7 +3132,8 @@ class ModelDownloadManager:
         meta = self._resolve_chunked_meta(url)
         if meta is None:
             return None
-        final_url, total_bytes, expected_sha256 = meta
+        final_url, total_bytes, probed_sha256 = meta
+        expected_sha256 = (expected_sha256 or "").strip().lower() or probed_sha256
 
         os.makedirs(os.path.dirname(dest_path), exist_ok=True)
         offset = os.path.getsize(part_path) if os.path.isfile(part_path) else 0
@@ -2924,7 +3152,7 @@ class ModelDownloadManager:
                     )
             if cancel_ev.is_set() or self._stop_event.is_set():
                 return ("aborted", offset, total_bytes)
-            os.replace(part_path, dest_path)
+            self._finalize_part_to_dest(part_path, dest_path)
             _log_dl(f"Done {os.path.basename(dest_path)} ({total_bytes} bytes)")
             return ("ok", total_bytes, total_bytes)
 
@@ -3132,6 +3360,11 @@ class ModelDownloadManager:
                                         raise urllib.error.URLError(
                                             f"Refusing non-HTTPS redirect to {scheme}://{host}"
                                         )
+                                    _assert_resolved_host_public(
+                                        host,
+                                        parsed.port or 443,
+                                        allow_localhost_for_tests=self._allow_localhost_for_tests,
+                                    )
                                     req_url = next_url
                                     follow_next = True
                                 elif resp.status_code in (401, 403):
@@ -3445,7 +3678,7 @@ class ModelDownloadManager:
         if cancel_ev.is_set() or self._stop_event.is_set():
             return ("aborted", written_bytes, total_bytes)
 
-        os.replace(part_path, dest_path)
+        self._finalize_part_to_dest(part_path, dest_path)
         _log_dl(f"Done {os.path.basename(dest_path)} ({total_bytes} bytes)")
         return ("ok", total_bytes, total_bytes)
 
@@ -3458,6 +3691,7 @@ class ModelDownloadManager:
         part_path: str,
         cancel_ev: threading.Event,
         *,
+        expected_sha256: str | None = None,
         on_progress: Callable[[int, int, float], None] | None = None,
         on_retry: Callable[[int, int, str], None] | None = None,
     ) -> tuple[str, int, int]:
@@ -3470,6 +3704,7 @@ class ModelDownloadManager:
                 dest_path,
                 part_path,
                 cancel_ev,
+                expected_sha256=expected_sha256,
                 on_progress=on_progress,
                 on_retry=on_retry,
             )
@@ -3486,6 +3721,7 @@ class ModelDownloadManager:
                     dest_path,
                     part_path,
                     cancel_ev,
+                    expected_sha256=expected_sha256,
                     on_progress=on_progress,
                     on_retry=on_retry,
                 )
@@ -3498,6 +3734,7 @@ class ModelDownloadManager:
             dest_path,
             part_path,
             cancel_ev,
+            expected_sha256=expected_sha256,
             on_progress=on_progress,
             on_retry=on_retry,
         )
@@ -3511,11 +3748,13 @@ class ModelDownloadManager:
         part_path: str,
         cancel_ev: threading.Event,
         *,
+        expected_sha256: str | None = None,
         on_progress: Callable[[int, int, float], None] | None = None,
         on_retry: Callable[[int, int, str], None] | None = None,
     ) -> tuple[str, int, int]:
-        """Resumable HTTP download into part_path with transient auto-retries, throttling, HF_TOKEN auth, and SHA256 verification."""
+        """Resumable HTTP download into part_path with transient auto-retries, throttling, domain-isolated auth, and SHA256 verification."""
         os.makedirs(os.path.dirname(dest_path), exist_ok=True)
+        explicit_sha = (expected_sha256 or "").strip().lower() or None
         cur_bytes = os.path.getsize(part_path) if os.path.isfile(part_path) else 0
         total_bytes = 0
         with self._lock:
@@ -3536,13 +3775,19 @@ class ModelDownloadManager:
             resp = None
             mode = "wb"
             start_offset = 0
-            expected_sha256: str | None = None
+            expected_sha256_run: str | None = explicit_sha
 
             try:
+                p0 = urlparse(url)
+                _assert_resolved_host_public(
+                    p0.hostname or "",
+                    p0.port or 443,
+                    allow_localhost_for_tests=self._allow_localhost_for_tests,
+                )
                 for attempt in range(2):
                     if cancel_ev.is_set() or self._stop_event.is_set():
                         return ("aborted", cur_bytes, total_bytes)
-                    headers = _hf_auth_headers(url)
+                    headers = _auth_headers_for_url(url)
                     if offset > 0:
                         headers["Range"] = f"bytes={offset}-"
                     req = urllib.request.Request(url, headers=headers)
@@ -3551,7 +3796,7 @@ class ModelDownloadManager:
                         opener = urllib.request.build_opener(redir_handler)
                         resp = opener.open(req, timeout=_HTTP_TIMEOUT_S)
                         status_code = getattr(resp, "status", 200) or 200
-                        expected_sha256 = redir_handler.linked_sha256 or _extract_expected_sha256(resp.headers)
+                        expected_sha256_run = explicit_sha or redir_handler.linked_sha256 or _extract_expected_sha256(resp.headers)
                         if status_code == 206 and offset > 0:
                             mode = "ab"
                             start_offset = offset
@@ -3573,7 +3818,7 @@ class ModelDownloadManager:
                             pass
                         if code == 416 and offset > 0 and attempt == 0:
                             cr_total = _parse_content_range_total(hdrs.get("Content-Range") if hdrs else None)
-                            expected_416_sha = redir_handler.linked_sha256 or _extract_expected_sha256(hdrs)
+                            expected_416_sha = explicit_sha or redir_handler.linked_sha256 or _extract_expected_sha256(hdrs)
                             if cr_total > 0 and offset == cr_total:
                                 if expected_416_sha:
                                     if on_retry:
@@ -3588,7 +3833,7 @@ class ModelDownloadManager:
                                         raise RuntimeError(
                                             "Integrity check failed (SHA256 mismatch) — corrupted partial file removed. Please retry."
                                         )
-                                os.replace(part_path, dest_path)
+                                self._finalize_part_to_dest(part_path, dest_path)
                                 return ("ok", cr_total, cr_total)
                             offset = 0
                             cur_bytes = 0
@@ -3620,7 +3865,8 @@ class ModelDownloadManager:
                 ewma_bps = 0.0
                 last_limit = governor.effective_limit_mbps(config.download_speed_limit_mbps(), started_at)
                 bucket.reset(started_at)
-                incremental_hash = hashlib.sha256() if (expected_sha256 and start_offset == 0) else None
+                incremental_hash = hashlib.sha256() if (expected_sha256_run and start_offset == 0) else None
+                expected_sha256 = expected_sha256_run
                 speed_win_t = started_at
                 speed_win_bytes = cur_bytes
                 low_speed_since: float | None = None
@@ -3721,7 +3967,7 @@ class ModelDownloadManager:
                 if cancel_ev.is_set() or self._stop_event.is_set():
                     return ("aborted", cur_bytes, total_bytes)
 
-                _replace_with_retry(part_path, dest_path)
+                self._finalize_part_to_dest(part_path, dest_path)
                 final_total = total_bytes if total_bytes > 0 else cur_bytes
                 _log_dl(f"Done {os.path.basename(dest_path)} ({final_total} bytes)")
                 return ("ok", final_total, final_total)
@@ -3918,21 +4164,53 @@ class ModelDownloadManager:
         def _on_retry(cur_b: int, tot_b: int, msg: str) -> None:
             self._update_progress(dl_id, cur_b, tot_b, 0.0, detail=msg)
 
+        candidate_urls = list(rec_snap.get("urls") or [url])
+        cand_labels = list(rec_snap.get("source_labels") or [])
+        explicit_sha = (rec_snap.get("expected_sha256") or "").strip().lower() or None
+        last_exc: Exception | None = None
+        last_url = url
         try:
-            status, final_bytes, total_bytes = self._stream_http_to_part(
-                dl_id,
-                url,
-                dest_dir,
-                dest_path,
-                part_path,
-                cancel_ev,
-                on_progress=_on_prog,
-                on_retry=_on_retry,
-            )
-            if status == "aborted":
-                self._finish_cancelled_or_paused(dl_id, part_path, final_bytes, total_bytes)
-                return
-            self._finish_success(dl_id, slot_id, safe_filename, activate, final_bytes)
+            for src_idx, src_url in enumerate(candidate_urls):
+                last_url = src_url
+                if src_idx > 0:
+                    mirror_lbl = cand_labels[src_idx] if src_idx < len(cand_labels) else _infer_source_label(src_url)
+                    _log_dl(f"Fallback mirror {src_idx + 1}/{len(candidate_urls)} ({mirror_lbl}) for {safe_filename}")
+                    self._remove_part_file_safe(part_path)
+                    with self._lock:
+                        rec = self._items.get(dl_id)
+                        if rec:
+                            rec["url"] = src_url
+                            rec["detail"] = f"Primary source failed — trying mirror ({mirror_lbl})…"
+                            rec["updated_at"] = time.time()
+                            self._emit(rec)
+                try:
+                    status, final_bytes, total_bytes = self._stream_http_to_part(
+                        dl_id,
+                        src_url,
+                        dest_dir,
+                        dest_path,
+                        part_path,
+                        cancel_ev,
+                        expected_sha256=explicit_sha,
+                        on_progress=_on_prog,
+                        on_retry=_on_retry,
+                    )
+                    if status == "aborted":
+                        self._finish_cancelled_or_paused(dl_id, part_path, final_bytes, total_bytes)
+                        return
+                    self._finish_success(dl_id, slot_id, safe_filename, activate, final_bytes)
+                    return
+                except Exception as exc:
+                    if cancel_ev.is_set() or self._stop_event.is_set():
+                        cur_b = os.path.getsize(part_path) if os.path.isfile(part_path) else 0
+                        self._finish_cancelled_or_paused(dl_id, part_path, cur_b, 0)
+                        return
+                    last_exc = exc
+                    if src_idx + 1 < len(candidate_urls):
+                        continue
+                    raise
+            if last_exc is not None:
+                raise last_exc
         except Exception as exc:
             if cancel_ev.is_set() or self._stop_event.is_set():
                 cur_b = os.path.getsize(part_path) if os.path.isfile(part_path) else 0
@@ -3954,7 +4232,7 @@ class ModelDownloadManager:
                     rec["speed_mbps"] = 0.0
                     rec["eta_s"] = None
                     rec["detail"] = ""
-                    rec["error"] = _format_download_error(exc)
+                    rec["error"] = _format_download_error(exc, last_url)
                     rec["updated_at"] = time.time()
                     self._emit(rec)
 
@@ -4062,6 +4340,99 @@ def get_downloader() -> ModelDownloadManager:
         return _DOWNLOADER
 
 
+def import_local_model(
+    slot_id: str,
+    source_path: str,
+    *,
+    mode: str = "copy",
+    filename: str | None = None,
+    activate: bool = True,
+) -> dict[str, Any]:
+    """Import an already-downloaded local model file into a slot directory via copy or move."""
+    if slot_id not in MODEL_SLOTS:
+        raise ValueError(f"Unknown model slot: {slot_id}")
+    eff_mode = (mode or "copy").strip().lower()
+    if eff_mode not in ("copy", "move"):
+        raise ValueError("Import mode must be 'copy' or 'move'")
+    raw_src = (source_path or "").strip()
+    if not raw_src:
+        raise ValueError("Source file path cannot be empty")
+    abs_src = os.path.abspath(raw_src)
+    if not os.path.isfile(abs_src):
+        raise FileNotFoundError(f"Source file not found: {source_path}")
+    size_b = os.path.getsize(abs_src)
+    if size_b <= 0:
+        raise ValueError("Source model file is empty (0 bytes)")
+
+    raw_fname = (filename or "").strip() or os.path.basename(abs_src)
+    safe_filename = _validate_target_filename(raw_fname, slot_id)
+    validate_model_file_format(abs_src, safe_filename, strict=True)
+
+    slot_def = MODEL_SLOTS[slot_id]
+    base_dir = _slot_base_dir(slot_id)
+    if not base_dir or base_dir.startswith(("\\\\", "//")):
+        raise ValueError(f"Configured base folder for '{slot_def['group']}' is invalid")
+
+    dest_dir = os.path.join(base_dir, slot_def["primary_dir"])
+    os.makedirs(dest_dir, exist_ok=True)
+    abs_dir = os.path.abspath(dest_dir)
+    dest_path = os.path.join(abs_dir, safe_filename)
+    abs_dest = os.path.abspath(dest_path)
+    if os.path.commonpath([abs_dir, abs_dest]) != abs_dir or abs_dest == abs_dir:
+        raise ValueError("Target path escapes model directory")
+
+    if os.path.normcase(abs_src) == os.path.normcase(abs_dest):
+        raise DownloadConflictError(f"{safe_filename} is already inside the target model folder")
+    if get_downloader().is_dest_active(abs_dest):
+        raise DownloadConflictError(f"{safe_filename} is currently downloading")
+    if os.path.isfile(abs_dest) and os.path.getsize(abs_dest) > 0:
+        raise DownloadConflictError(f"{safe_filename} already exists in {slot_def['primary_dir']}")
+
+    same_drive = os.path.splitdrive(abs_src)[0].lower() == os.path.splitdrive(abs_dest)[0].lower()
+    if eff_mode == "move" and same_drive:
+        _replace_with_retry(abs_src, abs_dest)
+    else:
+        free_bytes = shutil.disk_usage(abs_dir).free
+        if free_bytes < size_b + _MIN_FREE_BUFFER_BYTES:
+            need_gb = round((size_b + _MIN_FREE_BUFFER_BYTES) / (1024 ** 3), 2)
+            free_gb = round(free_bytes / (1024 ** 3), 2)
+            raise RuntimeError(f"Insufficient disk space: {free_gb} GB free, need at least {need_gb} GB")
+        tmp_path = abs_dest + ".import.tmp"
+        try:
+            shutil.copy2(abs_src, tmp_path)
+            _replace_with_retry(tmp_path, abs_dest)
+        except Exception:
+            if os.path.isfile(tmp_path):
+                try:
+                    os.remove(tmp_path)
+                except OSError:
+                    pass
+            raise
+        if eff_mode == "move":
+            try:
+                os.remove(abs_src)
+            except OSError:
+                pass
+
+    should_activate = bool(activate)
+    if not should_activate:
+        files, _ = scan_slot_files(slot_id)
+        active_val = get_active_model_map().get(slot_id, "")
+        should_activate = not _active_file_exists(slot_id, active_val, files)
+    if should_activate:
+        config.save_app_config({slot_def["config_key"]: safe_filename})
+
+    return {
+        "ok": True,
+        "slot": slot_id,
+        "filename": safe_filename,
+        "path": abs_dest,
+        "size_bytes": size_b,
+        "mode": eff_mode,
+        "activated": should_activate,
+    }
+
+
 def delete_local_model(slot_id: str, rel_name: str) -> dict[str, Any]:
     """Safely delete an installed model file from a configured slot directory."""
     if slot_id not in MODEL_SLOTS:
@@ -4157,7 +4528,7 @@ def build_inventory() -> dict[str, Any]:
         }
 
     catalog_out: list[dict[str, Any]] = []
-    for item in MODEL_CATALOG:
+    for item in get_catalog_items():
         slot_id = item["slot"]
         fname = item["filename"]
         low = fname.lower()
@@ -4219,6 +4590,7 @@ def build_inventory() -> dict[str, Any]:
 
     return {
         "active": active_map,
+        "families": get_catalog_families(),
         "slots": slots_out,
         "catalog": catalog_out,
         "downloads": get_downloader().list_downloads(),

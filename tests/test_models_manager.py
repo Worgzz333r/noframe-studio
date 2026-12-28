@@ -234,7 +234,18 @@ class TestModelsManager(unittest.TestCase):
         for bad in (
             "file:///C:/Windows/win.ini",
             "http://127.0.0.1:8080/model.gguf",
-            "https://evil.example.com/model.gguf",
+            "http://modelscope.cn/models/org/repo/resolve/master/model.safetensors",
+            "https://localhost/model.safetensors",
+            "https://127.0.0.1/model.safetensors",
+            "https://10.0.0.5/model.safetensors",
+            "https://172.16.0.1/model.safetensors",
+            "https://192.168.1.10/model.safetensors",
+            "https://169.254.169.254/latest/meta-data/",
+            "https://[::1]/model.safetensors",
+            "https://[fc00::1]/model.safetensors",
+            "https://user:pass@example.com/model.safetensors",
+            "https://example.com/",
+            "https://internal.local/model.safetensors",
             "https://huggingface.co/",
             "https://huggingface.co/x",
             "https://huggingface.co/owner/repo",
@@ -243,6 +254,14 @@ class TestModelsManager(unittest.TestCase):
         ):
             with self.assertRaises(ValueError, msg=bad):
                 models_manager.normalize_and_validate_download_url(bad)
+
+        # Public non-HF HTTPS URLs must now be allowed
+        for good in (
+            "https://modelscope.cn/models/Comfy-Org/z_image_turbo/resolve/master/split_files/vae/ae.safetensors",
+            "https://civitai.com/api/download/models/12345",
+            "https://cdn.example.org/weights/custom_model.safetensors",
+        ):
+            self.assertEqual(models_manager.normalize_and_validate_download_url(good), good)
 
         blob_url = "https://huggingface.co/owner/repo/blob/main/models/test.gguf"
         self.assertEqual(
@@ -255,13 +274,19 @@ class TestModelsManager(unittest.TestCase):
             "https://hf.co/owner/repo/resolve/refs/pr/1/sub/model.gguf?download=true",
         )
 
-        # API route must reject non-HF URLs with 400
+        # API route must reject local/private HTTP URLs with 400
         r = self.client.post(
             "/api/models/download",
             headers=HEADERS,
             json={"custom_url": "http://127.0.0.1:9999/test.gguf", "slot": "llm_model"},
         )
         self.assertEqual(r.status_code, 400)
+        r_priv = self.client.post(
+            "/api/models/download",
+            headers=HEADERS,
+            json={"custom_url": "https://192.168.1.50/test.gguf", "slot": "llm_model"},
+        )
+        self.assertEqual(r_priv.status_code, 400)
 
     def test_target_filename_windows_guard_and_slot_extensions(self) -> None:
         for bad in (
@@ -1275,6 +1300,9 @@ class TestModelsManager(unittest.TestCase):
         dest_dir = self._tmp / "curl_dl"
         dest_dir.mkdir(parents=True, exist_ok=True)
         url = "https://huggingface.co/owner/repo/resolve/main/model.safetensors"
+        fmt_patch = mock.patch.object(models_manager, "validate_model_file_format")
+        fmt_patch.start()
+        self.addCleanup(fmt_patch.stop)
 
         class _FakeProc:
             def __init__(self, rc: int, stderr_txt: str = "", on_run=None) -> None:
@@ -1520,6 +1548,9 @@ class TestModelsManager(unittest.TestCase):
 
     def test_curl_resume_verifies_incrementally_and_reports_verifying(self) -> None:
         mgr = models_manager.ModelDownloadManager(allow_localhost_for_tests=False)
+        fmt_patch = mock.patch.object(models_manager, "validate_model_file_format")
+        fmt_patch.start()
+        self.addCleanup(fmt_patch.stop)
         dest_dir = self._tmp / "curl_inc"
         dest_dir.mkdir(parents=True, exist_ok=True)
         url = "https://huggingface.co/owner/repo/resolve/main/model.safetensors"
@@ -1667,6 +1698,9 @@ class TestModelsManager(unittest.TestCase):
 
     def test_curl_cpu_cut_is_local_and_not_persisted(self) -> None:
         mgr = models_manager.ModelDownloadManager(allow_localhost_for_tests=False)
+        fmt_patch = mock.patch.object(models_manager, "validate_model_file_format")
+        fmt_patch.start()
+        self.addCleanup(fmt_patch.stop)
         dest_dir = self._tmp / "curl_cpucut"
         dest_dir.mkdir(parents=True, exist_ok=True)
         url = "https://huggingface.co/owner/repo/resolve/main/model.safetensors"
@@ -1750,6 +1784,9 @@ class TestModelsManager(unittest.TestCase):
 
     def test_curl_recovers_step_after_stable_transfer(self) -> None:
         mgr = models_manager.ModelDownloadManager(allow_localhost_for_tests=False)
+        fmt_patch = mock.patch.object(models_manager, "validate_model_file_format")
+        fmt_patch.start()
+        self.addCleanup(fmt_patch.stop)
         dest_dir = self._tmp / "curl_recover"
         dest_dir.mkdir(parents=True, exist_ok=True)
         url = "https://huggingface.co/owner/repo/resolve/main/model.safetensors"
@@ -1834,6 +1871,9 @@ class TestModelsManager(unittest.TestCase):
 
     def test_curl_skips_head_probe_network_error_and_reads_headers_from_dump(self) -> None:
         mgr = models_manager.ModelDownloadManager(allow_localhost_for_tests=False)
+        fmt_patch = mock.patch.object(models_manager, "validate_model_file_format")
+        fmt_patch.start()
+        self.addCleanup(fmt_patch.stop)
         dest_dir = self._tmp / "curl_nohead"
         dest_dir.mkdir(parents=True, exist_ok=True)
         url = "https://huggingface.co/owner/repo/resolve/main/model.safetensors"
@@ -1938,6 +1978,9 @@ class TestModelsManager(unittest.TestCase):
 
     def test_curl_live_header_parse_populates_total_during_poll(self) -> None:
         mgr = models_manager.ModelDownloadManager(allow_localhost_for_tests=False)
+        fmt_patch = mock.patch.object(models_manager, "validate_model_file_format")
+        fmt_patch.start()
+        self.addCleanup(fmt_patch.stop)
         dest_dir = self._tmp / "curl_livehdr"
         dest_dir.mkdir(parents=True, exist_ok=True)
         url = "https://huggingface.co/owner/repo/resolve/main/model.safetensors"
@@ -2022,6 +2065,9 @@ class TestModelsManager(unittest.TestCase):
 
     def test_curl_speed_changes_do_not_consume_error_attempts(self) -> None:
         mgr = models_manager.ModelDownloadManager(allow_localhost_for_tests=False)
+        fmt_patch = mock.patch.object(models_manager, "validate_model_file_format")
+        fmt_patch.start()
+        self.addCleanup(fmt_patch.stop)
         dest_dir = self._tmp / "curl_speed_attempts"
         dest_dir.mkdir(parents=True, exist_ok=True)
         url = "https://huggingface.co/owner/repo/resolve/main/model.safetensors"
@@ -2102,6 +2148,9 @@ class TestModelsManager(unittest.TestCase):
 
     def test_curl_speed_limit_change_debounced(self) -> None:
         mgr = models_manager.ModelDownloadManager(allow_localhost_for_tests=False)
+        fmt_patch = mock.patch.object(models_manager, "validate_model_file_format")
+        fmt_patch.start()
+        self.addCleanup(fmt_patch.stop)
         dest_dir = self._tmp / "curl_debounce"
         dest_dir.mkdir(parents=True, exist_ok=True)
         url = "https://huggingface.co/owner/repo/resolve/main/model.safetensors"
@@ -3088,3 +3137,242 @@ class TestModelsManager(unittest.TestCase):
             mgr.stop(timeout=2.0)
             srv.shutdown()
             srv.server_close()
+
+    def test_user_models_catalog_merge_and_malformed_fallback(self) -> None:
+        import json as _json
+
+        user_cat = self._tmp / "user_models.json"
+        user_cat.write_text(
+            _json.dumps(
+                {
+                    "families": [{"id": "custom_fam", "name": "Custom Family", "group": "comfy", "slots": ["unet"]}],
+                    "items": [
+                        {
+                            "id": "my_custom_unet",
+                            "family": "custom_fam",
+                            "slot": "unet",
+                            "name": "My Custom UNET",
+                            "filename": "my_custom.safetensors",
+                            "size_gb": 1.2,
+                            "sources": [
+                                {"label": "ModelScope", "url": "https://modelscope.cn/models/a/b/resolve/master/my_custom.safetensors"},
+                                {"label": "Hugging Face", "url": "https://huggingface.co/a/b/resolve/main/my_custom.safetensors"},
+                            ],
+                        }
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+        with mock.patch.object(models_manager, "USER_MODELS_PATH", user_cat), mock.patch.object(
+            models_manager, "_CATALOG_MTIME_SIG", (None, None)
+        ):
+            inv = models_manager.build_inventory()
+            fam_ids = {f["id"] for f in inv["families"]}
+            self.assertIn("qwen21", fam_ids)
+            self.assertIn("custom_fam", fam_ids)
+            item = next(c for c in inv["catalog"] if c["id"] == "my_custom_unet")
+            self.assertTrue(item["user_defined"])
+            self.assertEqual(item["source_labels"], ["ModelScope", "Hugging Face"])
+
+        # Malformed user_models.json must not crash catalog loading
+        user_cat.write_text("{not valid json", encoding="utf-8")
+        with mock.patch.object(models_manager, "USER_MODELS_PATH", user_cat), mock.patch.object(
+            models_manager, "_CATALOG_MTIME_SIG", (None, None)
+        ):
+            items = models_manager.get_catalog_items()
+            self.assertTrue(len(items) > 0)
+
+    def test_domain_token_isolation_and_dns_ssrf_guard(self) -> None:
+        env_patch = {"HF_TOKEN": "hf_secret_123", "CIVITAI_TOKEN": "civ_secret_456"}
+        with mock.patch.dict(os.environ, env_patch, clear=False):
+            hf_h = models_manager._auth_headers_for_url("https://huggingface.co/a/b/resolve/main/m.safetensors")
+            self.assertEqual(hf_h.get("Authorization"), "Bearer hf_secret_123")
+            civ_h = models_manager._auth_headers_for_url("https://civitai.com/api/download/models/1")
+            self.assertEqual(civ_h.get("Authorization"), "Bearer civ_secret_456")
+            ms_h = models_manager._auth_headers_for_url("https://modelscope.cn/models/a/b/m.safetensors")
+            self.assertNotIn("Authorization", ms_h)
+            http_h = models_manager._auth_headers_for_url("http://huggingface.co/a/b/resolve/main/m.safetensors")
+            self.assertNotIn("Authorization", http_h)
+
+        # DNS SSRF guard blocks hosts resolving to private/loopback/link-local IPs
+        for bad_ip in ("127.0.0.1", "10.0.0.5", "169.254.169.254", "::1"):
+            fake_info = [(2, 1, 6, "", (bad_ip, 443))]
+            with mock.patch.object(models_manager.socket, "getaddrinfo", return_value=fake_info):
+                with self.assertRaises(ValueError, msg=bad_ip):
+                    models_manager._assert_resolved_host_public("evil.example.org", 443)
+
+    def test_validate_model_file_format(self) -> None:
+        import json as _json
+        import struct as _struct
+
+        # Valid minimal safetensors
+        hdr = _json.dumps({"__metadata__": {"ok": "1"}}).encode("utf-8")
+        st_ok = self._tmp / "ok.safetensors"
+        st_ok.write_bytes(_struct.pack("<Q", len(hdr)) + hdr + b"\x00" * 16)
+        models_manager.validate_model_file_format(str(st_ok), "ok.safetensors", strict=True)
+
+        # Truncated/invalid safetensors
+        st_bad = self._tmp / "bad.safetensors"
+        st_bad.write_bytes(_struct.pack("<Q", 999999) + b"{}")
+        with self.assertRaises(ValueError):
+            models_manager.validate_model_file_format(str(st_bad), "bad.safetensors", strict=True)
+
+        # Valid GGUF magic vs wrong magic
+        gguf_ok = self._tmp / "ok.gguf"
+        gguf_ok.write_bytes(b"GGUF\x03\x00\x00\x00" + b"\x00" * 32)
+        models_manager.validate_model_file_format(str(gguf_ok), "ok.gguf", strict=True)
+
+        gguf_bad = self._tmp / "bad.gguf"
+        gguf_bad.write_bytes(b"NOPE" + b"\x00" * 32)
+        with self.assertRaises(ValueError):
+            models_manager.validate_model_file_format(str(gguf_bad), "bad.gguf", strict=True)
+
+        # HTML login page disguised as .pth
+        html_fake = self._tmp / "login.pth"
+        html_fake.write_bytes(b"<!DOCTYPE html><html><body>Login</body></html>")
+        with self.assertRaises(ValueError):
+            models_manager.validate_model_file_format(str(html_fake), "login.pth", strict=True)
+
+    def test_mirror_fallback_and_explicit_sha256(self) -> None:
+        good_data = b"GGUF_MIRROR_OK_" * 64
+        good_sha = hashlib.sha256(good_data).hexdigest()
+
+        class _MirrorHandler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, _fmt: str, *_args) -> None:
+                return
+
+            def do_HEAD(self) -> None:
+                if self.path.startswith("/fail"):
+                    self.send_response(503)
+                    self.end_headers()
+                    return
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(good_data)))
+                self.end_headers()
+
+            def do_GET(self) -> None:
+                if self.path.startswith("/fail"):
+                    self.send_response(503)
+                    self.end_headers()
+                    return
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(good_data)))
+                self.end_headers()
+                self.wfile.write(good_data)
+
+        srv = _ThreadingHTTPServer(("127.0.0.1", 0), _MirrorHandler)
+        port = srv.server_address[1]
+        th = threading.Thread(target=srv.serve_forever, daemon=True)
+        th.start()
+        mgr = models_manager.ModelDownloadManager(allow_localhost_for_tests=True)
+        fake_cat = {
+            "id": "mirror_test_llm",
+            "slot": "llm_model",
+            "group": "llm",
+            "name": "Mirror Test GGUF",
+            "filename": "mirror_test.gguf",
+            "size_gb": 0.001,
+            "sha256": good_sha,
+            "sources": [
+                {"label": "Primary", "url": f"http://127.0.0.1:{port}/fail/mirror_test.gguf"},
+                {"label": "Mirror", "url": f"http://127.0.0.1:{port}/ok/mirror_test.gguf"},
+            ],
+            "url": f"http://127.0.0.1:{port}/fail/mirror_test.gguf",
+        }
+        try:
+            with mock.patch.object(models_manager, "get_catalog_item", return_value=fake_cat), mock.patch.object(
+                models_manager, "_RETRY_DELAYS_S", (0.0,)
+            ):
+                dl = mgr.enqueue(catalog_id="mirror_test_llm", activate=False)
+                deadline = time.monotonic() + 5.0
+                final_rec = None
+                while time.monotonic() < deadline:
+                    cur = next((x for x in mgr.list_downloads() if x["id"] == dl["id"]), None)
+                    if cur and cur["status"] in ("done", "error"):
+                        final_rec = cur
+                        break
+                    time.sleep(0.03)
+            self.assertIsNotNone(final_rec)
+            self.assertEqual(final_rec["status"], "done", msg=str(final_rec))
+            self.assertEqual((self._llm_dir / "models/mirror_test.gguf").read_bytes(), good_data)
+
+            # Explicit bad SHA256 must fail and remove .part
+            dl_bad = mgr.enqueue(
+                custom_url=f"http://127.0.0.1:{port}/ok/bad_explicit.gguf",
+                slot="llm_model",
+                expected_sha256="0" * 64,
+                activate=False,
+            )
+            deadline = time.monotonic() + 5.0
+            bad_rec = None
+            while time.monotonic() < deadline:
+                cur = next((x for x in mgr.list_downloads() if x["id"] == dl_bad["id"]), None)
+                if cur and cur["status"] in ("done", "error"):
+                    bad_rec = cur
+                    break
+                time.sleep(0.03)
+            self.assertIsNotNone(bad_rec)
+            self.assertEqual(bad_rec["status"], "error")
+            self.assertFalse((self._llm_dir / "models/bad_explicit.gguf").exists())
+        finally:
+            mgr.stop(timeout=2.0)
+            srv.shutdown()
+            srv.server_close()
+
+    def test_import_local_model_copy_move_and_guards(self) -> None:
+        import json as _json
+        import struct as _struct
+
+        hdr = _json.dumps({"__metadata__": {"t": "1"}}).encode("utf-8")
+        src_copy = self._tmp / "local_copy.safetensors"
+        src_copy.write_bytes(_struct.pack("<Q", len(hdr)) + hdr + b"\x00" * 32)
+
+        r_copy = self.client.post(
+            "/api/models/import",
+            headers=HEADERS,
+            json={"slot": "unet", "source_path": str(src_copy), "mode": "copy", "activate": True},
+        )
+        self.assertEqual(r_copy.status_code, 200, msg=r_copy.text)
+        self.assertTrue(src_copy.exists())
+        self.assertTrue((self._comfy_dir / "models/diffusion_models/local_copy.safetensors").exists())
+
+        # Duplicate conflict -> 409
+        r_dup = self.client.post(
+            "/api/models/import",
+            headers=HEADERS,
+            json={"slot": "unet", "source_path": str(src_copy), "mode": "copy", "activate": False},
+        )
+        self.assertEqual(r_dup.status_code, 409)
+
+        # Move removes source file
+        src_move = self._tmp / "local_move.gguf"
+        src_move.write_bytes(b"GGUF\x03\x00\x00\x00" + b"\x00" * 32)
+        r_move = self.client.post(
+            "/api/models/import",
+            headers=HEADERS,
+            json={"slot": "llm_model", "source_path": str(src_move), "mode": "move", "activate": False},
+        )
+        self.assertEqual(r_move.status_code, 200, msg=r_move.text)
+        self.assertFalse(src_move.exists())
+        self.assertTrue((self._llm_dir / "models/local_move.gguf").exists())
+
+        # mmproj guard -> 400
+        src_mm = self._tmp / "mmproj-local.gguf"
+        src_mm.write_bytes(b"GGUF\x03\x00\x00\x00" + b"\x00" * 16)
+        r_mm = self.client.post(
+            "/api/models/import",
+            headers=HEADERS,
+            json={"slot": "llm_model", "source_path": str(src_mm), "mode": "copy", "activate": False},
+        )
+        self.assertEqual(r_mm.status_code, 400)
+
+        # Invalid format -> 400
+        src_bad = self._tmp / "corrupt.safetensors"
+        src_bad.write_bytes(b"<!DOCTYPE html>not weights")
+        r_bad = self.client.post(
+            "/api/models/import",
+            headers=HEADERS,
+            json={"slot": "unet", "source_path": str(src_bad), "mode": "copy", "activate": False},
+        )
+        self.assertEqual(r_bad.status_code, 400)

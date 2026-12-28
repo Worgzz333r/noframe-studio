@@ -77,6 +77,21 @@ class TestEditAndQueueAPI(unittest.TestCase):
         self.assertIn("upscalers", body)
         self.assertIn("active_upscaler", body)
 
+    def test_get_models_places_active_model_first(self) -> None:
+        cdir = self._tmp / "ComfyUI_sort"
+        mdir = cdir / "models" / "diffusion_models"
+        mdir.mkdir(parents=True)
+        (mdir / "a_other.safetensors").write_bytes(b"a")
+        (mdir / "z_active.safetensors").write_bytes(b"z")
+        with mock.patch.object(config, "comfy_dir", return_value=str(cdir)), mock.patch.object(
+            config, "comfy_unet", return_value="z_active.safetensors"
+        ), mock.patch.object(comfy, "list_loras", return_value=[]):
+            r = self.client.get("/api/models", headers={"Host": "127.0.0.1:7870"})
+        self.assertEqual(r.status_code, 200)
+        body = r.json()
+        self.assertEqual(body["active_model"], "z_active.safetensors")
+        self.assertEqual([m["id"] for m in body["models"]], ["z_active.safetensors", "a_other.safetensors"])
+
     def test_get_models_upscalers_reflects_disk(self) -> None:
         cdir = self._tmp / "ComfyUI_upscale"
         udir = cdir / "models" / "upscale_models"

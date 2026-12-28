@@ -412,6 +412,11 @@ function bindDelegatedActions() {
       case 'setup-base':
       case 'transfer-toggle':
       case 'models-view':
+      case 'model-add-mode':
+      case 'model-import-mode':
+      case 'model-custom-download':
+      case 'model-import-browse':
+      case 'model-import-submit':
         runSafeAction(handleSettingsAction(action, actionEl, ev));
         break;
 

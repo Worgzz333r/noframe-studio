@@ -2861,3 +2861,96 @@ img[src=""] {
   color: var(--fs-acc);
   opacity: 0.9;
 }
+
+/* Settings -> Models: Add Custom Model (URL / Local Import) & Source badges */
+.fs-model-add-card {
+  margin-top: 8px;
+}
+.fs-model-add-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-top: 8px;
+}
+.fs-model-add-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.fs-model-add-select,
+.fs-model-add-input {
+  background: var(--fs-field);
+  border: 1px solid var(--fs-line-2);
+  border-radius: 8px;
+  color: var(--fs-text-hi);
+  font-size: 12px;
+  padding: 6px 10px;
+  outline: none;
+  min-width: 0;
+  transition: border-color 0.15s ease;
+}
+.fs-model-add-select {
+  min-width: 240px;
+}
+.fs-model-add-input {
+  width: 100%;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+.fs-model-add-select:focus,
+.fs-model-add-input:focus {
+  border-color: var(--fs-acc);
+}
+.fs-model-add-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.fs-model-add-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 10px;
+}
+.fs-model-add-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.fs-model-add-field label {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--fs-mut);
+}
+.fs-model-add-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.fs-model-add-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding-top: 2px;
+}
+.fs-model-add-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--fs-mid);
+  cursor: pointer;
+}
+.fs-model-source-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 500;
+  color: var(--fs-mid);
+  background: var(--fs-field);
+  border: 1px solid var(--fs-line-0);
+}
