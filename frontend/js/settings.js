@@ -3228,7 +3228,7 @@ export async function handleSettingsAction(action, el, ev) {
       try {
         const res = await apiFetch('/api/models/download', {
           method: 'POST',
-          body: { custom_url: customUrl, slot, filename, sha256, activate },
+          json: { custom_url: customUrl, slot, filename, sha256, activate },
         });
         if (res?.download) {
           upsertDownload(res.download);
@@ -3250,12 +3250,18 @@ export async function handleSettingsAction(action, el, ev) {
       return;
     }
     case 'model-import-browse': {
+      if (browseInFlight) {
+        showToast('File picker is already open — check your taskbar or Alt+Tab', 'info', 2600);
+        return;
+      }
+      browseInFlight = true;
       const slot = document.getElementById('model-add-slot')?.value || 'unet';
+      const curPath = (document.getElementById('model-import-path')?.value || '').trim();
       el.disabled = true;
       try {
         const res = await apiFetch('/api/system/browse-file', {
           method: 'POST',
-          body: { slot },
+          json: { slot, initial_dir: curPath || undefined },
         });
         if (res?.ok && res.path) {
           const pathEl = document.getElementById('model-import-path');
@@ -3264,6 +3270,7 @@ export async function handleSettingsAction(action, el, ev) {
       } catch (err) {
         showToast(err?.message || 'Could not open file picker', 'err', 3200);
       } finally {
+        browseInFlight = false;
         el.disabled = false;
       }
       return;
@@ -3283,7 +3290,7 @@ export async function handleSettingsAction(action, el, ev) {
       try {
         const res = await apiFetch('/api/models/import', {
           method: 'POST',
-          body: { slot, source_path: sourcePath, mode, filename, activate },
+          json: { slot, source_path: sourcePath, mode, filename, activate },
         });
         if (res?.ok) {
           showToast(

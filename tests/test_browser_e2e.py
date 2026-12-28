@@ -1097,7 +1097,37 @@ class TestBrowserE2E(unittest.TestCase):
                 url: getComputedStyle(urlPane).display,
                 imp: getComputedStyle(impPane).display,
               };
-              return { initDisplay, afterImpDisplay, moveActive, segWidth, fieldWidth, backUrlDisplay };
+
+              // Verify all 3 Add Model actions serialize JSON bodies properly
+              const captured = [];
+              const realFetch = window.fetch;
+              window.fetch = async (url, opts) => {
+                const u = String(url);
+                if (u === '/api/system/browse-file' || u === '/api/models/import' || u === '/api/models/download') {
+                  captured.push({
+                    url: u,
+                    ct: opts?.headers?.['Content-Type'] || '',
+                    parsed: JSON.parse(opts?.body || 'null'),
+                  });
+                  if (u === '/api/system/browse-file') return Response.json({ ok: true, path: 'C:/tmp/test.safetensors' });
+                  if (u === '/api/models/import') return Response.json({ ok: true, filename: 'test.safetensors', activated: false });
+                  return Response.json({ ok: true, download: { id: 'dl_1', filename: 'test.safetensors', status: 'queued' } });
+                }
+                return realFetch(url, opts);
+              };
+              try {
+                document.getElementById('model-custom-url').value = 'https://example.com/test.safetensors';
+                document.getElementById('btn-model-custom-download').click();
+                await new Promise(r => setTimeout(r, 40));
+                document.querySelector('[data-action="model-add-mode"][data-mode="import"]').click();
+                document.querySelector('[data-action="model-import-browse"]').click();
+                await new Promise(r => setTimeout(r, 40));
+                document.getElementById('btn-model-import-submit').click();
+                await new Promise(r => setTimeout(r, 60));
+              } finally {
+                window.fetch = realFetch;
+              }
+              return { initDisplay, afterImpDisplay, moveActive, segWidth, fieldWidth, backUrlDisplay, captured };
             })()
             """
         )
@@ -1106,6 +1136,11 @@ class TestBrowserE2E(unittest.TestCase):
         self.assertEqual(res["moveActive"], "move")
         self.assertLess(res["segWidth"], res["fieldWidth"] - 20)
         self.assertEqual(res["backUrlDisplay"], {"url": "flex", "imp": "none"})
+        by_url = {c["url"]: c for c in res["captured"]}
+        self.assertEqual(set(by_url.keys()), {"/api/models/download", "/api/system/browse-file", "/api/models/import"})
+        for entry in by_url.values():
+            self.assertEqual(entry["ct"], "application/json")
+            self.assertIsInstance(entry["parsed"], dict)
 
 
 if __name__ == "__main__":
