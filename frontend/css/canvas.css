@@ -363,6 +363,11 @@
 #page-qwen {
   --fs-editor-frame-h: min(clamp(280px, 38vh, 410px), calc(100vh - 340px));
 }
+@media (max-height: 820px) {
+  #page-qwen {
+    --fs-editor-frame-h: min(clamp(236px, 33vh, 270px), calc(100vh - 340px));
+  }
+}
 .fs-preview-hdr {
   min-height: 30px;
 }
@@ -486,7 +491,9 @@
   display: none;
 }
 .mc-refs-section {
-  margin-top: 6px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--fs-line-0);
 }
 #mc-card.is-locked .mc-refs-section,
 #mc-card.is-locked #mc-dims-badge,
@@ -494,5 +501,22 @@
   display: none;
 }
 #mc-refs-section .fs-toggle-bar {
-  padding: 7px 10px;
+  padding: 6px 8px;
+  height: 34px;
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
+#mc-refs-section .fs-toggle-bar:hover {
+  background: rgba(255, 255, 255, 0.035);
+  border-color: transparent;
+}
+#mc-refs-section .fs-toggle-bar.open {
+  background: rgba(163, 179, 80, 0.07);
+  border-color: rgba(163, 179, 80, 0.22);
+}
+#mc-refs-section .fs-expand-content {
+  background: transparent;
+  border-color: transparent;
+  padding: 6px 2px 2px;
 }

@@ -1380,6 +1380,144 @@ class TestBrowserE2E(unittest.TestCase):
         for vp, ov in overlaps.items():
             self.assertFalse(ov["intersects"], f"Library regen overlaps queue at {vp}: {ov}")
 
+    def test_ui_polish_p2_studio_preview_tooltips_and_edit_viewports(self) -> None:
+        cdp = self._connect_cdp()
+        with mock.patch("fs.core.comfy.list_loras", return_value=["test_lora.safetensors"]):
+            cdp.call("Page.navigate", {"url": f"http://127.0.0.1:{self._app_port}/"})
+            try:
+                res = cdp.eval_js(
+                    """
+                    (async () => {
+                      if (document.readyState !== 'complete') {
+                        await new Promise(resolve => window.addEventListener('load', resolve, { once: true }));
+                      }
+                      const deadline = Date.now() + 8000;
+                      while (!document.querySelector('#select-lora-menu [data-value="test_lora.safetensors"]') && Date.now() < deadline) {
+                        await new Promise(resolve => setTimeout(resolve, 60));
+                      }
+                      const welcomeClose = document.querySelector('[data-action="welcome-close"]');
+                      if (welcomeClose && document.getElementById('setup-dialog')?.open) welcomeClose.click();
+
+                      // 1. Studio Pill live preview & Exclusive Group label
+                      document.getElementById('tab-btn-studio').click();
+                      await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+                      const groupLbl = document.querySelector('label[for="pill-edit-group"]')?.textContent?.trim();
+                      document.querySelector('[data-action="pill-new"]')?.click();
+                      const fire = (el, val) => {
+                        el.value = val;
+                        el.dispatchEvent(new Event('input', { bubbles: true }));
+                      };
+                      fire(document.getElementById('pill-edit-name'), 'Warm sunset');
+                      fire(document.getElementById('pill-edit-group'), 'lighting');
+                      fire(document.getElementById('pill-edit-snippet'), 'warm golden hour rim light');
+                      const pillPreview = {
+                        chip: document.getElementById('pill-prev-chip')?.textContent?.trim(),
+                        groupVisible: !document.getElementById('pill-prev-group')?.classList.contains('hidden'),
+                        groupText: document.getElementById('pill-prev-group')?.textContent?.trim(),
+                        snippet: document.getElementById('pill-prev-snippet')?.textContent?.trim(),
+                      };
+
+                      // 2. Studio Slider live preview
+                      document.getElementById('subtab-sliders').click();
+                      document.querySelector('[data-action="slider-new"]')?.click();
+                      const slDeadline = Date.now() + 4000;
+                      while (
+                        (!document.querySelector('#sl-steps-container input[data-step-key="1"]') ||
+                          !(document.getElementById('slider-editor-badge')?.textContent || '').includes('New Slider')) &&
+                        Date.now() < slDeadline
+                      ) {
+                        await new Promise(resolve => setTimeout(resolve, 25));
+                      }
+                      fire(document.getElementById('sl-edit-name'), 'Smile');
+                      const step1 = document.querySelector('#sl-steps-container input[data-step-key="1"]');
+                      if (step1) fire(step1, 'gentle natural smile');
+                      const prevRange = document.getElementById('sl-prev-range');
+                      fire(prevRange, '1');
+                      const sliderPreview = {
+                        label: document.getElementById('sl-prev-label')?.textContent?.trim(),
+                        val: document.getElementById('sl-prev-val')?.textContent?.trim(),
+                        phrase: document.getElementById('sl-prev-phrase')?.textContent?.trim(),
+                      };
+
+                      // 3. Library tooltips
+                      document.getElementById('tab-btn-library').click();
+                      const tooltips = {
+                        ref: document.querySelector('[data-action="lib-send-ref"]')?.getAttribute('title') || '',
+                        out: document.querySelector('[data-action="lib-send-out"]')?.getAttribute('title') || '',
+                        load: document.querySelector('[data-action="lib-load-editor"]')?.getAttribute('title') || '',
+                      };
+
+                      // 4. Prepare Edit tab with image + active LoRA for viewport checks
+                      document.getElementById('tab-btn-qwen').click();
+                      const canvas = await import('/js/canvas.js');
+                      const c = document.createElement('canvas');
+                      c.width = 32; c.height = 32;
+                      c.getContext('2d').fillStyle = '#446688';
+                      c.getContext('2d').fillRect(0, 0, 32, 32);
+                      await canvas.loadCanvasImage(c.toDataURL('image/png'));
+                      document.querySelector('#select-lora-menu [data-value="test_lora.safetensors"]')?.click();
+                      await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+                      return { groupLbl, pillPreview, sliderPreview, tooltips };
+                    })()
+                    """
+                )
+
+                vp_checks = {}
+                for vw, vh in ((1366, 768), (1536, 864), (1920, 1080)):
+                    cdp.call(
+                        "Emulation.setDeviceMetricsOverride",
+                        {"width": vw, "height": vh, "deviceScaleFactor": 1, "mobile": False},
+                    )
+                    chk = cdp.eval_js(
+                        """
+                        (async () => {
+                          const intersects = (a, b) => !(a.right <= b.left || a.left >= b.right || a.bottom <= b.top || a.top >= b.bottom);
+                          window.scrollTo(0, 0);
+                          await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+                          const modelBar = document.getElementById('edit-model-bar').getBoundingClientRect();
+                          const promptTop = document.getElementById('prompt-input').getBoundingClientRect().top;
+                          const genRect = document.getElementById('btn-generate').getBoundingClientRect();
+                          const qTopRect = document.getElementById('qv3-stack-wrapper').getBoundingClientRect();
+
+                          window.scrollTo(0, document.documentElement.scrollHeight);
+                          await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+                          const seedRect = document.getElementById('used-seed-row').getBoundingClientRect();
+                          const qBotRect = document.getElementById('qv3-stack-wrapper').getBoundingClientRect();
+                          return {
+                            modelBarRight: Math.round(modelBar.right),
+                            promptTop: Math.round(promptTop),
+                            genOverlapsQueue: intersects(genRect, qTopRect),
+                            seedOverlapsQueueAtBottom: intersects(seedRect, qBotRect),
+                            seedBottom: Math.round(seedRect.bottom),
+                            queueTopAtBottom: Math.round(qBotRect.top),
+                          };
+                        })()
+                        """
+                    )
+                    vp_checks[f"{vw}x{vh}"] = chk
+            finally:
+                try:
+                    cdp.call("Emulation.clearDeviceMetricsOverride")
+                except Exception:
+                    pass
+
+        self.assertEqual(res["groupLbl"], "Exclusive Group (Optional)")
+        self.assertEqual(res["pillPreview"]["chip"], "Warm sunset")
+        self.assertTrue(res["pillPreview"]["groupVisible"])
+        self.assertEqual(res["pillPreview"]["groupText"], "Exclusive: lighting")
+        self.assertIn("warm golden hour rim light", res["pillPreview"]["snippet"])
+        self.assertEqual(res["sliderPreview"]["label"], "Smile")
+        self.assertIn("gentle natural smile", res["sliderPreview"]["phrase"])
+        self.assertIn("original source image", res["tooltips"]["ref"].lower())
+        self.assertIn("generated result", res["tooltips"]["out"].lower())
+        self.assertIn("full generation setup", res["tooltips"]["load"].lower())
+        for vp, chk in vp_checks.items():
+            vw, vh = (int(x) for x in vp.split("x"))
+            self.assertLessEqual(chk["modelBarRight"], vw + 1, f"#edit-model-bar overflows at {vp}: {chk}")
+            self.assertLess(chk["promptTop"], vh, f"#prompt-input below fold at {vp}: {chk}")
+            self.assertFalse(chk["genOverlapsQueue"], f"#btn-generate overlaps queue at {vp}: {chk}")
+            self.assertFalse(chk["seedOverlapsQueueAtBottom"], f"#used-seed-row overlaps queue at bottom {vp}: {chk}")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -3275,3 +3275,122 @@ img[src=""] {
   color: #fcd34d;
   border-color: rgba(245, 158, 11, 0.3);
 }
+
+/* Edit: softer nested accordion borders inside Prompt card */
+#edit-prompt-card .fs-toggle-bar {
+  background: rgba(255, 255, 255, 0.024);
+  border-color: transparent;
+  box-shadow: none;
+}
+#edit-prompt-card .fs-toggle-bar:hover {
+  background: rgba(255, 255, 255, 0.055);
+  border-color: transparent;
+}
+#edit-prompt-card .fs-toggle-bar.open {
+  background: rgba(163, 179, 80, 0.08);
+  border-color: rgba(163, 179, 80, 0.24);
+}
+#edit-prompt-card .fs-expand-content {
+  background: var(--fs-card-2);
+  border-color: transparent;
+  padding: 10px 10px;
+}
+
+/* Studio: live preview of pills & sliders as shown on Edit tab */
+.fs-studio-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--fs-card-2);
+  border: 1px dashed var(--fs-line-2);
+}
+.fs-studio-prev-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.fs-studio-prev-lbl {
+  font-size: 10.5px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--fs-mut);
+}
+.fs-studio-prev-group {
+  font-size: 10.5px;
+  font-family: var(--fs-mono);
+  color: var(--fs-acc);
+  background: rgba(163, 179, 80, 0.12);
+  border: 1px solid rgba(163, 179, 80, 0.28);
+  border-radius: 999px;
+  padding: 1px 7px;
+  white-space: nowrap;
+}
+.fs-studio-prev-group.hidden,
+.fs-studio-prev-prompt.hidden {
+  display: none;
+}
+.fs-studio-prev-val {
+  font-size: 11px;
+  font-family: var(--fs-mono);
+  font-weight: 600;
+  color: var(--fs-acc);
+}
+.fs-studio-prev-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.fs-studio-prev-chip {
+  cursor: default;
+  pointer-events: none;
+}
+.fs-studio-prev-sl {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.fs-studio-prev-sl-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.fs-studio-prev-sl-name {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--fs-text-hi);
+}
+.fs-studio-prev-sl-hint {
+  font-size: 10.5px;
+  color: var(--fs-mut);
+}
+.fs-studio-prev-prompt {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--fs-line-0);
+  min-width: 0;
+}
+.fs-studio-prev-k {
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--fs-mut);
+  flex-shrink: 0;
+}
+.fs-studio-prev-code {
+  font-size: 11px;
+  font-family: var(--fs-mono);
+  color: var(--fs-text);
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.fs-studio-prev-code.is-empty {
+  color: var(--fs-mut);
+  font-style: italic;
+}

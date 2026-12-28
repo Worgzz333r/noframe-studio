@@ -423,6 +423,97 @@ function renderPillsList() {
     .join('');
 }
 
+function updatePillLivePreview() {
+  const chip = document.getElementById('pill-prev-chip');
+  const grpEl = document.getElementById('pill-prev-group');
+  const snipOut = document.getElementById('pill-prev-snippet');
+  const label = (document.getElementById('pill-edit-name')?.value || '').trim();
+  const group = (document.getElementById('pill-edit-group')?.value || '').trim();
+  const snippet = (document.getElementById('pill-edit-snippet')?.value || '').trim();
+  const tip = (document.getElementById('pill-edit-desc')?.value || '').trim();
+
+  if (chip) {
+    chip.textContent = label || 'Untitled pill';
+    if (tip) chip.title = tip;
+    else chip.removeAttribute('title');
+  }
+  if (grpEl) {
+    grpEl.classList.toggle('hidden', !group);
+    if (group) grpEl.textContent = `Exclusive: ${group}`;
+  }
+  if (snipOut) {
+    if (snippet) {
+      snipOut.textContent = `, ${snippet}`;
+      snipOut.classList.remove('is-empty');
+    } else {
+      snipOut.textContent = 'Enter a prompt snippet above…';
+      snipOut.classList.add('is-empty');
+    }
+  }
+}
+
+function updateSliderLivePreview({ resetValue = false } = {}) {
+  const labelEl = document.getElementById('sl-prev-label');
+  const valEl = document.getElementById('sl-prev-val');
+  const rangeEl = document.getElementById('sl-prev-range');
+  const phraseEl = document.getElementById('sl-prev-phrase');
+  const lockRow = document.getElementById('sl-prev-lock-row');
+  const lockOut = document.getElementById('sl-prev-lock');
+
+  const label = (document.getElementById('sl-edit-name')?.value || '').trim();
+  const minVal = Number(document.getElementById('sl-edit-min')?.value ?? -2);
+  const maxVal = Number(document.getElementById('sl-edit-max')?.value ?? 2);
+  const stepVal = Number(document.getElementById('sl-edit-step')?.value ?? 1);
+  const defVal = Number(document.getElementById('sl-edit-default')?.value ?? 0);
+  const lockText = (document.getElementById('sl-edit-lock')?.value || '').trim();
+  const steps = readStepsFromDOM();
+  const vals = computeScaleVals(minVal, maxVal, stepVal);
+
+  if (labelEl) labelEl.textContent = label || 'Untitled slider';
+
+  let curVal = defVal;
+  let defKey = stepKey(defVal);
+  if (vals.length && rangeEl) {
+    defKey = stepKey(vals.reduce((best, cur) => (Math.abs(cur - defVal) < Math.abs(best - defVal) ? cur : best), vals[0]));
+    rangeEl.min = String(vals[0]);
+    rangeEl.max = String(vals[vals.length - 1]);
+    rangeEl.step = String(stepVal > 0 ? stepVal : 1);
+    const existing = Number(rangeEl.value);
+    const inBounds = Number.isFinite(existing) && existing >= vals[0] - 1e-6 && existing <= vals[vals.length - 1] + 1e-6;
+    if (resetValue || !inBounds) {
+      const firstActive = vals.find((v) => stepKey(v) !== defKey && String(steps[stepKey(v)] || '').trim());
+      curVal = firstActive !== undefined ? firstActive : vals.reduce((best, cur) => (Math.abs(cur - defVal) < Math.abs(best - defVal) ? cur : best), vals[0]);
+      rangeEl.value = String(curVal);
+    } else {
+      curVal = existing;
+    }
+  } else if (rangeEl) {
+    curVal = Number(rangeEl.value) || 0;
+  }
+
+  const curKey = vals.length
+    ? stepKey(vals.reduce((best, cur) => (Math.abs(cur - curVal) < Math.abs(best - curVal) ? cur : best), vals[0]))
+    : stepKey(curVal);
+  const isNeutral = curKey === defKey;
+  const phrase = isNeutral ? '' : String(steps[curKey] || '').trim();
+
+  if (valEl) valEl.textContent = isNeutral ? `${curKey} (default)` : curKey;
+  if (phraseEl) {
+    if (phrase) {
+      phraseEl.textContent = phrase;
+      phraseEl.classList.remove('is-empty');
+    } else {
+      phraseEl.textContent = isNeutral ? 'Neutral (no prompt change)' : `No phrase set for ${curKey}`;
+      phraseEl.classList.add('is-empty');
+    }
+  }
+  if (lockRow && lockOut) {
+    const showLock = Boolean(lockText && phrase);
+    lockRow.classList.toggle('hidden', !showLock);
+    if (showLock) lockOut.textContent = lockText;
+  }
+}
+
 function populatePillForm(pill) {
   abortPillAutocomplete();
   pillDraftSessionSeq += 1;
@@ -455,6 +546,7 @@ function populatePillForm(pill) {
     if (vis) vis.checked = true;
     renderFieldLockButtons();
     syncPillBusyUI();
+    updatePillLivePreview();
     return;
   }
 
@@ -474,6 +566,7 @@ function populatePillForm(pill) {
   if (vis) vis.checked = !pill.hidden;
   renderFieldLockButtons();
   syncPillBusyUI();
+  updatePillLivePreview();
 }
 
 async function savePillFromForm() {
@@ -734,6 +827,7 @@ async function autocompletePillForm() {
       }
       pillTouchedFields.clear();
       markPillDirty();
+      updatePillLivePreview();
       flashStudioStatus(regenerate ? `Regenerated with ${llmName}` : `Completed with ${llmName}`);
     } else if (!ctrl.signal.aborted) {
       showToast('AI pill completion discarded — form changed', 'info', 2600);
@@ -919,6 +1013,7 @@ function renderSliderStepsEditor(existingSteps = null) {
       `;
     })
     .join('');
+  updateSliderLivePreview();
 }
 
 function updateDriftBadge() {
@@ -972,6 +1067,7 @@ function populateSliderForm(sl) {
     updateDriftBadge();
     renderFieldLockButtons();
     syncSliderBusyUI();
+    updateSliderLivePreview({ resetValue: true });
     return;
   }
 
@@ -998,6 +1094,7 @@ function populateSliderForm(sl) {
   updateDriftBadge();
   renderFieldLockButtons();
   syncSliderBusyUI();
+  updateSliderLivePreview({ resetValue: true });
 }
 
 async function saveSliderFromForm() {
@@ -1293,6 +1390,7 @@ async function autocompleteSliderForm() {
       }
       updateDriftBadge();
       markSliderDirty();
+      updateSliderLivePreview();
       flashStudioStatus(`Slider completed with ${llmName}`);
     } else if (!ctrl.signal.aborted) {
       showToast('AI slider completion discarded — form changed', 'info', 2600);
@@ -2119,6 +2217,10 @@ export function initStudio() {
     document.getElementById(id)?.addEventListener('input', markPillDirty);
     document.getElementById(id)?.addEventListener('change', markPillDirty);
   }
+  for (const id of ['pill-edit-name', 'pill-edit-group', 'pill-edit-snippet', 'pill-edit-desc']) {
+    document.getElementById(id)?.addEventListener('input', updatePillLivePreview);
+    document.getElementById(id)?.addEventListener('change', updatePillLivePreview);
+  }
   for (const [elId, fieldKey] of [
     ['pill-edit-name', 'label'],
     ['pill-edit-snippet', 'text'],
@@ -2133,6 +2235,10 @@ export function initStudio() {
     document.getElementById(id)?.addEventListener('input', markSliderDirty);
     document.getElementById(id)?.addEventListener('change', markSliderDirty);
   }
+  for (const id of ['sl-edit-name', 'sl-edit-lock']) {
+    document.getElementById(id)?.addEventListener('input', () => updateSliderLivePreview());
+  }
+  document.getElementById('sl-prev-range')?.addEventListener('input', () => updateSliderLivePreview());
   document.getElementById('sl-steps-container')?.addEventListener('input', (e) => {
     const k = e.target?.dataset?.stepKey;
     if (k !== undefined) {
@@ -2140,6 +2246,7 @@ export function initStudio() {
       if (val) sliderStepDrafts[k] = val;
       else delete sliderStepDrafts[k];
       markSliderDirty();
+      updateSliderLivePreview();
     }
   });
 

@@ -203,7 +203,6 @@
           <div id="mc-collapsed-actions" class="mc-collapsed-actions">
             <button type="button" data-action="mc-open" class="btn btn-sm btn-secondary text-xs !h-7 btn-compact">Upload</button>
             <button type="button" data-action="mc-paste" class="btn btn-sm btn-secondary text-xs !h-7 btn-compact">Paste</button>
-            <button type="button" data-action="edit-toggle-canvas" class="btn btn-sm btn-secondary text-xs !h-7 btn-compact">Expand</button>
           </div>
           <span id="mc-collapsed-locked-badge" class="mc-locked-badge hidden">Not available with this model</span>
         </div>
@@ -392,7 +391,7 @@
       </div>
 
       <!-- Card 2: Prompt & Modifiers -->
-      <div class="fs-card space-y-4">
+      <div id="edit-prompt-card" class="fs-card space-y-4">
         <div class="flex items-center justify-between gap-2">
           <p class="fs-sec !m-0">Prompt</p>
           <button type="button" id="btn-enhance" data-action="edit-enhance" disabled class="btn btn-sm btn-secondary fs-prompt-enhance-btn flex items-center justify-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed" title="Enter a prompt instruction first">
@@ -1017,12 +1016,12 @@
             </div>
             <div>
               <div class="flex items-center gap-1.5 mb-1">
-                <label for="pill-edit-group" class="text-[11px] font-medium text-[var(--fs-mut)] uppercase tracking-wider">Group (Optional)</label>
+                <label for="pill-edit-group" class="text-[11px] font-medium text-[var(--fs-mut)] uppercase tracking-wider">Exclusive Group (Optional)</label>
                 <span class="fs-info-tip" tabindex="0" data-tip-title="Exclusive Group" data-tip="Pills sharing the same group name are mutually exclusive — enabling one automatically disables others in that group.">
                   <svg class="w-3.5 h-3.5 text-[var(--fs-mut)] hover:text-[var(--fs-acc)] transition-colors cursor-help" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
                 </span>
               </div>
-              <input type="text" id="pill-edit-group" autocomplete="off" placeholder="e.g. lighting_mood" class="w-full bg-[var(--fs-field)] border border-[var(--fs-line-2)] rounded-lg px-3 py-2 text-xs font-mono text-[var(--fs-text)] focus:border-[var(--fs-acc)] transition-colors outline-none">
+              <input type="text" id="pill-edit-group" autocomplete="off" placeholder="e.g. lighting_mood (only 1 active per group)" class="w-full bg-[var(--fs-field)] border border-[var(--fs-line-2)] rounded-lg px-3 py-2 text-xs font-mono text-[var(--fs-text)] focus:border-[var(--fs-acc)] transition-colors outline-none">
             </div>
           </div>
 
@@ -1048,6 +1047,21 @@
               <button type="button" id="btn-pill-lock-tip" data-action="pill-toggle-lock" data-lock-field="tip" class="fs-lock-btn" title="Lock/unlock Tooltip for AI Complete" aria-label="Lock Tooltip"><svg class="fs-lock-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="11" width="14" height="10" rx="2"/><circle cx="12" cy="16" r="1.3" fill="currentColor" stroke="none"/><path class="fs-lock-shackle" d="M8 11V7a4 4 0 0 1 8 0v4"/></svg></button>
             </div>
             <input type="text" id="pill-edit-desc" autocomplete="off" placeholder="Short description shown on hover" class="w-full bg-[var(--fs-field)] border border-[var(--fs-line-2)] rounded-lg px-3 py-2 text-xs text-[var(--fs-text)] focus:border-[var(--fs-acc)] transition-colors outline-none">
+          </div>
+
+          <!-- Live Preview in Edit -->
+          <div id="pill-live-preview" class="fs-studio-preview">
+            <div class="fs-studio-prev-head">
+              <span class="fs-studio-prev-lbl">Preview in Edit</span>
+              <span id="pill-prev-group" class="fs-studio-prev-group hidden"></span>
+            </div>
+            <div class="fs-studio-prev-row">
+              <span id="pill-prev-chip" class="chip active fs-studio-prev-chip">Untitled pill</span>
+            </div>
+            <div class="fs-studio-prev-prompt">
+              <span class="fs-studio-prev-k">Adds to prompt:</span>
+              <code id="pill-prev-snippet" class="fs-studio-prev-code is-empty">Enter a prompt snippet above…</code>
+            </div>
           </div>
 
           <!-- Visibility Toggle (Custom .fs-check) -->
@@ -1216,6 +1230,31 @@
                 </div>
               </div>
             </div>
+          </div>
+        </div>
+
+        <!-- Live Preview in Edit -->
+        <div id="slider-live-preview" class="fs-studio-preview">
+          <div class="fs-studio-prev-head">
+            <span class="fs-studio-prev-lbl">Preview in Edit</span>
+            <span id="sl-prev-val" class="fs-studio-prev-val">0</span>
+          </div>
+          <div class="fs-studio-prev-sl">
+            <div class="fs-studio-prev-sl-row">
+              <span id="sl-prev-label" class="fs-studio-prev-sl-name">Untitled slider</span>
+              <span id="sl-prev-range-hint" class="fs-studio-prev-sl-hint">drag to test steps</span>
+            </div>
+            <div class="slider-box">
+              <input type="range" id="sl-prev-range" class="edit-mod-slider" min="-2" max="2" step="1" value="0" aria-label="Preview slider value">
+            </div>
+          </div>
+          <div class="fs-studio-prev-prompt">
+            <span class="fs-studio-prev-k">Adds to prompt:</span>
+            <code id="sl-prev-phrase" class="fs-studio-prev-code is-empty">Neutral (no prompt change)</code>
+          </div>
+          <div id="sl-prev-lock-row" class="fs-studio-prev-prompt hidden">
+            <span class="fs-studio-prev-k">Lock:</span>
+            <code id="sl-prev-lock" class="fs-studio-prev-code"></code>
           </div>
         </div>
 
@@ -1587,11 +1626,11 @@
 
       <!-- ACTION BUTTONS GRID (Clean 2x2) -->
       <div class="fs-hist-actions grid grid-cols-2 gap-2 pt-2 border-t border-[var(--fs-line-0)] shrink-0">
-        <button type="button" data-action="lib-send-ref" class="btn btn-sm btn-secondary flex items-center justify-center gap-2 text-xs py-2 hover:border-[var(--fs-acc)] transition-colors" title="Send reference to canvas">
+        <button type="button" data-action="lib-send-ref" class="btn btn-sm btn-secondary flex items-center justify-center gap-2 text-xs py-2 hover:border-[var(--fs-acc)] transition-colors" title="Send only the original source image to Canvas (keeps your current prompt and settings)">
           <svg class="w-3.5 h-3.5 text-[var(--fs-acc)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 8h.01"/><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M3 16l5-5c.928-.893 2.072-.893 3 0l5 5"/><path d="M14 14l1-1c.928-.893 2.072-.893 3 0l3 3"/></svg>
           <span>Reference → Canvas</span>
         </button>
-        <button type="button" data-action="lib-send-out" class="btn btn-sm btn-secondary flex items-center justify-center gap-2 text-xs py-2 hover:border-[var(--fs-acc)] transition-colors" title="Send result to canvas">
+        <button type="button" data-action="lib-send-out" class="btn btn-sm btn-secondary flex items-center justify-center gap-2 text-xs py-2 hover:border-[var(--fs-acc)] transition-colors" title="Send only this generated result to Canvas for a follow-up edit (keeps your current prompt and settings)">
           <svg class="w-3.5 h-3.5 text-[var(--fs-acc)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 8h.01"/><path d="M10 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v8"/><path d="M3 16l5-5c.928-.893 2.072-.893 3 0l3 3"/><path d="M14 14l1-1c.67-.644 1.45-.822 2.18-.536"/><path d="M19 22.5a4.75 4.75 0 0 1 3.5-3.5a4.75 4.75 0 0 1-3.5-3.5a4.75 4.75 0 0 1-3.5 3.5a4.75 4.75 0 0 1 3.5 3.5"/></svg>
           <span>Result → Canvas</span>
         </button>
@@ -1606,7 +1645,7 @@
           </button>
         </div>
         <div class="flex items-center gap-1.5 min-w-0">
-          <button type="button" data-action="lib-load-editor" class="btn btn-sm btn-primary flex-1 min-w-0 flex items-center justify-center gap-1.5 text-xs py-2" title="Load reference, prompt, pills, sliders &amp; settings into Edit">
+          <button type="button" data-action="lib-load-editor" class="btn btn-sm btn-primary flex-1 min-w-0 flex items-center justify-center gap-1.5 text-xs py-2" title="Restore the full generation setup in Edit: original image, mask, prompt, pills, sliders, model, LoRA, and seed">
             <svg class="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h4l10.5 -10.5a2.828 2.828 0 1 0 -4 -4l-10.5 10.5v4"/><path d="M13.5 6.5l4 4"/></svg>
             <span class="truncate">Load in Editor</span>
           </button>
