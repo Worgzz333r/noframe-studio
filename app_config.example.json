@@ -18,5 +18,6 @@
   "history_limit": 0,
   "save_format": "png",
   "sam_variant": "auto",
+  "sam_auto_unload": true,
   "download_speed_limit_mbps": 0
 }

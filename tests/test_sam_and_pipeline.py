@@ -179,6 +179,139 @@ class TestOpenCVPipelineCompositing(unittest.TestCase):
         # Center of mask gets rendered color
         self.assertEqual(tuple(out_arr[65, 82]), (220, 120, 40))
 
+    def _make_textured_rgb(self, size: tuple[int, int] = (256, 256)) -> np.ndarray:
+        w, h = size
+        yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+        tex = (
+            127.0
+            + 50.0 * np.sin(xx / 9.0) * np.cos(yy / 11.0)
+            + 30.0 * np.sin((xx + yy) / 5.0)
+        )
+        g = np.clip(tex, 0, 255).astype(np.uint8)
+        return np.stack([g, np.roll(g, 1, axis=0), np.roll(g, 1, axis=1)], axis=-1)
+
+    def test_fullframe_align_recovers_subpixel_shift(self) -> None:
+        orig_rgb = self._make_textured_rgb((256, 256))
+        shift_m = np.array([[1.0, 0.0, 2.0], [0.0, 1.0, -1.5]], dtype=np.float32)
+        shifted = cv2.warpAffine(orig_rgb, shift_m, (256, 256), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)
+        shifted = np.clip(shifted.astype(np.float32) + 8.0, 0, 255).astype(np.uint8)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            orig_p = os.path.join(tmp, "orig.png")
+            rend_p = os.path.join(tmp, "rend.png")
+            Image.fromarray(orig_rgb, "RGB").save(orig_p)
+            Image.fromarray(shifted, "RGB").save(rend_p)
+
+            before = float(np.mean(np.abs(orig_rgb[8:-8, 8:-8].astype(np.float32) - (shifted[8:-8, 8:-8].astype(np.float32) - 8.0))))
+            out_p = pipeline.apply_fullframe_align(rend_p, orig_p, preserve_aspect=True, out_dir=tmp)
+            self.assertNotEqual(out_p, rend_p)
+            out_arr = np.asarray(Image.open(out_p).convert("RGB"), dtype=np.float32)
+            after = float(np.mean(np.abs(orig_rgb[8:-8, 8:-8].astype(np.float32) - (out_arr[8:-8, 8:-8] - 8.0))))
+            self.assertLess(after, before * 0.25)
+
+    def test_fullframe_align_skips_unrelated_scene(self) -> None:
+        orig_rgb = self._make_textured_rgb((256, 256))
+        rng = np.random.default_rng(42)
+        other_rgb = rng.integers(0, 256, size=(256, 256, 3), dtype=np.uint8)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            orig_p = os.path.join(tmp, "orig.png")
+            rend_p = os.path.join(tmp, "rend.png")
+            Image.fromarray(orig_rgb, "RGB").save(orig_p)
+            Image.fromarray(other_rgb, "RGB").save(rend_p)
+
+            out_p = pipeline.apply_fullframe_align(rend_p, orig_p, preserve_aspect=True, out_dir=tmp)
+            self.assertEqual(out_p, rend_p)
+
+    def test_fullframe_align_restores_aspect_ratio_when_upscale_off(self) -> None:
+        orig_rgb = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        rend_rgb = np.zeros((384, 640, 3), dtype=np.uint8)  # 5:3 rounded /32 vs 16:9
+
+        with tempfile.TemporaryDirectory() as tmp:
+            orig_p = os.path.join(tmp, "orig.png")
+            rend_p = os.path.join(tmp, "rend.png")
+            Image.fromarray(orig_rgb, "RGB").save(orig_p)
+            Image.fromarray(rend_rgb, "RGB").save(rend_p)
+
+            out_p = pipeline.apply_fullframe_align(rend_p, orig_p, preserve_aspect=True, out_dir=tmp)
+            self.assertNotEqual(out_p, rend_p)
+            with Image.open(out_p) as out_im:
+                ow, oh = out_im.size
+            self.assertLessEqual(ow, 1920)
+            self.assertLessEqual(oh, 1080)
+            self.assertAlmostEqual(ow / oh, 1920 / 1080, delta=0.005)
+
+    def test_fullframe_align_noop_when_already_aligned(self) -> None:
+        orig_rgb = self._make_textured_rgb((256, 256))
+        with tempfile.TemporaryDirectory() as tmp:
+            orig_p = os.path.join(tmp, "orig.png")
+            rend_p = os.path.join(tmp, "rend.png")
+            Image.fromarray(orig_rgb, "RGB").save(orig_p)
+            Image.fromarray(orig_rgb, "RGB").save(rend_p)
+
+            out_p = pipeline.apply_fullframe_align(rend_p, orig_p, preserve_aspect=True, out_dir=tmp)
+            self.assertEqual(out_p, rend_p)
+
+    def test_prepare_masked_qwen_crop_preserves_aspect_and_uses_fullres_crop_when_upscale_off(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            img_p = os.path.join(tmp, "wide_2400.png")
+            msk_p = os.path.join(tmp, "wide_mask.png")
+            Image.new("RGB", (2400, 1350), (90, 110, 130)).save(img_p, "PNG")
+            msk = Image.new("L", (2400, 1350), 0)
+            msk_arr = np.zeros((1350, 2400), dtype=np.uint8)
+            msk_arr[500:800, 1000:1300] = 255
+            Image.fromarray(msk_arr, "L").save(msk_p, "PNG")
+
+            crop_ctx = pipeline.prepare_masked_qwen_crop(
+                img_p, msk_p, resolution="1024", upscale=False, work_dir=tmp
+            )
+            self.assertIsNotNone(crop_ctx)
+            x0, y0, x1, y1 = crop_ctx["crop_box"]
+            with Image.open(crop_ctx["work_image_path"]) as work_im:
+                ww, wh = work_im.size
+            with Image.open(crop_ctx["crop_path"]) as crop_im:
+                cw, ch = crop_im.size
+            self.assertAlmostEqual(ww / wh, 2400 / 1350, delta=0.005)
+            self.assertGreater(cw, x1 - x0)
+            self.assertGreater(ch, y1 - y0)
+
+            rendered_p = os.path.join(tmp, "rendered_crop.png")
+            Image.new("RGB", (cw, ch), (200, 100, 50)).save(rendered_p, "PNG")
+            stitched_p = pipeline.apply_crop_stitch(rendered_p, crop_ctx, out_dir=tmp)
+            with Image.open(stitched_p) as stitched_im:
+                self.assertEqual(stitched_im.size, (ww, wh))
+
+    def test_align_rendered_to_original_rejects_low_correlation_background(self) -> None:
+        orig_rgb = self._make_textured_rgb((256, 256))
+        rng = np.random.default_rng(7)
+        other_rgb = rng.integers(0, 256, size=(256, 256, 3), dtype=np.uint8)
+        mask_u8 = np.zeros((256, 256), dtype=np.uint8)
+        mask_u8[96:160, 96:160] = 255
+
+        aligned = pipeline._align_rendered_to_original(orig_rgb, other_rgb, mask_u8)
+        self.assertTrue(np.array_equal(aligned, other_rgb))
+
+    def test_fullframe_align_recovers_micro_scale_and_shift(self) -> None:
+        orig_rgb = self._make_textured_rgb((320, 240))
+        affine_m = np.array([[1.004, 0.0, 1.2], [0.0, 1.006, -0.9]], dtype=np.float32)
+        warped_in = cv2.warpAffine(orig_rgb, affine_m, (320, 240), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            orig_p = os.path.join(tmp, "orig.png")
+            rend_p = os.path.join(tmp, "rend.png")
+            Image.fromarray(orig_rgb, "RGB").save(orig_p)
+            Image.fromarray(warped_in, "RGB").save(rend_p)
+
+            before = float(np.mean(np.abs(orig_rgb[8:-8, 8:-8].astype(np.float32) - warped_in[8:-8, 8:-8].astype(np.float32))))
+            out_p = pipeline.apply_fullframe_align(rend_p, orig_p, preserve_aspect=True, out_dir=tmp)
+            self.assertNotEqual(out_p, rend_p)
+            out_arr = np.asarray(Image.open(out_p).convert("RGB"), dtype=np.float32)
+            after = float(np.mean(np.abs(orig_rgb[8:-8, 8:-8].astype(np.float32) - out_arr[8:-8, 8:-8])))
+            self.assertLess(after, before * 0.25)
+
+        tw, th = pipeline._preserve_orig_aspect_size((2528, 1696), (1248, 832))
+        self.assertLess(abs((tw / th) - (2528 / 1696)), 1e-4)
+
 
 class TestRefTokenExpansionAndEnhancerIndexing(unittest.TestCase):
     def _write_png(self, path: str, color: tuple[int, int, int] = (100, 120, 140), mode: str = "RGB") -> str:
@@ -324,6 +457,126 @@ class TestRefTokenExpansionAndEnhancerIndexing(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     sam_wand.encode_image(small_png.getvalue(), "race_key")
             self.assertNotIn("race_key", sam_wand._emb_cache)
+
+    def test_align_rendered_to_original_recovers_micro_scale_and_shift(self) -> None:
+        h, w = 256, 320
+        yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+        tex = (
+            127.0
+            + 50.0 * np.sin(xx / 9.0) * np.cos(yy / 11.0)
+            + 30.0 * np.sin((xx + yy) / 5.0)
+        )
+        g = np.clip(tex, 0, 255).astype(np.uint8)
+        orig_rgb = np.stack([g, np.roll(g, 1, axis=0), np.roll(g, 1, axis=1)], axis=-1)
+        affine_m = np.array([[1.004, 0.0, 1.5], [0.0, 0.996, -1.2]], dtype=np.float32)
+        warped_in = cv2.warpAffine(orig_rgb, affine_m, (w, h), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)
+
+        mask_u8 = np.zeros((h, w), dtype=np.uint8)
+        mask_u8[96:160, 128:192] = 255
+        unmasked = mask_u8 == 0
+
+        before = float(np.mean(np.abs(orig_rgb[unmasked].astype(np.float32) - warped_in[unmasked].astype(np.float32))))
+        aligned = pipeline._align_rendered_to_original(orig_rgb, warped_in, mask_u8)
+        after = float(np.mean(np.abs(orig_rgb[unmasked].astype(np.float32) - aligned[unmasked].astype(np.float32))))
+        self.assertLess(after, before * 0.25)
+
+    def test_sam_auto_unload_preload_and_defer(self) -> None:
+        sam_wand.reset_sessions()
+        with (
+            mock.patch.object(sam_wand.config, "sam_auto_unload", return_value=True),
+            mock.patch.object(sam_wand, "is_sam_available", return_value=True),
+            mock.patch.object(sam_wand, "is_sam_loaded", return_value=False),
+            mock.patch.object(sam_wand.threading, "Thread") as m_thread,
+        ):
+            sam_wand.preload_async()
+            m_thread.assert_not_called()
+
+        with (
+            mock.patch.object(sam_wand.config, "sam_auto_unload", return_value=False),
+            mock.patch.object(sam_wand, "is_sam_available", return_value=True),
+            mock.patch.object(sam_wand, "is_sam_loaded", return_value=False),
+            mock.patch.object(sam_wand.threading, "Thread") as m_thread,
+        ):
+            sam_wand.preload_async()
+            m_thread.assert_called_once()
+
+        # When idle, unload_if_unused clears sessions and returns True
+        sam_wand._encoder_sess = object()
+        sam_wand._decoder_sess = object()
+        sam_wand._active_ops = 0
+        self.assertTrue(sam_wand.unload_if_unused())
+        self.assertFalse(sam_wand.is_sam_loaded())
+
+        # When an op is active, unload_if_unused defers and marks _pending_unload
+        sam_wand._encoder_sess = object()
+        sam_wand._decoder_sess = object()
+        sam_wand._active_ops = 1
+        try:
+            self.assertFalse(sam_wand.unload_if_unused())
+            self.assertTrue(sam_wand._pending_unload)
+            self.assertTrue(sam_wand.is_sam_loaded())
+        finally:
+            sam_wand._active_ops = 0
+            sam_wand.reset_sessions()
+
+    def test_encode_image_keeps_embeddings_when_unload_requested_mid_encode(self) -> None:
+        sam_wand.reset_sessions()
+        small_png = io.BytesIO()
+        Image.new("RGB", (64, 64), (10, 20, 30)).save(small_png, format="PNG")
+
+        class _FakeEncUnload:
+            def run(self, _out, _feed):
+                # Queue calls unload_if_unused() while encode is running
+                self.deferred = not sam_wand.unload_if_unused()
+                return [np.zeros((1, 1), dtype=np.float32)] * 3
+
+        fake_enc = _FakeEncUnload()
+        sam_wand._encoder_sess = fake_enc
+        sam_wand._decoder_sess = object()
+        try:
+            res = sam_wand.encode_image(small_png.getvalue(), "keep_key")
+            self.assertTrue(res["ok"])
+            self.assertTrue(fake_enc.deferred)
+            self.assertIn("keep_key", sam_wand._emb_cache)
+            self.assertTrue(sam_wand.is_sam_loaded())
+            self.assertFalse(sam_wand._pending_unload)
+        finally:
+            sam_wand.reset_sessions()
+
+    def test_enhancer_ensure_sidecar_uses_np1_and_no_mmproj_offload_on_8gb(self) -> None:
+        from fs.core import enhancer
+
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = os.path.join(tmp, "llama-server.exe")
+            models_dir = os.path.join(tmp, "models")
+            os.makedirs(models_dir, exist_ok=True)
+            model_p = os.path.join(models_dir, "m.gguf")
+            mm_p = os.path.join(models_dir, "mm.gguf")
+            for p in (exe, model_p, mm_p):
+                with open(p, "w", encoding="utf-8") as f:
+                    f.write("stub")
+
+            fake_proc = mock.MagicMock()
+            fake_proc.poll.return_value = None
+            with (
+                mock.patch.object(enhancer.comfy, "check_llm_online", side_effect=[False, False, True]),
+                mock.patch.object(enhancer.config, "reload_config"),
+                mock.patch.object(enhancer.config, "auto_start_llm", return_value=True),
+                mock.patch.object(enhancer.config, "llm_dir", return_value=tmp),
+                mock.patch.object(enhancer.config, "llm_url", return_value="http://127.0.0.1:8081"),
+                mock.patch.object(enhancer.config, "llm_model", return_value="m.gguf"),
+                mock.patch.object(enhancer.config, "llm_mmproj", return_value="mm.gguf"),
+                mock.patch.object(enhancer.config, "vram_profile", return_value="8gb"),
+                mock.patch.object(enhancer.config, "vram_profile_args", return_value=([], 6)),
+                mock.patch.object(enhancer.time, "sleep"),
+                mock.patch.object(enhancer.subprocess, "Popen", return_value=fake_proc) as m_popen,
+            ):
+                enhancer.ensure_sidecar(auto_start=True)
+            cmd = m_popen.call_args[0][0]
+            self.assertIn("--no-mmproj-offload", cmd)
+            self.assertIn("-np", cmd)
+            self.assertEqual(cmd[cmd.index("-np") + 1], "1")
+            self.assertEqual(cmd[-2:], ["-c", "4096"])
 
 
 if __name__ == "__main__":

@@ -491,6 +491,23 @@ class TestAuditRegressions(unittest.TestCase):
         self.assertEqual(r_empty_py.status_code, 200)
         self.assertEqual(r_empty_py.json()["config"]["comfy_python"], "")
 
+        # sam_auto_unload defaults to True and toggles via PUT /api/config
+        self.assertTrue(config.sam_auto_unload())
+        with (
+            mock.patch("fs.core.sam_wand.preload_async") as m_preload,
+            mock.patch("fs.core.sam_wand.unload_if_unused") as m_unload,
+        ):
+            r_off = self.client.put("/api/config", headers=HEADERS, json={"sam_auto_unload": False})
+            self.assertEqual(r_off.status_code, 200)
+            self.assertIs(r_off.json()["config"]["sam_auto_unload"], False)
+            self.assertFalse(config.sam_auto_unload())
+            m_preload.assert_called_once()
+            r_on = self.client.put("/api/config", headers=HEADERS, json={"sam_auto_unload": True})
+            self.assertEqual(r_on.status_code, 200)
+            self.assertIs(r_on.json()["config"]["sam_auto_unload"], True)
+            self.assertTrue(config.sam_auto_unload())
+            m_unload.assert_called_once()
+
         # '..' and UNC rejected for llm_model / llm_mmproj
         r_dot_llm = self.client.put("/api/config", headers=HEADERS, json={"llm_model": r"..\secret.gguf"})
         self.assertEqual(r_dot_llm.status_code, 400)
@@ -683,6 +700,9 @@ class TestAuditRegressions(unittest.TestCase):
         from fs.core import pipeline
 
         self.assertIn("out of VRAM", pipeline.format_comfy_error("CUDA out of memory while allocating 512 MiB"))
+        acc_msg = pipeline.format_comfy_error("torch.AcceleratorError: CUDA error: out of memory\ncudaErrorMemoryAllocation")
+        self.assertIn("out of VRAM", acc_msg)
+        self.assertIn("Restart", acc_msg)
         self.assertIn(
             "Missing required ComfyUI node",
             pipeline.format_comfy_error("Cannot execute because a node is missing: TextEncodeQwenImage21"),

@@ -10,7 +10,7 @@ Local Windows image generator & masked editor for **Qwen Image 2.1** — 100% of
 - Download **`NoFrameStudio-Setup-*.exe`** from **Assets** (not `Source code`).
 - Unsigned beta: if Windows SmartScreen prompts, click **More info → Run anyway** (verify `SHA256SUMS.txt` on the release page).
 
-![NoFrame Studio — Qwen Edit](docs/screenshots/qwen-edit.png)
+![NoFrame Studio — Edit](docs/screenshots/qwen-edit.png)
 
 ---
 
@@ -18,7 +18,7 @@ Local Windows image generator & masked editor for **Qwen Image 2.1** — 100% of
 
 1. Run the Windows installer. Leave the optional engine paths blank for a clean setup. Allow roughly 25–30 GB for ComfyUI and the base models.
 2. On Beta 3, launch NoFrame Studio and follow **Welcome** to install or connect ComfyUI. In **Settings → Models → Discover**, choose **Install base set**. The AI Enhancer is optional.
-3. After the required files are ready, start **ComfyUI**, open **Qwen Edit**, and generate.
+3. After the required files are ready, start **ComfyUI**, open **Edit**, and generate.
 
 Initial setup needs an internet connection to download dependencies, engines, and models. Generation and editing run locally once these files are installed.
 
@@ -30,13 +30,13 @@ Initial setup needs an internet connection to download dependencies, engines, an
 
 - **OS:** Windows 10 / 11 (64-bit) only
 - **GPU:** NVIDIA GPU (CUDA)
-- **RAM:** `16 GB+` recommended (`32 GB` recommended when offloading on 4–6 GB GPUs)
+- **RAM:** `16 GB+` recommended (`32 GB` recommended when offloading on 4–6 GB GPUs). Keep Windows pagefile set to **System Managed** with free space on `C:` so RAM offload never triggers low-virtual-memory crashes.
 - **Disk Space:** `~25–30 GB` free for ComfyUI + required Qwen 2.1 models (`+3.5 GB` for optional LLM sidecar & SAM 2.1)
 
 | GPU VRAM | Profile | Recommended Resolution | Notes |
 |---|---|---|---|
-| **4–6 GB** | `4–6 GB · Max RAM Offload` (`4gb`) | `768` px or lower | `--reserve-vram 0.6` + CPU-only LLM (`-ngl 0 --no-mmproj-offload -c 4096`), verified on a 4 GB VRAM laptop; LLM auto-start off on `<6.5 GB`. |
-| **8 GB** | `8 GB · Balanced Offload` (`8gb`) | `768` – `1024` px | Balanced low-VRAM offload (`--reserve-vram 2.5`). |
+| **4–6 GB** | `4–6 GB · Max RAM Offload` (`4gb`) | `768` px or lower | `--disable-pinned-memory --reserve-vram 0.6` + CPU-only LLM (`-ngl 0 --no-mmproj-offload -np 1 -c 4096`), verified on a 4 GB VRAM laptop; LLM auto-start off on `<6.5 GB`. |
+| **8 GB** | `8 GB · Balanced Offload` (`8gb`) | `768` – `1024` px | Balanced low-VRAM offload (`--disable-pinned-memory --reserve-vram 2.5`) + hybrid LLM (`-ngl 6 --no-mmproj-offload -np 1 -c 4096`). |
 | **12 GB** | `12 GB · VRAM Cached` (`12gb`) | `1024` – `1280` px | Higher capacity (`--reserve-vram 1.5`). |
 | **16+ GB** | `16+ GB · Full GPU Speed` (`16gb+`) | `1280` – `1536` px / `Original` | No VRAM cap flags. |
 
@@ -47,7 +47,7 @@ Initial setup needs an internet connection to download dependencies, engines, an
 - **Qwen Image 2.1 & Seamless Masked Editing:** Brush, Eraser, Lasso, **SAM 2.1 Smart Magic Wand** (CPU ONNX, 0 MB VRAM, with Color Wand fallback), OpenCV/LAB/Laplacian seamless compositing, `#base` / `#ref2` / `#ref3` reference chips, inline Seed lock bar, frosted Live Preview (`Latent2RGB`), persisted Result Preview, and `×1 / ×2 / ×4` batch variations.
 - **1-Click Engines & Models Manager:** built-in ComfyUI (`v0.47.0`) & `llama.cpp` installer, **Steam-style `httpx` multi-stream chunked downloader** with adaptive Wi-Fi gateway-RTT pacing, automatic `curl.exe` / `urllib` fallback, Pause/Resume (`.part`), live speed cap (`Auto` or `1–500 MB/s`), and SHA256 verification.
 - **Persistent Queue & Library:** crash-recoverable queue, bookmarks, filters, split compare (`Pick 2` / `Ref vs Result`), `Load in Editor`, and `Regenerate`.
-- **Prompt Studio *(Experimental)*:** Prompt Pills, Modifier Sliders, Starter Demo Pack, JSON export/import, and optional local Qwen3-VL 4B prompt enhancer.
+- **Prompt Studio:** Prompt Pills, Modifier Sliders, Starter Demo Pack, JSON export/import, and optional local Qwen3-VL 4B prompt enhancer.
 - **Local operation and English interface:** generation and editing run on your PC, with no CDN assets or telemetry.
 
 <details>
@@ -56,7 +56,7 @@ Initial setup needs an internet connection to download dependencies, engines, an
 ### Library & Inspector
 ![NoFrame Studio — Library](docs/screenshots/library.png)
 
-### Prompt Studio *(Experimental)*
+### Prompt Studio
 ![NoFrame Studio — Prompt Studio](docs/screenshots/studio.png)
 
 ### Settings (Engines, VRAM Profiles & Models)
@@ -70,7 +70,6 @@ Initial setup needs an internet connection to download dependencies, engines, an
 
 - **Windows 10/11 (64-bit) with NVIDIA CUDA only** (no macOS/Linux/AMD builds yet).
 - **Unsigned beta installer** — Windows SmartScreen will show a warning; verify `SHA256SUMS.txt` from the release assets.
-- **Prompt Studio (Pills & Sliders)** is marked **Experimental** — results vary by prompt and model.
 - The initial required model pack is **~13–16 GB** (fully resumable across restarts).
 
 ---

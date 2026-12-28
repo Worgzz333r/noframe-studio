@@ -14,7 +14,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable
 
-from fs.core import comfy, config, pipeline
+from fs.core import comfy, config, pipeline, sam_wand
 
 try:
     import websocket as _websocket_mod
@@ -902,6 +902,11 @@ class JobQueue:
                 if self._uses_default_ws and batch_auto and not has_manual_final and not cached_batch_prompt:
                     if str((job_for_submit.get("params") or {}).get("prompt") or "").strip() or str((job_for_submit.get("params") or {}).get("final_prompt") or "").strip():
                         comfy.free_vram_if_low_headroom()
+                if config.sam_auto_unload():
+                    try:
+                        sam_wand.unload_if_unused()
+                    except Exception:
+                        pass
                 ctx = pipeline.prepare_and_submit(
                     job_for_submit,
                     client_id=self.client_id,

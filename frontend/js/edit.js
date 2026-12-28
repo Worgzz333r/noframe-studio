@@ -575,7 +575,7 @@ function syncGenerateButtonState(q = state.queue) {
     if (batchCount > 1) {
       lbl.textContent = busy ? `Add ×${batchCount} to Queue` : `Generate ×${batchCount}`;
     } else {
-      lbl.textContent = busy ? 'Add to Queue' : 'Generate with Qwen';
+      lbl.textContent = busy ? 'Add to Queue' : 'Generate';
     }
   }
   if (playIco) playIco.classList.toggle('hidden', busy);
@@ -593,7 +593,7 @@ function syncGenerateButtonState(q = state.queue) {
     batchSeg?.classList.remove('is-setup-muted');
     btn.title = busy
       ? `Add ${batchCount > 1 ? `×${batchCount} variations` : 'another generation'} to queue (Ctrl+Enter)`
-      : `${batchCount > 1 ? `Generate ×${batchCount} seed variations` : 'Generate'} with Qwen (Ctrl+Enter)`;
+      : `${batchCount > 1 ? `Generate ×${batchCount} variations` : 'Generate'} (Ctrl+Enter)`;
   }
 }
 

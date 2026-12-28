@@ -170,7 +170,8 @@ def ensure_sidecar(auto_start: bool = False) -> None:
             if sys.platform == "win32"
             else 0
         )
-        ctx_tokens = "4096" if config.vram_profile() in ("4gb", "8gb") else "8192"
+        profile = config.vram_profile()
+        ctx_tokens = "4096" if profile in ("4gb", "8gb") else "8192"
         cmd = [
             exe,
             "-m",
@@ -180,13 +181,15 @@ def ensure_sidecar(auto_start: bool = False) -> None:
             "-ngl",
             str(ngl),
         ]
-        if ngl == 0:
+        if ngl == 0 or profile == "8gb":
             cmd.append("--no-mmproj-offload")
         cmd.extend([
             "--host",
             "127.0.0.1",
             "--port",
             port,
+            "-np",
+            "1",
             "-c",
             ctx_tokens,
         ])

@@ -28,8 +28,8 @@ _LOCK = threading.RLock()
 _CONFIG_CACHE: dict[str, Any] | None = None
 
 VRAM_PROFILES: dict[str, tuple[list[str], int]] = {
-    "4gb": (["--cache-none", "--disable-cuda-malloc", "--disable-async-offload", "--reserve-vram", "0.6"], 0),
-    "8gb": (["--cache-none", "--disable-cuda-malloc", "--disable-async-offload", "--reserve-vram", "2.5"], 6),
+    "4gb": (["--cache-none", "--disable-cuda-malloc", "--disable-async-offload", "--disable-pinned-memory", "--reserve-vram", "0.6"], 0),
+    "8gb": (["--cache-none", "--disable-cuda-malloc", "--disable-async-offload", "--disable-pinned-memory", "--reserve-vram", "2.5"], 6),
     "12gb": (["--reserve-vram", "1.5"], 16),
     "16gb+": ([], 99),
     "custom": ([], 6),
@@ -55,6 +55,7 @@ DEFAULT_APP_CONFIG: dict[str, Any] = {
     "history_limit": 0,  # 0 = Unlimited until user picks a cap
     "save_format": "png",  # "png" | "webp"
     "sam_variant": "auto",  # "auto" | "sam2.1-base-plus" | "sam2.1-tiny" | "off"
+    "sam_auto_unload": True,  # Free SAM 2.1 RAM when idle or starting a generation
     "download_speed_limit_mbps": 0,  # 0 = Unlimited, 1..500 = MB/s cap
 }
 
@@ -431,7 +432,7 @@ def save_app_config(patch: dict[str, Any]) -> dict[str, Any]:
                 if not isinstance(v, str):
                     raise ValueError(f"{k} must be a string")
                 cur[k] = _validate_llm_file(v, k)
-            elif k in ("auto_start_comfy", "auto_start_llm"):
+            elif k in ("auto_start_comfy", "auto_start_llm", "sam_auto_unload"):
                 cur[k] = _coerce_value(v, True)
             elif k == "history_limit":
                 if isinstance(v, bool):
@@ -678,6 +679,10 @@ def download_speed_limit_mbps() -> int:
 def sam_variant() -> str:
     val = str(cfg("sam_variant", "auto") or "auto").strip().lower().replace("_", "-")
     return val if val in _SAM_VARIANTS else "auto"
+
+
+def sam_auto_unload() -> bool:
+    return bool(cfg("sam_auto_unload", True))
 
 
 # ── UI settings v2 (ui_settings_v2.json) ─────────────────────────────────────

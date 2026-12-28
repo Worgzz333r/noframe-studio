@@ -27,6 +27,15 @@
       --btn-sec-hover-bg: #1a1a20;
       --btn-sec-hover-border: #a3b350;
       --fs-btn-ghost: rgba(255, 255, 255, 0.04);
+      --fs-well: #070709;
+      --fs-active-bg: rgba(163, 179, 80, 0.13);
+      --fs-active-border: rgba(163, 179, 80, 0.44);
+      --fs-active-text: #eef4d2;
+      --fs-active-shadow: inset 0 1px 0 rgba(235, 246, 176, 0.12), 0 2px 8px rgba(0, 0, 0, 0.36);
+      --fs-r-card: 16px;
+      --fs-r-inner: 12px;
+      --fs-r-ctrl: 8px;
+      --fs-r-badge: 6px;
       --fs-font: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', monospace;
       --fs-mono: var(--fs-font);
     }
@@ -38,6 +47,9 @@
 
     body {
       background-color: var(--fs-bg);
+      background-image: radial-gradient(75% 42% at 50% -14%, rgba(163, 179, 80, 0.05) 0%, transparent 100%);
+      background-repeat: no-repeat;
+      background-attachment: fixed;
       color: var(--fs-text);
       font-family: 'Inter', -apple-system, sans-serif;
       margin: 0;

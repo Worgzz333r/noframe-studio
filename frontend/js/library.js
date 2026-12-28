@@ -240,7 +240,7 @@ function renderGalleryGrid() {
       const hasAnyFilter = isAnyFilterActive();
       if (totalAll === 0 && !hasAnyFilter) {
         if (titleEl) titleEl.textContent = 'No generations yet';
-        if (descEl) descEl.textContent = 'Generate an image in Qwen Edit to start building your Library';
+        if (descEl) descEl.textContent = 'Generate an image in Edit to start building your Library';
         if (resetBtn) resetBtn.style.display = 'none';
       } else {
         if (titleEl) titleEl.textContent = 'No matching generations';

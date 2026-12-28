@@ -800,6 +800,7 @@ class ConfigUpdateBody(BaseModel):
     history_limit: int | None = None
     save_format: str | None = None
     sam_variant: str | None = None
+    sam_auto_unload: bool | None = None
     download_speed_limit_mbps: Any = None
     confirm: bool = False
 
@@ -894,6 +895,11 @@ def put_config(body: ConfigUpdateBody):
     if "sam_variant" in patch:
         sam_wand.reset_sessions()
         sam_wand.preload_async()
+    if "sam_auto_unload" in patch:
+        if updated.get("sam_auto_unload"):
+            sam_wand.unload_if_unused()
+        else:
+            sam_wand.preload_async()
     if "comfy_dir" in patch or "llm_dir" in patch:
         models_manager.get_downloader().hydrate_partials_from_disk()
     _invalidate_history_stats_cache()

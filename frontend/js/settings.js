@@ -135,16 +135,16 @@ const VRAM_PROFILE_META = {
     llm: 'CPU only (0 MB VRAM) · 4K context',
     clip: 'Qwen3-VL 8B W4A8 (5.9 GB, compact)',
     res: 'Up to 768 px',
-    hint: 'ComfyUI: --cache-none --disable-cuda-malloc --disable-async-offload --reserve-vram 0.6  |  LLM: -ngl 0 --no-mmproj-offload -c 4096',
+    hint: 'ComfyUI: --cache-none --disable-cuda-malloc --disable-async-offload --disable-pinned-memory --reserve-vram 0.6  |  LLM: -ngl 0 --no-mmproj-offload -np 1 -c 4096',
   },
   '8gb': {
     label: '8 GB · Balanced Offload',
     summary: 'Balanced default for 8 GB GPUs. Offloads weights to RAM safely while keeping 2.5 GB VRAM headroom.',
     comfy: 'RAM offload · no model cache · 2.5 GB VRAM reserve · auto-frees idle VRAM',
-    llm: 'Hybrid (6 GPU layers, rest on CPU) · 4K context',
+    llm: 'Hybrid (6 GPU layers, vision encoder on CPU) · 4K context',
     clip: 'Qwen3-VL 8B W4A8 (5.9 GB, compact)',
     res: '768 – 1024 px',
-    hint: 'ComfyUI: --cache-none --disable-cuda-malloc --disable-async-offload --reserve-vram 2.5  |  LLM: -ngl 6 -c 4096',
+    hint: 'ComfyUI: --cache-none --disable-cuda-malloc --disable-async-offload --disable-pinned-memory --reserve-vram 2.5  |  LLM: -ngl 6 --no-mmproj-offload -np 1 -c 4096',
   },
   '12gb': {
     label: '12 GB · VRAM Cached',
@@ -153,7 +153,7 @@ const VRAM_PROFILE_META = {
     llm: 'Mostly GPU (16 GPU layers) · 8K context',
     clip: 'Qwen3-VL 8B INT8 (8.7 GB, higher precision)',
     res: '1024 – 1280 px',
-    hint: 'ComfyUI: --reserve-vram 1.5  |  LLM: -ngl 16 -c 8192',
+    hint: 'ComfyUI: --reserve-vram 1.5  |  LLM: -ngl 16 -np 1 -c 8192',
   },
   '16gb+': {
     label: '16+ GB · Full GPU Speed',
@@ -162,7 +162,7 @@ const VRAM_PROFILE_META = {
     llm: 'Full GPU (all layers) · 8K context',
     clip: 'Qwen3-VL 8B INT8 (8.7 GB, higher precision)',
     res: '1280 – 1536 px / Original',
-    hint: 'ComfyUI: (no VRAM cap flags)  |  LLM: -ngl 99 -c 8192',
+    hint: 'ComfyUI: (no VRAM cap flags)  |  LLM: -ngl 99 -np 1 -c 8192',
   },
   custom: {
     label: 'Custom · Manual Flags',
@@ -171,7 +171,7 @@ const VRAM_PROFILE_META = {
     llm: 'Hybrid default (6 GPU layers) · 8K context',
     clip: 'Qwen3-VL 8B W4A8 (5.9 GB, compact)',
     res: 'Depends on your custom flags',
-    hint: 'ComfyUI: (custom flags only)  |  LLM: -ngl 6 -c 8192',
+    hint: 'ComfyUI: (custom flags only)  |  LLM: -ngl 6 -np 1 -c 8192',
   },
 };
 
@@ -778,6 +778,8 @@ function applyConfigToForm(cfg) {
   if (autoComfy) autoComfy.checked = Boolean(cfg.auto_start_comfy);
   const autoLlm = document.getElementById('cfg-auto-llm');
   if (autoLlm) autoLlm.checked = Boolean(cfg.auto_start_llm);
+  const samAutoUnload = document.getElementById('cfg-sam-auto-unload');
+  if (samAutoUnload) samAutoUnload.checked = cfg.sam_auto_unload !== false;
 
   const lim = Number(cfg.history_limit || 0);
   setSegmentedSelected('set-retention-seg', lim);
@@ -809,6 +811,7 @@ function readConfigFromForm() {
   };
   const autoComfy = document.getElementById('cfg-auto-comfy')?.checked ?? true;
   const autoLlm = document.getElementById('cfg-auto-llm')?.checked ?? true;
+  const samAutoUnload = document.getElementById('cfg-sam-auto-unload')?.checked ?? true;
   return {
     comfy_dir: getVal('cfg-comfy-dir', 'comfy_dir'),
     comfy_python: getVal('cfg-comfy-python', 'comfy_python'),
@@ -819,6 +822,7 @@ function readConfigFromForm() {
     output_dir: getVal('cfg-output-dir', 'output_dir'),
     auto_start_comfy: autoComfy,
     auto_start_llm: autoLlm,
+    sam_auto_unload: samAutoUnload,
   };
 }
 
@@ -2825,6 +2829,8 @@ function syncNonTextControlsFromConfig(cfg) {
   if (autoComfyEl) autoComfyEl.checked = Boolean(cfg.auto_start_comfy);
   const autoLlmEl = document.getElementById('cfg-auto-llm');
   if (autoLlmEl) autoLlmEl.checked = Boolean(cfg.auto_start_llm);
+  const samAutoUnloadEl = document.getElementById('cfg-sam-auto-unload');
+  if (samAutoUnloadEl) samAutoUnloadEl.checked = cfg.sam_auto_unload !== false;
   updateVramProfileUI(String(cfg.vram_profile || '8gb').toLowerCase());
   const perfExtra = document.getElementById('cfg-perf-extra-args');
   if (perfExtra && document.activeElement !== perfExtra) {
@@ -3845,8 +3851,8 @@ export async function handleSettingsAction(action, el, ev) {
 
     case 'reset-ui-defaults': {
       const ok = await showConfirmModal({
-        title: 'Restore Qwen Edit defaults?',
-        message: 'All Qwen Edit parameters (steps, denoise, seed, active prompt pills, and sliders) will be reset to factory defaults.',
+        title: 'Restore Edit defaults?',
+        message: 'All Edit parameters (steps, denoise, seed, active prompt pills, and sliders) will be reset to factory defaults.',
         confirmLabel: 'Reset Defaults',
         kicker: 'Workspace Defaults',
         danger: true,
@@ -3921,8 +3927,10 @@ export function initSettings() {
   },true);
   const autoComfy = document.getElementById('cfg-auto-comfy');
   const autoLlm = document.getElementById('cfg-auto-llm');
+  const samAutoUnload = document.getElementById('cfg-sam-auto-unload');
   autoComfy?.addEventListener('change', () => saveConfigPatch({ auto_start_comfy: autoComfy.checked }));
   autoLlm?.addEventListener('change', () => saveConfigPatch({ auto_start_llm: autoLlm.checked }));
+  samAutoUnload?.addEventListener('change', () => saveConfigPatch({ sam_auto_unload: samAutoUnload.checked }));
 
   const perfExtraInp = document.getElementById('cfg-perf-extra-args');
   perfExtraInp?.addEventListener('keydown', (e) => {

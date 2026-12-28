@@ -2,6 +2,7 @@
 """CPU ONNX SAM 2.1 (Base+ / Tiny) backend for Smart Magic Wand."""
 from __future__ import annotations
 
+import gc
 import io
 import logging
 import os
@@ -28,12 +29,16 @@ _INPUT_SIZE = 1024
 _MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32).reshape(1, 3, 1, 1)
 _STD = np.array([0.229, 0.224, 0.225], dtype=np.float32).reshape(1, 3, 1, 1)
 _MAX_CACHED_IMAGES = 3
+IDLE_UNLOAD_SECONDS = 180.0
 
 _session_lock = threading.RLock()
 _encoder_sess: Any = None
 _decoder_sess: Any = None
 _active_model_name: str | None = None
 _session_gen: int = 0
+_active_ops: int = 0
+_pending_unload: bool = False
+_idle_timer: threading.Timer | None = None
 
 _cache_lock = threading.Lock()
 _emb_cache: OrderedDict[str, tuple[int, int, int, tuple[np.ndarray, np.ndarray, np.ndarray]]] = OrderedDict()
@@ -89,16 +94,55 @@ def list_installed_variants() -> dict[str, dict[str, Any]]:
     return out
 
 
+def _cancel_idle_timer_locked() -> None:
+    global _idle_timer
+    timer = _idle_timer
+    _idle_timer = None
+    if timer is not None:
+        timer.cancel()
+
+
+def _schedule_idle_unload_locked() -> None:
+    global _idle_timer
+    _cancel_idle_timer_locked()
+    if not config.sam_auto_unload():
+        return
+    if _encoder_sess is None and _decoder_sess is None:
+        return
+    timer = threading.Timer(IDLE_UNLOAD_SECONDS, unload_if_unused)
+    timer.daemon = True
+    _idle_timer = timer
+    timer.start()
+
+
 def reset_sessions() -> None:
     """Unload cached ONNX Runtime sessions and image embeddings so variant switches take effect."""
-    global _encoder_sess, _decoder_sess, _active_model_name, _session_gen
+    global _encoder_sess, _decoder_sess, _active_model_name, _session_gen, _pending_unload
     with _session_lock:
+        _cancel_idle_timer_locked()
         _encoder_sess = None
         _decoder_sess = None
         _active_model_name = None
+        _pending_unload = False
         _session_gen += 1
         with _cache_lock:
             _emb_cache.clear()
+    gc.collect()
+
+
+def unload_if_unused() -> bool:
+    """Unload SAM 2.1 ONNX sessions immediately if idle, or defer until active ops finish."""
+    global _pending_unload
+    with _session_lock:
+        _cancel_idle_timer_locked()
+        if _encoder_sess is None and _decoder_sess is None:
+            _pending_unload = False
+            return False
+        if _active_ops > 0:
+            _pending_unload = True
+            return False
+    reset_sessions()
+    return True
 
 
 def active_model_name() -> str | None:
@@ -146,12 +190,15 @@ def _ensure_sessions() -> tuple[Any, Any, int]:
 
 def preload_async() -> None:
     """Warm up SAM 2.1 ONNX sessions in a background daemon thread without blocking startup."""
-    if not is_sam_available() or is_sam_loaded():
+    if config.sam_auto_unload() or not is_sam_available() or is_sam_loaded():
         return
 
     def _bg() -> None:
         try:
             _ensure_sessions()
+            if config.sam_auto_unload():
+                unload_if_unused()
+                return
             log.info("SAM (%s) ONNX sessions preloaded on CPU", _active_model_name or "unknown")
         except Exception as exc:
             log.warning("SAM 2.1 preload failed: %s", exc)
@@ -197,18 +244,30 @@ def encode_image(image_bytes: bytes, image_key: str, orig_w: int = 0, orig_h: in
     nchw = np.transpose(arr, (2, 0, 1))[None, ...]
     pixel_values = np.ascontiguousarray((nchw - _MEAN) / _STD, dtype=np.float32)
 
-    enc, _, gen = _ensure_sessions()
-    embs = enc.run(None, {"pixel_values": pixel_values})
-    emb_tuple = (embs[0], embs[1], embs[2])
-
+    global _active_ops, _pending_unload
     with _session_lock:
-        if _session_gen != gen:
-            raise RuntimeError("SAM model changed during encoding — please retry")
-        with _cache_lock:
-            _emb_cache[image_key] = (target_w, target_h, gen, emb_tuple)
-            _emb_cache.move_to_end(image_key)
-            while len(_emb_cache) > _MAX_CACHED_IMAGES:
-                _emb_cache.popitem(last=False)
+        _cancel_idle_timer_locked()
+        _active_ops += 1
+    try:
+        enc, _, gen = _ensure_sessions()
+        embs = enc.run(None, {"pixel_values": pixel_values})
+        emb_tuple = (embs[0], embs[1], embs[2])
+
+        with _session_lock:
+            if _session_gen != gen:
+                raise RuntimeError("SAM model changed during encoding — please retry")
+            with _cache_lock:
+                _emb_cache[image_key] = (target_w, target_h, gen, emb_tuple)
+                _emb_cache.move_to_end(image_key)
+                while len(_emb_cache) > _MAX_CACHED_IMAGES:
+                    _emb_cache.popitem(last=False)
+    finally:
+        with _session_lock:
+            _active_ops = max(0, _active_ops - 1)
+            if _active_ops == 0:
+                _pending_unload = False
+                if _encoder_sess is not None or _decoder_sess is not None:
+                    _schedule_idle_unload_locked()
 
     return {"ok": True, "image_key": image_key, "w": target_w, "h": target_h, "cached": False}
 
@@ -339,24 +398,40 @@ def segment_prompt(
     else:
         boxes = np.zeros((1, 0, 4), dtype=np.float32)
 
-    _, dec, cur_gen = _ensure_sessions()
-    if emb_gen != cur_gen:
-        with _cache_lock:
-            cur_entry = _emb_cache.get(image_key)
-            if cur_entry is not None and cur_entry[2] == emb_gen:
-                _emb_cache.pop(image_key, None)
-        raise KeyError(image_key)
-    iou_scores, pred_masks, _ = dec.run(
-        None,
-        {
-            "input_points": pts,
-            "input_labels": lbls,
-            "input_boxes": boxes,
-            "image_embeddings.0": embs[0],
-            "image_embeddings.1": embs[1],
-            "image_embeddings.2": embs[2],
-        },
-    )
+    global _active_ops
+    with _session_lock:
+        _cancel_idle_timer_locked()
+        _active_ops += 1
+    should_unload = False
+    try:
+        _, dec, cur_gen = _ensure_sessions()
+        if emb_gen != cur_gen:
+            with _cache_lock:
+                cur_entry = _emb_cache.get(image_key)
+                if cur_entry is not None and cur_entry[2] == emb_gen:
+                    _emb_cache.pop(image_key, None)
+            raise KeyError(image_key)
+        iou_scores, pred_masks, _ = dec.run(
+            None,
+            {
+                "input_points": pts,
+                "input_labels": lbls,
+                "input_boxes": boxes,
+                "image_embeddings.0": embs[0],
+                "image_embeddings.1": embs[1],
+                "image_embeddings.2": embs[2],
+            },
+        )
+    finally:
+        with _session_lock:
+            _active_ops = max(0, _active_ops - 1)
+            if _active_ops == 0:
+                if _pending_unload and config.sam_auto_unload():
+                    should_unload = True
+                elif _encoder_sess is not None or _decoder_sess is not None:
+                    _schedule_idle_unload_locked()
+        if should_unload:
+            reset_sessions()
 
     masks_3 = pred_masks[0, 0]
     areas = [int((masks_3[i] > 0.0).sum()) for i in range(3)]

@@ -484,6 +484,8 @@ class TestTrayIPC(unittest.TestCase):
             self.assertIn("--no-mmproj-offload", cmd_4)
             ngl_idx = cmd_4.index("-ngl")
             self.assertEqual(cmd_4[ngl_idx + 1], "0")
+            self.assertIn("-np", cmd_4)
+            self.assertEqual(cmd_4[cmd_4.index("-np") + 1], "1")
             self.assertEqual(cmd_4[-2:], ["-c", "4096"])
 
             with (
@@ -495,7 +497,9 @@ class TestTrayIPC(unittest.TestCase):
             ):
                 cmd_8, err_8 = fs_tray._build_llm_cmd(tmp)
             self.assertIsNone(err_8)
-            self.assertNotIn("--no-mmproj-offload", cmd_8)
+            self.assertIn("--no-mmproj-offload", cmd_8)
+            self.assertIn("-np", cmd_8)
+            self.assertEqual(cmd_8[cmd_8.index("-np") + 1], "1")
             self.assertEqual(cmd_8[-2:], ["-c", "4096"])
 
             with (
@@ -507,11 +511,19 @@ class TestTrayIPC(unittest.TestCase):
             ):
                 cmd_16, err_16 = fs_tray._build_llm_cmd(tmp)
             self.assertIsNone(err_16)
+            self.assertNotIn("--no-mmproj-offload", cmd_16)
+            self.assertIn("-np", cmd_16)
+            self.assertEqual(cmd_16[cmd_16.index("-np") + 1], "1")
             self.assertEqual(cmd_16[-2:], ["-c", "8192"])
         finally:
             import shutil
 
             shutil.rmtree(tmp, ignore_errors=True)
+
+        self.assertIn("--disable-pinned-memory", fs_tray._cfg.vram_profile_args("4gb")[0])
+        self.assertIn("--disable-pinned-memory", fs_tray._cfg.vram_profile_args("8gb")[0])
+        self.assertNotIn("--disable-pinned-memory", fs_tray._cfg.vram_profile_args("12gb")[0])
+        self.assertNotIn("--disable-pinned-memory", fs_tray._cfg.vram_profile_args("16gb+")[0])
 
         with (
             mock.patch.object(comfy.cfg, "vram_profile", return_value="8gb"),

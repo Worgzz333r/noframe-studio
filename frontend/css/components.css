@@ -27,7 +27,7 @@
 
     .btn-lg { height: 46px; padding: 0 20px; border-radius: 12px; font-size: 14px; font-weight: 600; }
     .btn-md { height: 38px; padding: 0 16px; border-radius: 10px; font-size: 13px; font-weight: 500; }
-    .btn-sm { height: 32px; padding: 0 14px; border-radius: 999px; font-size: 12.5px; font-weight: 500; }
+    .btn-sm { height: 32px; padding: 0 14px; border-radius: var(--fs-r-ctrl); font-size: 12.5px; font-weight: 500; }
     .btn-compact { padding-left: 12px !important; padding-right: 12px !important; }
 
     .btn-primary {
@@ -178,12 +178,45 @@
     }
 
     .fs-sec {
-      font-size: 11px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: var(--fs-acc); margin: 0 0 4px 0;
+      font-family: 'Space Grotesk', 'Inter', sans-serif;
+      font-size: 14.5px;
+      font-weight: 700;
+      letter-spacing: -0.015em;
+      text-transform: none;
+      color: var(--fs-text-hi);
+      margin: 0 0 4px 0;
+      line-height: 1.25;
+    }
+    .fs-sec-row {
+      display: inline-flex;
+      align-items: baseline;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .fs-sec-sub {
+      font-family: 'Inter', sans-serif;
+      font-size: 11.5px;
+      font-weight: 400;
+      color: var(--fs-mut);
+      letter-spacing: 0;
+    }
+    #transfer-popover .fs-sec,
+    #setup-dialog .fs-sec {
+      font-size: 12.5px;
+    }
+
+    #prompt-input {
+      font-size: 13px;
+      line-height: 1.5;
+    }
+    #final-prompt {
+      font-size: 12px;
+      line-height: 1.55;
     }
 
     .fs-card {
-      background-color: var(--fs-card); border: 1px solid var(--fs-line); border-radius: 18px;
-      box-shadow: inset 0 1px 0 rgba(255,255,255,.03), 0 12px 32px rgba(0,0,0,.4); padding: 20px;
+      background-color: var(--fs-card); border: 1px solid var(--fs-line); border-radius: var(--fs-r-card);
+      box-shadow: inset 0 1px 0 rgba(255,255,255,.05), 0 14px 36px rgba(0,0,0,.46); padding: 20px;
     }
 
     @keyframes fsImgFadeIn {

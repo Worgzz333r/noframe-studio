@@ -53,10 +53,10 @@ NoFrame Studio is a local **Windows** image generation and masked editing studio
 2. In **Settings → Engines**, install **ComfyUI** (and optionally **`llama.cpp`**) in 1 click, or click **Use Existing…** / **Change Folder** to link existing directories.
    - If you use a custom Python environment or URL/extra flags, set them under **Settings → Diagnostics & Advanced → Advanced Launch & Path Overrides**.
 3. In **Settings → Performance**, verify the **VRAM Profile** (auto-detected from GPU memory on first install; changeable anytime):
-   - `4–6 GB · Ultra-Low` (`--cache-none --disable-cuda-malloc --disable-async-offload --reserve-vram 0.6`, CPU-only LLM `-ngl 0 --no-mmproj-offload -c 4096`)
-   - `8 GB · Low VRAM` (`--cache-none --disable-cuda-malloc --disable-async-offload --reserve-vram 2.5`, LLM `-ngl 6 -c 4096`)
-   - `12 GB · Balanced` (`--reserve-vram 1.5`, LLM `-ngl 16`)
-   - `16+ GB · Full Speed` (no VRAM cap flags, LLM `-ngl 99`)
+   - `4–6 GB · Ultra-Low` (`--cache-none --disable-cuda-malloc --disable-async-offload --disable-pinned-memory --reserve-vram 0.6`, CPU-only LLM `-ngl 0 --no-mmproj-offload -np 1 -c 4096`)
+   - `8 GB · Low VRAM` (`--cache-none --disable-cuda-malloc --disable-async-offload --disable-pinned-memory --reserve-vram 2.5`, LLM `-ngl 6 --no-mmproj-offload -np 1 -c 4096`)
+   - `12 GB · Balanced` (`--reserve-vram 1.5`, LLM `-ngl 16 -np 1 -c 8192`)
+   - `16+ GB · Full Speed` (no VRAM cap flags, LLM `-ngl 99 -np 1 -c 8192`)
    - `Custom` (uses your `Extra ComfyUI Args`)
 4. Start or restart ComfyUI directly from its card in **Settings → Engines** once the required models are ready.
 
@@ -123,5 +123,5 @@ For AI object selection with Magic Wand (`W`), download **SAM 2.1 Hiera Tiny** (
 - **Port `7870` conflict:** If another app uses port `7870`, the tray shows a **Port Conflict** warning and logs the error under **Settings → Engines**. Close the conflicting app or set `FS_PORT` (e.g. `set FS_PORT=7875`) before launching.
 - **Missing Qwen 2.1 nodes:** Update ComfyUI to `0.43+` so `TextEncodeQwenImage21` and `QwenImage21Cache` are present.
 - **Service fails to start:** Look directly inside the engine card in **Settings → Engines** for the startup error, or click **Open Logs** (`logs/ui_log.txt`, `logs/comfy_log.txt`, `logs/llm_log.txt`).
-- **Out of VRAM:** Click **Free VRAM** in **Settings → Performance**, lower Resolution in **Qwen Edit**, switch **VRAM Profile** to `8 GB · Low VRAM` or `4–6 GB · Ultra-Low`, and turn off **Auto-enhance** on 4–6 GB GPUs.
+- **Out of VRAM:** Click **Free VRAM** in **Settings → Performance**, lower Resolution in **Edit**, switch **VRAM Profile** to `8 GB · Low VRAM` or `4–6 GB · Ultra-Low`, and turn off **Auto-enhance** on 4–6 GB GPUs. After a CUDA allocation error (`AcceleratorError`), click **Restart** on ComfyUI in **Settings → Engines** because Dynamic VRAM can stay stuck until restarted. Keep Windows pagefile set to **System Managed** with free space on `C:` when offloading on 4–8 GB GPUs.
 - **Sharing a bug report:** Click **Copy Diagnostics** in **Settings → Diagnostics & Advanced** and paste the report (usernames in local paths and prompt payloads in logs are automatically masked).

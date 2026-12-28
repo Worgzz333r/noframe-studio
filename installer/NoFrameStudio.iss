@@ -438,6 +438,7 @@ begin
       '  "history_limit": 0,' + #10 +
       '  "save_format": "png",' + #10 +
       '  "sam_variant": "auto",' + #10 +
+      '  "sam_auto_unload": true,' + #10 +
       '  "download_speed_limit_mbps": 0' + #10 +
       '}' + #10;
 

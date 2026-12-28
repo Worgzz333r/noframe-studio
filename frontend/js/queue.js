@@ -34,6 +34,7 @@ function resetArmedStopCurrent() {
   clearTimeout(armStopCurrentTimer);
   const stopBtn = document.getElementById('qv3-reel-btn-stop');
   if (stopBtn) {
+    stopBtn.classList.remove('is-armed');
     const sp = stopBtn.querySelector('span');
     if (sp) sp.textContent = 'Stop';
   }
@@ -44,6 +45,7 @@ function resetArmedStopAll() {
   clearTimeout(armStopAllTimer);
   const allBtn = document.getElementById('qv3-reel-btn-stop-all');
   if (allBtn) {
+    allBtn.classList.remove('is-armed');
     const sp = allBtn.querySelector('span');
     if (sp) sp.textContent = 'Stop All';
   }
@@ -76,8 +78,11 @@ export function renderQueue(q) {
   const phase = q?.phase || '';
 
   wrap.classList.toggle('is-idle', !active);
+  wrap.classList.toggle('is-paused', paused && active);
   const pillBtn = wrap.querySelector('.queue-pill-btn');
   if (pillBtn) pillBtn.classList.toggle('is-paused', paused && active);
+  const pillProgFill = document.getElementById('qv3-pill-progress-fill');
+  if (pillProgFill) pillProgFill.style.width = `${cur ? pct : 0}%`;
 
   // Collapsed pill: toggle idle vs active view
   const idlePill = document.getElementById('qv3-card-idle-content');
@@ -247,6 +252,7 @@ async function stopCurrent(fromPill = false) {
   } else if (!armedStopCurrent) {
     armedStopCurrent = true;
     const stopBtn = document.getElementById('qv3-reel-btn-stop');
+    stopBtn?.classList.add('is-armed');
     const sp = stopBtn?.querySelector('span');
     if (sp) sp.textContent = 'Confirm?';
     clearTimeout(armStopCurrentTimer);
@@ -275,6 +281,7 @@ async function stopAll() {
   if (!armedStopAll) {
     armedStopAll = true;
     const allBtn = document.getElementById('qv3-reel-btn-stop-all');
+    allBtn?.classList.add('is-armed');
     const sp = allBtn?.querySelector('span');
     if (sp) sp.textContent = 'Sure?';
     clearTimeout(armStopAllTimer);

@@ -62,6 +62,7 @@ COMFY_CMD = [
     "--cache-none",
     "--disable-cuda-malloc",
     "--disable-async-offload",
+    "--disable-pinned-memory",
     "--reserve-vram",
     "2.5",
 ]
@@ -69,7 +70,7 @@ LLM_EXE   = os.path.join(LLM_DIR, "llama-server.exe")
 LLM_CMD   = [LLM_EXE,
              "-m",       os.path.join(LLM_DIR, "models", "Qwen3-VL-4B-Q4_K_M.gguf"),
              "--mmproj", os.path.join(LLM_DIR, "models", "mmproj-F16.gguf"),
-             "-ngl", "6", "--host", "127.0.0.1", "--port", str(LLM_PORT), "-c", "8192"]
+             "-ngl", "6", "--no-mmproj-offload", "--host", "127.0.0.1", "--port", str(LLM_PORT), "-np", "1", "-c", "8192"]
 UI_CMD    = [VENV_PYC, os.path.join(APP_DIR, "app_comfy.py")]
 
 # ── Design tokens (нейтральний сірий — без кольорового відтінку) ─────────────
@@ -861,11 +862,11 @@ def _build_comfy_cmd(cdir: str) -> tuple[list[str] | None, str | None]:
             extra_raw = _cfg.comfy_extra_args()
         except Exception:
             py_exe = VENV_PYC
-            profile_flags = ["--cache-none", "--disable-cuda-malloc", "--disable-async-offload", "--reserve-vram", "2.5"]
+            profile_flags = ["--cache-none", "--disable-cuda-malloc", "--disable-async-offload", "--disable-pinned-memory", "--reserve-vram", "2.5"]
             extra_raw = ""
     else:
         py_exe = VENV_PYC
-        profile_flags = ["--cache-none", "--disable-cuda-malloc", "--disable-async-offload", "--reserve-vram", "2.5"]
+        profile_flags = ["--cache-none", "--disable-cuda-malloc", "--disable-async-offload", "--disable-pinned-memory", "--reserve-vram", "2.5"]
         extra_raw = ""
 
     if not py_exe or not os.path.isfile(py_exe):
@@ -938,13 +939,15 @@ def _build_llm_cmd(ldir: str) -> tuple[list[str] | None, str | None]:
         "-ngl",
         str(ngl),
     ]
-    if ngl == 0:
+    if ngl == 0 or profile == "8gb":
         cmd.append("--no-mmproj-offload")
     cmd.extend([
         "--host",
         "127.0.0.1",
         "--port",
         str(llm_port),
+        "-np",
+        "1",
         "-c",
         ctx_tokens,
     ])
