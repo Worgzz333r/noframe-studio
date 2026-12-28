@@ -228,6 +228,29 @@ class TestEditAndQueueAPI(unittest.TestCase):
         self.assertEqual([u["id"] for u in body["upscalers"]], ["4x-UltraSharp.pth"])
         self.assertIn("m1.safetensors", [m["id"] for m in body["models"]])
 
+    def test_get_models_returns_lora_meta(self) -> None:
+        import struct
+
+        cdir = self._tmp / "comfy_lora_meta"
+        ldir = cdir / "models" / "loras"
+        ldir.mkdir(parents=True)
+        hdr = json.dumps(
+            {"diffusion_model.transformer_blocks.0.img_mlp.net.0.lora_A.weight": {"dtype": "BF16", "shape": [8, 4096], "data_offsets": [0, 0]}}
+        ).encode("utf-8")
+        (ldir / "qwen_demo.safetensors").write_bytes(struct.pack("<Q", len(hdr)) + hdr + b"\x00\x00")
+        with (
+            mock.patch.object(config, "comfy_dir", return_value=str(cdir)),
+            mock.patch.object(comfy, "check_comfy_online", return_value=False),
+            mock.patch.object(comfy, "list_loras", return_value=["qwen_demo.safetensors"]),
+        ):
+            r = self.client.get("/api/models", headers={"Host": "127.0.0.1:7870"})
+        self.assertEqual(r.status_code, 200)
+        body = r.json()
+        self.assertEqual(body["loras"], ["qwen_demo.safetensors"])
+        self.assertIn("lora_meta", body)
+        self.assertEqual(body["lora_meta"]["qwen_demo.safetensors"]["family"], "qwen21")
+        self.assertTrue(body["lora_meta"]["qwen_demo.safetensors"]["compatible"])
+
     def test_csrf_blocks_missing_origin_on_generate(self) -> None:
         r = self.client.post(
             "/api/generate",

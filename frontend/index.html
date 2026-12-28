@@ -174,6 +174,7 @@
             <div class="fs-tick major" style="left: 100.0%" title="1.50 (max)"></div>
           </div>
         </div>
+        <div id="lora-compat-warn" class="fs-lora-compat-warn hidden" role="status"></div>
       </div>
 
       <!-- Card 1: Mask Canvas Editor (Collapsible for T2I, lockable for T2I-only models) -->
@@ -1968,6 +1969,8 @@
               <div id="set-downloads-list" class="fs-dl-body hidden"></div>
             </div>
 
+            <div id="set-models-storage" class="fs-storage-card hidden" aria-label="Model storage usage"></div>
+
             <div class="fs-models-toolbar">
               <div class="fs-seg" id="model-views" role="group" aria-label="Models view">
                 <button type="button" class="fs-seg-btn" data-action="models-view" data-view="installed" aria-pressed="false">Installed</button>
@@ -1984,9 +1987,13 @@
             <p id="models-local-hint" class="fs-local-hint hidden">Already have compatible files? Open the folder for the model type, place your files there, then click Re-check.</p>
 
             <!-- Add Custom Model / LoRA (URL / Local File) -->
-            <details id="set-models-add-box" class="fs-generator-advanced fs-model-add-card">
+            <details id="set-models-add-box" class="fs-model-add-card">
               <summary>Add Model or LoRA · Download from HTTPS URL or Import Local File</summary>
               <div class="fs-model-add-body">
+                <div class="fs-model-add-hdr">
+                  <span class="text-xs font-semibold text-[var(--fs-text-hi)]">Add Model or LoRA</span>
+                  <button type="button" data-action="model-add-toggle" class="fs-model-add-close" title="Close panel" aria-label="Close">&times;</button>
+                </div>
                 <div class="fs-model-add-top">
                   <div class="fs-seg" id="model-add-mode-seg" role="group" aria-label="Add model mode">
                     <button type="button" class="fs-seg-btn active" data-action="model-add-mode" data-mode="url">From URL</button>
@@ -2002,6 +2009,7 @@
                     <option value="llm_mmproj">Vision Projector MMProj (llm/models)</option>
                   </select>
                 </div>
+                <div class="fs-model-add-info">Resumable HTTPS download with Wi-Fi speed cap · checks file header &amp; SHA256 · saves to the right folder · detects LoRA model compatibility.</div>
 
                 <div id="model-add-pane-url" class="fs-model-add-pane">
                   <div class="fs-model-add-field">
@@ -2061,8 +2069,22 @@
 
             <!-- Image Models (Qwen 2.1, FLUX.2 Klein 4B, Z-Image-Turbo) -->
             <div class="fs-model-group space-y-2" data-model-group="qwen">
-              <div class="flex items-center justify-between gap-2">
+              <div class="flex items-center justify-between gap-2 flex-wrap">
                 <span class="text-[11px] font-semibold uppercase tracking-wider text-[var(--fs-mut)]">Image Models</span>
+                <div class="flex items-center gap-1.5 flex-wrap">
+                  <button type="button" data-action="open-folder" data-target="comfy_unet" class="btn btn-sm btn-secondary fs-model-dir-btn" title="Open models/diffusion_models folder">
+                    <svg class="w-3.5 h-3.5 text-[var(--fs-mut)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+                    <span>UNET</span>
+                  </button>
+                  <button type="button" data-action="open-folder" data-target="comfy_clip" class="btn btn-sm btn-secondary fs-model-dir-btn" title="Open models/text_encoders folder">
+                    <svg class="w-3.5 h-3.5 text-[var(--fs-mut)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+                    <span>Encoders</span>
+                  </button>
+                  <button type="button" data-action="open-folder" data-target="comfy_vae" class="btn btn-sm btn-secondary fs-model-dir-btn" title="Open models/vae folder">
+                    <svg class="w-3.5 h-3.5 text-[var(--fs-mut)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+                    <span>VAE</span>
+                  </button>
+                </div>
               </div>
               <div id="set-models-comfy" class="space-y-2.5">
                 <div class="text-xs text-[var(--fs-mut)] p-3 rounded-xl bg-[var(--fs-field)] border border-[var(--fs-line-0)]">Scanning ComfyUI models…</div>
@@ -2091,8 +2113,12 @@
 
             <!-- AI Prompt Enhancer -->
             <div class="fs-model-group space-y-2" data-model-group="llm">
-              <div class="flex items-center justify-between gap-2">
+              <div class="flex items-center justify-between gap-2 flex-wrap">
                 <span class="text-[11px] font-semibold uppercase tracking-wider text-[var(--fs-mut)]">AI Prompt Enhancer</span>
+                <button type="button" data-action="open-folder" data-target="llm_models" class="btn btn-sm btn-secondary fs-model-dir-btn" title="Open LLM models folder">
+                  <svg class="w-3.5 h-3.5 text-[var(--fs-mut)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+                  <span>Folder</span>
+                </button>
               </div>
               <div id="set-models-llm" class="space-y-2.5">
                 <div class="text-xs text-[var(--fs-mut)] p-3 rounded-xl bg-[var(--fs-field)] border border-[var(--fs-line-0)]">Scanning AI Enhancer models…</div>
@@ -2101,8 +2127,18 @@
 
             <!-- Tools: Upscaler & Smart Magic Wand -->
             <div class="fs-model-group space-y-2" data-model-group="tools">
-              <div class="flex items-center justify-between gap-2">
+              <div class="flex items-center justify-between gap-2 flex-wrap">
                 <span class="text-[11px] font-semibold uppercase tracking-wider text-[var(--fs-mut)]">Tools · Upscaler &amp; Magic Wand</span>
+                <div class="flex items-center gap-1.5 flex-wrap">
+                  <button type="button" data-action="open-folder" data-target="comfy_upscaler" class="btn btn-sm btn-secondary fs-model-dir-btn" title="Open models/upscale_models folder">
+                    <svg class="w-3.5 h-3.5 text-[var(--fs-mut)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+                    <span>Upscalers</span>
+                  </button>
+                  <button type="button" data-action="open-folder" data-target="sam2" class="btn btn-sm btn-secondary fs-model-dir-btn" title="Open SAM models folder">
+                    <svg class="w-3.5 h-3.5 text-[var(--fs-mut)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+                    <span>SAM</span>
+                  </button>
+                </div>
               </div>
               <div id="set-models-tools" class="space-y-2.5">
                 <div class="text-xs text-[var(--fs-mut)] p-3 rounded-xl bg-[var(--fs-field)] border border-[var(--fs-line-0)]">Scanning tools…</div>

@@ -1480,14 +1480,14 @@ function renderInlineDlProgress(trackId, dl) {
   `;
 }
 
-function renderFlatModelRow({ iconSvg, muted = false, title, subtitle, specs = [], pageUrl = '', actionHtml = '', inlineProgressHtml = '' }) {
+function renderFlatModelRow({ iconSvg, muted = false, title, badgeHtml = '', subtitle, specs = [], pageUrl = '', actionHtml = '', inlineProgressHtml = '' }) {
   const specsHtml = specs.filter(Boolean).map((s) => `<span>${esc(s)}</span>`).join('');
   return `
     <div class="fs-generator-row${muted ? ' is-muted' : ''}">
       <div class="fs-generator-main">
         ${iconSvg}
         <div class="fs-generator-title">
-          <strong>${esc(title)}</strong>
+          <strong>${esc(title)}${badgeHtml || ''}</strong>
           <span>${esc(subtitle)}</span>
         </div>
         <div class="fs-generator-specs">${specsHtml}</div>
@@ -1841,7 +1841,89 @@ function estimatePackRemainingGb(itemIds, allCatalog, slots) {
   return total;
 }
 
-function renderImageFamilyCard(fam, { allCatalog, slots, famReadiness, comfyDlAllowed }) {
+function renderStorageBar(inv) {
+  const el = document.getElementById('set-models-storage');
+  if (!el) return;
+  let st = inv?.storage;
+  if (!st || typeof st !== 'object') {
+    const slotsMap = inv?.slots || {};
+    const sumSlot = (ids) =>
+      ids.reduce(
+        (acc, sid) => acc + (slotsMap[sid]?.files || []).reduce((s, f) => s + Number(f.size_bytes || 0), 0),
+        0,
+      );
+    const samBytes = (Array.isArray(inv?.sam?.variants) ? inv.sam.variants : [])
+      .filter((v) => v?.installed)
+      .reduce((acc, v) => acc + Math.round(Number(v.size_mb_actual || 0) * 1024 * 1024), 0);
+    st = {
+      image_models_bytes: sumSlot(['unet', 'clip', 'vae']),
+      loras_bytes: sumSlot(['lora']),
+      llm_bytes: sumSlot(['llm_model', 'llm_mmproj']),
+      tools_bytes: sumSlot(['upscaler']) + samBytes,
+    };
+  }
+  const segs = [
+    { key: 'img', filter: 'qwen', label: 'Image Models', bytes: Number(st.image_models_bytes || 0) },
+    { key: 'llm', filter: 'llm', label: 'AI Enhancer', bytes: Number(st.llm_bytes || 0) },
+    { key: 'lora', filter: 'loras', label: 'LoRAs', bytes: Number(st.loras_bytes || 0) },
+    { key: 'tools', filter: 'tools', label: 'Tools', bytes: Number(st.tools_bytes || 0) },
+  ];
+  const sumSegs = segs.reduce((acc, s) => acc + s.bytes, 0);
+  const total = Number(st.total_bytes || sumSegs);
+  const freeBytes = Number(st.disk_free_bytes || 0);
+  const freeTxt = freeBytes > 0
+    ? `${formatBytesShort(freeBytes)} free${st.disk_label ? ` on ${st.disk_label}` : ''}`
+    : '';
+  const nonZero = segs.filter((s) => s.bytes > 0);
+  const barHtml = total > 0 && nonZero.length
+    ? nonZero
+        .map((s) => {
+          const pct = (s.bytes / total) * 100;
+          const pctLbl = pct < 1 ? '<1%' : `${Math.round(pct)}%`;
+          return `<button type="button" class="fs-storage-seg is-${s.key}" data-action="models-filter" data-filter="${s.filter}" style="width:${pct.toFixed(2)}%" title="${esc(s.label)}: ${esc(formatBytesShort(s.bytes))} (${pctLbl})"></button>`;
+        })
+        .join('')
+    : '';
+  const legendHtml = total > 0 && nonZero.length
+    ? nonZero
+        .map((s) => {
+          const pct = (s.bytes / total) * 100;
+          const pctLbl = pct < 1 ? '<1%' : `${Math.round(pct)}%`;
+          return `<button type="button" class="fs-storage-item" data-action="models-filter" data-filter="${s.filter}"><span class="fs-storage-dot is-${s.key}"></span><span>${esc(s.label)}</span><span class="font-mono text-[var(--fs-text)]">${esc(formatBytesShort(s.bytes))}</span><span class="text-[var(--fs-mut)]">${pctLbl}</span></button>`;
+        })
+        .join('')
+    : `<span class="text-[11px] text-[var(--fs-mut)]">No models installed yet</span>`;
+  el.classList.remove('hidden');
+  el.innerHTML = `
+    <div class="fs-storage-head">
+      <span class="font-medium text-[var(--fs-text-hi)]">Model Storage <span class="fs-storage-total">· ${esc(total > 0 ? formatBytesShort(total) : '0 B')}</span></span>
+      ${freeTxt ? `<span class="font-mono text-[11px] text-[var(--fs-mut)]">${esc(freeTxt)}</span>` : ''}
+    </div>
+    <div class="fs-storage-bar" role="presentation">${barHtml}</div>
+    <div class="fs-storage-legend">${legendHtml}</div>
+  `;
+}
+
+function renderDepCard({ state = 'ok', role = '', title = '', tag = '', filename = '', sizeText = '', tooltip = '', actionHtml = '', inlineProgressHtml = '' }) {
+  const glyph = state === 'ok' ? '✓' : state === 'miss' ? '!' : '○';
+  return `
+    <div class="fs-dep-card is-${state}"${tooltip ? ` title="${esc(tooltip)}"` : ''}>
+      <div class="fs-dep-top">
+        <span class="fs-dep-glyph">${glyph}</span>
+        ${role ? `<span class="fs-dep-role">${esc(role)}</span>` : ''}
+        <span class="fs-dep-title truncate">${esc(title)}</span>
+        ${tag ? `<span class="fs-dep-tag">${esc(tag)}</span>` : ''}
+      </div>
+      <div class="fs-dep-bot">
+        <span class="fs-dep-meta truncate" title="${esc(filename)}">${esc(filename)}${sizeText ? ` · ${esc(sizeText)}` : ''}</span>
+        <div class="fs-dep-actions">${actionHtml}</div>
+      </div>
+      ${inlineProgressHtml || ''}
+    </div>
+  `;
+}
+
+function renderImageFamilyCard(fam, { allCatalog, allFamilies = [], slots, famReadiness, comfyDlAllowed }) {
   const fid = fam.id;
   const fr = famReadiness[fid] || {};
   const famUnetsAll = allCatalog.filter((i) => i.family === fid && i.slot === 'unet');
@@ -1928,38 +2010,196 @@ function renderImageFamilyCard(fam, { allCatalog, slots, famReadiness, comfyDlAl
 
   const clipCands = Array.isArray(fam.components?.clip) ? fam.components.clip : [];
   const vaeCands = Array.isArray(fam.components?.vae) ? fam.components.vae : [];
-  const compPills = [];
-  if (clipCands.length) {
-    const matchedClip = clipCands.find((fn) =>
-      (slots.clip?.files || []).some((f) => f.filename.toLowerCase() === fn.toLowerCase() && Number(f.size_bytes || 0) > 0),
+  const otherClipNames = new Set();
+  const otherVaeNames = new Set();
+  for (const ofam of allFamilies) {
+    if (!ofam || ofam.id === fid || ofam.group !== 'comfy' || ofam.section !== 'comfy') continue;
+    for (const fn of (ofam.components?.clip || [])) otherClipNames.add(String(fn).toLowerCase());
+    for (const fn of (ofam.components?.vae || [])) otherVaeNames.add(String(fn).toLowerCase());
+  }
+  const _depDelBtn = (slotId, relName) =>
+    `<button type="button" data-action="model-delete-local" data-slot="${slotId}" data-name="${esc(relName)}" class="btn btn-sm btn-secondary fs-dl-cancel-btn fs-dep-btn fs-dep-del" title="Delete ${esc(relName)} from disk">Delete</button>`;
+  const _depUseBtn = (slotId, relName) =>
+    `<button type="button" data-action="model-select-local" data-slot="${slotId}" data-value="${esc(relName)}" class="btn btn-sm btn-secondary fs-dep-btn">Use</button>`;
+  const _depActivePill = `<span class="fs-model-active-pill fs-dep-active">Active</span>`;
+  const _depDlAction = (item, dl, missingTitle) => {
+    if (!item) return '';
+    if (dl && ['downloading', 'queued', 'pausing', 'cancelling', 'paused', 'error'].includes(dl.status)) {
+      return renderCatalogItemAction(item, dl, comfyDlAllowed, missingTitle);
+    }
+    if (!comfyDlAllowed) {
+      return `<button type="button" disabled class="btn btn-sm btn-secondary fs-dep-btn" title="${esc(missingTitle)}">Download</button>`;
+    }
+    return `<button type="button" data-action="model-download" data-catalog-id="${esc(item.id)}" class="btn btn-sm btn-primary fs-dep-btn">Download</button>`;
+  };
+  const depCards = [];
+  if (fid === 'qwen21') {
+    const clipFiles = (slots.clip?.files || []).filter((f) => Number(f.size_bytes || 0) > 0);
+    const anyQwenClipInstalled = clipCands.some((fn) =>
+      clipFiles.some((f) => f.filename.toLowerCase() === fn.toLowerCase()),
     );
-    const dispClip = matchedClip || clipCands[0];
-    const clipItem = allCatalog.find((x) => x.slot === 'clip' && x.filename.toLowerCase() === dispClip.toLowerCase());
-    const isShared = Array.isArray(clipItem?.shared_families) && clipItem.shared_families.length > 1;
-    if (matchedClip) {
-      compPills.push(`<span class="fs-family-comp-pill is-ok">✓ Encoder: ${esc(dispClip)}${isShared ? ' (shared)' : ''}</span>`);
-    } else {
-      const dlBtn = clipItem && comfyDlAllowed && modelsView === 'discover'
-        ? ` <button type="button" data-action="model-download" data-catalog-id="${esc(clipItem.id)}" class="fs-model-missing-link">Download</button>`
-        : '';
-      compPills.push(`<span class="fs-family-comp-pill is-miss">! Encoder: ${esc(dispClip)}${isShared ? ' (shared)' : ''}${dlBtn}</span>`);
+    const qwenClipSet = new Set(clipCands.map((fn) => fn.toLowerCase()));
+    for (const fn of clipCands) {
+      const low = fn.toLowerCase();
+      const matched = clipFiles.find((f) => f.filename.toLowerCase() === low);
+      const shortLbl = low.includes('int8') ? 'INT8' : low.includes('w4a8') ? 'W4A8' : fn;
+      const clipTitle = low.includes('int8') ? 'Qwen3-VL 8B · INT8' : low.includes('w4a8') ? 'Qwen3-VL 8B · W4A8' : fn;
+      const clipItem = allCatalog.find((x) => x.slot === 'clip' && x.filename.toLowerCase() === low);
+      const clipDl = clipItem ? findDownloadForCatalogItem(clipItem) : null;
+      if (matched) {
+        depCards.push(renderDepCard({
+          state: 'ok',
+          role: 'Encoder',
+          title: clipTitle,
+          filename: matched.name,
+          sizeText: formatBytesShort(matched.size_bytes),
+          actionHtml: `${matched.active ? _depActivePill : _depUseBtn('clip', matched.name)}${_depDelBtn('clip', matched.name)}`,
+        }));
+      } else if (!anyQwenClipInstalled && fn === clipCands[0]) {
+        depCards.push(renderDepCard({
+          state: 'miss',
+          role: 'Encoder',
+          title: clipTitle,
+          tag: 'Required',
+          filename: fn,
+          sizeText: clipItem?.size_gb ? `${clipItem.size_gb} GB` : '',
+          actionHtml: modelsView === 'discover' ? _depDlAction(clipItem, clipDl, engineMissingTitle) : '',
+          inlineProgressHtml: clipItem && clipDl ? renderInlineDlProgress(clipItem.id, clipDl) : '',
+        }));
+      } else if (comfyDlAllowed && modelsView === 'discover' && clipItem) {
+        depCards.push(renderDepCard({
+          state: 'opt',
+          role: 'Encoder',
+          title: clipTitle,
+          tag: shortLbl === 'INT8' ? 'Optional alt · 12 GB+' : 'Optional alt · 8 GB+',
+          tooltip: 'Optional alternative — only one encoder is needed for Qwen 2.1',
+          filename: fn,
+          sizeText: clipItem.size_gb ? `${clipItem.size_gb} GB` : '',
+          actionHtml: _depDlAction(clipItem, clipDl, engineMissingTitle),
+          inlineProgressHtml: clipDl ? renderInlineDlProgress(clipItem.id, clipDl) : '',
+        }));
+      }
+    }
+    for (const f of clipFiles) {
+      const low = f.filename.toLowerCase();
+      if (qwenClipSet.has(low) || otherClipNames.has(low)) continue;
+      depCards.push(renderDepCard({
+        state: 'ok',
+        role: 'Encoder',
+        title: f.name,
+        filename: f.name,
+        sizeText: formatBytesShort(f.size_bytes),
+        actionHtml: `${f.active ? _depActivePill : _depUseBtn('clip', f.name)}${_depDelBtn('clip', f.name)}`,
+      }));
+    }
+
+    const vaeFiles = (slots.vae?.files || []).filter((f) => Number(f.size_bytes || 0) > 0);
+    const qwenVaeSet = new Set(vaeCands.map((fn) => fn.toLowerCase()));
+    if (vaeCands.length) {
+      const matchedVae = vaeFiles.find((f) => qwenVaeSet.has(f.filename.toLowerCase()));
+      const dispVae = matchedVae ? matchedVae.filename : vaeCands[0];
+      const vaeItem = allCatalog.find((x) => x.slot === 'vae' && x.filename.toLowerCase() === dispVae.toLowerCase());
+      const vaeDl = vaeItem ? findDownloadForCatalogItem(vaeItem) : null;
+      if (matchedVae) {
+        depCards.push(renderDepCard({
+          state: 'ok',
+          role: 'VAE',
+          title: 'Qwen 2.1 VAE',
+          filename: matchedVae.name,
+          sizeText: formatBytesShort(matchedVae.size_bytes),
+          actionHtml: `${matchedVae.active ? _depActivePill : _depUseBtn('vae', matchedVae.name)}${_depDelBtn('vae', matchedVae.name)}`,
+        }));
+      } else {
+        depCards.push(renderDepCard({
+          state: 'miss',
+          role: 'VAE',
+          title: 'Qwen 2.1 VAE',
+          tag: 'Required',
+          filename: dispVae,
+          sizeText: vaeItem?.size_gb ? `${vaeItem.size_gb} GB` : '',
+          actionHtml: modelsView === 'discover' ? _depDlAction(vaeItem, vaeDl, engineMissingTitle) : '',
+          inlineProgressHtml: vaeItem && vaeDl ? renderInlineDlProgress(vaeItem.id, vaeDl) : '',
+        }));
+      }
+    }
+    for (const f of vaeFiles) {
+      const low = f.filename.toLowerCase();
+      if (qwenVaeSet.has(low) || otherVaeNames.has(low)) continue;
+      depCards.push(renderDepCard({
+        state: 'ok',
+        role: 'VAE',
+        title: f.name,
+        filename: f.name,
+        sizeText: formatBytesShort(f.size_bytes),
+        actionHtml: `${f.active ? _depActivePill : _depUseBtn('vae', f.name)}${_depDelBtn('vae', f.name)}`,
+      }));
+    }
+  } else {
+    if (clipCands.length) {
+      const matchedClip = (slots.clip?.files || []).find((f) =>
+        Number(f.size_bytes || 0) > 0 && clipCands.some((fn) => f.filename.toLowerCase() === fn.toLowerCase()),
+      );
+      const dispClip = matchedClip ? matchedClip.filename : clipCands[0];
+      const clipItem = allCatalog.find((x) => x.slot === 'clip' && x.filename.toLowerCase() === dispClip.toLowerCase());
+      const clipDl = clipItem ? findDownloadForCatalogItem(clipItem) : null;
+      const isShared = Array.isArray(clipItem?.shared_families) && clipItem.shared_families.length > 1;
+      if (matchedClip) {
+        depCards.push(renderDepCard({
+          state: 'ok',
+          role: 'Encoder',
+          title: clipItem?.name || dispClip,
+          tag: isShared ? 'Shared' : '',
+          filename: matchedClip.name,
+          sizeText: formatBytesShort(matchedClip.size_bytes),
+          actionHtml: _depDelBtn('clip', matchedClip.name),
+        }));
+      } else {
+        depCards.push(renderDepCard({
+          state: 'miss',
+          role: 'Encoder',
+          title: clipItem?.name || dispClip,
+          tag: isShared ? 'Shared' : 'Required',
+          filename: dispClip,
+          sizeText: clipItem?.size_gb ? `${clipItem.size_gb} GB` : '',
+          actionHtml: modelsView === 'discover' ? _depDlAction(clipItem, clipDl, engineMissingTitle) : '',
+          inlineProgressHtml: clipItem && clipDl ? renderInlineDlProgress(clipItem.id, clipDl) : '',
+        }));
+      }
+    }
+    if (vaeCands.length) {
+      const matchedVae = (slots.vae?.files || []).find((f) =>
+        Number(f.size_bytes || 0) > 0 && vaeCands.some((fn) => f.filename.toLowerCase() === fn.toLowerCase()),
+      );
+      const dispVae = matchedVae ? matchedVae.filename : vaeCands[0];
+      const vaeItem = allCatalog.find((x) => x.slot === 'vae' && x.filename.toLowerCase() === dispVae.toLowerCase());
+      const vaeDl = vaeItem ? findDownloadForCatalogItem(vaeItem) : null;
+      if (matchedVae) {
+        depCards.push(renderDepCard({
+          state: 'ok',
+          role: 'VAE',
+          title: vaeItem?.name || dispVae,
+          filename: matchedVae.name,
+          sizeText: formatBytesShort(matchedVae.size_bytes),
+          actionHtml: _depDelBtn('vae', matchedVae.name),
+        }));
+      } else {
+        depCards.push(renderDepCard({
+          state: 'miss',
+          role: 'VAE',
+          title: vaeItem?.name || dispVae,
+          tag: 'Required',
+          filename: dispVae,
+          sizeText: vaeItem?.size_gb ? `${vaeItem.size_gb} GB` : '',
+          actionHtml: modelsView === 'discover' ? _depDlAction(vaeItem, vaeDl, engineMissingTitle) : '',
+          inlineProgressHtml: vaeItem && vaeDl ? renderInlineDlProgress(vaeItem.id, vaeDl) : '',
+        }));
+      }
     }
   }
-  if (vaeCands.length) {
-    const matchedVae = vaeCands.find((fn) =>
-      (slots.vae?.files || []).some((f) => f.filename.toLowerCase() === fn.toLowerCase() && Number(f.size_bytes || 0) > 0),
-    );
-    const dispVae = matchedVae || vaeCands[0];
-    const vaeItem = allCatalog.find((x) => x.slot === 'vae' && x.filename.toLowerCase() === dispVae.toLowerCase());
-    if (matchedVae) {
-      compPills.push(`<span class="fs-family-comp-pill is-ok">✓ VAE: ${esc(dispVae)}</span>`);
-    } else {
-      const dlBtn = vaeItem && comfyDlAllowed && modelsView === 'discover'
-        ? ` <button type="button" data-action="model-download" data-catalog-id="${esc(vaeItem.id)}" class="fs-model-missing-link">Download</button>`
-        : '';
-      compPills.push(`<span class="fs-family-comp-pill is-miss">! VAE: ${esc(dispVae)}${dlBtn}</span>`);
-    }
-  }
+  const famLoraLinks = Array.isArray(fam.lora_links) ? fam.lora_links : [];
+  const famLoraLinkHtml = famLoraLinks.length && famLoraLinks[0]?.url
+    ? `<a class="fs-family-lora-link" href="${esc(famLoraLinks[0].url)}" target="_blank" rel="noopener noreferrer" title="Browse compatible LoRAs on Hugging Face">Find LoRAs ↗</a>`
+    : '';
 
   return `
     <div class="fs-family-card${fr.ready ? ' is-ready' : ''}" data-family-card="${esc(fid)}">
@@ -1976,7 +2216,15 @@ function renderImageFamilyCard(fam, { allCatalog, slots, famReadiness, comfyDlAl
         ${packActions.length ? `<div class="flex items-center gap-1.5 shrink-0 flex-wrap">${packActions.join('')}</div>` : ''}
       </div>
       ${(unetRowsHtml || localExtraHtml) ? `<div class="fs-generator-list">${unetRowsHtml}${localExtraHtml}</div>` : ''}
-      ${compPills.length ? `<div class="fs-family-comps"><span class="fs-family-comps-lbl">Dependencies:</span>${compPills.join('')}</div>` : ''}
+      ${(depCards.length || famLoraLinkHtml) ? `
+        <div class="fs-dep-section">
+          <div class="fs-dep-head">
+            <span class="fs-family-comps-lbl">Dependencies</span>
+            ${famLoraLinkHtml}
+          </div>
+          ${depCards.length ? `<div class="fs-dep-grid${depCards.length === 1 ? ' is-single' : ''}">${depCards.join('')}</div>` : ''}
+        </div>
+      ` : ''}
     </div>
   `;
 }
@@ -1984,6 +2232,7 @@ function renderImageFamilyCard(fam, { allCatalog, slots, famReadiness, comfyDlAl
 function renderModelsTab(inv) {
   if (!inv) return;
   lastInventory = inv;
+  renderStorageBar(inv);
 
   const sum = inv.summary || {};
   const { comfyEngineOk, comfyInstalling, llmExeOk, llmInstalling } = getEngineFlags();
@@ -2041,23 +2290,10 @@ function renderModelsTab(inv) {
     const famReadiness = inv.family_readiness || {};
     const imageFams = families.filter((f) => f && f.group === 'comfy' && f.section === 'comfy');
     const familyCardsHtml = imageFams
-      .map((fam) => renderImageFamilyCard(fam, { allCatalog, slots, famReadiness, comfyDlAllowed }))
+      .map((fam) => renderImageFamilyCard(fam, { allCatalog, allFamilies: families, slots, famReadiness, comfyDlAllowed }))
       .filter(Boolean)
       .join('');
 
-    const qwenItems = catalog.filter((item) => !item.family || item.family === 'qwen21');
-    const missing = ['clip', 'vae'].some((id) => slots[id] && !slots[id].active_exists);
-    const localSelection = slots.unet?.active_exists && !allCatalog.some((i) => i.slot === 'unet' && i.active);
-    const components = ['unet', 'clip', 'vae']
-      .filter((id) => slots[id])
-      .map((id) =>
-        renderSlotCard(slots[id], id === 'unet' ? [] : qwenItems.filter((item) => item.slot === id), {
-          ...comfyOptions,
-          hiddenDiscoverCount: id === 'unet' ? 0 : hiddenCountFor(id),
-        }),
-      )
-      .join('');
-    const open = userAdvancedOpen.qwen ?? (missing || localSelection);
     const emptyRow = modelsView === 'installed' && !familyCardsHtml
       ? renderMissingModelRow({ icon: 'unet', title: 'Image Models', target: comfyBox.id })
       : '';
@@ -2066,14 +2302,7 @@ function renderModelsTab(inv) {
       <div class="fs-models-families">
         ${familyCardsHtml || emptyRow}
       </div>
-      <details class="fs-generator-advanced" ${open ? 'open' : ''}>
-        <summary>Advanced · Folders, local files &amp; manual slot overrides${missing ? ' · Setup required' : ''}</summary>
-        <div class="space-y-2.5">${components}</div>
-      </details>
     `;
-    comfyBox.querySelector('.fs-generator-advanced')?.addEventListener('toggle', (e) => {
-      userAdvancedOpen.qwen = e.currentTarget.open;
-    });
   }
 
   // --- Group 1b: LoRA Adapters ---
@@ -2086,16 +2315,47 @@ function renderModelsTab(inv) {
       (d) => d.slot === 'lora' && (ACTIVE_DL_STATUSES.has(d.status) || d.status === 'paused' || d.status === 'error'),
     );
     const loraFileRows = loraFiles
-      .map((f) =>
-        renderFlatModelRow({
+      .map((f) => {
+        const compat = f.compat || null;
+        let badgeHtml = `<span class="fs-lora-compat-pill is-unk">Unknown</span>`;
+        let subtitle = 'LoRA adapter · select in Edit top bar';
+        if (compat && compat.compatible === true) {
+          badgeHtml = `<span class="fs-lora-compat-pill is-ok">${esc(compat.short_label || compat.family_name)}</span>`;
+          subtitle = `Compatible with ${compat.family_name} · select in Edit top bar`;
+        } else if (compat && compat.compatible === false) {
+          badgeHtml = `<span class="fs-lora-compat-pill is-warn">${esc(compat.family_name || 'Unsupported')}</span>`;
+          subtitle = 'Not compatible with installed Studio image models';
+        }
+        return renderFlatModelRow({
           iconSvg: MODEL_ICONS.lora,
           title: f.name,
-          subtitle: 'LoRA adapter · select in Edit top bar',
+          badgeHtml,
+          subtitle,
           specs: [formatBytesShort(f.size_bytes)],
           actionHtml: `<button type="button" data-action="model-delete-local" data-slot="lora" data-name="${esc(f.name)}" class="btn btn-sm btn-secondary fs-dl-cancel-btn text-xs !h-7 !px-2" title="Delete LoRA file from disk">Delete</button>`,
-        }),
-      )
+        });
+      })
       .join('');
+    const allLoraLinks = [];
+    for (const fam of (Array.isArray(inv.families) ? inv.families : [])) {
+      if (fam?.group !== 'comfy' || fam?.section !== 'comfy') continue;
+      for (const link of (Array.isArray(fam.lora_links) ? fam.lora_links : [])) {
+        if (link?.url && link?.label) allLoraLinks.push(link);
+      }
+    }
+    const loraBrowseBarHtml = allLoraLinks.length
+      ? `
+        <div class="fs-lora-browse-bar">
+          <span class="fs-lora-browse-lbl">Browse compatible LoRAs:</span>
+          ${allLoraLinks
+            .map(
+              (lk) =>
+                `<a class="fs-lora-browse-link" href="${esc(lk.url)}" target="_blank" rel="noopener noreferrer">${esc(lk.label)} ↗</a>`,
+            )
+            .join('')}
+        </div>
+      `
+      : '';
     const loraDlRows = loraDls
       .map((dl) => {
         const st = dl.status || 'queued';
@@ -2128,122 +2388,131 @@ function renderModelsTab(inv) {
             <button type="button" data-action="open-folder" data-target="comfy_loras" class="btn btn-sm btn-secondary text-xs !h-7 btn-compact">Open Folder</button>
           </div>
         </div>
+        ${loraBrowseBarHtml}
       `;
     } else {
-      lorasBox.innerHTML = `<div class="fs-generator-list">${loraDlRows}${loraFileRows}</div>`;
+      lorasBox.innerHTML = `<div class="fs-generator-list">${loraDlRows}${loraFileRows}</div>${loraBrowseBarHtml}`;
     }
   }
 
-  // --- Group 2: AI Prompt Enhancer (unified 1-row LLM + mmproj) ---
+  // --- Group 2: AI Prompt Enhancer (flat rows + mmproj dependency pill) ---
   const llmBox = document.getElementById('set-models-llm');
   const llmModelSlot = slots.llm_model;
   const llmMmprojSlot = slots.llm_mmproj;
-  const llmReady = Boolean(llmModelSlot?.active_exists && llmMmprojSlot?.active_exists);
   const llmAnyInstalled = Boolean(llmModelSlot?.files?.length || llmMmprojSlot?.files?.length);
   const llmItems = allCatalog.filter((c) => c.slot === 'llm_model' || c.slot === 'llm_mmproj');
   const llmDls = llmItems.map((item) => findDownloadForCatalogItem(item)).filter(Boolean);
   const activeLlmDl = llmDls.find((d) => ACTIVE_DL_STATUSES.has(d.status)) || null;
-  const pausedOrErrLlmDl = llmDls.find((d) => d.status === 'paused' || d.status === 'error') || null;
-  const llmDisplayDl = activeLlmDl || pausedOrErrLlmDl;
   if (llmBox) {
-    let llmRowHtml;
     if (!showInModelView(llmAnyInstalled, activeLlmDl)) {
-      llmRowHtml = renderMissingModelRow({ icon: 'llm', title: 'AI Prompt Enhancer', target: llmBox.id });
-    } else {
-      const activeLlmItem = llmItems.find((i) => i.slot === 'llm_model' && i.active) || null;
-      const llmTitle = activeLlmItem
-        ? activeLlmItem.id === 'huihui_qwen3vl_4b_ablit_q4'
-          ? 'Qwen3-VL 4B · Uncensored'
-          : activeLlmItem.id === 'stock_qwen3vl_4b_q4'
-            ? 'Qwen3-VL 4B · Official'
-            : activeLlmItem.name
-        : llmModelSlot?.active_exists && llmModelSlot.active
-          ? llmModelSlot.active
-          : 'Qwen3-VL 4B · AI Prompt Enhancer';
-
-      let llmSubtitle = 'Uncensored prompt rewriting & vision · 2 files';
-      let llmActionHtml = `<button type="button" data-action="setup-install-llm-bundle" class="btn btn-sm btn-primary text-xs !h-7 btn-compact">Download</button>`;
-      if (!llmDlAllowed && !llmReady) {
-        llmSubtitle = 'Installs llama.cpp + prompt enhancer & vision projector';
-        llmActionHtml = `<button type="button" data-action="setup-install-llm-bundle" class="btn btn-sm btn-primary text-xs !h-7 btn-compact">Install Enhancer</button>`;
-      } else if (activeLlmDl) {
-        const trackId = activeLlmDl.catalog_id || 'llm_bundle';
-        if (activeLlmDl.status === 'cancelling') {
-          llmSubtitle = `Cancelling ${activeLlmDl.filename || 'download'}…`;
-          llmActionHtml = `
-            <span data-cat-dl-pct="${esc(trackId)}" class="text-[10.5px] font-mono text-rose-400">Cancelling…</span>
-            <button type="button" disabled class="btn btn-sm btn-secondary fs-dl-cancel-btn text-xs !h-7 !px-2.5">Cancelling…</button>
-          `;
-        } else if (activeLlmDl.status === 'pausing') {
-          llmSubtitle = `Pausing ${activeLlmDl.filename || 'download'}…`;
-          llmActionHtml = `
-            <span data-cat-dl-pct="${esc(trackId)}" class="text-[10.5px] font-mono text-[var(--fs-mut)]">Pausing…</span>
-            <button type="button" disabled class="btn btn-sm btn-secondary text-xs !h-7 !px-2.5">Pausing…</button>
-            <button type="button" data-action="model-download-cancel" data-dl-id="${esc(activeLlmDl.id)}" class="btn btn-sm btn-secondary fs-dl-cancel-btn text-xs !h-7 !px-2">Cancel</button>
-          `;
-        } else {
-          const pct = Math.round(Number(activeLlmDl.pct || 0));
-          llmSubtitle = activeLlmDl.status === 'queued'
-            ? `Queued: ${activeLlmDl.filename || 'AI Enhancer'}`
-            : `Downloading ${activeLlmDl.filename || 'AI Enhancer'}`;
-          llmActionHtml = `
-            <span data-cat-dl-pct="${esc(trackId)}" class="text-[10.5px] font-mono text-[var(--fs-acc)]">${activeLlmDl.status === 'queued' ? 'Queued' : `${pct}%`}</span>
-            <button type="button" data-action="model-download-pause" data-dl-id="${esc(activeLlmDl.id)}" class="btn btn-sm btn-secondary text-xs !h-7 !px-2.5">Pause</button>
-            <button type="button" data-action="model-download-cancel" data-dl-id="${esc(activeLlmDl.id)}" class="btn btn-sm btn-secondary fs-dl-cancel-btn text-xs !h-7 !px-2" title="Cancel download & delete .part">Cancel</button>
-          `;
-        }
-      } else if (llmReady) {
-        llmSubtitle = 'Prompt rewriting & vision ready (model + mmproj)';
-        llmActionHtml = `<span class="fs-model-active-pill">Active</span>`;
-      } else if (pausedOrErrLlmDl) {
-        llmSubtitle = pausedOrErrLlmDl.status === 'error'
-          ? `Download failed (${pausedOrErrLlmDl.filename || 'AI Enhancer'})`
-          : `Paused (${pausedOrErrLlmDl.filename || 'AI Enhancer'})`;
-        const lbl = pausedOrErrLlmDl.status === 'error' && !(Number(pausedOrErrLlmDl.downloaded_bytes || 0) > 0) ? 'Retry' : 'Resume';
-        llmActionHtml = `
-          <button type="button" data-action="setup-install-llm-bundle" class="btn btn-sm btn-primary text-xs !h-7 btn-compact">${lbl}</button>
-          <button type="button" data-action="model-download-cancel" data-dl-id="${esc(pausedOrErrLlmDl.id)}" class="btn btn-sm btn-secondary fs-dl-cancel-btn text-xs !h-7 !px-2" title="Cancel & delete partial file">Cancel</button>
-        `;
-      } else if (llmModelSlot?.active_exists || llmMmprojSlot?.active_exists) {
-        llmSubtitle = llmModelSlot?.active_exists ? 'Missing vision projector (mmproj)' : 'Missing enhancer model';
-        llmActionHtml = `<button type="button" data-action="setup-install-llm-bundle" class="btn btn-sm btn-primary text-xs !h-7 btn-compact">Complete Setup</button>`;
-      }
-
-      llmRowHtml = renderFlatModelRow({
+      llmBox.innerHTML = `<div class="fs-generator-list">${renderMissingModelRow({ icon: 'llm', title: 'AI Prompt Enhancer', target: llmBox.id })}</div>`;
+    } else if (!llmDlAllowed && !llmAnyInstalled) {
+      const pausedOrErrLlmDl = llmDls.find((d) => d.status === 'paused' || d.status === 'error') || null;
+      const llmDisplayDl = activeLlmDl || pausedOrErrLlmDl;
+      const llmRowHtml = renderFlatModelRow({
         iconSvg: MODEL_ICONS.llm,
-        muted: !llmReady && !llmAnyInstalled && !activeLlmDl,
-        title: llmTitle,
-        subtitle: llmSubtitle,
+        muted: true,
+        title: 'Qwen3-VL 4B · AI Prompt Enhancer',
+        subtitle: 'Installs llama.cpp + prompt enhancer & vision projector',
         specs: ['Q4_K_M + F16', '3.1 GB'],
-        pageUrl: activeLlmItem?.page_url || 'https://huggingface.co/noctrex/Huihui-Qwen3-VL-4B-Instruct-abliterated-GGUF',
-        actionHtml: llmActionHtml,
+        pageUrl: 'https://huggingface.co/noctrex/Huihui-Qwen3-VL-4B-Instruct-abliterated-GGUF',
+        actionHtml: `<button type="button" data-action="setup-install-llm-bundle" class="btn btn-sm btn-primary text-xs !h-7 btn-compact">Install Enhancer</button>`,
         inlineProgressHtml: llmDisplayDl ? renderInlineDlProgress(llmDisplayDl.catalog_id || 'llm_bundle', llmDisplayDl) : '',
       });
+      llmBox.innerHTML = `<div class="fs-generator-list">${llmRowHtml}</div>`;
+    } else {
+      const catLlmModelItems = allCatalog.filter((i) => i.slot === 'llm_model');
+      const catLlmNames = new Set();
+      for (const it of catLlmModelItems) {
+        catLlmNames.add(String(it.filename || '').toLowerCase());
+        for (const al of (it.aliases || [])) catLlmNames.add(String(al).toLowerCase());
+      }
+      const llmRows = [];
+      for (const item of catLlmModelItems) {
+        const dl = findDownloadForCatalogItem(item);
+        if (!showInModelView(item.installed, dl)) continue;
+        const rowTitle = item.id === 'huihui_qwen3vl_4b_ablit_q4'
+          ? 'Qwen3-VL 4B · Uncensored'
+          : item.id === 'stock_qwen3vl_4b_q4'
+            ? 'Qwen3-VL 4B · Official'
+            : item.name;
+        const isActiveDl = dl && ['downloading', 'queued', 'pausing', 'cancelling'].includes(dl.status);
+        let actionHtml;
+        if (item.installed && !isActiveDl) {
+          const useOrActive = item.active
+            ? `<span class="fs-model-active-pill">Active</span>`
+            : `<button type="button" data-action="model-select-local" data-slot="llm_model" data-value="${esc(item.local_name)}" class="btn btn-sm btn-secondary text-xs !h-7 btn-compact">Use</button>`;
+          actionHtml = `${useOrActive}<button type="button" data-action="model-delete-local" data-slot="llm_model" data-name="${esc(item.local_name)}" class="btn btn-sm btn-secondary fs-dl-cancel-btn text-xs !h-7 !px-2" title="Delete model file from disk">Delete</button>`;
+        } else {
+          actionHtml = renderCatalogItemAction(item, dl, llmDlAllowed, 'Install llama.cpp first before downloading LLM models');
+        }
+        llmRows.push(renderFlatModelRow({
+          iconSvg: MODEL_ICONS.llm,
+          muted: !item.installed,
+          title: rowTitle,
+          subtitle: item.description,
+          specs: ['Q4_K_M', `${item.size_gb} GB`],
+          pageUrl: item.page_url,
+          actionHtml,
+          inlineProgressHtml: renderInlineDlProgress(item.id, dl),
+        }));
+      }
+      const localLlmFiles = (llmModelSlot?.files || []).filter((f) => {
+        const low = f.filename.toLowerCase();
+        return Number(f.size_bytes || 0) > 0 && !low.includes('mmproj') && !catLlmNames.has(low);
+      });
+      for (const f of localLlmFiles) {
+        const useOrActive = f.active
+          ? `<span class="fs-model-active-pill">Active</span>`
+          : `<button type="button" data-action="model-select-local" data-slot="llm_model" data-value="${esc(f.name)}" class="btn btn-sm btn-secondary text-xs !h-7 btn-compact">Use</button>`;
+        llmRows.push(renderFlatModelRow({
+          iconSvg: MODEL_ICONS.llm,
+          title: f.name,
+          subtitle: 'Local LLM prompt enhancer',
+          specs: [formatBytesShort(f.size_bytes)],
+          actionHtml: `${useOrActive}<button type="button" data-action="model-delete-local" data-slot="llm_model" data-name="${esc(f.name)}" class="btn btn-sm btn-secondary fs-dl-cancel-btn text-xs !h-7 !px-2" title="Delete model file from disk">Delete</button>`,
+        }));
+      }
+
+      const mmprojFiles = (llmMmprojSlot?.files || []).filter((f) => Number(f.size_bytes || 0) > 0);
+      const mmprojItem = allCatalog.find((i) => i.slot === 'llm_mmproj') || null;
+      const mmprojDl = mmprojItem ? findDownloadForCatalogItem(mmprojItem) : null;
+      const mmprojCards = [];
+      if (mmprojFiles.length) {
+        for (const f of mmprojFiles) {
+          const actHtml = `${f.active ? `<span class="fs-model-active-pill fs-dep-active">Active</span>` : `<button type="button" data-action="model-select-local" data-slot="llm_mmproj" data-value="${esc(f.name)}" class="btn btn-sm btn-secondary fs-dep-btn">Use</button>`}<button type="button" data-action="model-delete-local" data-slot="llm_mmproj" data-name="${esc(f.name)}" class="btn btn-sm btn-secondary fs-dl-cancel-btn fs-dep-btn fs-dep-del" title="Delete ${esc(f.name)} from disk">Delete</button>`;
+          mmprojCards.push(renderDepCard({
+            state: 'ok',
+            role: 'MMProj',
+            title: f.filename.toLowerCase() === 'mmproj-f16.gguf' ? 'Vision Projector (F16)' : f.name,
+            filename: f.name,
+            sizeText: formatBytesShort(f.size_bytes),
+            actionHtml: actHtml,
+          }));
+        }
+      } else if (mmprojItem) {
+        const dlBtn = llmDlAllowed
+          ? (mmprojDl && ['downloading', 'queued', 'pausing', 'cancelling', 'paused', 'error'].includes(mmprojDl.status)
+            ? renderCatalogItemAction(mmprojItem, mmprojDl, llmDlAllowed, 'Install llama.cpp first')
+            : `<button type="button" data-action="model-download" data-catalog-id="${esc(mmprojItem.id)}" class="btn btn-sm btn-primary fs-dep-btn">Download</button>`)
+          : `<button type="button" data-action="setup-install-llm-bundle" class="btn btn-sm btn-primary fs-dep-btn">Install Enhancer</button>`;
+        mmprojCards.push(renderDepCard({
+          state: 'miss',
+          role: 'MMProj',
+          title: 'Vision Projector (F16)',
+          tag: 'Required',
+          filename: mmprojItem.filename,
+          sizeText: `${mmprojItem.size_gb} GB`,
+          actionHtml: dlBtn,
+          inlineProgressHtml: mmprojDl ? renderInlineDlProgress(mmprojItem.id, mmprojDl) : '',
+        }));
+      }
+      const mmprojDepsHtml = mmprojCards.length
+        ? `<div class="fs-dep-section fs-llm-deps"><div class="fs-dep-head"><span class="fs-family-comps-lbl">Dependencies</span></div><div class="fs-dep-grid${mmprojCards.length === 1 ? ' is-single' : ''}">${mmprojCards.join('')}</div></div>`
+        : '';
+
+      llmBox.innerHTML = `<div class="fs-generator-list">${llmRows.join('')}${mmprojDepsHtml}</div>`;
     }
-
-    const llmCardsHtml = ['llm_model', 'llm_mmproj']
-      .filter((sid) => slots[sid])
-      .map((sid) =>
-        renderSlotCard(slots[sid], catalog.filter((c) => c.slot === sid), {
-          engineReady: llmDlAllowed,
-          engineMissingTitle: 'Install llama.cpp first before downloading LLM models',
-          hiddenDiscoverCount: hiddenCountFor(sid),
-        }),
-      )
-      .join('');
-    const llmAdvHtml = llmCardsHtml
-      ? `
-        <details class="fs-generator-advanced" ${userAdvancedOpen.llm ? 'open' : ''}>
-          <summary>Advanced · Variants, vision projector (mmproj) &amp; local files</summary>
-          <div class="space-y-2.5">${llmCardsHtml}</div>
-        </details>
-      `
-      : '';
-
-    llmBox.innerHTML = `<div class="fs-generator-list">${llmRowHtml}${llmAdvHtml}</div>`;
-    llmBox.querySelector('.fs-generator-advanced')?.addEventListener('toggle', (e) => {
-      userAdvancedOpen.llm = e.currentTarget.open;
-    });
   }
 
   // --- Group 3: Tools (Upscaler + Smart Magic Wand SAM 2.1) ---
@@ -2251,8 +2520,19 @@ function renderModelsTab(inv) {
   const sam = inv.sam || {};
   if (toolsBox) {
     const upscalers = allCatalog.filter((item) => item.slot === 'upscaler');
+    const catUpNames = new Set(upscalers.map((i) => String(i.filename || '').toLowerCase()));
     const upscalerRows = catalog.filter((item) => item.slot === 'upscaler').map((item) => {
       const download = findDownloadForCatalogItem(item);
+      const isActiveDl = download && ['downloading', 'queued', 'pausing', 'cancelling'].includes(download.status);
+      let actionHtml;
+      if (item.installed && !isActiveDl) {
+        const useOrActive = item.active
+          ? `<span class="fs-model-active-pill">Active</span>`
+          : `<button type="button" data-action="model-select-local" data-slot="upscaler" data-value="${esc(item.local_name)}" class="btn btn-sm btn-secondary text-xs !h-7 btn-compact">Use</button>`;
+        actionHtml = `${useOrActive}<button type="button" data-action="model-delete-local" data-slot="upscaler" data-name="${esc(item.local_name)}" class="btn btn-sm btn-secondary fs-dl-cancel-btn text-xs !h-7 !px-2" title="Delete upscaler file from disk">Delete</button>`;
+      } else {
+        actionHtml = renderCatalogItemAction(item, download, comfyDlAllowed, 'Install ComfyUI first before downloading upscaler models');
+      }
       return renderFlatModelRow({
         iconSvg: MODEL_ICONS.upscaler,
         muted: !item.installed,
@@ -2260,18 +2540,22 @@ function renderModelsTab(inv) {
         subtitle: item.description,
         specs: [item.size_gb ? formatBytesShort(item.size_gb * 1024 ** 3) : ''],
         pageUrl: item.page_url,
-        actionHtml: renderCatalogItemAction(item, download, comfyDlAllowed, 'Install ComfyUI first before downloading upscaler models'),
+        actionHtml,
         inlineProgressHtml: renderInlineDlProgress(item.id, download),
       });
     });
     const upscalerSlot = slots.upscaler;
-    const customUpscaler = (!upscalers.some((item) => item.active) && upscalerSlot?.files?.find((file) => file.active))
-      || (!upscalerRows.length && upscalerSlot?.files?.[0]);
-    if (customUpscaler) {
+    for (const f of (upscalerSlot?.files || [])) {
+      if (Number(f.size_bytes || 0) <= 0 || catUpNames.has(f.filename.toLowerCase())) continue;
+      const useOrActive = f.active
+        ? `<span class="fs-model-active-pill">Active</span>`
+        : `<button type="button" data-action="model-select-local" data-slot="upscaler" data-value="${esc(f.name)}" class="btn btn-sm btn-secondary text-xs !h-7 btn-compact">Use</button>`;
       upscalerRows.push(renderFlatModelRow({
         iconSvg: MODEL_ICONS.upscaler,
-        title: customUpscaler.name,
-        subtitle: customUpscaler.active ? 'Active local upscaler' : 'Installed local upscaler',
+        title: f.name,
+        subtitle: f.active ? 'Active local upscaler' : 'Installed local upscaler',
+        specs: [formatBytesShort(f.size_bytes)],
+        actionHtml: `${useOrActive}<button type="button" data-action="model-delete-local" data-slot="upscaler" data-name="${esc(f.name)}" class="btn btn-sm btn-secondary fs-dl-cancel-btn text-xs !h-7 !px-2" title="Delete upscaler file from disk">Delete</button>`,
       }));
     }
 
@@ -2292,40 +2576,53 @@ function renderModelsTab(inv) {
       }));
     }
 
-    const toolGroups = [
-      { icon: 'upscaler', title: upscalerSlot?.label || 'Upscaler', rows: upscalerRows, canDiscover: upscalers.length > 0 },
-      { icon: 'sam', title: 'Magic Wand (SAM)', rows: samRows, canDiscover: samVariants.length > 0 },
-    ].map(({ icon, title, rows, canDiscover }) => {
-      const id = `discover-${icon}`;
-      if (modelsView === 'discover') {
-        return rows.length ? `<div id="${id}" class="fs-generator-group">${rows.join('')}</div>` : '';
-      }
-      return rows.join('') || renderMissingModelRow({ icon, title, target: canDiscover ? id : '' });
-    }).join('');
-    const advParts = [];
-    if (slots.upscaler && (modelsView !== 'installed' || slots.upscaler.files?.length > 0)) {
-      advParts.push(
-        renderSlotCard(slots.upscaler, [], {
-          engineReady: comfyDlAllowed,
-          engineMissingTitle: 'Install ComfyUI first before downloading upscaler models',
-        }),
-      );
-    }
-    if (samVariants.length || sam.configured_variant === 'off') {
-      advParts.push(renderSamAdvancedCard(sam));
-    }
-    const toolsAdvHtml = advParts.length
-      ? `
-          <details class="fs-generator-advanced" ${userAdvancedOpen.tools ? 'open' : ''}>
-            <summary>Advanced · Local folders, custom upscalers &amp; Magic Wand mode</summary>
-            <div class="space-y-2.5">${advParts.join('')}</div>
-          </details>
-        `
-      : '';
-    toolsBox.innerHTML = `<div class="fs-generator-list">${toolGroups}${toolsAdvHtml}</div>`;
-    toolsBox.querySelector('.fs-generator-advanced')?.addEventListener('toggle', (e) => {
-      userAdvancedOpen.tools = e.currentTarget.open;
-    });
+    const cfgVar = sam?.configured_variant || 'auto';
+    const showSamMode = (samVariants.some((v) => v.installed) || cfgVar === 'off' || modelsView === 'discover') && (samVariants.length || cfgVar === 'off');
+    const samModeBarHtml = showSamMode ? (() => {
+      const modeLabels = {
+        auto: sam?.model ? `Auto · ${sam.model}` : 'Auto (prefer Base+)',
+        'sam2.1-base-plus': 'SAM 2.1 Base+',
+        'sam2.1-tiny': 'SAM 2.1 Tiny',
+        off: 'Off (Color Wand only)',
+      };
+      const activeModeLabel = modeLabels[cfgVar] || cfgVar;
+      const dropdownOpts = [
+        `<div class="select-opt ${cfgVar === 'auto' ? 'selected' : ''}" data-action="model-select-sam" data-value="auto">Auto (prefer Base+)</div>`,
+        ...samVariants
+          .filter((v) => v.installed)
+          .map(
+            (v) =>
+              `<div class="select-opt ${cfgVar === v.id ? 'selected' : ''}" data-action="model-select-sam" data-value="${esc(v.id)}">${esc(v.name)} <span class="text-[10px] text-[var(--fs-mut)] font-mono">(${v.size_mb_actual || v.size_mb} MB)</span></div>`,
+          ),
+        `<div class="select-opt ${cfgVar === 'off' ? 'selected' : ''}" data-action="model-select-sam" data-value="off">Off (Color Wand only)</div>`,
+      ].join('');
+      return `
+        <div class="fs-sam-mode-bar">
+          <div class="min-w-0">
+            <span class="text-xs font-medium text-[var(--fs-text-hi)]">Magic Wand Mode</span>
+            <span class="text-[11px] text-[var(--fs-mut)] ml-2">CPU ONNX · 0 MB VRAM</span>
+          </div>
+          <div class="custom-select">
+            <button type="button" class="select-btn text-xs" data-action="toggle-dropdown" data-menu="select-model-slot-sam2">
+              <span class="truncate font-mono ${sam?.available && cfgVar !== 'off' ? 'text-[var(--fs-text-hi)]' : 'text-[var(--fs-mut)]'}">${esc(activeModeLabel)}</span>
+              <svg class="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6"/></svg>
+            </button>
+            <div class="select-menu" id="select-model-slot-sam2">
+              ${dropdownOpts}
+            </div>
+          </div>
+        </div>
+      `;
+    })() : '';
+
+    const upGroupHtml = modelsView === 'discover'
+      ? (upscalerRows.length ? `<div id="discover-upscaler" class="fs-generator-group">${upscalerRows.join('')}</div>` : '')
+      : (upscalerRows.join('') || renderMissingModelRow({ icon: 'upscaler', title: upscalerSlot?.label || 'Upscaler', target: upscalers.length ? 'discover-upscaler' : '' }));
+    const samGroupHtml = modelsView === 'discover'
+      ? ((samRows.length || samModeBarHtml) ? `<div id="discover-sam" class="fs-generator-group">${samRows.join('')}${samModeBarHtml}</div>` : '')
+      : `${samRows.join('') || renderMissingModelRow({ icon: 'sam', title: 'Magic Wand (SAM)', target: samVariants.length ? 'discover-sam' : '' })}${samModeBarHtml}`;
+
+    toolsBox.innerHTML = `<div class="fs-generator-list">${upGroupHtml}${samGroupHtml}</div>`;
   }
 
   renderDownloadsList();
@@ -2943,7 +3240,7 @@ export function renderQuickSetupCard() {
   const remainingLabel = !outstanding.length && task ? 'Queued in Downloads' : `~${size(ids)} GB remaining`;
   const html = `<div class="fs-sec">Recommended · ${esc(selectedVramProfile.toUpperCase())} profile</div>
     <h3>Qwen Image 2.1 · Base set</h3>
-    <p>UC INT8 · Qwen3-VL 8B ${high?'INT8':'W4A8'} · VAE &nbsp; / &nbsp; ${remainingLabel}</p>
+    <p>Uncensored INT8 · Qwen3-VL 8B ${high?'INT8':'W4A8'} · VAE &nbsp; / &nbsp; ${remainingLabel}</p>
     ${low ? '<p class="text-amber-300">Less than 8 GB VRAM detected. Generation may be slow or run out of memory.</p>':''}
     ${failed ? '<p class="text-amber-300">ComfyUI installation failed. Retry in Engines. Model downloads can continue.</p>':''}
     ${canQueue && aiMissing && !llmInstalling && outstanding.length ? `<label class="fs-qs-check-label"><input type="checkbox" id="include-ai" class="fs-check" ${includeAI?'checked':''}><span>Include AI Enhancer · llama.cpp + Qwen3-VL 4B + MMProj (${aiSizeLabel}). Auto-enhance stays off by default.</span></label>` : ''}
@@ -3493,6 +3790,7 @@ export async function handleSettingsAction(action, el, ev) {
       const box = byId('set-models-add-box');
       const slotSel = byId('model-add-slot');
       if (slotSel && el?.dataset?.slot) slotSel.value = el.dataset.slot;
+      if (el?.dataset?.slot === 'lora') setModelAddMode('import');
       syncModelAddActivateVisibility();
       if (box) {
         box.open = true;
@@ -3511,12 +3809,7 @@ export async function handleSettingsAction(action, el, ev) {
       return;
     }
     case 'model-add-mode': {
-      const mode = el.dataset.mode === 'import' ? 'import' : 'url';
-      document.querySelectorAll('#model-add-mode-seg .fs-seg-btn').forEach((b) => {
-        b.classList.toggle('active', b.dataset.mode === mode);
-      });
-      document.getElementById('model-add-pane-url')?.classList.toggle('hidden', mode !== 'url');
-      document.getElementById('model-add-pane-import')?.classList.toggle('hidden', mode !== 'import');
+      setModelAddMode(el.dataset.mode === 'import' ? 'import' : 'url');
       return;
     }
     case 'model-import-mode': {
@@ -3605,11 +3898,25 @@ export async function handleSettingsAction(action, el, ev) {
           json: { slot, source_path: sourcePath, mode, filename, activate },
         });
         if (res?.ok) {
-          showToast(
-            `${res.filename} imported (${mode === 'move' ? 'moved' : 'copied'})${res.activated ? ' & activated' : ''}`,
-            'ok',
-            3200,
-          );
+          if (slot === 'lora' && res.compat?.compatible === false) {
+            showToast(
+              `${res.filename} imported, but detected ${res.compat.family_name} — incompatible with Studio models`,
+              'warn',
+              5200,
+            );
+          } else if (slot === 'lora' && res.compat?.compatible === true) {
+            showToast(
+              `${res.filename} imported · Compatible with ${res.compat.family_name}`,
+              'ok',
+              3400,
+            );
+          } else {
+            showToast(
+              `${res.filename} imported (${mode === 'move' ? 'moved' : 'copied'})${res.activated ? ' & activated' : ''}`,
+              'ok',
+              3200,
+            );
+          }
           const pathEl = document.getElementById('model-import-path');
           const fnEl = document.getElementById('model-import-filename');
           if (pathEl) pathEl.value = '';
@@ -3853,14 +4160,14 @@ export async function handleSettingsAction(action, el, ev) {
       const group = slotMeta.group === 'llm' ? 'llm' : 'comfy';
       const prevVal = currentConfig?.[slotMeta.config_key] || '';
       const saved = await saveConfigPatch({ [slotMeta.config_key]: val });
-      if (saved && slotId === 'unet') {
-        await apiFetch('/api/ui-settings', { method: 'PUT', json: { model: val } })
-          .then(() => refreshEditorModels?.({ reloadSettings: true }))
+      if (saved && (slotId === 'unet' || slotId === 'upscaler')) {
+        await apiFetch('/api/ui-settings', slotId === 'unet' ? { method: 'PUT', json: { model: val } } : { method: 'GET' })
+          .then(() => refreshEditorModels?.({ reloadSettings: slotId === 'unet' }))
           .catch(() => {});
       }
-      if (saved && required.includes(slotId)) {
-        await loadModelsInventory({force:true});
-        if (required.every(k => lastInventory?.slots?.[k]?.active_exists)) inviteTour();
+      if (saved) {
+        await loadModelsInventory({ force: true });
+        if (required.includes(slotId) && required.every(k => lastInventory?.slots?.[k]?.active_exists)) inviteTour();
       }
       if (saved && group === 'llm' && state.system?.llm_online && val !== prevVal) {
         pendingRestartServices.llm = true;
@@ -4395,6 +4702,15 @@ export async function handleSettingsAction(action, el, ev) {
     default:
       return;
   }
+}
+
+function setModelAddMode(mode) {
+  const eff = mode === 'import' ? 'import' : 'url';
+  document.querySelectorAll('#model-add-mode-seg .fs-seg-btn').forEach((b) => {
+    b.classList.toggle('active', b.dataset.mode === eff);
+  });
+  document.getElementById('model-add-pane-url')?.classList.toggle('hidden', eff !== 'url');
+  document.getElementById('model-add-pane-import')?.classList.toggle('hidden', eff !== 'import');
 }
 
 function syncModelAddActivateVisibility() {

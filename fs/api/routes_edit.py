@@ -320,10 +320,32 @@ def get_models():
     )
     upscalers, active_upscaler = _list_available_upscalers(online_choices=online_upscalers)
     loras = online_loras if online_loras is not None else comfy.list_loras()
+    lora_files, _ = models_manager.scan_slot_files("lora")
+    compat_by_key: dict[str, dict[str, Any]] = {}
+    for lf in lora_files:
+        compat = lf.get("compat") or dict(models_manager._LORA_UNKNOWN_COMPAT)
+        compat_by_key[str(lf.get("name") or "").lower()] = compat
+        compat_by_key[str(lf.get("filename") or "").lower()] = compat
+    c_dir = config.comfy_dir()
+    lora_meta: dict[str, dict[str, Any]] = {}
+    for raw_name in loras:
+        norm_name = str(raw_name).replace("\\", "/")
+        low_rel = norm_name.lower()
+        low_base = os.path.basename(low_rel)
+        if low_rel in compat_by_key:
+            lora_meta[raw_name] = compat_by_key[low_rel]
+        elif low_base in compat_by_key:
+            lora_meta[raw_name] = compat_by_key[low_base]
+        elif c_dir:
+            cand = os.path.join(c_dir, "models", "loras", *norm_name.split("/"))
+            lora_meta[raw_name] = models_manager.detect_lora_compatibility(cand)
+        else:
+            lora_meta[raw_name] = dict(models_manager._LORA_UNKNOWN_COMPAT)
     return {
         "models": models,
         "active_model": active_unet,
         "loras": loras,
+        "lora_meta": lora_meta,
         "upscalers": upscalers,
         "active_upscaler": active_upscaler,
     }

@@ -67,6 +67,7 @@ let pillDefs = [];
 let sliderDefs = [];
 let modelDefs = [];
 let loraList = [];
+let loraMeta = {};
 let upscalerDefs = [];
 let activeUpscalerLabel = '';
 
@@ -1063,6 +1064,35 @@ function updateModifierSliderValue(slId, rawVal) {
 
 /* ---------------- Advanced Settings & Models ---------------- */
 
+function renderLoraMenu() {
+  const lMenu = document.getElementById('select-lora-menu');
+  if (!lMenu) return;
+  const activeFamily = getActiveModelDef()?.family || '';
+  const opts = [{ value: '', label: '(No LoRA)' }, ...loraList.map((f) => ({ value: f, label: f }))];
+  lMenu.innerHTML = opts
+    .map((o) => {
+      const sel = o.value === (currentSettings.lora || '') ? ' selected' : '';
+      if (!o.value) {
+        return `<div class="select-opt${sel}" data-action="edit-select-opt" data-field="lora" data-value="">${esc(o.label)}</div>`;
+      }
+      const meta = loraMeta[o.value] || null;
+      let tagHtml = '';
+      if (meta?.compatible === false) {
+        tagHtml = `<span class="fs-model-opt-tag is-miss" title="${esc(meta.family_name || 'Unsupported')}">${esc(meta.short_label || 'Unsupported')}</span>`;
+      } else if (meta?.family && meta.family !== 'unknown') {
+        if (activeFamily && meta.family === activeFamily) {
+          tagHtml = `<span class="fs-model-opt-tag is-match">${esc(meta.short_label || meta.family_name)}</span>`;
+        } else if (activeFamily) {
+          tagHtml = `<span class="fs-model-opt-tag is-miss" title="Targets ${esc(meta.family_name)}">${esc(meta.short_label || meta.family_name)}</span>`;
+        } else {
+          tagHtml = `<span class="fs-model-opt-tag">${esc(meta.short_label || meta.family_name)}</span>`;
+        }
+      }
+      return `<div class="select-opt${sel}" data-action="edit-select-opt" data-field="lora" data-value="${esc(o.value)}"><div class="fs-model-opt-row"><span class="truncate">${esc(o.label)}</span>${tagHtml}</div></div>`;
+    })
+    .join('');
+}
+
 function renderModelsAndLoras() {
   const mMenu = document.getElementById('select-model-menu');
   if (mMenu) {
@@ -1093,16 +1123,7 @@ function renderModelsAndLoras() {
     currentSettings.lora = '';
   }
 
-  const lMenu = document.getElementById('select-lora-menu');
-  if (lMenu) {
-    const opts = [{ value: '', label: '(No LoRA)' }, ...loraList.map((f) => ({ value: f, label: f }))];
-    lMenu.innerHTML = opts
-      .map((o) => {
-        const sel = o.value === (currentSettings.lora || '') ? ' selected' : '';
-        return `<div class="select-opt${sel}" data-action="edit-select-opt" data-field="lora" data-value="${esc(o.value)}">${esc(o.label)}</div>`;
-      })
-      .join('');
-  }
+  renderLoraMenu();
 
   // Render upscalers strictly from actually installed files (+ built-in Lanczos)
   const uMenu = document.getElementById('select-upscale-menu');
@@ -1158,6 +1179,20 @@ function syncSettingsToDOM() {
       loraWrap.classList.remove('studio-anim-in');
       void loraWrap.offsetWidth;
       loraWrap.classList.add('studio-anim-in');
+    }
+  }
+  const loraWarn = document.getElementById('lora-compat-warn');
+  if (loraWarn) {
+    const meta = loraVal ? loraMeta[loraVal] : null;
+    if (loraVal && meta && meta.compatible === false) {
+      loraWarn.textContent = `Warning: ${meta.family_name || 'Unsupported'} is not compatible with ${mObj?.family_name || 'this model'} and may be ignored or fail.`;
+      loraWarn.classList.remove('hidden');
+    } else if (loraVal && meta && meta.family && meta.family !== 'unknown' && mObj?.family && meta.family !== mObj.family) {
+      loraWarn.textContent = `Mismatch: this LoRA targets ${meta.family_name}, while ${mObj.family_name || mObj.label} is active.`;
+      loraWarn.classList.remove('hidden');
+    } else {
+      loraWarn.textContent = '';
+      loraWarn.classList.add('hidden');
     }
   }
 
@@ -1606,8 +1641,16 @@ function isAmberQueuePhase(q, phase, pct) {
 function syncCfgHint(cfgVal) {
   const hint = document.getElementById('cfg-hint');
   if (!hint) return;
+  const fam = getActiveModelDef()?.family || 'qwen21';
+  const isDistilled = fam === 'flux2_klein' || fam === 'z_image_turbo';
   const isHigh = Number(cfgVal) > 1.0 + 1e-6;
-  hint.textContent = isHigh ? 'UC active · ~2× slower' : 'Fast native · UC off';
+  if (isDistilled) {
+    hint.textContent = isHigh
+      ? 'Keep 1.0 · >1.0 may distort distilled models'
+      : 'Distilled · recommended 1.0';
+  } else {
+    hint.textContent = isHigh ? 'Negative (UC) active · ~2× slower' : 'Fast native · Negative (UC) off';
+  }
   hint.className = isHigh
     ? 'text-[10px] font-mono text-amber-300'
     : 'text-[10px] font-mono text-[var(--fs-mut)]';
@@ -2543,6 +2586,7 @@ export async function handleEditAction(action, el, ev) {
             const famLbl = nextModelDef.family_name || nextModelDef.label;
             showToast(`Switched to ${famLbl} (${currentSettings.steps} steps)${loraNote}`, 'info', 2800);
           }
+          renderLoraMenu();
         }
         syncSettingsToDOM();
         scheduleSettingsSave();
@@ -2942,6 +2986,7 @@ export async function refreshEditCatalogs({ reloadSettings = false } = {}) {
       const m = modelsRes || {};
       modelDefs = Array.isArray(m.models) ? m.models : [];
       loraList = Array.isArray(m.loras) ? m.loras : [];
+      loraMeta = m.lora_meta && typeof m.lora_meta === 'object' ? m.lora_meta : {};
       upscalerDefs = Array.isArray(m.upscalers) ? m.upscalers : [];
       const activeUpObj =
         upscalerDefs.find((u) => u.id === m.active_upscaler) || upscalerDefs[0] || null;
@@ -2993,6 +3038,7 @@ export async function openModelInEditor(modelId) {
       currentSettings.lora = '';
     }
   }
+  renderLoraMenu();
   syncSettingsToDOM();
   scheduleSettingsSave();
   showToast(`Opened ${nextModelDef.label} in Edit`, 'ok', 2200);

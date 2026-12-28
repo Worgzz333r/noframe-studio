@@ -3450,3 +3450,88 @@ class TestModelsManager(unittest.TestCase):
         self.assertTrue(res_del["ok"])
         self.assertEqual(models_manager.scan_slot_files("lora")[0], [])
 
+    def test_detect_lora_compatibility_and_catalog_metadata(self) -> None:
+        import json
+        import struct
+
+        def _make_st(path: Path, header_obj: dict) -> Path:
+            hdr = json.dumps(header_obj).encode("utf-8")
+            path.write_bytes(struct.pack("<Q", len(hdr)) + hdr + b"\x00\x00")
+            return path
+
+        qwen_p = _make_st(
+            self._tmp / "q.safetensors",
+            {"diffusion_model.transformer_blocks.0.img_mlp.net.0.lora_A.weight": {"dtype": "BF16", "shape": [8, 4096], "data_offsets": [0, 0]}},
+        )
+        flux2_p = _make_st(
+            self._tmp / "f2.safetensors",
+            {"diffusion_model.double_blocks.4.img_attn.proj.lora_A.weight": {"dtype": "BF16", "shape": [16, 3072], "data_offsets": [0, 0]}},
+        )
+        zi_p = _make_st(
+            self._tmp / "zi.safetensors",
+            {
+                "__metadata__": {"ss_base_model_version": "zimage"},
+                "diffusion_model.layers.0.adaLN_modulation.0.lora_A.weight": {"dtype": "BF16", "shape": [16, 256], "data_offsets": [0, 0]},
+            },
+        )
+        flux1_p = _make_st(
+            self._tmp / "f1.safetensors",
+            {"diffusion_model.double_blocks.12.img_attn.proj.lora_A.weight": {"dtype": "BF16", "shape": [16, 3072], "data_offsets": [0, 0]}},
+        )
+        sdxl_p = _make_st(
+            self._tmp / "sdxl.safetensors",
+            {
+                "lora_unet_down_blocks_0_attentions_0.lora_down.weight": {"dtype": "BF16", "shape": [16, 320], "data_offsets": [0, 0]},
+                "lora_te2_text_model.lora_down.weight": {"dtype": "BF16", "shape": [16, 768], "data_offsets": [0, 0]},
+            },
+        )
+        empty_p = _make_st(self._tmp / "empty.safetensors", {"__metadata__": {}})
+        bad_p = self._tmp / "corrupt.safetensors"
+        bad_p.write_bytes(b"not-a-safetensors-file")
+
+        self.assertEqual(models_manager.detect_lora_compatibility(str(qwen_p))["family"], "qwen21")
+        self.assertTrue(models_manager.detect_lora_compatibility(str(qwen_p))["compatible"])
+        self.assertEqual(models_manager.detect_lora_compatibility(str(flux2_p))["family"], "flux2_klein")
+        self.assertTrue(models_manager.detect_lora_compatibility(str(flux2_p))["compatible"])
+        self.assertEqual(models_manager.detect_lora_compatibility(str(zi_p))["family"], "z_image_turbo")
+        self.assertTrue(models_manager.detect_lora_compatibility(str(zi_p))["compatible"])
+        self.assertEqual(models_manager.detect_lora_compatibility(str(flux1_p))["family"], "unsupported")
+        self.assertFalse(models_manager.detect_lora_compatibility(str(flux1_p))["compatible"])
+        self.assertIn("FLUX.1", models_manager.detect_lora_compatibility(str(flux1_p))["family_name"])
+        self.assertEqual(models_manager.detect_lora_compatibility(str(sdxl_p))["family"], "unsupported")
+        self.assertFalse(models_manager.detect_lora_compatibility(str(sdxl_p))["compatible"])
+        self.assertIn("SDXL", models_manager.detect_lora_compatibility(str(sdxl_p))["family_name"])
+        self.assertEqual(models_manager.detect_lora_compatibility(str(empty_p))["family"], "unknown")
+        self.assertIsNone(models_manager.detect_lora_compatibility(str(empty_p))["compatible"])
+        self.assertEqual(models_manager.detect_lora_compatibility(str(bad_p))["family"], "unknown")
+
+        # Import Qwen LoRA and verify compat in import response & inventory
+        res_imp = models_manager.import_local_model("lora", str(qwen_p), mode="copy", activate=False)
+        self.assertEqual(res_imp["compat"]["family"], "qwen21")
+
+        inv = models_manager.build_inventory()
+        lora_entries = inv["slots"]["lora"]["files"]
+        self.assertEqual(len(lora_entries), 1)
+        self.assertEqual(lora_entries[0]["compat"]["family"], "qwen21")
+
+        uc_item = next(i for i in inv["catalog"] if i["id"] == "qwen21_uc_int8")
+        self.assertEqual(uc_item["display_name"], "Qwen Image 2.1 Uncensored")
+
+        fams_by_id = {f["id"]: f for f in inv["families"]}
+        for fid in ("qwen21", "flux2_klein", "z_image_turbo"):
+            self.assertTrue(fams_by_id[fid].get("lora_links"), f"Missing lora_links for {fid}")
+            for lk in fams_by_id[fid]["lora_links"]:
+                self.assertTrue(lk["url"].startswith("https://huggingface.co/"))
+
+        st = inv.get("storage") or {}
+        self.assertIn("image_models_bytes", st)
+        self.assertIn("loras_bytes", st)
+        self.assertIn("llm_bytes", st)
+        self.assertIn("tools_bytes", st)
+        self.assertGreater(st["loras_bytes"], 0)
+        self.assertEqual(
+            st["total_bytes"],
+            st["image_models_bytes"] + st["loras_bytes"] + st["llm_bytes"] + st["tools_bytes"],
+        )
+        self.assertGreaterEqual(st["disk_free_bytes"], 0)
+

@@ -1049,6 +1049,7 @@ def scan_slot_files(slot_id: str) -> tuple[list[dict[str, Any]], dict[str, int]]
                             "size_gb": round(size_b / (1024 ** 3), 2),
                             "path": full_path,
                             "active": _matches_active(rel_path, full_path, active_val),
+                            **({"compat": detect_lora_compatibility(full_path)} if slot_id == "lora" else {}),
                         }
                     )
         except OSError:
@@ -1145,6 +1146,206 @@ def validate_model_file_format(path: str, filename: str = "", *, strict: bool = 
     elif target.endswith(".gguf"):
         if size < 4 or head[:4] != b"GGUF":
             raise ValueError("Invalid .gguf file (missing GGUF magic header)")
+
+
+_LORA_DOUBLE_BLOCK_RE = re.compile(r"double_blocks[._](\d+)(?:[._]|$)")
+_LORA_SINGLE_BLOCK_RE = re.compile(r"single_blocks[._](\d+)(?:[._]|$)")
+_LORA_TB_RE = re.compile(r"(?<!single_)transformer_blocks[._](\d+)(?:[._]|$)")
+_LORA_STB_RE = re.compile(r"single_transformer_blocks[._](\d+)(?:[._]|$)")
+_LORA_UNKNOWN_COMPAT: dict[str, Any] = {
+    "family": "unknown",
+    "family_name": "Unknown",
+    "short_label": "Unknown",
+    "compatible": None,
+}
+
+
+def detect_lora_compatibility(path: str) -> dict[str, Any]:
+    """Inspect a .safetensors LoRA JSON header and classify target model compatibility.
+
+    Reads only the header bytes (never loads tensor weights) and never raises.
+    """
+    if not path or not str(path).lower().endswith(".safetensors"):
+        return dict(_LORA_UNKNOWN_COMPAT)
+    try:
+        if not os.path.isfile(path):
+            return dict(_LORA_UNKNOWN_COMPAT)
+        size = os.path.getsize(path)
+        if size < 10:
+            return dict(_LORA_UNKNOWN_COMPAT)
+        with open(path, "rb") as f:
+            raw_len = f.read(8)
+            if len(raw_len) < 8:
+                return dict(_LORA_UNKNOWN_COMPAT)
+            hlen = struct.unpack("<Q", raw_len)[0]
+            if hlen < 2 or hlen > min(32 * 1024 * 1024, size - 8):
+                return dict(_LORA_UNKNOWN_COMPAT)
+            raw_hdr = f.read(hlen)
+        parsed = json.loads(raw_hdr.decode("utf-8"))
+        if not isinstance(parsed, dict):
+            return dict(_LORA_UNKNOWN_COMPAT)
+    except Exception:
+        return dict(_LORA_UNKNOWN_COMPAT)
+
+    meta = parsed.get("__metadata__")
+    meta_dict = meta if isinstance(meta, dict) else {}
+    keys = [str(k) for k in parsed.keys() if k != "__metadata__"]
+    keys_low = [k.lower() for k in keys]
+    base_ver = " ".join(
+        str(meta_dict.get(k) or "")
+        for k in ("ss_base_model_version", "modelspec.architecture", "base_model", "ss_sd_model_name")
+    ).lower()
+
+    def _has_any(sub: str) -> bool:
+        return any(sub in k for k in keys_low)
+
+    # 1. Z-Image-Turbo (Lumina2 / NextDiT)
+    if any(t in base_ver for t in ("zimage", "z-image", "z_image", "lumina2")):
+        return {
+            "family": "z_image_turbo",
+            "family_name": "Z-Image-Turbo",
+            "short_label": "Z-Image",
+            "compatible": True,
+        }
+    has_layers_prefix = any(("layers." in k or "layers_" in k) for k in keys_low)
+    if has_layers_prefix and (
+        _has_any("adaln_modulation")
+        or (_has_any("attention.to_q") and _has_any("feed_forward.w1"))
+    ):
+        return {
+            "family": "z_image_turbo",
+            "family_name": "Z-Image-Turbo",
+            "short_label": "Z-Image",
+            "compatible": True,
+        }
+
+    # 2. Qwen Image 2.1
+    if any(t in base_ver for t in ("qwen-image", "qwen_image", "qwen21", "qwen-2.1")):
+        return {
+            "family": "qwen21",
+            "family_name": "Qwen Image 2.1",
+            "short_label": "Qwen 2.1",
+            "compatible": True,
+        }
+    has_tb = _has_any("transformer_blocks")
+    has_stb = _has_any("single_transformer_blocks")
+    if has_tb and (
+        _has_any("img_mlp")
+        or _has_any("txt_mlp")
+        or _has_any("img_mod")
+        or _has_any("txt_mod")
+    ):
+        return {
+            "family": "qwen21",
+            "family_name": "Qwen Image 2.1",
+            "short_label": "Qwen 2.1",
+            "compatible": True,
+        }
+    if has_tb and _has_any("time_text_embed") and not _has_any("ff_context") and not has_stb:
+        return {
+            "family": "qwen21",
+            "family_name": "Qwen Image 2.1",
+            "short_label": "Qwen 2.1",
+            "compatible": True,
+        }
+
+    # 3. FLUX.2 Klein 4B vs FLUX.1 (12B)
+    if any(t in base_ver for t in ("flux2", "flux.2", "flux-2", "klein")):
+        return {
+            "family": "flux2_klein",
+            "family_name": "FLUX.2 Klein 4B",
+            "short_label": "FLUX.2 Klein",
+            "compatible": True,
+        }
+    if any(t in base_ver for t in ("flux1", "flux.1", "flux-1")):
+        return {
+            "family": "unsupported",
+            "family_name": "Unsupported (FLUX.1)",
+            "short_label": "FLUX.1",
+            "compatible": False,
+        }
+
+    double_idxs = [int(m.group(1)) for k in keys_low if (m := _LORA_DOUBLE_BLOCK_RE.search(k))]
+    single_idxs = [int(m.group(1)) for k in keys_low if (m := _LORA_SINGLE_BLOCK_RE.search(k))]
+    if double_idxs or single_idxs:
+        max_double = max(double_idxs) if double_idxs else -1
+        max_single = max(single_idxs) if single_idxs else -1
+        if max_double >= 8 or max_single >= 20:
+            return {
+                "family": "unsupported",
+                "family_name": "Unsupported (FLUX.1)",
+                "short_label": "FLUX.1",
+                "compatible": False,
+            }
+        return {
+            "family": "flux2_klein",
+            "family_name": "FLUX.2 Klein 4B",
+            "short_label": "FLUX.2 Klein",
+            "compatible": True,
+        }
+
+    if has_stb:
+        stb_idxs = [int(m.group(1)) for k in keys_low if (m := _LORA_STB_RE.search(k))]
+        tb_idxs = [int(m.group(1)) for k in keys_low if (m := _LORA_TB_RE.search(k))]
+        max_stb = max(stb_idxs) if stb_idxs else -1
+        max_tb = max(tb_idxs) if tb_idxs else -1
+        if max_stb >= 20 or max_tb >= 8:
+            return {
+                "family": "unsupported",
+                "family_name": "Unsupported (FLUX.1)",
+                "short_label": "FLUX.1",
+                "compatible": False,
+            }
+        return {
+            "family": "flux2_klein",
+            "family_name": "FLUX.2 Klein 4B",
+            "short_label": "FLUX.2 Klein",
+            "compatible": True,
+        }
+
+    # 4. Unsupported SDXL / SD 1.5 / SD3 / Wan / Hunyuan
+    if (
+        any(t in base_ver for t in ("sdxl", "sd_xl", "pony", "illustrious"))
+        or _has_any("lora_te2_")
+        or _has_any("text_encoder_2")
+    ):
+        return {
+            "family": "unsupported",
+            "family_name": "Unsupported (SDXL)",
+            "short_label": "SDXL",
+            "compatible": False,
+        }
+    if any(t in base_ver for t in ("sd_v1", "sd15", "sd_1", "sd2")) or any(
+        _has_any(tok)
+        for tok in (
+            "down_blocks",
+            "up_blocks",
+            "mid_block",
+            "lora_unet_input_blocks",
+            "lora_unet_output_blocks",
+            "lora_te_text_model",
+            "lora_te1_",
+        )
+    ):
+        return {
+            "family": "unsupported",
+            "family_name": "Unsupported (SD 1.5 / SDXL)",
+            "short_label": "SD / SDXL",
+            "compatible": False,
+        }
+    if (
+        any(t in base_ver for t in ("sd3", "wan", "hunyuan", "auraflow", "hidream", "chroma"))
+        or _has_any("joint_blocks")
+        or _has_any("double_stream_blocks")
+    ):
+        return {
+            "family": "unsupported",
+            "family_name": "Unsupported architecture",
+            "short_label": "Unsupported",
+            "compatible": False,
+        }
+
+    return dict(_LORA_UNKNOWN_COMPAT)
 
 
 def _validate_target_filename(filename: str, slot_id: str) -> str:
@@ -4656,7 +4857,7 @@ def import_local_model(
         if should_activate:
             config.save_app_config({cfg_key: safe_filename})
 
-    return {
+    result: dict[str, Any] = {
         "ok": True,
         "slot": slot_id,
         "filename": safe_filename,
@@ -4665,6 +4866,9 @@ def import_local_model(
         "mode": eff_mode,
         "activated": should_activate,
     }
+    if slot_id == "lora":
+        result["compat"] = detect_lora_compatibility(abs_dest)
+    return result
 
 
 def delete_local_model(slot_id: str, rel_name: str) -> dict[str, Any]:
@@ -4862,6 +5066,31 @@ def build_inventory() -> dict[str, Any]:
             "ready": bool(installed_unets) and len(missing_comps) == 0,
         }
 
+    image_models_bytes = sum(
+        int(f.get("size_bytes") or 0) for sid in ("unet", "clip", "vae") for f in slots_out[sid]["files"]
+    )
+    loras_bytes = sum(int(f.get("size_bytes") or 0) for f in slots_out["lora"]["files"])
+    llm_bytes = sum(
+        int(f.get("size_bytes") or 0) for sid in ("llm_model", "llm_mmproj") for f in slots_out[sid]["files"]
+    )
+    tools_bytes = sum(int(f.get("size_bytes") or 0) for f in slots_out["upscaler"]["files"]) + sum(
+        int(v.get("size_bytes") or 0) for v in installed_sam.values()
+    )
+    total_bytes = image_models_bytes + loras_bytes + llm_bytes + tools_bytes
+    disk_free_bytes = 0
+    disk_total_bytes = 0
+    disk_label = ""
+    for cand in (config.comfy_dir(), ldir, str(config.ROOT_DIR)):
+        if cand and os.path.exists(cand):
+            try:
+                usage = shutil.disk_usage(cand)
+                disk_free_bytes = int(usage.free)
+                disk_total_bytes = int(usage.total)
+                disk_label = os.path.splitdrive(os.path.abspath(cand))[0] or "/"
+                break
+            except OSError:
+                continue
+
     return {
         "active": active_map,
         "families": families_list,
@@ -4869,6 +5098,16 @@ def build_inventory() -> dict[str, Any]:
         "slots": slots_out,
         "catalog": catalog_out,
         "downloads": get_downloader().list_downloads(),
+        "storage": {
+            "image_models_bytes": image_models_bytes,
+            "loras_bytes": loras_bytes,
+            "llm_bytes": llm_bytes,
+            "tools_bytes": tools_bytes,
+            "total_bytes": total_bytes,
+            "disk_free_bytes": disk_free_bytes,
+            "disk_total_bytes": disk_total_bytes,
+            "disk_label": disk_label,
+        },
         "sam": {
             "available": sam_wand.is_sam_available(),
             "loaded": sam_wand.is_sam_loaded(),

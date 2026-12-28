@@ -604,20 +604,12 @@ class TestBrowserE2E(unittest.TestCase):
                 '#set-models-tools [data-action="model-download-sam"], #set-models-tools [data-action="model-delete-sam"]'
               ).length > 0;
 
-              const qwenAdv = document.querySelector('[data-model-group="qwen"] .fs-generator-advanced');
-              if (qwenAdv && !qwenAdv.open) qwenAdv.open = true;
-              const checkSlotToggle = (slot) => {
-                const cat = document.querySelector(`[data-slot-card="${slot}"] .fs-model-catalog`);
-                const btn = () => document.querySelector(`[data-slot-card="${slot}"] [data-action="model-toggle-catalog"]`);
-                if (!cat || !btn()) return false;
-                const openInitially = !cat.classList.contains('hidden');
-                btn().click();
-                const afterFirst = !document.querySelector(`[data-slot-card="${slot}"] .fs-model-catalog`)?.classList.contains('hidden');
-                btn().click();
-                const afterSecond = !document.querySelector(`[data-slot-card="${slot}"] .fs-model-catalog`)?.classList.contains('hidden');
-                return afterFirst === !openInitially && afterSecond === openInitially;
-              };
-              const clipToggle = checkSlotToggle('clip');
+              const noAdvancedSpoilers = (
+                document.querySelectorAll('#set-models-comfy .fs-generator-advanced, #set-models-llm .fs-generator-advanced, #set-models-tools .fs-generator-advanced').length === 0
+              );
+              const storageEl = document.getElementById('set-models-storage');
+              const storageVisible = Boolean(storageEl && !storageEl.classList.contains('hidden') && storageEl.textContent.includes('Model Storage'));
+              const inlineSamMode = Boolean(document.querySelector('#set-models-tools #select-model-slot-sam2'));
 
               const discoveryLinks = {};
               for (const [group, target] of [
@@ -644,7 +636,7 @@ class TestBrowserE2E(unittest.TestCase):
               const pfBtn = document.getElementById('btn-preflight-toggle');
               const pfList = document.getElementById('set-preflight-list');
               if (!pfBtn || !pfList) {
-                return { llmBundleBtn, ultraRow, samRows, clipToggle, discoveryLinks, pfCollapsed: false, pfStayedCollapsed: false };
+                return { llmBundleBtn, ultraRow, samRows, noAdvancedSpoilers, storageVisible, inlineSamMode, discoveryLinks, pfCollapsed: false, pfStayedCollapsed: false };
               }
               if (pfList.classList.contains('hidden')) pfBtn.click();
               pfBtn.click();
@@ -662,7 +654,9 @@ class TestBrowserE2E(unittest.TestCase):
                 llmBundleBtn,
                 ultraRow,
                 samRows,
-                clipToggle,
+                noAdvancedSpoilers,
+                storageVisible,
+                inlineSamMode,
                 discoveryLinks,
                 pfCollapsed,
                 pfStayedCollapsed,
@@ -676,7 +670,9 @@ class TestBrowserE2E(unittest.TestCase):
                 "llmBundleBtn": True,
                 "ultraRow": True,
                 "samRows": True,
-                "clipToggle": True,
+                "noAdvancedSpoilers": True,
+                "storageVisible": True,
+                "inlineSamMode": True,
                 "discoveryLinks": {
                     "set-models-comfy": True,
                     "set-models-llm": True,
@@ -1202,6 +1198,13 @@ class TestBrowserE2E(unittest.TestCase):
                   const loraBefore = document.getElementById('selected-lora-text').textContent;
                   const loraStrengthVisible = !document.getElementById('lora-strength-wrap').classList.contains('hidden');
                   document.querySelector('#select-model-menu [data-value="z_image_turbo_int8_convrot.safetensors"]').click();
+                  const cfgHintDefault = document.getElementById('cfg-hint')?.textContent || '';
+                  const cfgSlider = document.getElementById('slider-cfg');
+                  cfgSlider.value = '2.5';
+                  cfgSlider.dispatchEvent(new Event('input', { bubbles: true }));
+                  const cfgHintHigh = document.getElementById('cfg-hint')?.textContent || '';
+                  cfgSlider.value = '1.0';
+                  cfgSlider.dispatchEvent(new Event('input', { bubbles: true }));
                   const lockedState = {
                     isLocked: mcCard.classList.contains('is-locked'),
                     isCollapsed: mcCard.classList.contains('is-collapsed'),
@@ -1214,6 +1217,8 @@ class TestBrowserE2E(unittest.TestCase):
                     modePill: document.getElementById('edit-model-mode-pill').textContent,
                     upscaleHidden: document.getElementById('upscale-toggle-wrap').classList.contains('hidden'),
                     hasImagePreserved: canvas.getCanvasState().hasImage,
+                    cfgHintDefault,
+                    cfgHintHigh,
                   };
 
                   // Switch back to Qwen -> image preserved & Base Image expands again
@@ -1252,6 +1257,8 @@ class TestBrowserE2E(unittest.TestCase):
         self.assertEqual(res["lockedState"]["modePill"], "T2I only")
         self.assertTrue(res["lockedState"]["upscaleHidden"])
         self.assertTrue(res["lockedState"]["hasImagePreserved"])
+        self.assertIn("Distilled", res["lockedState"]["cfgHintDefault"])
+        self.assertIn("Keep 1.0", res["lockedState"]["cfgHintHigh"])
         self.assertFalse(res["restoredState"]["isLocked"])
         self.assertFalse(res["restoredState"]["isCollapsed"])
         self.assertEqual(res["restoredState"]["steps"], "25")
@@ -1519,6 +1526,12 @@ class TestBrowserE2E(unittest.TestCase):
             self.assertFalse(chk["seedOverlapsQueueAtBottom"], f"#used-seed-row overlaps queue at bottom {vp}: {chk}")
 
     def test_models_tab_redesign_unified_families_loras_and_open_in_edit(self) -> None:
+        import struct
+
+        def _st_bytes(obj: dict) -> bytes:
+            hdr = json.dumps(obj).encode("utf-8")
+            return struct.pack("<Q", len(hdr)) + hdr + b"\x00\x00"
+
         cdp = self._connect_cdp()
         comfy_dir = self._tmp / "ComfyUI_models_redesign"
         for sub in ("diffusion_models", "text_encoders", "vae", "loras"):
@@ -1526,14 +1539,23 @@ class TestBrowserE2E(unittest.TestCase):
         (comfy_dir / "models" / "diffusion_models" / "qwen-image-2.1-UC-int8_convrot.safetensors").write_bytes(b"q")
         (comfy_dir / "models" / "text_encoders" / "qwen3vl_8b_w4a8.safetensors").write_bytes(b"qt")
         (comfy_dir / "models" / "vae" / "qwen_image_2.1_vae_bf16.safetensors").write_bytes(b"qv")
-        (comfy_dir / "models" / "loras" / "demo_style.safetensors").write_bytes(b"lora12345")
+        (comfy_dir / "models" / "loras" / "demo_style.safetensors").write_bytes(
+            _st_bytes({"diffusion_model.transformer_blocks.0.img_mlp.net.0.lora_A.weight": {"dtype": "BF16", "shape": [8, 4096], "data_offsets": [0, 0]}})
+        )
+        (comfy_dir / "models" / "loras" / "legacy_sdxl.safetensors").write_bytes(
+            _st_bytes({
+                "lora_unet_down_blocks_0_attentions_0.lora_down.weight": {"dtype": "BF16", "shape": [16, 320], "data_offsets": [0, 0]},
+                "lora_te2_text_model.lora_down.weight": {"dtype": "BF16", "shape": [16, 768], "data_offsets": [0, 0]},
+            })
+        )
 
         with (
             mock.patch.object(config, "comfy_dir", return_value=str(comfy_dir)),
             mock.patch.object(config, "comfy_unet", return_value="qwen-image-2.1-UC-int8_convrot.safetensors"),
             mock.patch.object(config, "comfy_clip", return_value="qwen3vl_8b_w4a8.safetensors"),
             mock.patch.object(config, "comfy_vae", return_value="qwen_image_2.1_vae_bf16.safetensors"),
-            mock.patch("fs.core.comfy.list_loras", return_value=["demo_style.safetensors"]),
+            mock.patch("fs.core.models_manager.is_comfy_engine_installed", return_value=True),
+            mock.patch("fs.core.comfy.list_loras", return_value=["demo_style.safetensors", "legacy_sdxl.safetensors"]),
         ):
             cdp.call("Page.navigate", {"url": f"http://127.0.0.1:{self._app_port}/#settings/models"})
             res = cdp.eval_js(
@@ -1552,10 +1574,24 @@ class TestBrowserE2E(unittest.TestCase):
                   const welcomeClose = document.querySelector('[data-action="welcome-close"]');
                   if (welcomeClose && document.getElementById('setup-dialog')?.open) welcomeClose.click();
 
+                  const addBoxHiddenClosed = getComputedStyle(document.getElementById('set-models-add-box')).display === 'none';
+                  const noAdvancedSpoilers = (
+                    document.querySelectorAll('#set-models-comfy .fs-generator-advanced, #set-models-llm .fs-generator-advanced, #set-models-tools .fs-generator-advanced').length === 0
+                  );
+                  const storageText = document.getElementById('set-models-storage')?.textContent || '';
+                  const storageSegCount = document.querySelectorAll('#set-models-storage .fs-storage-seg').length;
+                  const inlineSamMode = Boolean(document.querySelector('#set-models-tools #select-model-slot-sam2'));
+                  const qwenDepDelCount = document.querySelectorAll('[data-family-card="qwen21"] .fs-dep-del').length;
+                  const qwenDepCardCount = document.querySelectorAll('[data-family-card="qwen21"] .fs-dep-card').length;
+
                   const famIds = Array.from(document.querySelectorAll('#set-models-comfy [data-family-card]')).map(el => el.dataset.familyCard);
                   const filterLabels = Array.from(document.querySelectorAll('#set-models-filter-tabs [data-filter]')).map(el => [el.dataset.filter, el.textContent.trim()]);
+                  const qwenCardText = document.querySelector('[data-family-card="qwen21"]')?.textContent || '';
+                  const famLoraLinks = document.querySelectorAll('#set-models-comfy .fs-family-lora-link').length;
                   const lorasText = document.getElementById('set-models-loras')?.textContent || '';
                   const lorasCount = document.getElementById('set-models-loras-count')?.textContent?.trim() || '';
+                  const loraBrowseLinks = Array.from(document.querySelectorAll('#set-models-loras .fs-lora-browse-link')).map(a => a.getAttribute('href'));
+                  const addInfoText = document.querySelector('#set-models-add-box .fs-model-add-info')?.textContent || '';
 
                   // Filter to LoRAs only
                   document.querySelector('#set-models-filter-tabs [data-filter="loras"]').click();
@@ -1563,10 +1599,12 @@ class TestBrowserE2E(unittest.TestCase):
                   const lorasVisible = !document.querySelector('[data-model-group="loras"]').classList.contains('hidden');
                   document.querySelector('#set-models-filter-tabs [data-filter="all"]').click();
 
-                  // Open Add LoRA -> box opens, slot=lora, activate checkbox hidden
+                  // Open Add LoRA -> box opens in Import Local File mode, slot=lora, activate checkbox hidden
                   document.querySelector('[data-action="model-add-open"][data-slot="lora"]').click();
                   const addBoxOpen = document.getElementById('set-models-add-box').open;
                   const addSlotVal = document.getElementById('model-add-slot').value;
+                  const importPaneVisibleOnLora = !document.getElementById('model-add-pane-import').classList.contains('hidden');
+                  const urlPaneHiddenOnLora = document.getElementById('model-add-pane-url').classList.contains('hidden');
                   const activateHiddenForLora = document.querySelector('.fs-model-add-activate-wrap').classList.contains('hidden');
 
                   // Switch back to unet -> activate checkbox shown and unchecked by default
@@ -1580,34 +1618,67 @@ class TestBrowserE2E(unittest.TestCase):
                   const openEditBtn = document.querySelector('[data-family-card="qwen21"] [data-action="model-open-in-edit"]');
                   const hasOpenEditBtn = Boolean(openEditBtn);
                   if (openEditBtn) openEditBtn.click();
-                  await new Promise(r => setTimeout(r, 80));
+                  await new Promise(r => setTimeout(r, 120));
                   const activeTabAfterOpenEdit = document.getElementById('page-qwen')?.classList.contains('tab-active');
 
+                  // Check Edit LoRA dropdown tags & mismatch warning
+                  await waitSel('#select-lora-menu [data-value="legacy_sdxl.safetensors"]');
+                  const loraMenuText = document.getElementById('select-lora-menu')?.textContent || '';
+                  document.querySelector('#select-lora-menu [data-value="legacy_sdxl.safetensors"]').click();
+                  const warnEl = document.getElementById('lora-compat-warn');
+                  const warnVisible = Boolean(warnEl && !warnEl.classList.contains('hidden'));
+                  const warnText = warnEl?.textContent || '';
+
                   return {
-                    famIds, filterLabels, lorasText, lorasCount,
+                    addBoxHiddenClosed, noAdvancedSpoilers, storageText, storageSegCount, inlineSamMode, qwenDepDelCount, qwenDepCardCount,
+                    famIds, filterLabels, qwenCardText, famLoraLinks, lorasText, lorasCount, loraBrowseLinks, addInfoText,
                     qwenHidden, lorasVisible,
-                    addBoxOpen, addSlotVal, activateHiddenForLora, activateShownForUnet, activateDefaultUnchecked,
+                    addBoxOpen, addSlotVal, importPaneVisibleOnLora, urlPaneHiddenOnLora, activateHiddenForLora, activateShownForUnet, activateDefaultUnchecked,
                     hasOpenEditBtn, activeTabAfterOpenEdit,
+                    loraMenuText, warnVisible, warnText,
                   };
                 })()
                 """
             )
+        self.assertTrue(res["addBoxHiddenClosed"])
+        self.assertTrue(res["noAdvancedSpoilers"])
+        self.assertIn("Image Models", res["storageText"])
+        self.assertIn("LoRAs", res["storageText"])
+        self.assertGreaterEqual(res["storageSegCount"], 2)
+        self.assertTrue(res["inlineSamMode"])
+        self.assertGreaterEqual(res["qwenDepDelCount"], 2)
+        self.assertGreaterEqual(res["qwenDepCardCount"], 2)
+        self.assertIn("Optional alt", res["qwenCardText"])
+        self.assertIn("Delete", res["qwenCardText"])
         self.assertEqual(res["famIds"], ["qwen21", "flux2_klein", "z_image_turbo"])
         self.assertEqual(
             res["filterLabels"],
             [["all", "All"], ["qwen", "Image Models"], ["loras", "LoRAs"], ["llm", "AI Enhancer"], ["tools", "Tools"]],
         )
+        self.assertIn("Qwen Image 2.1 Uncensored", res["qwenCardText"])
+        self.assertNotIn("Qwen Image 2.1 UC", res["qwenCardText"])
+        self.assertEqual(res["famLoraLinks"], 3)
         self.assertIn("demo_style.safetensors", res["lorasText"])
-        self.assertEqual(res["lorasCount"], "1 installed")
+        self.assertIn("Qwen 2.1", res["lorasText"])
+        self.assertIn("Unsupported (SDXL)", res["lorasText"])
+        self.assertEqual(res["lorasCount"], "2 installed")
+        self.assertEqual(len(res["loraBrowseLinks"]), 4)
+        self.assertIn("Wi-Fi", res["addInfoText"])
         self.assertTrue(res["qwenHidden"])
         self.assertTrue(res["lorasVisible"])
         self.assertTrue(res["addBoxOpen"])
         self.assertEqual(res["addSlotVal"], "lora")
+        self.assertTrue(res["importPaneVisibleOnLora"])
+        self.assertTrue(res["urlPaneHiddenOnLora"])
         self.assertTrue(res["activateHiddenForLora"])
         self.assertTrue(res["activateShownForUnet"])
         self.assertTrue(res["activateDefaultUnchecked"])
         self.assertTrue(res["hasOpenEditBtn"])
         self.assertTrue(res["activeTabAfterOpenEdit"])
+        self.assertIn("Qwen 2.1", res["loraMenuText"])
+        self.assertIn("SDXL", res["loraMenuText"])
+        self.assertTrue(res["warnVisible"])
+        self.assertIn("SDXL", res["warnText"])
 
 
 if __name__ == "__main__":

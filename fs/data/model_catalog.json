@@ -19,6 +19,10 @@
         "clip": ["qwen3vl_8b_w4a8.safetensors", "qwen3vl_8b_int8_convrot.safetensors"],
         "vae": ["qwen_image_2.1_vae_bf16.safetensors"]
       },
+      "lora_links": [
+        {"label": "Qwen 2.1 Official", "url": "https://huggingface.co/Comfy-Org/Qwen-Image-2.1/tree/main/loras"},
+        {"label": "Qwen 2.1 HF", "url": "https://huggingface.co/models?search=Qwen-Image-2.1+lora"}
+      ],
       "description": "Uncensored instruction-based editing and text-to-image (default Studio workflow)."
     },
     {
@@ -39,6 +43,9 @@
         "clip": ["qwen_3_4b_fp8_mixed.safetensors"],
         "vae": ["flux2-vae.safetensors"]
       },
+      "lora_links": [
+        {"label": "FLUX.2 Klein 4B", "url": "https://huggingface.co/models?search=FLUX.2-klein-4B+lora"}
+      ],
       "description": "Fast 4-step distilled text-to-image and editing (~6x faster than Qwen 2.1)."
     },
     {
@@ -59,6 +66,9 @@
         "clip": ["qwen_3_4b_fp8_mixed.safetensors"],
         "vae": ["ae.safetensors"]
       },
+      "lora_links": [
+        {"label": "Z-Image-Turbo", "url": "https://huggingface.co/models?search=Z-Image-Turbo+lora"}
+      ],
       "description": "Fast 8-step text-to-image generator with crisp Cyrillic & multilingual text rendering."
     },
     {
@@ -91,7 +101,7 @@
       "slot": "unet",
       "group": "comfy",
       "name": "Qwen 2.1 Uncensored (INT8 ConvRot)",
-      "display_name": "Qwen Image 2.1 UC",
+      "display_name": "Qwen Image 2.1 Uncensored",
       "variant": "Uncensored",
       "precision": "INT8",
       "format": "safetensors",
