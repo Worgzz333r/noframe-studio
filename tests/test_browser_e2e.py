@@ -1257,6 +1257,129 @@ class TestBrowserE2E(unittest.TestCase):
         self.assertEqual(res["restoredState"]["steps"], "25")
         self.assertTrue(res["restoredState"]["hasImage"])
 
+    def test_ui_polish_p1_clearance_saved_badge_library_and_settings(self) -> None:
+        cdp = self._connect_cdp()
+        cdp.call("Page.navigate", {"url": f"http://127.0.0.1:{self._app_port}/"})
+        try:
+            res = cdp.eval_js(
+                """
+                (async () => {
+                  if (document.readyState !== 'complete') {
+                    await new Promise(resolve => window.addEventListener('load', resolve, { once: true }));
+                  }
+                  const welcomeClose = document.querySelector('[data-action="welcome-close"]');
+                  if (welcomeClose && document.getElementById('setup-dialog')?.open) welcomeClose.click();
+
+                  const edit = await import('/js/edit.js');
+                  const savedBadge = document.getElementById('result-saved-badge');
+                  const savedHiddenInit = savedBadge.classList.contains('hidden');
+
+                  edit.onEditJobDone({
+                    gen_id: 'g_p1_test',
+                    out_url: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+                    seed: 42,
+                    elapsed_s: 1.2,
+                  });
+                  const savedVisibleAfterDone = !savedBadge.classList.contains('hidden');
+
+                  document.getElementById('btn-result-clear').click();
+                  const savedHiddenAfterClear = savedBadge.classList.contains('hidden');
+
+                  const queueWrap = document.getElementById('qv3-stack-wrapper');
+                  const queuePill = queueWrap.querySelector('.queue-pill-btn');
+                  const queueRect = queueWrap.getBoundingClientRect();
+                  const pillRect = queuePill.getBoundingClientRect();
+
+                  // Library metadata & columns check
+                  document.getElementById('tab-btn-library').click();
+                  await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+                  const colsLabel = document.querySelector('.fs-lib-cols-label')?.textContent?.trim();
+                  const colBtns = [8, 6, 4].map(n => document.getElementById(`grid-btn-${n}`)?.textContent?.trim());
+
+                  // Settings -> Performance check
+                  document.getElementById('tab-btn-settings').click();
+                  document.getElementById('set-nav-performance').click();
+                  await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+                  const recTexts = Array.from(document.querySelectorAll('.fs-vram-rec-pill')).map(el => el.textContent.trim());
+                  const techDetails = document.getElementById('set-vram-tech-details');
+                  const techClosedInit = techDetails ? !techDetails.open : false;
+                  const resEl = document.getElementById('set-vram-spec-res');
+                  const resVisibleInit = Boolean(resEl && resEl.getBoundingClientRect().height > 0);
+                  if (techDetails) techDetails.open = true;
+                  const comfyVisibleOpen = Boolean(document.getElementById('set-vram-spec-comfy')?.getBoundingClientRect().height > 0);
+                  const hintVisibleOpen = Boolean(document.getElementById('set-vram-profile-hint')?.getBoundingClientRect().height > 0);
+
+                  return {
+                    savedHiddenInit,
+                    savedVisibleAfterDone,
+                    savedHiddenAfterClear,
+                    queueWidth: queueRect.width,
+                    pillHeight: pillRect.height,
+                    colsLabel,
+                    colBtns,
+                    recTexts,
+                    techClosedInit,
+                    resVisibleInit,
+                    comfyVisibleOpen,
+                    hintVisibleOpen,
+                  };
+                })()
+                """
+            )
+
+            overlaps = {}
+            for vw, vh in ((1366, 768), (1536, 864), (1600, 900), (1920, 1080)):
+                cdp.call(
+                    "Emulation.setDeviceMetricsOverride",
+                    {"width": vw, "height": vh, "deviceScaleFactor": 1, "mobile": False},
+                )
+                ov = cdp.eval_js(
+                    """
+                    (async () => {
+                      document.getElementById('tab-btn-library').click();
+                      window.scrollTo(0, 0);
+                      await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+                      const regen = document.getElementById('btn-lib-regen').getBoundingClientRect();
+                      const queue = document.getElementById('qv3-stack-wrapper').getBoundingClientRect();
+                      const intersects = !(
+                        regen.right <= queue.left ||
+                        regen.left >= queue.right ||
+                        regen.bottom <= queue.top ||
+                        regen.top >= queue.bottom
+                      );
+                      return {
+                        intersects,
+                        regenBottom: Math.round(regen.bottom),
+                        queueTop: Math.round(queue.top),
+                        regenRight: Math.round(regen.right),
+                        queueLeft: Math.round(queue.left),
+                      };
+                    })()
+                    """
+                )
+                overlaps[f"{vw}x{vh}"] = ov
+        finally:
+            try:
+                cdp.call("Emulation.clearDeviceMetricsOverride")
+            except Exception:
+                pass
+
+        self.assertTrue(res["savedHiddenInit"])
+        self.assertTrue(res["savedVisibleAfterDone"])
+        self.assertTrue(res["savedHiddenAfterClear"])
+        self.assertLessEqual(res["queueWidth"], 150)
+        self.assertLessEqual(res["pillHeight"], 34)
+        self.assertEqual(res["colsLabel"], "Columns")
+        self.assertEqual(res["colBtns"], ["8", "6", "4"])
+        self.assertTrue(res["recTexts"])
+        self.assertTrue(all(t == "Recommended" for t in res["recTexts"]), f"Unexpected rec pills: {res['recTexts']}")
+        self.assertTrue(res["techClosedInit"])
+        self.assertTrue(res["resVisibleInit"])
+        self.assertTrue(res["comfyVisibleOpen"])
+        self.assertTrue(res["hintVisibleOpen"])
+        for vp, ov in overlaps.items():
+            self.assertFalse(ov["intersects"], f"Library regen overlaps queue at {vp}: {ov}")
+
 
 if __name__ == "__main__":
     unittest.main()

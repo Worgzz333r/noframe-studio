@@ -311,6 +311,10 @@ function setInspectorButtonsDisabled(disabled, detail = null) {
   });
 }
 
+function formatLibraryModelLabel(raw) {
+  return String(raw || 'uc_int8').replace(/\.(safetensors|gguf|ckpt)$/i, '');
+}
+
 function renderInspector(detail) {
   const prevDetailId = activeDetail?.id || null;
   activeDetail = detail;
@@ -362,8 +366,9 @@ function renderInspector(detail) {
   const p = detail.params || {};
   if (timeEl) timeEl.textContent = detail.ts || '—';
   if (modelEl) {
-    modelEl.textContent = p.model || 'uc_int8';
-    modelEl.title = p.model || 'uc_int8';
+    const rawModel = p.model || 'uc_int8';
+    modelEl.textContent = formatLibraryModelLabel(rawModel);
+    modelEl.title = rawModel;
   }
   if (genEl) genEl.textContent = `GEN #${detail.seq || '—'}`;
 

@@ -1437,6 +1437,7 @@ function renderStatusRow(status, text, badgeText) {
 function renderResultPreview() {
   const img = document.getElementById('result-img');
   const empty = document.getElementById('result-empty');
+  const savedBadge = document.getElementById('result-saved-badge');
   const btnToCanvas = document.getElementById('btn-result-to-canvas');
   const btnCmp = document.getElementById('btn-result-compare');
   const btnCopyImg = document.getElementById('btn-result-copy-img');
@@ -1449,6 +1450,7 @@ function renderResultPreview() {
       img.classList.add('hidden');
     }
     if (empty) empty.classList.remove('hidden');
+    if (savedBadge) savedBadge.classList.add('hidden');
     syncResultToCanvasBtn();
     if (btnCmp) btnCmp.disabled = true;
     if (btnCopyImg) btnCopyImg.disabled = true;
@@ -1467,6 +1469,7 @@ function renderResultPreview() {
     img.classList.add('fs-anim-img');
   }
   if (empty) empty.classList.add('hidden');
+  if (savedBadge) savedBadge.classList.toggle('hidden', !lastResult.genId);
   syncResultToCanvasBtn();
   if (btnCmp) btnCmp.disabled = !(lastResult.refUrl || lastResult.rawUrl);
   if (btnCopyImg) btnCopyImg.disabled = false;

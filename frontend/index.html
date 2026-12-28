@@ -787,7 +787,13 @@
     <div id="qwen-right-col" class="space-y-3 lg:sticky lg:top-4">
       <div class="fs-card space-y-4">
         <div class="flex items-center justify-between pb-0.5 gap-2 fs-preview-hdr">
-          <p class="fs-sec !m-0">Result Preview</p>
+          <div class="flex items-center gap-2 min-w-0">
+            <p class="fs-sec !m-0">Result Preview</p>
+            <span id="result-saved-badge" class="fs-saved-badge hidden" title="Automatically saved to Library">
+              <svg class="w-3 h-3 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12l5 5L20 7"/></svg>
+              <span>Saved to Library</span>
+            </span>
+          </div>
           <div class="flex items-center gap-1.5 shrink-0">
             <button type="button" id="btn-result-copy-img" data-action="edit-result-copy-img" disabled class="w-7 h-7 rounded-md border border-[var(--fs-line)] bg-[var(--fs-field)] text-[var(--fs-mut)] hover:text-[var(--fs-acc)] hover:border-[var(--fs-acc)] transition-all flex items-center justify-center cursor-pointer shadow-sm disabled:opacity-40 fs-dis-none" title="Copy image to clipboard">
               <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
@@ -1389,12 +1395,13 @@
           </div>
           <p class="text-[11px] text-[var(--fs-mut)] m-0 mt-0.5 truncate" title="Shortcuts: Arrows navigate, B bookmark, Space view, C compare">Recent renders &amp; revisions</p>
         </div>
-        <div class="flex items-center shrink-0">
-          <!-- Grid Density Segmented Toggle (8x / 6x / 4x) -->
-          <div id="lib-density-bar" class="flex items-center bg-[var(--fs-field)] rounded-lg border border-[var(--fs-line)] p-0.5 text-[10.5px] font-mono">
-            <button type="button" id="grid-btn-8" data-action="lib-density" data-cols="8" class="px-2 py-0.5 rounded text-[var(--fs-mut)] hover:text-white transition-all" title="8 columns (Compact)">8x</button>
-            <button type="button" id="grid-btn-6" data-action="lib-density" data-cols="6" class="px-2 py-0.5 rounded text-[var(--fs-mut)] hover:text-white transition-all" title="6 columns (Medium)">6x</button>
-            <button type="button" id="grid-btn-4" data-action="lib-density" data-cols="4" class="px-2 py-0.5 rounded bg-[var(--fs-card-2)] text-[var(--fs-acc)] font-bold transition-all shadow-sm" title="4 columns (Large)">4x</button>
+        <div class="flex items-center gap-1.5 shrink-0">
+          <span class="fs-lib-cols-label">Columns</span>
+          <!-- Grid Density Segmented Toggle (8 / 6 / 4 columns) -->
+          <div id="lib-density-bar" role="group" aria-label="Grid columns" class="flex items-center bg-[var(--fs-field)] rounded-lg border border-[var(--fs-line)] p-0.5 text-[10.5px] font-mono">
+            <button type="button" id="grid-btn-8" data-action="lib-density" data-cols="8" class="px-2 py-0.5 rounded text-[var(--fs-mut)] hover:text-white transition-all" title="8 columns (Compact)">8</button>
+            <button type="button" id="grid-btn-6" data-action="lib-density" data-cols="6" class="px-2 py-0.5 rounded text-[var(--fs-mut)] hover:text-white transition-all" title="6 columns (Medium)">6</button>
+            <button type="button" id="grid-btn-4" data-action="lib-density" data-cols="4" class="px-2 py-0.5 rounded bg-[var(--fs-card-2)] text-[var(--fs-acc)] font-bold transition-all shadow-sm" title="4 columns (Large)">4</button>
           </div>
         </div>
       </div>
@@ -1497,12 +1504,12 @@
     <div class="lg:col-span-6 fs-card flex flex-col justify-start gap-3 h-full">
       <div class="flex items-center justify-between pb-1.5 border-b border-[var(--fs-line-0)] gap-3">
         <div class="min-w-0 flex-1">
-          <div class="flex items-center text-[12.5px] font-mono font-medium text-[#d4b455] tracking-tight min-w-0" id="hist-meta-ts">
-            <span id="hist-meta-time" class="shrink-0">No selection</span>
-            <span class="mx-1 shrink-0 text-[#d4b455]/70">·</span>
-            <span id="hist-meta-model" class="truncate min-w-0">—</span>
-            <span class="mx-1 shrink-0 text-[#d4b455]/70">·</span>
-            <span id="hist-meta-gen" class="shrink-0">—</span>
+          <div class="fs-hist-meta-row" id="hist-meta-ts">
+            <span id="hist-meta-time" class="fs-hist-meta-time">No selection</span>
+            <span class="fs-hist-meta-sep" aria-hidden="true">·</span>
+            <span id="hist-meta-model" class="fs-hist-meta-model">—</span>
+            <span class="fs-hist-meta-sep" aria-hidden="true">·</span>
+            <span id="hist-meta-gen" class="fs-hist-meta-gen">—</span>
           </div>
         </div>
         <div class="flex items-center gap-1.5 shrink-0">
@@ -1522,7 +1529,7 @@
       </div>
 
       <!-- HERO PREVIEW + COMPACT STAGE SWITCHER STRIP -->
-      <div id="hist-side-container" class="flex-1 min-h-[210px] flex gap-2.5 items-stretch min-w-0">
+      <div id="hist-side-container" class="flex-1 flex gap-2.5 items-stretch min-w-0">
         <!-- Main Large Hero Preview (Zero text badges overlaid on photo) -->
         <div role="button" tabindex="0" data-action="lib-open-viewer" class="flex-1 min-w-0 h-full rounded-xl overflow-hidden border border-[var(--fs-line)] bg-[#0c0c10] flex items-center justify-center cursor-zoom-in group relative" title="Click for fullscreen view (Space)">
           <img id="hist-hero-img" class="w-full h-full object-contain" alt="Active stage preview">
@@ -1702,28 +1709,28 @@
                 <button type="button" class="fs-vram-card" data-action="select-vram-profile" data-value="4gb">
                   <div class="fs-vram-card-head">
                     <div class="fs-vram-card-title">4–6 GB</div>
-                    <span class="fs-vram-rec-pill hidden" title="Recommended for your detected GPU">Rec</span>
+                    <span class="fs-vram-rec-pill hidden" title="Recommended for your detected GPU">Recommended</span>
                   </div>
                   <div class="fs-vram-card-sub">Max RAM Offload</div>
                 </button>
                 <button type="button" class="fs-vram-card active" data-action="select-vram-profile" data-value="8gb">
                   <div class="fs-vram-card-head">
                     <div class="fs-vram-card-title">8 GB</div>
-                    <span class="fs-vram-rec-pill hidden" title="Recommended for your detected GPU">Rec</span>
+                    <span class="fs-vram-rec-pill hidden" title="Recommended for your detected GPU">Recommended</span>
                   </div>
                   <div class="fs-vram-card-sub">Balanced Offload</div>
                 </button>
                 <button type="button" class="fs-vram-card" data-action="select-vram-profile" data-value="12gb">
                   <div class="fs-vram-card-head">
                     <div class="fs-vram-card-title">12 GB</div>
-                    <span class="fs-vram-rec-pill hidden" title="Recommended for your detected GPU">Rec</span>
+                    <span class="fs-vram-rec-pill hidden" title="Recommended for your detected GPU">Recommended</span>
                   </div>
                   <div class="fs-vram-card-sub">VRAM Cached</div>
                 </button>
                 <button type="button" class="fs-vram-card" data-action="select-vram-profile" data-value="16gb+">
                   <div class="fs-vram-card-head">
                     <div class="fs-vram-card-title">16+ GB</div>
-                    <span class="fs-vram-rec-pill hidden" title="Recommended for your detected GPU">Rec</span>
+                    <span class="fs-vram-rec-pill hidden" title="Recommended for your detected GPU">Recommended</span>
                   </div>
                   <div class="fs-vram-card-sub">Full GPU Speed</div>
                 </button>
@@ -1736,23 +1743,9 @@
               </div>
               <div id="set-vram-profile-details" class="fs-vram-details">
                 <p id="set-vram-profile-summary" class="fs-vram-summary fs-set-skel">—</p>
-                <div class="fs-vram-specs">
-                  <div class="fs-vram-spec">
-                    <span class="fs-vram-spec-k">ComfyUI memory</span>
-                    <span id="set-vram-spec-comfy" class="fs-vram-spec-v">—</span>
-                  </div>
-                  <div class="fs-vram-spec">
-                    <span class="fs-vram-spec-k">AI Enhancer (LLM)</span>
-                    <span id="set-vram-spec-llm" class="fs-vram-spec-v">—</span>
-                  </div>
-                  <div class="fs-vram-spec">
-                    <span class="fs-vram-spec-k">Base Set encoder</span>
-                    <span id="set-vram-spec-clip" class="fs-vram-spec-v">—</span>
-                  </div>
-                  <div class="fs-vram-spec">
-                    <span class="fs-vram-spec-k">Recommended size</span>
-                    <span id="set-vram-spec-res" class="fs-vram-spec-v">—</span>
-                  </div>
+                <div class="fs-vram-res-row">
+                  <span class="fs-vram-spec-k">Recommended size</span>
+                  <span id="set-vram-spec-res" class="fs-vram-spec-v">—</span>
                 </div>
                 <div id="set-vram-custom-wrap" class="fs-vram-custom hidden">
                   <label for="cfg-perf-extra-args" class="text-[11px] font-medium text-[var(--fs-mut)] uppercase tracking-wider block">Extra ComfyUI Launch Flags</label>
@@ -1761,9 +1754,26 @@
                     <button type="button" data-action="save-custom-extra-args" class="btn btn-sm btn-primary text-xs btn-compact">Save Flags</button>
                   </div>
                 </div>
-                <details class="fs-vram-flags">
-                  <summary>Show launch flags</summary>
-                  <code id="set-vram-profile-hint">—</code>
+                <details class="fs-vram-flags" id="set-vram-tech-details">
+                  <summary>Technical details</summary>
+                  <div class="fs-vram-specs fs-vram-specs-tech">
+                    <div class="fs-vram-spec">
+                      <span class="fs-vram-spec-k">ComfyUI memory</span>
+                      <span id="set-vram-spec-comfy" class="fs-vram-spec-v">—</span>
+                    </div>
+                    <div class="fs-vram-spec">
+                      <span class="fs-vram-spec-k">AI Enhancer (LLM)</span>
+                      <span id="set-vram-spec-llm" class="fs-vram-spec-v">—</span>
+                    </div>
+                    <div class="fs-vram-spec">
+                      <span class="fs-vram-spec-k">Base Set encoder</span>
+                      <span id="set-vram-spec-clip" class="fs-vram-spec-v">—</span>
+                    </div>
+                  </div>
+                  <div class="fs-vram-flags-block">
+                    <span class="fs-vram-spec-k">Launch flags</span>
+                    <code id="set-vram-profile-hint">—</code>
+                  </div>
                 </details>
               </div>
               <div id="set-perf-restart-bar" class="fs-restart-banner hidden">
@@ -2249,7 +2259,7 @@
           <span class="w-2 h-2 rounded-full bg-[var(--fs-line-3)]"></span>
           <span class="font-medium text-[var(--fs-mut)] hover:text-[var(--fs-text)] transition-colors whitespace-nowrap">Queue Idle</span>
         </div>
-        <span class="text-[11px] text-[var(--fs-acc)] font-mono font-semibold flex items-center gap-1">
+        <span class="text-[11px] text-[var(--fs-mut)] font-mono font-semibold flex items-center gap-1">
           <span>0</span>
           <svg class="w-3 h-3 text-[var(--fs-mut)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="m18 15-6-6-6 6"/></svg>
         </span>

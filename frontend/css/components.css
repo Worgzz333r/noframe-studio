@@ -23,7 +23,7 @@
       transform: translateY(1px) scale(0.985);
       transition-duration: 0.08s;
     }
-    .btn:disabled { opacity: 0.35; cursor: not-allowed; pointer-events: none; }
+    .btn:disabled { opacity: 0.34; filter: saturate(0.2); cursor: not-allowed; pointer-events: none; }
 
     .btn-lg { height: 46px; padding: 0 20px; border-radius: 12px; font-size: 14px; font-weight: 600; }
     .btn-md { height: 38px; padding: 0 16px; border-radius: 10px; font-size: 13px; font-weight: 500; }
@@ -656,7 +656,8 @@
     a:focus-visible,
     [role="button"]:focus-visible,
     .select-btn:focus-visible,
-    .acc-bar:focus-visible {
+    .acc-bar:focus-visible,
+    summary:focus-visible {
       outline: 2px solid var(--fs-acc) !important;
       outline-offset: 2px;
     }
@@ -1356,7 +1357,10 @@
   border-color: rgba(245, 158, 11, 0.3);
 }
 .fs-dis-none:disabled {
+  opacity: 0.34;
+  filter: saturate(0.2);
   pointer-events: none;
+  cursor: not-allowed;
 }
 
 /* First-Run Onboarding Banner */

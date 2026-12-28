@@ -565,7 +565,7 @@
        ======================================================== */
     #qv3-stack-wrapper {
       position: fixed;
-      bottom: 16px;
+      bottom: 14px;
       right: 20px;
       z-index: 60;
       width: 244px;
@@ -576,7 +576,7 @@
                   box-shadow 0.26s ease;
     }
     #qv3-stack-wrapper.is-idle {
-      width: 175px;
+      width: 144px;
     }
     #qv3-stack-wrapper.expanded {
       width: 380px !important;
@@ -606,7 +606,7 @@
       border: 1px solid var(--fs-line-2);
       box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05), 0 8px 24px rgba(0, 0, 0, 0.52);
       cursor: pointer;
-      transition: border-color 0.2s, box-shadow 0.2s, transform 0.15s;
+      transition: border-color 0.2s, box-shadow 0.2s, transform 0.15s, opacity 0.18s ease, background-color 0.18s ease;
     }
     .qv3-pill-progress {
       position: absolute;
@@ -741,12 +741,19 @@
     }
 
     #qv3-stack-wrapper.is-idle .queue-pill-btn {
+      height: 32px;
+      padding: 0 10px;
+      background: rgba(20, 20, 23, 0.88);
       border-color: var(--fs-line);
-      box-shadow: 0 4px 16px rgba(0, 0, 0, 0.45);
+      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.38);
+      opacity: 0.82;
     }
-    #qv3-stack-wrapper.is-idle .queue-pill-btn:hover {
+    #qv3-stack-wrapper.is-idle .queue-pill-btn:hover,
+    #qv3-stack-wrapper.is-idle .queue-pill-btn:focus-visible {
+      opacity: 1;
+      background: var(--fs-card);
       border-color: var(--fs-line-3);
-      box-shadow: 0 6px 20px rgba(0, 0, 0, 0.6);
+      box-shadow: 0 6px 20px rgba(0, 0, 0, 0.55);
     }
 
     #qv3-card-idle-content { display: none; }
@@ -922,10 +929,74 @@
     /* Adaptive equal-height studio panels on desktop to fit 768p–4K without cutting off actions */
     @media (min-width: 1024px) {
       #page-library .fs-card {
-        height: clamp(540px, calc(100vh - 180px), 820px);
-        max-height: calc(100vh - 180px);
+        height: clamp(480px, calc(100vh - 220px), 820px);
+        max-height: calc(100vh - 220px);
         overflow-y: auto;
       }
+    }
+    #hist-side-container {
+      min-height: 180px;
+    }
+    .fs-saved-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 7px;
+      border-radius: 999px;
+      font-size: 10.5px;
+      font-weight: 500;
+      line-height: 1.2;
+      color: var(--fs-mid);
+      background: var(--fs-card-2);
+      border: 1px solid var(--fs-line);
+      white-space: nowrap;
+      user-select: none;
+    }
+    .fs-saved-badge svg {
+      color: var(--fs-acc);
+    }
+    .fs-saved-badge.hidden {
+      display: none;
+    }
+    .fs-lib-cols-label {
+      font-size: 11px;
+      font-weight: 500;
+      color: var(--fs-mut);
+      white-space: nowrap;
+    }
+    .fs-hist-meta-row {
+      display: flex;
+      align-items: center;
+      gap: 0;
+      min-width: 0;
+      font-family: var(--fs-mono);
+      letter-spacing: -0.01em;
+    }
+    .fs-hist-meta-time {
+      flex-shrink: 0;
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--fs-mid);
+    }
+    .fs-hist-meta-model {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      font-size: 11px;
+      font-weight: 400;
+      color: var(--fs-mut);
+    }
+    .fs-hist-meta-gen {
+      flex-shrink: 0;
+      font-size: 12.5px;
+      font-weight: 600;
+      color: #d4b455;
+    }
+    .fs-hist-meta-sep {
+      flex-shrink: 0;
+      margin: 0 6px;
+      color: var(--fs-line-3);
     }
     .fs-det-imgs figure > div,
     .lib-card {
@@ -2114,13 +2185,15 @@ img[src=""] {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
+  row-gap: 4px;
   gap: 6px;
 }
 .fs-vram-rec-pill {
-  font-size: 9.5px;
+  font-size: 10px;
   font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
+  text-transform: none;
+  letter-spacing: 0.01em;
   padding: 1px 6px;
   border-radius: 999px;
   background: rgba(163, 179, 80, 0.16);
@@ -2201,9 +2274,28 @@ img[src=""] {
 .fs-vram-flags summary:hover {
   color: var(--fs-acc);
 }
+.fs-vram-res-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 10px;
+  border-radius: 9px;
+  background: var(--fs-card-2);
+  border: 1px solid var(--fs-line-0);
+}
+.fs-vram-specs-tech {
+  margin-top: 8px;
+}
+.fs-vram-flags-block {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 8px;
+}
 .fs-vram-flags code {
   display: block;
-  margin-top: 6px;
+  margin-top: 0;
   padding: 7px 9px;
   border-radius: 8px;
   background: var(--fs-card-2);
