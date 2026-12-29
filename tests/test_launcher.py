@@ -86,6 +86,11 @@ class TestNativeLauncher(unittest.TestCase):
             venv_cfg = app_dir / ".venv" / "pyvenv.cfg"
             if (Path(sys.prefix) / "pyvenv.cfg").is_file():
                 shutil.copy2(Path(sys.prefix) / "pyvenv.cfg", venv_cfg)
+            else:
+                venv_cfg.write_text(
+                    f"home = {Path(sys.executable).parent}\ninclude-system-site-packages = true\n",
+                    encoding="utf-8",
+                )
 
             def _run_and_read(args: list[str]) -> dict:
                 if result_json.exists():

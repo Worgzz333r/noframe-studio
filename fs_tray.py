@@ -689,7 +689,7 @@ def _focus_ui_window(exact_only: bool = False) -> bool:
     """Шукає вікно браузера з відкритою вкладкою UI (за заголовком сторінки
     «NoFrame Studio — …») і виводить його наперед. False — такого вікна немає,
     треба відкривати нову вкладку. exact_only — приймати ТІЛЬКИ точну сторінку
-    апки («… Qwen Edit»), без фолбеку на будь-яку вкладку з «noframe studio»
+    апки («… — Edit» або legacy «… Qwen Edit»), без фолбеку на будь-яку вкладку з «noframe studio»
     у заголовку (мокап тощо)."""
     if sys.platform != "win32":
         return False
@@ -714,7 +714,12 @@ def _focus_ui_window(exact_only: bool = False) -> bool:
                 user32.GetWindowTextW(hwnd, buf, n + 1)
                 t = buf.value.lower()
                 if "noframe studio" in t and "starting noframe studio" not in t:
-                    hits.append((0 if "qwen edit" in t else 1, hwnd))
+                    is_exact_ui = (
+                        "noframe studio — edit" in t
+                        or "noframe studio - edit" in t
+                        or "qwen edit" in t
+                    )
+                    hits.append((0 if is_exact_ui else 1, hwnd))
             return True
 
         user32.EnumWindows(EnumProc(_on_win), None)
@@ -1208,7 +1213,7 @@ def _wait_open_ui() -> None:
             # Рестарт: стара вкладка досі відкрита (мертва, з минулим
             # білдом) — підняти ЇЇ замість відкривання нової; вона оживе
             # сама: fsCheck у HEAD бачить новий FS_BUILD і робить reload.
-            # Тільки точна сторінка апки («… Qwen Edit») — інакше фокус
+            # Тільки точна сторінка апки («… — Edit» або legacy «… Qwen Edit») — інакше фокус
             # міг би зʼїсти мокап/інша вкладка, а нова б не відкрилась.
             if _focus_ui_window(exact_only=True):
                 return

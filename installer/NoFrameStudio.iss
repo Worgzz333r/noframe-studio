@@ -95,6 +95,7 @@ Type: filesandordirs; Name: "{app}\fs\api\__pycache__"
 Type: filesandordirs; Name: "{app}\fs\core\__pycache__"
 Type: dirifempty; Name: "{app}\fs\api"
 Type: dirifempty; Name: "{app}\fs\core"
+Type: dirifempty; Name: "{app}\fs\data"
 Type: dirifempty; Name: "{app}\fs\prompts"
 Type: dirifempty; Name: "{app}\fs"
 Type: files; Name: "{app}\fs_jobs.json"
@@ -481,7 +482,8 @@ begin
     FileExists(AppDir + '\ui_settings_v2.json') or
     FileExists(AppDir + '\ui_settings.json') or
     FileExists(AppDir + '\pills.json') or
-    FileExists(AppDir + '\sliders.json');
+    FileExists(AppDir + '\sliders.json') or
+    FileExists(AppDir + '\user_models.json');
 end;
 
 procedure DeleteConfigFiles(const AppDir: String);
@@ -497,6 +499,8 @@ begin
   DeleteFile(AppDir + '\sliders.json');
   DeleteFile(AppDir + '\sliders.json.tmp');
   DeleteFile(AppDir + '\sliders.json.bak');
+  DeleteFile(AppDir + '\user_models.json');
+  DeleteFile(AppDir + '\user_models.json.tmp');
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
@@ -525,6 +529,7 @@ begin
     begin
       RemoveDir(AppDir + '\fs\api');
       RemoveDir(AppDir + '\fs\core');
+      RemoveDir(AppDir + '\fs\data');
       RemoveDir(AppDir + '\fs\prompts');
       RemoveDir(AppDir + '\fs');
       RemoveDir(AppDir);
@@ -607,6 +612,7 @@ begin
           SafeDelTree(AppDir + '\history');
         RemoveDir(AppDir + '\fs\api');
         RemoveDir(AppDir + '\fs\core');
+        RemoveDir(AppDir + '\fs\data');
         RemoveDir(AppDir + '\fs\prompts');
         RemoveDir(AppDir + '\fs');
         RemoveDir(AppDir);

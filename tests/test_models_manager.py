@@ -3535,3 +3535,158 @@ class TestModelsManager(unittest.TestCase):
         )
         self.assertGreaterEqual(st["disk_free_bytes"], 0)
 
+    def test_delete_active_unet_auto_reassigns_and_custom_family_unets_in_inventory(self) -> None:
+        unet_dir = self._comfy_dir / "models" / "diffusion_models"
+        unet_dir.mkdir(parents=True, exist_ok=True)
+        uc = unet_dir / "qwen-image-2.1-UC-int8_convrot.safetensors"
+        off = unet_dir / "qwen_image_2.1_int8_convrot.safetensors"
+        flux_custom = unet_dir / "flux-2-klein-4b-bf16.safetensors"
+        zi_custom = unet_dir / "z-image-turbo-fp8.safetensors"
+        for p in (uc, off, flux_custom, zi_custom):
+            p.write_bytes(b"weights")
+
+        config.save_app_config({"comfy_unet": uc.name})
+        inv = models_manager.build_inventory()
+        fr = inv["family_readiness"]
+        self.assertTrue(fr["flux2_klein"]["unet_installed"])
+        self.assertIn(flux_custom.name, fr["flux2_klein"]["installed_unets"])
+        self.assertTrue(fr["z_image_turbo"]["unet_installed"])
+        self.assertIn(zi_custom.name, fr["z_image_turbo"]["installed_unets"])
+
+        res = models_manager.delete_local_model("unet", uc.name)
+        self.assertTrue(res["ok"])
+        self.assertTrue(res["was_active"])
+        self.assertEqual(res["reassigned_to"], off.name)
+        self.assertEqual(config.comfy_unet(), off.name)
+
+    def test_mirror_fallback_preserves_part_on_network_drop_and_unreachable_mirror(self) -> None:
+        mgr = models_manager.ModelDownloadManager(allow_localhost_for_tests=False)
+        dest_dir = self._comfy_dir / "models" / "diffusion_models"
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        dest_p = dest_dir / "partial_test.safetensors"
+        part_p = dest_dir / "partial_test.safetensors.part"
+        part_p.write_bytes(b"PARTIAL_DATA" * 100)
+
+        self.assertFalse(models_manager._is_mirror_fallback_eligible(OSError(11001, "getaddrinfo failed"), 1024))
+        self.assertFalse(models_manager._is_mirror_fallback_eligible(TimeoutError("timed out"), 1024))
+        self.assertTrue(models_manager._is_mirror_fallback_eligible(urllib.error.HTTPError("https://x", 503, "503", {}, None), 1024))
+        self.assertTrue(models_manager._is_mirror_fallback_eligible(RuntimeError("SHA256 mismatch"), 1024))
+        self.assertFalse(models_manager._is_mirror_fallback_eligible(urllib.error.URLError("Refusing host resolving to private IP"), 0))
+
+        # Network drop with existing .part must NOT delete .part or probe mirror
+        rec_net = {
+            "id": "dl_net",
+            "slot": "unet",
+            "filename": dest_p.name,
+            "url": "https://huggingface.co/o/r/resolve/main/partial_test.safetensors",
+            "urls": [
+                "https://huggingface.co/o/r/resolve/main/partial_test.safetensors",
+                "https://modelscope.cn/models/o/r/resolve/master/partial_test.safetensors",
+            ],
+            "source_labels": ["Hugging Face", "ModelScope"],
+            "dest_dir": str(dest_dir),
+            "dest_path": str(dest_p),
+            "part_path": str(part_p),
+            "activate": False,
+        }
+        mgr._items["dl_net"] = {**rec_net, "status": "downloading", "downloaded_bytes": 0, "total_bytes": 0, "pct": 0.0, "speed_mbps": 0.0, "eta_s": None, "detail": "", "error": "", "updated_at": time.time()}
+        mgr._cancel_events["dl_net"] = threading.Event()
+        with mock.patch.object(mgr, "_stream_http_to_part", side_effect=OSError(11001, "getaddrinfo failed")), mock.patch.object(
+            mgr, "_probe_mirror_reachable", side_effect=AssertionError("Must not switch mirrors on network drop")
+        ):
+            mgr._download_item("dl_net")
+        self.assertTrue(part_p.is_file())
+        self.assertEqual(mgr._items["dl_net"]["status"], "error")
+
+        # HTTP 503 with unreachable mirror must also preserve .part
+        mgr._items["dl_503"] = {**rec_net, "id": "dl_503", "status": "downloading", "downloaded_bytes": 0, "total_bytes": 0, "pct": 0.0, "speed_mbps": 0.0, "eta_s": None, "detail": "", "error": "", "updated_at": time.time()}
+        mgr._cancel_events["dl_503"] = threading.Event()
+        with mock.patch.object(
+            mgr,
+            "_stream_http_to_part",
+            side_effect=urllib.error.HTTPError(rec_net["url"], 503, "Service Unavailable", {}, None),
+        ), mock.patch.object(mgr, "_probe_mirror_reachable", return_value=False):
+            mgr._download_item("dl_503")
+        self.assertTrue(part_p.is_file())
+        self.assertEqual(mgr._items["dl_503"]["status"], "error")
+
+    def test_curl_redirect_validation_cdn_refresh_and_ssrf_non_retryable(self) -> None:
+        self.assertFalse(models_manager._is_retryable_download_error(urllib.error.URLError("Refusing host resolving to private IP 127.0.0.1")))
+        self.assertFalse(models_manager._is_retryable_download_error(urllib.error.URLError("Refusing non-HTTPS redirect to http://evil.example")))
+
+        cmd, _ = models_manager._build_curl_invocation(
+            r"C:\Windows\System32\curl.exe",
+            "https://huggingface.co/owner/repo/resolve/main/model.safetensors",
+            r"D:\tmp\model.safetensors.part",
+            r"D:\tmp\hdr.txt",
+        )
+        self.assertNotIn("--location", cmd)
+        self.assertNotIn("--max-redirs", cmd)
+        self.assertIn("--proto-redir", cmd)
+
+        # _resolve_chunked_meta must propagate SSRF "Refusing " errors instead of swallowing them
+        mgr = models_manager.ModelDownloadManager(allow_localhost_for_tests=False)
+        with mock.patch.object(models_manager, "_assert_resolved_host_public", side_effect=ValueError("Refusing host 'evil.example' resolving to private or local IP 127.0.0.1")):
+            with self.assertRaises(ValueError) as cm:
+                mgr._resolve_chunked_meta("https://evil.example/model.safetensors")
+            self.assertIn("Refusing host", str(cm.exception))
+
+        # _stream_http_to_part_curl refreshes expired presigned CDN URL on HTTP 403
+        dest_dir = self._tmp / "curl_refresh"
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        dest_p = dest_dir / "model.safetensors"
+        part_p = dest_dir / "model.safetensors.part"
+        base_url = "https://huggingface.co/owner/repo/resolve/main/model.safetensors"
+        cdn_urls = [
+            "https://cdn1.example.com/signed?exp=old",
+            "https://cdn2.example.com/signed?exp=new",
+        ]
+        probe_calls: list[str] = []
+        curl_urls: list[str] = []
+
+        def _fake_probe(u: str):
+            probe_calls.append(u)
+            return (8, None, cdn_urls[min(len(probe_calls) - 1, 1)])
+
+        class _FakeCurlProc:
+            def __init__(self, rc: int, stderr_txt: str = "", write_bytes: bytes = b"") -> None:
+                self.returncode = rc
+                self.stdin = io.BytesIO()
+                self.stderr = io.BytesIO(stderr_txt.encode("utf-8"))
+                self._write_bytes = write_bytes
+                self._polled = False
+
+            def poll(self):
+                if not self._polled:
+                    self._polled = True
+                    if self._write_bytes:
+                        part_p.write_bytes(self._write_bytes)
+                    return self.returncode
+                return self.returncode
+
+        def _fake_popen(popen_cmd, **_kw):
+            target_u = popen_cmd[-1]
+            curl_urls.append(target_u)
+            if len(curl_urls) == 1:
+                return _FakeCurlProc(22, "curl: (22) The requested URL returned error: 403")
+            return _FakeCurlProc(0, "", write_bytes=b"12345678")
+
+        with mock.patch.object(mgr, "_probe_download_head", side_effect=_fake_probe), mock.patch.object(
+            models_manager, "_assert_resolved_host_public"
+        ), mock.patch.object(models_manager, "validate_model_file_format"), mock.patch.object(
+            models_manager.subprocess, "Popen", side_effect=_fake_popen
+        ):
+            status, final_b, total_b = mgr._stream_http_to_part_curl(
+                "dl_ref",
+                r"C:\Windows\System32\curl.exe",
+                base_url,
+                str(dest_dir),
+                str(dest_p),
+                str(part_p),
+                threading.Event(),
+            )
+        self.assertEqual((status, final_b, total_b), ("ok", 8, 8))
+        self.assertEqual(len(probe_calls), 2)
+        self.assertEqual(curl_urls, cdn_urls)
+
+

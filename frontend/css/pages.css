@@ -3711,6 +3711,11 @@ img[src=""] {
   padding-top: 6px;
   padding-bottom: 6px;
 }
+.fs-sam-mode-sub {
+  font-size: 11px;
+  color: var(--fs-mut);
+  margin-left: 8px;
+}
 .fs-storage-total {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-weight: 400;

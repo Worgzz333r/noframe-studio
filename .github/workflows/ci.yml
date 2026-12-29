@@ -59,6 +59,9 @@ jobs:
       - name: Run snippet matrix
         run: python -X utf8 tests/snippet_matrix.py
 
+      - name: Run prompt JS unit tests
+        run: node --test tests/prompt.test.mjs
+
       - name: Check JS syntax
         shell: pwsh
         run: |
@@ -114,3 +117,10 @@ jobs:
           $exe = Get-ChildItem dist\NoFrameStudio-Setup-*.exe | Select-Object -First 1
           if (-not $exe) { throw "Installer .exe not produced" }
           Write-Host ("Built {0} ({1:N2} MB)" -f $exe.Name, ($exe.Length / 1MB))
+
+      - name: Test built native launcher
+        shell: pwsh
+        env:
+          FS_NO_POPUP: "1"
+          PYTHONUTF8: "1"
+        run: python -m unittest tests.test_launcher

@@ -1420,7 +1420,12 @@ def _is_retryable_download_error(exc: BaseException) -> bool:
         return exc.code in _RETRYABLE_HTTP_CODES
     if isinstance(exc, urllib.error.URLError):
         reason_str = str(exc.reason or "").lower()
-        if "only https://" in reason_str or "disallowed redirect" in reason_str or "insecure redirect" in reason_str:
+        if (
+            "only https://" in reason_str
+            or "disallowed redirect" in reason_str
+            or "insecure redirect" in reason_str
+            or "refusing " in reason_str
+        ):
             return False
         return True
     if isinstance(exc, (http.client.HTTPException, TimeoutError, socket.timeout, ConnectionError)):
@@ -1925,8 +1930,6 @@ def _build_curl_invocation(
         "--silent",
         "--show-error",
         "--fail",
-        "--location",
-        "--max-redirs", "10",
         "--proto", "=https",
         "--proto-redir", "=https",
         "--connect-timeout", "20",
@@ -2018,6 +2021,77 @@ def _parse_curl_dump_headers(header_path: str, offset: int = 0) -> tuple[int, st
     elif status_code == 200 and c_len > 0:
         total_bytes = c_len
     return (total_bytes, expected_sha)
+
+
+def _parse_curl_status_and_location(header_path: str) -> tuple[int, str]:
+    """Extract (status_code, location) from the last non-1xx HTTP block in curl --dump-header."""
+    if not header_path or not os.path.isfile(header_path):
+        return (0, "")
+    try:
+        with open(header_path, "r", encoding="utf-8", errors="replace") as f:
+            raw = f.read()
+    except OSError:
+        return (0, "")
+
+    norm_raw = raw.replace("\r\n", "\n").replace("\r", "\n")
+    blocks = [b.strip() for b in re.split(r"\n\s*\n", norm_raw) if b.strip()]
+    http_blocks: list[list[str]] = []
+    for blk in blocks:
+        lines = [ln.strip() for ln in blk.splitlines() if ln.strip()]
+        if not lines or not lines[0].upper().startswith("HTTP/"):
+            continue
+        m_st = re.match(r"^HTTP/\S+\s+(\d{3})", lines[0], re.IGNORECASE)
+        if m_st and 100 <= int(m_st.group(1)) < 200:
+            continue
+        http_blocks.append(lines)
+    if not http_blocks:
+        return (0, "")
+
+    last_lines = http_blocks[-1]
+    m_last = re.match(r"^HTTP/\S+\s+(\d{3})", last_lines[0], re.IGNORECASE)
+    status_code = int(m_last.group(1)) if m_last else 0
+    location = ""
+    for ln in last_lines[1:]:
+        if ":" not in ln:
+            continue
+        k, v = ln.split(":", 1)
+        if k.strip().lower() == "location":
+            location = v.strip()
+    return (status_code, location)
+
+
+def _truncate_part_to_offset(part_path: str, offset: int) -> None:
+    """Restore .part back to offset (or remove when offset == 0) after discarding a redirect body."""
+    if not os.path.isfile(part_path):
+        return
+    try:
+        if offset <= 0:
+            os.remove(part_path)
+            return
+        if os.path.getsize(part_path) > offset:
+            with open(part_path, "r+b") as f:
+                f.truncate(offset)
+    except OSError:
+        pass
+
+
+def _is_mirror_fallback_eligible(exc: BaseException, part_bytes: int) -> bool:
+    """Return True when switching to a mirror URL is safe without losing resumable progress."""
+    if "Refusing " in str(exc):
+        return False
+    if isinstance(exc, urllib.error.HTTPError):
+        return True
+    if isinstance(exc, RuntimeError):
+        low = str(exc).lower()
+        if any(tok in low for tok in ("sha256 mismatch", "format check", "integrity check")):
+            return True
+    if part_bytes > 0:
+        if (
+            _is_dns_or_offline_error(exc)
+            or isinstance(exc, (TimeoutError, ConnectionError, urllib.error.URLError, OSError))
+        ):
+            return False
+    return True
 
 
 def _parse_curl_http_error_code(stderr_text: str) -> int | None:
@@ -2928,6 +3002,22 @@ class ModelDownloadManager:
             finally:
                 _COORD.end_model_transfer()
 
+    def _probe_mirror_reachable(self, mirror_url: str) -> bool:
+        """Return True if a mirror URL responds to a lightweight SSRF-checked HEAD probe."""
+        try:
+            self._probe_download_head(mirror_url)
+            return True
+        except ValueError as exc:
+            if "Refusing " in str(exc):
+                raise
+            return False
+        except urllib.error.URLError as exc:
+            if "Refusing " in str(exc):
+                raise
+            return False
+        except (urllib.error.HTTPError, TimeoutError, OSError):
+            return False
+
     def _probe_download_head(self, url: str) -> tuple[int, str | None, str]:
         """Lightweight HEAD probe to fetch total size, X-Linked-Etag SHA256, and SSRF-checked final URL."""
         parsed0 = urlparse(url)
@@ -3032,6 +3122,8 @@ class ModelDownloadManager:
         expected_sha256 = (expected_sha256 or "").strip().lower() or None
         effective_url = url
         probe_done = False
+        cdn_refreshes = 0
+        curl_redirects = 0
         is_wifi = _is_wifi_default_route()
         with self._lock:
             cur_drop_step = self._session_drop_step_locked()
@@ -3337,6 +3429,33 @@ class ModelDownloadManager:
                 if cancel_ev.is_set() or self._stop_event.is_set():
                     return ("aborted", cur_bytes, total_bytes)
 
+                last_status, last_loc = _parse_curl_status_and_location(header_tmp_path)
+                if 300 <= last_status < 400 and last_loc:
+                    _truncate_part_to_offset(part_path, start_offset)
+                    cur_bytes = start_offset
+                    curl_redirects += 1
+                    if curl_redirects > 10:
+                        raise urllib.error.URLError("Too many redirects")
+                    next_url = urljoin(effective_url, last_loc)
+                    parsed_next = urlparse(next_url)
+                    scheme = (parsed_next.scheme or "").lower()
+                    host = (parsed_next.hostname or "").lower()
+                    is_allowed_local = (
+                        self._allow_localhost_for_tests
+                        and scheme == "http"
+                        and host in ("127.0.0.1", "localhost")
+                    )
+                    if scheme != "https" and not is_allowed_local:
+                        raise urllib.error.URLError(f"Refusing non-HTTPS redirect to {scheme}://{host}")
+                    _assert_resolved_host_public(
+                        host,
+                        parsed_next.port or 443,
+                        allow_localhost_for_tests=self._allow_localhost_for_tests,
+                    )
+                    effective_url = next_url
+                    continue
+                curl_redirects = 0
+
                 if rc == 0:
                     if cur_bytes <= 0:
                         raise OSError("Download returned 0 bytes")
@@ -3385,6 +3504,15 @@ class ModelDownloadManager:
                     raise RuntimeError("Server rejected resume range — please retry download")
 
                 if rc == 22 and http_code in (401, 403, 404):
+                    if http_code in (401, 403) and effective_url != url and cdn_refreshes < 2:
+                        cdn_refreshes += 1
+                        probe_done = False
+                        effective_url = url
+                        _log_dl(
+                            f"Refreshing expired CDN URL after HTTP {http_code} for {os.path.basename(dest_path)} "
+                            f"({cdn_refreshes}/2)"
+                        )
+                        continue
                     raise urllib.error.HTTPError(url, http_code, f"HTTP {http_code}", {}, None)  # type: ignore[arg-type]
 
                 if rc == 23:
@@ -3533,7 +3661,7 @@ class ModelDownloadManager:
         except Exception as exc:
             if isinstance(exc, urllib.error.HTTPError) and raise_auth_errors:
                 raise
-            if "Refusing non-HTTPS redirect" in str(exc):
+            if "Refusing non-HTTPS redirect" in str(exc) or "Refusing " in str(exc):
                 raise
             _log_dl(f"Chunked probe skipped ({type(exc).__name__}: {exc})")
             return None
@@ -4634,7 +4762,10 @@ class ModelDownloadManager:
                         return
                     last_exc = exc
                     if src_idx + 1 < len(candidate_urls):
-                        continue
+                        cur_part_bytes = os.path.getsize(part_path) if os.path.isfile(part_path) else 0
+                        next_mirror = candidate_urls[src_idx + 1]
+                        if _is_mirror_fallback_eligible(exc, cur_part_bytes) and self._probe_mirror_reachable(next_mirror):
+                            continue
                     raise
             if last_exc is not None:
                 raise last_exc
@@ -4899,11 +5030,54 @@ def delete_local_model(slot_id: str, rel_name: str) -> dict[str, Any]:
         raise DownloadConflictError(f"{matched['filename']} is currently downloading")
 
     os.remove(abs_target)
+    reassigned_to: str | None = None
+    slot_def = MODEL_SLOTS[slot_id]
+    cfg_key = slot_def.get("config_key") or ""
+    if matched["active"] and cfg_key:
+        rem_files, _ = scan_slot_files(slot_id)
+        rem_nonempty = [f for f in rem_files if int(f.get("size_bytes") or 0) > 0]
+        if rem_nonempty:
+            fallback: dict[str, Any] | None = None
+            if slot_id == "unet":
+                cat_qwen = {
+                    str(it.get("filename") or "").lower()
+                    for it in get_catalog_items()
+                    if it.get("slot") == "unet" and it.get("family") == "qwen21"
+                }
+                fallback = next(
+                    (f for f in rem_nonempty if str(f.get("filename") or "").lower() in cat_qwen),
+                    None,
+                )
+                if fallback is None:
+                    fallback = next(
+                        (f for f in rem_nonempty if resolve_model_family(f["name"]).get("id") == "qwen21"),
+                        None,
+                    )
+            elif slot_id in ("clip", "vae"):
+                qwen_cands = [
+                    str(x).lower()
+                    for x in (_DEFAULT_FAMILY_FALLBACK["qwen21"]["components"].get(slot_id) or ())
+                ]
+                fallback = next(
+                    (
+                        f
+                        for f in rem_nonempty
+                        if str(f.get("filename") or "").lower() in qwen_cands
+                        or str(f.get("name") or "").lower() in qwen_cands
+                    ),
+                    None,
+                )
+            if fallback is None:
+                fallback = rem_nonempty[0]
+            reassigned_to = str(fallback["name"])
+            config.save_app_config({cfg_key: reassigned_to})
+
     return {
         "ok": True,
         "slot": slot_id,
         "deleted": matched["name"],
         "was_active": bool(matched["active"]),
+        "reassigned_to": reassigned_to,
     }
 
 
@@ -5035,13 +5209,12 @@ def build_inventory() -> dict[str, Any]:
             continue
         unet_items = [c for c in catalog_out if c.get("family") == fid and c.get("slot") == "unet"]
         installed_unets = [c["filename"] for c in unet_items if c.get("installed")]
-        if fid == "qwen21":
-            for f in all_unet_files:
-                fname = str(f.get("filename") or "")
-                rel = str(f.get("name") or "")
-                if rel and rel not in installed_unets and fname not in installed_unets:
-                    if resolve_model_family(rel).get("id") == "qwen21":
-                        installed_unets.append(rel)
+        for f in all_unet_files:
+            fname = str(f.get("filename") or "")
+            rel = str(f.get("name") or "")
+            if rel and rel not in installed_unets and fname not in installed_unets:
+                if resolve_model_family(rel).get("id") == fid:
+                    installed_unets.append(rel)
         comp_req = fam.get("components") or {}
         missing_comps: list[str] = []
         for c_slot in ("clip", "vae"):

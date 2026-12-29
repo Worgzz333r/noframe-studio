@@ -211,6 +211,7 @@ export function flushEditSettingsIfNeeded() {
 }
 
 function scheduleSettingsSave() {
+  editorSettingsSeq += 1;
   if (!hydrated) return;
   settingsDirty = true;
   clearTimeout(settingsSaveTimer);
@@ -2182,7 +2183,7 @@ export async function triggerGenerate() {
       ? { image: null, mask: null, ref2: null, ref3: null }
       : await captureEditorBlobs({ commitSam: true });
     const comfyCheck = await ensureComfyBackendOrPrompt({
-      actionLabel: 'generate with Qwen',
+      actionLabel: `generate with ${getActiveModelDef()?.family_name || 'ComfyUI'}`,
       confirmLabel: 'Start & Generate',
       onStarting: () => renderStatusRow('warming', 'Starting ComfyUI…', ''),
     });
@@ -2283,6 +2284,11 @@ function undoSendImageToCanvas() {
 }
 
 export async function sendImageToCanvas(url, { sourceId = null, toastMsg = null, enableResultUndo = false } = {}) {
+  if (!activeModelSupportsEdit()) {
+    const famLabel = getActiveModelDef()?.family_name || 'This model';
+    showToast(`${famLabel} is Text-to-Image only — switch to Qwen or FLUX.2 to edit images`, 'warn', 3200);
+    return;
+  }
   if (!url) {
     showToast('No image available to send', 'warn', 2200);
     return;
@@ -2302,6 +2308,11 @@ export async function sendMaskToCanvas(
   maskUrl,
   { fallbackImageUrl = null, sourceId = null, toastMsg = 'Mask applied to canvas' } = {}
 ) {
+  if (!activeModelSupportsEdit()) {
+    const famLabel = getActiveModelDef()?.family_name || 'This model';
+    showToast(`${famLabel} is Text-to-Image only — switch to Qwen or FLUX.2 to edit images`, 'warn', 3200);
+    return;
+  }
   if (!maskUrl) {
     showToast('This generation has no saved mask', 'warn', 2200);
     return;
@@ -2389,6 +2400,7 @@ function applyParamsToEditor(params, { promptRaw = '', finalPrompt = '', preserv
 
   renderPills();
   renderSliders();
+  renderLoraMenu();
   syncSettingsToDOM();
   scheduleSettingsSave();
 }
@@ -2961,7 +2973,7 @@ export async function refreshEditCatalogs({ reloadSettings = false } = {}) {
       apiFetch('/api/sliders'),
       apiFetch('/api/models'),
     ];
-    if (reloadSettings || !hydrated) {
+    if ((reloadSettings || !hydrated) && !settingsDirty) {
       tasks.push(apiFetch('/api/ui-settings'));
     }
     const settled = await Promise.allSettled(tasks);
@@ -2993,7 +3005,7 @@ export async function refreshEditCatalogs({ reloadSettings = false } = {}) {
       activeUpscalerLabel = activeUpObj ? activeUpObj.label : '';
     }
 
-    if (settingsRes && typeof settingsRes === 'object' && mySetSeq === editorSettingsSeq) {
+    if (settingsRes && typeof settingsRes === 'object' && mySetSeq === editorSettingsSeq && !settingsDirty) {
       const s = settingsRes;
       for (const k of Object.keys(currentSettings)) {
         if (s[k] !== undefined) currentSettings[k] = s[k];

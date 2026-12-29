@@ -153,7 +153,7 @@ def _list_available_upscalers(online_choices: list[str] | None = None) -> tuple[
 
     catalog_labels = {
         str(item["filename"]).lower(): str(item.get("name") or item["filename"])
-        for item in models_manager.MODEL_CATALOG
+        for item in models_manager.get_catalog_items()
         if item.get("slot") == "upscaler"
     }
 

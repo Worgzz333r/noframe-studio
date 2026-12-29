@@ -1043,7 +1043,7 @@ def prepare_and_submit(
         missing_names = ", ".join(m["filename"] for m in (comp.get("missing_components") or []))
         raise RuntimeError(
             f"{fam.get('name', family_id)} is missing required model component(s): {missing_names}. "
-            "Download them in Settings -> Models -> Discover."
+            "Download them in Settings -> Models -> Catalog."
         )
 
     if is_t2i_only:

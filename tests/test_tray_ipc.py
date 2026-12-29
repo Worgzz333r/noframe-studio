@@ -1,5 +1,6 @@
 import unittest
 import os
+import sys
 import json
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -697,6 +698,38 @@ class TestTrayIPC(unittest.TestCase):
             fs_tray._IPC_PORT = orig_port
             fs_tray._IPC_TOKEN = orig_tok
             shutil.rmtree(tmp, ignore_errors=True)
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows EnumWindows test")
+    def test_focus_ui_window_matches_edit_and_legacy_titles(self):
+        import ctypes
+
+        for title, expect in (
+            ("NoFrame Studio — Edit - Google Chrome", True),
+            ("NoFrame Studio - Edit - Microsoft Edge", True),
+            ("NoFrame Studio — Qwen Edit - Chrome", True),
+            ("Starting NoFrame Studio", False),
+            ("NoFrame Studio Docs - Chrome", False),
+        ):
+            focused: list[int] = []
+
+            class _FakeUser32:
+                def __init__(self):
+                    self.IsWindowVisible = mock.MagicMock(return_value=True)
+                    self.GetWindowTextLengthW = mock.MagicMock(return_value=len(title))
+                    self.GetWindowTextW = mock.MagicMock(
+                        side_effect=lambda _hwnd, buf, _n: (setattr(buf, "value", title) or len(title))
+                    )
+                    self.EnumWindows = mock.MagicMock(
+                        side_effect=lambda cb, _lp: (cb(1234, None) or True)
+                    )
+
+            with mock.patch.object(ctypes, "windll", create=True) as m_windll, mock.patch.object(
+                fs_tray, "_force_foreground", side_effect=lambda h: focused.append(h)
+            ):
+                m_windll.user32 = _FakeUser32()
+                ok = fs_tray._focus_ui_window(exact_only=True)
+            self.assertEqual(ok, expect, msg=f"title={title!r}")
+            self.assertEqual(focused, [1234] if expect else [])
 
 
 if __name__ == "__main__":

@@ -1680,6 +1680,99 @@ class TestBrowserE2E(unittest.TestCase):
         self.assertTrue(res["warnVisible"])
         self.assertIn("SDXL", res["warnText"])
 
+    def test_post_beta3_audit_ui_regressions(self) -> None:
+        import struct
+
+        def _st_bytes(obj: dict) -> bytes:
+            hdr = json.dumps(obj).encode("utf-8")
+            return struct.pack("<Q", len(hdr)) + hdr + b"\x00\x00"
+
+        comfy_dir = self._tmp / "ComfyUI_post_beta3_audit"
+        for rel, data in (
+            ("models/diffusion_models/qwen-image-2.1-UC-int8_convrot.safetensors", b"q1"),
+            ("models/diffusion_models/qwen_image_2.1_int8_convrot.safetensors", b"q2"),
+            ("models/diffusion_models/z_image_turbo_int8_convrot.safetensors", b"zi"),
+            ("models/text_encoders/qwen_3_4b_fp8_mixed.safetensors", b"te"),
+            ("models/vae/ae.safetensors", b"ae"),
+            ("models/loras/qwen_only.safetensors", _st_bytes({"transformer_blocks.0.img_mlp.weight": {"dtype": "BF16", "shape": [4, 4], "data_offsets": [0, 0]}})),
+        ):
+            p = comfy_dir / rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_bytes(data)
+
+        cdp = self._connect_cdp()
+        with (
+            mock.patch.object(config, "comfy_dir", return_value=str(comfy_dir)),
+            mock.patch.object(config, "comfy_unet", return_value="qwen-image-2.1-UC-int8_convrot.safetensors"),
+            mock.patch("fs.core.models_manager.is_comfy_engine_installed", return_value=True),
+            mock.patch("fs.core.comfy.list_loras", return_value=["qwen_only.safetensors"]),
+        ):
+            cdp.call("Page.navigate", {"url": f"http://127.0.0.1:{self._app_port}/#settings/models"})
+            res = cdp.eval_js(
+                """
+                (async () => {
+                  const waitSel = async (sel) => {
+                    const dl = Date.now() + 8000;
+                    while (!document.querySelector(sel) && Date.now() < dl) {
+                      await new Promise(r => setTimeout(r, 40));
+                    }
+                    return document.querySelector(sel);
+                  };
+                  await waitSel('[data-family-card="qwen21"]');
+
+                  // 1. Default / Set Default on Qwen 2.1 UNET rows + Download in Installed view
+                  const qwenText = document.querySelector('[data-family-card="qwen21"]')?.textContent || '';
+                  const hasDefaultPill = qwenText.includes('Default');
+                  const hasSetDefaultBtn = Boolean(
+                    document.querySelector('[data-family-card="qwen21"] [data-action="model-select-local"][data-slot="unet"]')
+                  );
+                  document.querySelector('[data-action="models-view"][data-view="installed"]').click();
+                  await new Promise(r => setTimeout(r, 80));
+                  const installedMissDlCount = document.querySelectorAll(
+                    '[data-family-card="qwen21"] .fs-dep-card.is-miss [data-action="model-download"]'
+                  ).length;
+
+                  // 2. No missing .ml-2 class in Tools
+                  const hasMl2 = Boolean(document.querySelector('#set-models-tools .ml-2'));
+
+                  // 3. Switch to Z-Image-Turbo (T2I-only) and verify Library->Canvas is blocked
+                  document.querySelector('[data-action="switch-tab"][data-tab="qwen"]').click();
+                  await waitSel('#select-model-menu [data-value="z_image_turbo_int8_convrot.safetensors"]');
+                  document.querySelector('#select-model-menu [data-value="z_image_turbo_int8_convrot.safetensors"]').click();
+                  await new Promise(r => setTimeout(r, 80));
+                  const editMod = await import('/js/edit.js');
+                  const loraTagOnZImage = document.querySelector('#select-lora-menu [data-value="qwen_only.safetensors"] .fs-model-opt-tag')?.className || '';
+                  await editMod.sendImageToCanvas('/assets/favicon.png', { toastMsg: 'SHOULD_NOT_LOAD' });
+                  const toastTxt = document.getElementById('fs-toast-stack')?.textContent || '';
+
+                  // 4. loadRecordInEditor switching back to Qwen 2.1 updates LoRA menu compatibility tags
+                  await editMod.loadRecordInEditor({
+                    id: 'gen_qwen_test',
+                    seq: 1,
+                    prompt: 'test',
+                    prompt_raw: 'test',
+                    params: { model: 'qwen-image-2.1-UC-int8_convrot.safetensors' },
+                    urls: {},
+                  });
+                  await new Promise(r => setTimeout(r, 60));
+                  const loraTagOnQwen = document.querySelector('#select-lora-menu [data-value="qwen_only.safetensors"] .fs-model-opt-tag')?.className || '';
+
+                  return {
+                    hasDefaultPill, hasSetDefaultBtn, installedMissDlCount, hasMl2,
+                    toastTxt, loraTagOnZImage, loraTagOnQwen,
+                  };
+                })()
+                """
+            )
+        self.assertTrue(res["hasDefaultPill"])
+        self.assertTrue(res["hasSetDefaultBtn"])
+        self.assertGreaterEqual(res["installedMissDlCount"], 1)
+        self.assertFalse(res["hasMl2"])
+        self.assertIn("Text-to-Image only", res["toastTxt"])
+        self.assertNotIn("SHOULD_NOT_LOAD", res["toastTxt"])
+        self.assertIn("is-miss", res["loraTagOnZImage"])
+        self.assertIn("is-match", res["loraTagOnQwen"])
+
 
 if __name__ == "__main__":
     unittest.main()

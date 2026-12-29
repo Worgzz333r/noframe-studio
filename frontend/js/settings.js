@@ -1812,15 +1812,21 @@ function renderSamVariantAction(v, dl) {
   return `<button type="button" data-action="model-download-sam" data-variant="${esc(v.id)}" class="btn btn-sm btn-primary text-xs !h-7 btn-compact">Download</button>`;
 }
 
-function renderFamilyUnetAction(item, dl, familyReady, engineReady, engineMissingTitle) {
+function renderFamilyUnetAction(item, dl, familyReady, engineReady, engineMissingTitle, famId = '') {
   if (dl && (dl.status === 'downloading' || dl.status === 'queued' || dl.status === 'pausing' || dl.status === 'cancelling')) {
     return renderCatalogItemAction(item, dl, engineReady, engineMissingTitle);
   }
   if (item.installed) {
+    const defaultHtml = famId === 'qwen21'
+      ? (item.active
+          ? `<span class="fs-model-active-pill" title="Default Core diffusion model">Default</span>`
+          : `<button type="button" data-action="model-select-local" data-slot="unet" data-value="${esc(item.local_name)}" class="btn btn-sm btn-secondary text-xs !h-7 btn-compact" title="Set as default Core diffusion model">Set Default</button>`)
+      : '';
     const primaryHtml = familyReady && item.local_name
       ? `<button type="button" data-action="model-open-in-edit" data-value="${esc(item.local_name)}" class="btn btn-sm btn-secondary text-xs !h-7 btn-compact">Open in Edit</button>`
       : `<span class="fs-model-status is-warn">Installed</span>`;
     return `
+      ${defaultHtml}
       ${primaryHtml}
       <button type="button" data-action="model-delete-local" data-slot="${esc(item.slot)}" data-name="${esc(item.local_name)}" class="btn btn-sm btn-secondary fs-dl-cancel-btn text-xs !h-7 !px-2" title="Delete model file from disk">Delete</button>
     `;
@@ -1984,7 +1990,7 @@ function renderImageFamilyCard(fam, { allCatalog, allFamilies = [], slots, famRe
         subtitle: item.variant || item.description,
         specs: [item.precision || '', `${item.size_gb} GB`, item.vram_gb ? `${item.vram_gb} GB+ VRAM` : '', srcShort],
         pageUrl: item.page_url,
-        actionHtml: renderFamilyUnetAction(item, dl, Boolean(fr.ready), comfyDlAllowed, engineMissingTitle),
+        actionHtml: renderFamilyUnetAction(item, dl, Boolean(fr.ready), comfyDlAllowed, engineMissingTitle, fid),
         inlineProgressHtml: renderInlineDlProgress(item.id, dl),
       });
     })
@@ -1992,21 +1998,24 @@ function renderImageFamilyCard(fam, { allCatalog, allFamilies = [], slots, famRe
 
   // Custom local UNETs belonging to this family (not listed in catalog)
   const catNames = new Set(famUnetsAll.map((i) => i.filename.toLowerCase()));
-  const localExtraHtml = fid === 'qwen21'
-    ? (fr.installed_unets || [])
-        .filter((name) => !catNames.has(name.split('/').pop().toLowerCase()))
-        .map((relName) => {
-          const fObj = (slots.unet?.files || []).find((f) => f.name === relName);
-          return renderFlatModelRow({
-            iconSvg: MODEL_ICONS.unet,
-            title: relName,
-            subtitle: 'Local diffusion model',
-            specs: [fObj ? `${fObj.size_gb} GB` : ''],
-            actionHtml: `${fr.ready ? `<button type="button" data-action="model-open-in-edit" data-value="${esc(relName)}" class="btn btn-sm btn-secondary text-xs !h-7 btn-compact">Open in Edit</button>` : ''}<button type="button" data-action="model-delete-local" data-slot="unet" data-name="${esc(relName)}" class="btn btn-sm btn-secondary fs-dl-cancel-btn text-xs !h-7 !px-2" title="Delete model file from disk">Delete</button>`,
-          });
-        })
-        .join('')
-    : '';
+  const localExtraHtml = (fr.installed_unets || [])
+    .filter((name) => !catNames.has(name.split('/').pop().toLowerCase()))
+    .map((relName) => {
+      const fObj = (slots.unet?.files || []).find((f) => f.name === relName);
+      const defaultHtml = fid === 'qwen21'
+        ? (fObj?.active
+            ? `<span class="fs-model-active-pill" title="Default Core diffusion model">Default</span>`
+            : `<button type="button" data-action="model-select-local" data-slot="unet" data-value="${esc(relName)}" class="btn btn-sm btn-secondary text-xs !h-7 btn-compact" title="Set as default Core diffusion model">Set Default</button>`)
+        : '';
+      return renderFlatModelRow({
+        iconSvg: MODEL_ICONS.unet,
+        title: relName,
+        subtitle: 'Local diffusion model',
+        specs: [fObj ? `${fObj.size_gb} GB` : ''],
+        actionHtml: `${defaultHtml}${fr.ready ? `<button type="button" data-action="model-open-in-edit" data-value="${esc(relName)}" class="btn btn-sm btn-secondary text-xs !h-7 btn-compact">Open in Edit</button>` : ''}<button type="button" data-action="model-delete-local" data-slot="unet" data-name="${esc(relName)}" class="btn btn-sm btn-secondary fs-dl-cancel-btn text-xs !h-7 !px-2" title="Delete model file from disk">Delete</button>`,
+      });
+    })
+    .join('');
 
   const clipCands = Array.isArray(fam.components?.clip) ? fam.components.clip : [];
   const vaeCands = Array.isArray(fam.components?.vae) ? fam.components.vae : [];
@@ -2063,7 +2072,7 @@ function renderImageFamilyCard(fam, { allCatalog, allFamilies = [], slots, famRe
           tag: 'Required',
           filename: fn,
           sizeText: clipItem?.size_gb ? `${clipItem.size_gb} GB` : '',
-          actionHtml: modelsView === 'discover' ? _depDlAction(clipItem, clipDl, engineMissingTitle) : '',
+          actionHtml: _depDlAction(clipItem, clipDl, engineMissingTitle),
           inlineProgressHtml: clipItem && clipDl ? renderInlineDlProgress(clipItem.id, clipDl) : '',
         }));
       } else if (comfyDlAllowed && modelsView === 'discover' && clipItem) {
@@ -2117,7 +2126,7 @@ function renderImageFamilyCard(fam, { allCatalog, allFamilies = [], slots, famRe
           tag: 'Required',
           filename: dispVae,
           sizeText: vaeItem?.size_gb ? `${vaeItem.size_gb} GB` : '',
-          actionHtml: modelsView === 'discover' ? _depDlAction(vaeItem, vaeDl, engineMissingTitle) : '',
+          actionHtml: _depDlAction(vaeItem, vaeDl, engineMissingTitle),
           inlineProgressHtml: vaeItem && vaeDl ? renderInlineDlProgress(vaeItem.id, vaeDl) : '',
         }));
       }
@@ -2161,7 +2170,7 @@ function renderImageFamilyCard(fam, { allCatalog, allFamilies = [], slots, famRe
           tag: isShared ? 'Shared' : 'Required',
           filename: dispClip,
           sizeText: clipItem?.size_gb ? `${clipItem.size_gb} GB` : '',
-          actionHtml: modelsView === 'discover' ? _depDlAction(clipItem, clipDl, engineMissingTitle) : '',
+          actionHtml: _depDlAction(clipItem, clipDl, engineMissingTitle),
           inlineProgressHtml: clipItem && clipDl ? renderInlineDlProgress(clipItem.id, clipDl) : '',
         }));
       }
@@ -2190,7 +2199,7 @@ function renderImageFamilyCard(fam, { allCatalog, allFamilies = [], slots, famRe
           tag: 'Required',
           filename: dispVae,
           sizeText: vaeItem?.size_gb ? `${vaeItem.size_gb} GB` : '',
-          actionHtml: modelsView === 'discover' ? _depDlAction(vaeItem, vaeDl, engineMissingTitle) : '',
+          actionHtml: _depDlAction(vaeItem, vaeDl, engineMissingTitle),
           inlineProgressHtml: vaeItem && vaeDl ? renderInlineDlProgress(vaeItem.id, vaeDl) : '',
         }));
       }
@@ -2600,7 +2609,7 @@ function renderModelsTab(inv) {
         <div class="fs-sam-mode-bar">
           <div class="min-w-0">
             <span class="text-xs font-medium text-[var(--fs-text-hi)]">Magic Wand Mode</span>
-            <span class="text-[11px] text-[var(--fs-mut)] ml-2">CPU ONNX · 0 MB VRAM</span>
+            <span class="fs-sam-mode-sub">CPU ONNX · 0 MB VRAM</span>
           </div>
           <div class="custom-select">
             <button type="button" class="select-btn text-xs" data-action="toggle-dropdown" data-menu="select-model-slot-sam2">
@@ -2724,7 +2733,7 @@ function applyDownloadEvent(ev) {
     loadModelsInventory({ force: true });
     loadPreflight({ autoExpandOnIssue: false, force: true });
     if (ev.slot === 'sam2') refreshSamAvailability();
-    if (ev.slot === 'unet' || ev.slot === 'lora' || ev.slot === 'upscaler') refreshEditorModels?.();
+    if (['unet', 'clip', 'vae', 'lora', 'upscaler'].includes(ev.slot)) refreshEditorModels?.();
     apiFetch('/api/config').then((cfg) => {
       if (cfg) currentConfig = { ...cfg };
       refreshSystemStatusOnly();
@@ -3836,8 +3845,11 @@ export async function handleSettingsAction(action, el, ev) {
           json: { custom_url: customUrl, slot, filename, sha256, activate },
         });
         if (res?.download) {
+          downloadsUserCollapsed = false;
+          downloadsExpanded = true;
           upsertDownload(res.download);
           renderDownloadsList();
+          if (lastInventory) renderModelsTab(lastInventory);
           syncDownloadPolling();
           showToast(`Queued download: ${res.download.filename || slot}`, 'ok', 2800);
           const urlEl = document.getElementById('model-custom-url');
@@ -3928,7 +3940,7 @@ export async function handleSettingsAction(action, el, ev) {
           }
           await loadModelsInventory({ force: true });
           loadPreflight({ autoExpandOnIssue: false, force: true });
-          if (slot === 'unet' || slot === 'lora' || slot === 'upscaler') refreshEditorModels?.();
+          if (['unet', 'clip', 'vae', 'lora', 'upscaler'].includes(slot)) refreshEditorModels?.();
         }
       } catch (err) {
         showToast(err?.message || 'Model import failed', 'err', 4200);
@@ -4160,7 +4172,7 @@ export async function handleSettingsAction(action, el, ev) {
       const group = slotMeta.group === 'llm' ? 'llm' : 'comfy';
       const prevVal = currentConfig?.[slotMeta.config_key] || '';
       const saved = await saveConfigPatch({ [slotMeta.config_key]: val });
-      if (saved && (slotId === 'unet' || slotId === 'upscaler')) {
+      if (saved && ['unet', 'clip', 'vae', 'upscaler'].includes(slotId)) {
         await apiFetch('/api/ui-settings', slotId === 'unet' ? { method: 'PUT', json: { model: val } } : { method: 'GET' })
           .then(() => refreshEditorModels?.({ reloadSettings: slotId === 'unet' }))
           .catch(() => {});
@@ -4225,6 +4237,8 @@ export async function handleSettingsAction(action, el, ev) {
           if (upsertDownload(d)) changed = true;
         }
         if (changed) {
+          downloadsUserCollapsed = false;
+          downloadsExpanded = true;
           renderDownloadsList();
           if (lastInventory) renderModelsTab(lastInventory);
         }
@@ -4509,7 +4523,7 @@ export async function handleSettingsAction(action, el, ev) {
         showToast(`Deleted ${res?.deleted || name}`, 'info', 2600);
         await loadModelsInventory({ force: true });
         await loadPreflight({ autoExpandOnIssue: false, force: true });
-        if (slot === 'unet' || slot === 'lora' || slot === 'upscaler') refreshEditorModels?.();
+        if (['unet', 'clip', 'vae', 'lora', 'upscaler'].includes(slot)) refreshEditorModels?.();
       } catch (err) {
         showToast(`Delete failed: ${err.message}`, 'err', 3500);
       } finally {

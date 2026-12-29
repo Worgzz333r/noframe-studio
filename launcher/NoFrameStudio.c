@@ -104,15 +104,24 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, PWSTR pCmdLine
         goto cleanup;
     }
 
-    last_slash = wcsrchr(app_dir, L'\\');
-    if (!last_slash) {
-        last_slash = wcsrchr(app_dir, L'/');
+    {
+        wchar_t *bslash = wcsrchr(app_dir, L'\\');
+        wchar_t *fslash = wcsrchr(app_dir, L'/');
+        if (bslash && fslash) {
+            last_slash = (bslash > fslash) ? bslash : fslash;
+        } else {
+            last_slash = bslash ? bslash : fslash;
+        }
     }
     if (!last_slash) {
         fs_show_error(L"Invalid NoFrame Studio installation path.");
         goto cleanup;
     }
-    *last_slash = L'\0';
+    if (last_slash == app_dir + 2 && app_dir[1] == L':') {
+        last_slash[1] = L'\0';
+    } else {
+        *last_slash = L'\0';
+    }
 
     if (!fs_join_path(py_exe, FS_PATH_CAP, app_dir, L".venv\\Scripts\\pythonw.exe") || !fs_file_exists(py_exe)) {
         fs_show_error(
