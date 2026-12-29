@@ -57,19 +57,19 @@ function changeLanguage(lang) {
   updateDescription();
 }
 
-let savedLanguage;
-try {
-  savedLanguage = localStorage.getItem('noframe-site-language');
-} catch {
-  // Some browsers disallow storage for local files.
-}
 language.addEventListener('change', () => {
-  changeLanguage(language.value);
-  try {
-    localStorage.setItem('noframe-site-language', language.value);
-  } catch {
-    // Keep the selection for the current page.
+  const isHttp = location.protocol === 'http:' || location.protocol === 'https:';
+  if (isHttp) {
+    if (language.value === 'uk' && defaultLang !== 'uk') {
+      location.href = assetBase + 'uk/' + location.hash;
+      return;
+    }
+    if (language.value === 'en' && defaultLang === 'uk') {
+      location.href = (assetBase || './') + location.hash;
+      return;
+    }
   }
+  changeLanguage(language.value);
 });
 
 function updateSplit() {
@@ -289,7 +289,7 @@ function showArt(index) {
   origin.hidden = !item.source;
   origin.textContent = item.source === 'gallery/coast'
     ? local('Original and edit made in NoFrame.', 'Оригінал і редагування створено в NoFrame.')
-    : local('ImageGen original edited in NoFrame.', 'Оригінал з ImageGen відредаговано в NoFrame.');
+    : local('Sample AI original edited in NoFrame.', 'Вихідне ШІ-зображення відредаговано в NoFrame.');
   if (item.image === 'portrait-noframe') {
     origin.textContent += ' ' + local('Some fabric stayed red despite the monochrome prompt.', 'Попри запит на чорно-біле фото, частина тканини залишилася червоною.');
   }
@@ -343,5 +343,5 @@ for (const dialog of document.querySelectorAll('dialog')) {
   });
 }
 
-const initialLang = defaultLang === 'uk' ? 'uk' : (savedLanguage === 'uk' ? 'uk' : 'en');
+const initialLang = defaultLang === 'uk' ? 'uk' : 'en';
 changeLanguage(initialLang);

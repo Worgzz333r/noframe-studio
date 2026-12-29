@@ -32,6 +32,7 @@
       "@context": "https://schema.org",
       "@type": "SoftwareApplication",
       "name": "NoFrame Studio",
+      "inLanguage": "uk",
       "url": "https://worgzz333r.github.io/noframe-studio/uk/",
       "image": "https://worgzz333r.github.io/noframe-studio/assets/og-preview.jpg",
       "description": "Безкоштовна ШІ-студія з відкритим кодом для локальної генерації та редагування зображень на Windows з відеокартами NVIDIA на базі ComfyUI.",
@@ -45,21 +46,21 @@
         "@type": "Offer",
         "price": "0",
         "priceCurrency": "USD"
-      },
-      "inLanguage": "uk"
+      }
     }
   </script>
   <script type="application/ld+json">
     {
       "@context": "https://schema.org",
       "@type": "FAQPage",
+      "inLanguage": "uk",
       "mainEntity": [
         {
           "@type": "Question",
           "name": "Як завантажити бета-версію?",
           "acceptedAnswer": {
             "@type": "Answer",
-            "text": "На сторінці GitHub Releases відкрий Assets останнього випуску й вибери NoFrameStudio-Setup-…exe. Бета-версія без цифрового підпису. Перед запуском звір SHA-256 зі значенням у SHA256SUMS.txt."
+            "text": "На сторінці GitHub Releases відкрий Assets останнього випуску й вибери NoFrameStudio-Setup-…exe. Бета без цифрового підпису, тож перед запуском звір SHA-256 із SHA256SUMS.txt — або запусти студію напряму з вихідного коду через setup.bat."
           }
         },
         {
@@ -68,6 +69,22 @@
           "acceptedAnswer": {
             "@type": "Answer",
             "text": "Інсталятор для Windows автоматично налаштовує ізольоване середовище Python. У налаштуваннях NoFrame можна встановити ComfyUI або вказати папку наявної інсталяції."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Чи працює на AMD, Intel, macOS або Linux?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Наразі NoFrame Studio підтримує лише Windows 10/11 (64 біти) з відеокартою NVIDIA CUDA. Відеокарти AMD та Intel, macOS і Linux поки офіційно не підтримуються."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Скільки завантажується вперше і чи працює офлайн?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Під час першого налаштування завантажуються ComfyUI та базові моделі (близько 25–30 ГБ) із підтримкою паузи, докачки та перевіркою SHA-256. Після цього генерація й редагування працюють повністю офлайн."
           }
         },
         {
@@ -94,8 +111,7 @@
             "text": "Усі інструменти NoFrame Studio безкоштовні. Вихідний код доступний за GPL-3.0. Сторонні рушії й моделі мають власні ліцензії."
           }
         }
-      ],
-      "inLanguage": "uk"
+      ]
     }
   </script>
   <link rel="icon" href="../assets/favicon.png">
@@ -174,7 +190,7 @@
           </div>
           <span class="hint"><svg viewBox="0 0 24 24"><path d="M2 12h20M7 7l-5 5 5 5m10-10 5 5-5 5"/></svg><span data-uk="Рухай повзунок" data-en="Drag to compare">Рухай повзунок</span></span>
           <span class="source" id="about">
-            <span data-uk="Оригінали створено в ImageGen і відредаговано в NoFrame Studio Beta 3." data-en="Originals created in ImageGen and edited in NoFrame Studio Beta 3.">Оригінали створено в ImageGen і відредаговано в NoFrame Studio Beta 3.</span>
+            <span data-uk="Вихідні ШІ-зображення відредаговано в NoFrame Studio Beta 3." data-en="Sample AI originals edited in NoFrame Studio Beta 3.">Вихідні ШІ-зображення відредаговано в NoFrame Studio Beta 3.</span>
             <a href="#features" data-uk="Оглянути редактор ↓" data-en="Explore the editor ↓">Оглянути редактор ↓</a>
           </span>
           <span class="sr" id="scene" aria-live="polite"></span>
@@ -204,11 +220,11 @@
         <div class="choices">
           <button aria-pressed="true" data-screen="qwen-edit">
             <strong data-uk="Генерація та редагування" data-en="Generate &amp; edit">Генерація та редагування</strong>
-            <span data-uk="Створи кадр за описом, а потім напиши, що хочеш змінити. Тут Qwen Image 2.1 перефарбував помаранчеве купе в бірюзовий колір за одним запитом без маски." data-en="Generate a scene, then describe what to change. Here, a single prompt turned the orange coupe turquoise in Qwen Image 2.1 without a mask.">Створи кадр за описом, а потім напиши, що хочеш змінити. Тут Qwen Image 2.1 перефарбував помаранчеве купе в бірюзовий колір за одним запитом без маски.</span>
+            <span data-uk="Створи кадр за описом або зміни все зображення текстом — як тут, де Qwen Image 2.1 перефарбував помаранчеве купе в бірюзовий без маски. Для точкових правок є пензель і SAM 2.1 Smart Magic Wand на CPU (0 МБ VRAM), а також черга завдань, підтримка LoRA й опційний локальний Prompt Enhancer (Qwen3-VL 4B)." data-en="Generate a scene or edit full-frame by text—like turning this orange coupe turquoise in Qwen Image 2.1 without a mask. For targeted edits, paint a mask or click once with the CPU-based SAM 2.1 Smart Magic Wand (0 VRAM). Includes a persistent queue, LoRA support, and an optional local Qwen3-VL 4B Prompt Enhancer.">Створи кадр за описом або зміни все зображення текстом — як тут, де Qwen Image 2.1 перефарбував помаранчеве купе в бірюзовий без маски. Для точкових правок є пензель і SAM 2.1 Smart Magic Wand на CPU (0 МБ VRAM), а також черга завдань, підтримка LoRA й опційний локальний Prompt Enhancer (Qwen3-VL 4B).</span>
           </button>
           <button aria-pressed="false" data-screen="studio">
             <strong>Prompt Studio</strong>
-            <span data-uk="Створи власні повзунки для промптів. У цьому прикладі Lighting Warmth змінює опис світла від холодного денного до теплого вечірнього. Функція експериментальна." data-en="Build custom prompt sliders. In this example, Lighting Warmth shifts the description from cool daylight to a warm sunset. This feature is experimental.">Створи власні повзунки для промптів. У цьому прикладі Lighting Warmth змінює опис світла від холодного денного до теплого вечірнього. Функція експериментальна.</span>
+            <span data-uk="Створюй багаторазові Prompt Pills і власні повзунки для промптів. У цьому прикладі Lighting Warmth змінює опис світла від холодного денного до теплого вечірнього. Функція експериментальна." data-en="Build reusable Prompt Pills and custom prompt sliders. In this example, Lighting Warmth shifts the description from cool daylight to a warm sunset. Experimental.">Створюй багаторазові Prompt Pills і власні повзунки для промптів. У цьому прикладі Lighting Warmth змінює опис світла від холодного денного до теплого вечірнього. Функція експериментальна.</span>
           </button>
           <button aria-pressed="false" data-screen="library">
             <strong data-uk="Бібліотека" data-en="Library">Бібліотека</strong>
@@ -263,8 +279,8 @@
         </div>
         <div class="suggestion" aria-live="polite">
           <div class="eyebrow" data-uk="Рекомендований профіль · Beta 3" data-en="Suggested profile · Beta 3">Рекомендований профіль · Beta 3</div>
-          <h3 id="profile"></h3>
-          <p id="advice"></p>
+          <h3 id="profile">Balanced Offload</h3>
+          <p id="advice" data-uk="Спробуй 768–1024 пікселі. Цей профіль використовує і відеопам’ять, і оперативну пам’ять, щоб залишити вільне місце на відеокарті." data-en="Try 768–1024 px. This profile splits the workload between VRAM and system RAM to leave space on your GPU.">Спробуй 768–1024 пікселі. Цей профіль використовує і відеопам’ять, і оперативну пам’ять, щоб залишити вільне місце на відеокарті.</p>
           <small>Settings → Performance → VRAM Profile</small>
         </div>
       </div>
@@ -300,11 +316,19 @@
       <div class="answers">
         <details>
           <summary data-uk="Як завантажити бета-версію?" data-en="How do I get the beta?">Як завантажити бета-версію?</summary>
-          <p data-uk="На сторінці GitHub Releases відкрий Assets останнього випуску й вибери NoFrameStudio-Setup-…exe. Бета-версія без цифрового підпису. Перед запуском звір SHA-256 зі значенням у SHA256SUMS.txt." data-en="Open the latest release on GitHub and choose NoFrameStudio-Setup-…exe under Assets. The beta installer is unsigned. Check its SHA-256 against SHA256SUMS.txt before running it.">На сторінці GitHub Releases відкрий Assets останнього випуску й вибери NoFrameStudio-Setup-…exe. Бета-версія без цифрового підпису. Перед запуском звір SHA-256 зі значенням у SHA256SUMS.txt.</p>
+          <p data-uk="На сторінці GitHub Releases відкрий Assets останнього випуску й вибери NoFrameStudio-Setup-…exe. Бета без цифрового підпису, тож перед запуском звір SHA-256 із SHA256SUMS.txt — або запусти студію напряму з вихідного коду через setup.bat." data-en="Open the latest release on GitHub and choose NoFrameStudio-Setup-…exe under Assets. The beta installer is unsigned, so verify its SHA-256 against SHA256SUMS.txt before running—or clone the repository and run setup.bat directly from source.">На сторінці GitHub Releases відкрий Assets останнього випуску й вибери NoFrameStudio-Setup-…exe. Бета без цифрового підпису, тож перед запуском звір SHA-256 із SHA256SUMS.txt — або запусти студію напряму з вихідного коду через setup.bat.</p>
         </details>
         <details>
           <summary data-uk="Чи потрібно встановлювати Python або ComfyUI окремо?" data-en="Do I need to install Python or ComfyUI myself?">Чи потрібно встановлювати Python або ComfyUI окремо?</summary>
           <p data-uk="Інсталятор для Windows автоматично налаштовує ізольоване середовище Python. У налаштуваннях NoFrame можна встановити ComfyUI або вказати папку наявної інсталяції." data-en="The Windows installer sets up an isolated Python environment automatically. In NoFrame settings you can install ComfyUI or point to an existing installation.">Інсталятор для Windows автоматично налаштовує ізольоване середовище Python. У налаштуваннях NoFrame можна встановити ComfyUI або вказати папку наявної інсталяції.</p>
+        </details>
+        <details>
+          <summary data-uk="Чи працює на AMD, Intel, macOS або Linux?" data-en="Does it work on AMD, Intel, macOS, or Linux?">Чи працює на AMD, Intel, macOS або Linux?</summary>
+          <p data-uk="Наразі NoFrame Studio підтримує лише Windows 10/11 (64 біти) з відеокартою NVIDIA CUDA. Відеокарти AMD та Intel, macOS і Linux поки офіційно не підтримуються." data-en="Currently NoFrame Studio supports Windows 10/11 (64-bit) with an NVIDIA CUDA GPU. AMD and Intel GPUs, macOS, and Linux are not officially supported yet.">Наразі NoFrame Studio підтримує лише Windows 10/11 (64 біти) з відеокартою NVIDIA CUDA. Відеокарти AMD та Intel, macOS і Linux поки офіційно не підтримуються.</p>
+        </details>
+        <details>
+          <summary data-uk="Скільки завантажується вперше і чи працює офлайн?" data-en="How big is the first download and does it work offline?">Скільки завантажується вперше і чи працює офлайн?</summary>
+          <p data-uk="Під час першого налаштування завантажуються ComfyUI та базові моделі (близько 25–30 ГБ) із підтримкою паузи, докачки та перевіркою SHA-256. Після цього генерація й редагування працюють повністю офлайн." data-en="First-time setup downloads ComfyUI and the base models (about 25–30 GB total) with pause/resume support and SHA-256 checks. Once downloaded, generation and editing work completely offline.">Під час першого налаштування завантажуються ComfyUI та базові моделі (близько 25–30 ГБ) із підтримкою паузи, докачки та перевіркою SHA-256. Після цього генерація й редагування працюють повністю офлайн.</p>
         </details>
         <details>
           <summary data-uk="Чи вистачить 4–6 ГБ відеопам’яті?" data-en="Can I use a GPU with 4–6 GB of VRAM?">Чи вистачить 4–6 ГБ відеопам’яті?</summary>
@@ -337,8 +361,8 @@
       <strong>NoFrame Studio · Beta 3</strong>
       <button aria-label="Закрити" data-label-en="Close" data-label="Закрити"><svg><use href="#close"/></svg></button>
     </form>
-    <video controls playsinline preload="none" aria-describedby="film-note" aria-label="Генерація зображення серфера, три приклади редагування й повернення з бібліотеки до редактора" data-label-en="Generating a surfer image, making three edits and returning to the editor from the library" data-label="Генерація зображення серфера, три приклади редагування й повернення з бібліотеки до редактора"></video>
-    <p id="film-note" data-uk="Зображення серфера згенеровано в NoFrame за 46,5 с. Три оригінали з ImageGen відредаговано в NoFrame. У трейлері скорочено час очікування й додано анімацію." data-en="NoFrame generated the surfer image in 46.5 seconds. Three ImageGen originals were edited in NoFrame. The trailer shortens the wait and adds animation.">Зображення серфера згенеровано в NoFrame за 46,5 с. Три оригінали з ImageGen відредаговано в NoFrame. У трейлері скорочено час очікування й додано анімацію.</p>
+    <video controls playsinline preload="none" poster="../assets/gallery/coast.webp" aria-describedby="film-note" aria-label="Генерація зображення серфера, три приклади редагування й повернення з бібліотеки до редактора" data-label-en="Generating a surfer image, making three edits and returning to the editor from the library" data-label="Генерація зображення серфера, три приклади редагування й повернення з бібліотеки до редактора"></video>
+    <p id="film-note" data-uk="Зображення серфера згенеровано в NoFrame за 46,5 с. Три вихідні ШІ-зображення відредаговано в NoFrame. У трейлері скорочено час очікування й додано анімацію." data-en="NoFrame generated the surfer image in 46.5 seconds. Three sample AI originals were edited in NoFrame. The trailer shortens the wait and adds animation.">Зображення серфера згенеровано в NoFrame за 46,5 с. Три вихідні ШІ-зображення відредаговано в NoFrame. У трейлері скорочено час очікування й додано анімацію.</p>
   </dialog>
   <dialog id="art" aria-labelledby="art-title">
     <form method="dialog"><button aria-label="Закрити" data-label-en="Close" data-label="Закрити"><svg><use href="#close"/></svg></button></form>
