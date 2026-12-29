@@ -113,6 +113,8 @@ nav a:hover, footer a:hover { color: var(--lime); }
 .lang-switch a[aria-current="page"]:hover {
   background: var(--lime);
   color: #10160c;
+  font-weight: 700;
+  box-shadow: 0 0 12px #c0f56a33;
 }
 .btn {
   display: inline-flex;
