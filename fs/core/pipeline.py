@@ -1041,6 +1041,19 @@ def prepare_and_submit(
             effective_unet = config.comfy_unet()
     else:
         effective_unet = config.comfy_unet()
+        if raw_model.lower() == "uc_int8" and models_manager.resolve_model_family(effective_unet).get("id") != "qwen21":
+            u_files, _ = models_manager.scan_slot_files("unet")
+            qwen_unet = next(
+                (
+                    f["name"]
+                    for f in u_files
+                    if int(f.get("size_bytes") or 0) > 0
+                    and models_manager.resolve_model_family(f["name"]).get("id") == "qwen21"
+                ),
+                None,
+            )
+            if qwen_unet:
+                effective_unet = str(qwen_unet)
     model = effective_unet
 
     comp = models_manager.resolve_family_components(effective_unet)

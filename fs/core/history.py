@@ -786,7 +786,7 @@ def scan_orphans() -> list[dict[str, Any]]:
     for _mtime, entry, st in entries:
         name = entry.name
         low = name.lower()
-        if not low.startswith("qwen_") or low.startswith("qwen_raw_"):
+        if not low.startswith(("qwen_", "flux2_", "zimage_")) or low.startswith(("qwen_raw_", "flux2_raw_", "zimage_raw_")):
             continue
         if not low.endswith((".png", ".webp", ".jpg", ".jpeg")):
             continue

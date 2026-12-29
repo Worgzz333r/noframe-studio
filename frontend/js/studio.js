@@ -682,7 +682,6 @@ async function autoSavePillDraft({ keepalive = false } = {}) {
   const method = activePillId ? 'PUT' : 'POST';
   if (keepalive) {
     if (!activePillId && pillCreateInFlight) return null;
-    if (!activePillId) pillCreateInFlight = true;
     // Page is unloading: fire-and-forget keepalive request, no response handling
     try {
       fetch(url, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload), keepalive: true }).catch(() => {});
@@ -2266,6 +2265,9 @@ export function initStudio() {
   document.getElementById('imp-json-input')?.addEventListener('input', parseImportTextarea);
 
   window.addEventListener('pagehide', () => flushStudioDrafts({ keepalive: true }));
+  window.addEventListener('pageshow', (ev) => {
+    if (ev.persisted) pillCreateInFlight = false;
+  });
   document.addEventListener('visibilitychange', () => {
     // Page stays alive on tab switch: flush normally so response binds new ids
     if (document.visibilityState === 'hidden') flushStudioDrafts();

@@ -285,6 +285,50 @@ class TestEditAndQueueAPI(unittest.TestCase):
         lines = routes_system._tail_log_lines(tail_p, max_lines=5)
         self.assertEqual(lines, [f"line {i}" for i in range(495, 500)])
 
+    def test_p2_core_helpers_config_pills_sliders_orphans_enhancer(self) -> None:
+        from fs.core import config, enhancer, history, pills, sliders
+
+        # 1. config._load() does not permanently poison cache on transient error
+        prev_cache = config._CONFIG_CACHE
+        prev_ok = config._CONFIG_LOAD_OK
+        try:
+            config._CONFIG_CACHE = None
+            with mock.patch.object(config, "_read_json_checked", return_value=({}, False)), mock.patch.object(
+                config.Path, "is_file", return_value=True
+            ):
+                self.assertEqual(config._load(), {})
+                self.assertIsNone(config._CONFIG_CACHE)
+        finally:
+            config._CONFIG_CACHE = prev_cache
+            config._CONFIG_LOAD_OK = prev_ok
+
+        # 2. Deterministic IDs for pills/sliders missing id
+        p1 = pills.sanitize([{"label": "Film", "text": "35mm grain"}])
+        p2 = pills.sanitize([{"label": "Film", "text": "35mm grain"}])
+        self.assertEqual(p1[0]["id"], p2[0]["id"])
+        s1 = sliders.sanitize([{"label": "Warmth", "min": -1, "max": 1, "step": 1, "default": 0, "steps": {"1": "warm"}}])
+        s2 = sliders.sanitize([{"label": "Warmth", "min": -1, "max": 1, "step": 1, "default": 0, "steps": {"1": "warm"}}])
+        self.assertEqual(s1[0]["id"], s2[0]["id"])
+
+        # 3. scan_orphans includes flux2_ and zimage_ while skipping *_raw_*
+        out_dir = self._tmp / "comfy_out_p2"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        for fn in ("qwen_1.png", "flux2_2.png", "zimage_3.png", "flux2_raw_4.png", "zimage_raw_5.png"):
+            (out_dir / fn).write_bytes(b"png")
+        with mock.patch.object(config, "comfy_output", return_value=str(out_dir)), mock.patch.object(
+            history, "ensure_migrated", return_value=[]
+        ):
+            found = {o["filename"] for o in history.scan_orphans()}
+        self.assertEqual(found, {"qwen_1.png", "flux2_2.png", "zimage_3.png"})
+
+        # 4. enhancer._strip_think handles stray closing </think> & loose JSON quotes
+        self.assertEqual(enhancer._strip_think("reasoning text</think>final prompt"), "final prompt")
+        parsed_p, parsed_o = enhancer._parse_enhancer_json(
+            '{"observed": "portrait", "prompt": "A sign that says "OPEN" on the door."}'
+        )
+        self.assertEqual(parsed_o, "portrait")
+        self.assertIn("OPEN", parsed_p)
+
     def test_enhance_multipart_with_mask_and_mismatch_400(self) -> None:
         img = _png_bytes((128, 128), (40, 60, 80))
         mask_ok = _png_bytes((128, 128), (255, 255, 255))

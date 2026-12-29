@@ -1093,6 +1093,7 @@ export async function handleLibraryAction(action, el, ev) {
         showToast('Select a generation first to regenerate', 'info', 2000);
         return;
       }
+      const targetId = activeDetail.id;
       const comfyCheck = await ensureComfyBackendOrPrompt({
         actionLabel: 'regenerate this image',
         confirmLabel: 'Start & Regenerate',
@@ -1110,7 +1111,7 @@ export async function handleLibraryAction(action, el, ev) {
         btn.classList.add('is-regenerating');
       }
       try {
-        const res = await apiFetch(`/api/library/${encodeURIComponent(activeDetail.id)}/regenerate`, {
+        const res = await apiFetch(`/api/library/${encodeURIComponent(targetId)}/regenerate`, {
           method: 'POST',
         });
         const pos = res?.position ?? 1;

@@ -959,6 +959,49 @@ class TestJobQueue(_SandboxMixin, unittest.TestCase):
             self.assertTrue(ok)
             self.assertFalse(any(ev == "job_error" for ev, _ in self._events))
 
+    def test_p2_recovered_job_reuses_persisted_client_id_for_ws(self) -> None:
+        job_id = "job_ws_cid"
+        sdir = self._staging / job_id
+        sdir.mkdir(parents=True, exist_ok=True)
+        persisted = {
+            "paused": False,
+            "current_job": {
+                "job_id": job_id,
+                "created_at": time.time() - 5,
+                "started_at": time.time() - 4,
+                "status": "running",
+                "params": {"final_prompt": "ws cid", "auto_enhance": False, "seed": 9},
+                "staging_dir": str(sdir),
+                "files": {"image": None, "mask": None, "ref2": None, "ref3": None},
+                "ctx": {
+                    "prompt_id": "pid_cid",
+                    "client_id": "orig-client-123",
+                    "params": {"final_prompt": "ws cid"},
+                    "seed": 9,
+                },
+            },
+            "items": [],
+        }
+        self._jobs_file.write_text(json.dumps(persisted), encoding="utf-8")
+        seen_cids: list[str | None] = []
+
+        q = self._make_queue(poll_interval=0.02)
+        with (
+            mock.patch.object(q, "_open_ws", side_effect=lambda client_id=None: (seen_cids.append(client_id) or None)),
+            mock.patch.object(comfy, "get_history", return_value={}),
+            mock.patch.object(comfy, "get_comfy_queue", return_value={"queue_running": [[0, "pid_cid"]], "queue_pending": []}),
+            mock.patch.object(
+                pipeline,
+                "check_and_finish",
+                return_value={"gen_id": "gen_cid", "seed": 9, "rec": {"prompt": "ws cid", "out": ""}},
+            ),
+            mock.patch.object(pipeline, "finalized_result", return_value=None),
+        ):
+            q.start(recover_async=False)
+            ok = self._wait_until(lambda: any(ev == "job_done" for ev, _ in self._events), timeout=4.0)
+            self.assertTrue(ok)
+        self.assertEqual(seen_cids, ["orig-client-123"])
+
     def test_enhancer_post_llm_json_pre_cancelled_aborts_immediately(self) -> None:
         from fs.core import enhancer
 

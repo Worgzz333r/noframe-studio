@@ -163,7 +163,12 @@ function close() {
   remember();
   fromWelcome = false;
   page = '';
-  modal().close();
+  const toastStack = byId('fs-toast-stack');
+  const d = modal();
+  if (toastStack && d?.contains(toastStack)) {
+    (document.fullscreenElement || document.body).appendChild(toastStack);
+  }
+  d?.close();
 }
 
 export function initWelcome(nav, apply) {

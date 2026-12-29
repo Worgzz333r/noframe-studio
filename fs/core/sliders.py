@@ -82,6 +82,9 @@ def load() -> list[dict[str, Any]]:
                     continue
                 raise
             except (json.JSONDecodeError, UnicodeDecodeError) as e:
+                if attempt == 0:
+                    time.sleep(0.05)
+                    continue
                 print(f"[SLIDERS] sliders.json unreadable ({e}) — backing up to .bak", flush=True)
                 try:
                     os.replace(SLIDERS_FILE, SLIDERS_FILE + ".bak")
@@ -120,9 +123,14 @@ def sanitize(raw: Any) -> list[dict[str, Any]]:
             continue
         sid = str(row.get("id") or "").strip()
         if not sid or sid in seen:
-            sid = new_id()
+            import hashlib
+
+            base_sid = "s" + hashlib.sha1(f"{label}\0{lo}\0{hi}\0{st}".encode("utf-8")).hexdigest()[:8]
+            sid = base_sid
+            suffix = 1
             while sid in seen:
-                sid = new_id()
+                sid = f"{base_sid}_{suffix}"
+                suffix += 1
         seen.add(sid)
         raw_default = row.get("default", vals[0])
         try:

@@ -43,6 +43,9 @@ def load() -> list[dict[str, Any]]:
                     continue
                 raise
             except (json.JSONDecodeError, UnicodeDecodeError) as e:
+                if attempt == 0:
+                    time.sleep(0.05)
+                    continue
                 print(f"[PILLS] pills.json unreadable ({e}) — backing up to .bak", flush=True)
                 try:
                     os.replace(PILLS_FILE, PILLS_FILE + ".bak")
@@ -73,9 +76,14 @@ def sanitize(raw: Any) -> list[dict[str, Any]]:
             continue
         pid = str(row.get("id") or "").strip()
         if not pid or pid in seen:
-            pid = new_id()
+            import hashlib
+
+            base_pid = "p" + hashlib.sha1(f"{label}\0{text}".encode("utf-8")).hexdigest()[:8]
+            pid = base_pid
+            suffix = 1
             while pid in seen:
-                pid = new_id()
+                pid = f"{base_pid}_{suffix}"
+                suffix += 1
         seen.add(pid)
         out.append(
             {

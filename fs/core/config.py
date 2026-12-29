@@ -149,6 +149,9 @@ def _load() -> dict[str, Any]:
     with _LOCK:
         if _CONFIG_CACHE is None:
             data, ok = _read_json_checked(APP_CONFIG_PATH)
+            if not ok and APP_CONFIG_PATH.is_file():
+                # Transient read error: do not poison cache permanently with {}
+                return {}
             _CONFIG_CACHE = data
             _CONFIG_LOAD_OK = ok
         return _CONFIG_CACHE
@@ -790,7 +793,16 @@ def load_ui_settings() -> dict[str, Any]:
 
 def save_ui_settings(patch: dict[str, Any]) -> dict[str, Any]:
     with _LOCK:
-        cur = load_ui_settings()
+        if UI_SETTINGS_V2_PATH.is_file():
+            raw, ok = _read_json_checked(UI_SETTINGS_V2_PATH)
+            if not ok:
+                raise OSError("ui_settings_v2.json is temporarily unreadable")
+        else:
+            raw = {}
+        cur = dict(DEFAULT_UI_SETTINGS)
+        for k, v in raw.items():
+            if k in DEFAULT_UI_SETTINGS:
+                cur[k] = _sanitize_ui_setting(k, v, DEFAULT_UI_SETTINGS[k])
         for k, v in patch.items():
             if k in DEFAULT_UI_SETTINGS:
                 cur[k] = _sanitize_ui_setting(k, v, cur[k])

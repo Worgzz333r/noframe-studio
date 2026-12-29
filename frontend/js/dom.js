@@ -39,7 +39,8 @@ function ensureToastStackHost() {
     toastHostBound = true;
     document.addEventListener('fullscreenchange', ensureToastStackHost);
   }
-  const targetParent = document.fullscreenElement || document.body;
+  const setupDlg = document.getElementById('setup-dialog');
+  const targetParent = document.fullscreenElement || (setupDlg?.open ? setupDlg : document.body);
   if (targetParent && stack.parentElement !== targetParent) {
     targetParent.appendChild(stack);
   }
@@ -291,10 +292,7 @@ export function showConfirmModal({
     confirmScrollLocked = true;
     lockPageScroll();
   }
-  setTimeout(() => {
-    if (!isConfirmModalOpen()) return;
-    (danger ? cancelBtn : okBtn)?.focus();
-  }, 20);
+  (danger ? cancelBtn : okBtn)?.focus();
 
   return new Promise((resolve) => {
     activeConfirmResolver = resolve;

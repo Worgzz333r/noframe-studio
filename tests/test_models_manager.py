@@ -3861,4 +3861,54 @@ class TestModelsManager(unittest.TestCase):
             with self.assertRaises(OSError):
                 models_manager._assert_resolved_host_public("nonexistent.example.invalid", 443)
 
+    def test_p2_pause_cancel_toctou_sam_active_ops_and_qwen_clip_precedence(self) -> None:
+        from fs.core import sam_wand
+
+        mgr = models_manager.ModelDownloadManager()
+        part_p = self._tmp / "cancelling.safetensors.part"
+        part_p.write_bytes(b"123456")
+        mgr._items["dl_c"] = {
+            "id": "dl_c",
+            "catalog_id": None,
+            "slot": "unet",
+            "label": "cancelling.safetensors",
+            "filename": "cancelling.safetensors",
+            "url": "https://huggingface.co/a/b/resolve/main/c.safetensors",
+            "dest_path": str(self._tmp / "cancelling.safetensors"),
+            "part_path": str(part_p),
+            "expected_sha256": "a" * 64,
+            "status": "cancelling",
+            "downloaded_bytes": 6,
+            "total_bytes": 100,
+            "pct": 6.0,
+            "speed_mbps": 0.0,
+            "eta_s": None,
+            "detail": "",
+            "error": "",
+            "activate": False,
+            "updated_at": time.time(),
+        }
+        self.assertEqual(mgr._public_rec(mgr._items["dl_c"])["expected_sha256"], "a" * 64)
+        mgr._mark_paused("dl_c", 6, 100)
+        self.assertNotIn("dl_c", mgr._items)
+        self.assertFalse(part_p.exists())
+
+        # delete_sam2_variant blocks deletion while SAM 2.1 op is active
+        prev_ops = sam_wand._active_ops
+        sam_wand._active_ops = 1
+        try:
+            with self.assertRaises(models_manager.DownloadConflictError):
+                models_manager.delete_sam2_variant("sam2.1-tiny")
+        finally:
+            sam_wand._active_ops = prev_ops
+
+        # Explicit qwen3vl_8b_int8_convrot.safetensors takes precedence over w4a8
+        te_dir = self._comfy_dir / "models" / "text_encoders"
+        te_dir.mkdir(parents=True, exist_ok=True)
+        (te_dir / "qwen3vl_8b_w4a8.safetensors").write_bytes(b"w4")
+        (te_dir / "qwen3vl_8b_int8_convrot.safetensors").write_bytes(b"i8")
+        config.save_app_config({"comfy_clip": "qwen3vl_8b_int8_convrot.safetensors"})
+        comp = models_manager.resolve_family_components("qwen-image-2.1-UC-int8_convrot.safetensors")
+        self.assertEqual(comp["clip"], "qwen3vl_8b_int8_convrot.safetensors")
+
 

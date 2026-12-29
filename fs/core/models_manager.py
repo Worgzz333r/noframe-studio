@@ -23,6 +23,7 @@ import urllib.error
 import urllib.request
 import uuid
 from collections import deque
+from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import unquote, urljoin, urlparse, urlunparse
 
@@ -456,6 +457,13 @@ def _catalog_entry_for_filename(slot_id: str, filename: str) -> dict[str, Any] |
     return None
 
 
+def _safe_file_size(path: str) -> int:
+    try:
+        return os.path.getsize(path) if path and os.path.isfile(path) else 0
+    except OSError:
+        return 0
+
+
 def _is_other_family_component(slot_id: str, filename: str, catalog_id: str | None = None) -> bool:
     """Return True if a clip/vae component belongs strictly to a non-qwen21 family."""
     if slot_id not in ("clip", "vae"):
@@ -530,9 +538,13 @@ def resolve_family_components(
     if is_qwen:
         cfg_clip = config.comfy_clip()
         cfg_vae = config.comfy_vae()
-        if cfg_clip and cfg_clip not in clip_cands and not _is_other_family_component("clip", cfg_clip):
+        if cfg_clip and not _is_other_family_component("clip", cfg_clip):
+            clip_low = os.path.basename(cfg_clip.replace("\\", "/")).lower()
+            clip_cands = [c for c in clip_cands if os.path.basename(c.replace("\\", "/")).lower() != clip_low]
             clip_cands.insert(0, cfg_clip)
-        if cfg_vae and cfg_vae not in vae_cands and not _is_other_family_component("vae", cfg_vae):
+        if cfg_vae and not _is_other_family_component("vae", cfg_vae):
+            vae_low = os.path.basename(cfg_vae.replace("\\", "/")).lower()
+            vae_cands = [c for c in vae_cands if os.path.basename(c.replace("\\", "/")).lower() != vae_low]
             vae_cands.insert(0, cfg_vae)
 
     clip_rel = _find_component("clip", clip_cands, online_clips)
@@ -2235,6 +2247,7 @@ class ModelDownloadManager:
             "eta_s": rec["eta_s"],
             "detail": rec.get("detail", ""),
             "error": rec["error"],
+            "expected_sha256": str(rec.get("expected_sha256") or ""),
             "activate": rec["activate"],
             "updated_at": rec["updated_at"],
         }
@@ -2355,12 +2368,7 @@ class ModelDownloadManager:
             dest_dir = str(config.ROOT_DIR / "models" / vdef["dir_name"])
             if not os.path.isdir(dest_dir):
                 continue
-            all_done = all(
-                os.path.isfile(os.path.join(dest_dir, rel))
-                and os.path.getsize(os.path.join(dest_dir, rel)) > 0
-                for rel, _sz in vdef["files"]
-            )
-            if all_done:
+            if sam_wand._has_model_files(Path(dest_dir)):
                 continue
 
             dl_bytes = 0
@@ -2805,11 +2813,15 @@ class ModelDownloadManager:
         skipped: list[dict[str, str]] = []
 
         with self._lock:
-            active_slots = {
-                str(rec.get("slot") or "")
-                for rec in self._items.values()
-                if rec.get("status") in ("queued", "downloading", "pausing", "cancelling")
-            }
+            active_slot_families: set[tuple[str, str]] = set()
+            for rec in self._items.values():
+                if rec.get("status") not in ("queued", "downloading", "pausing", "cancelling"):
+                    continue
+                r_slot = str(rec.get("slot") or "")
+                r_cid = str(rec.get("catalog_id") or "")
+                r_item = _CATALOG_BY_ID.get(r_cid) if r_cid else None
+                r_fam = str((r_item or {}).get("family") or ("qwen3vl_enhancer" if r_slot.startswith("llm_") else "qwen21"))
+                active_slot_families.add((r_slot, r_fam))
 
         for cid in catalog_ids:
             item = _CATALOG_BY_ID.get(cid)
@@ -2858,7 +2870,8 @@ class ModelDownloadManager:
             if self.is_dest_active(dest_path):
                 skipped.append({"catalog_id": cid, "slot": slot_id, "reason": "already_queued"})
                 continue
-            if slot_id in active_slots:
+            item_fam = str(item.get("family") or ("qwen3vl_enhancer" if slot_id.startswith("llm_") else "qwen21"))
+            if not is_optional_comfy and (slot_id, item_fam) in active_slot_families:
                 skipped.append({"catalog_id": cid, "slot": slot_id, "reason": "slot_busy"})
                 continue
 
@@ -2931,8 +2944,7 @@ class ModelDownloadManager:
         if sam2_files:
             abs_dir = os.path.abspath(dest_dir)
             targets = [os.path.join(abs_dir, rel.replace("/", os.sep)) for rel, _sz in sam2_files]
-            all_done = all(os.path.isfile(fp) and os.path.getsize(fp) > 0 for fp in targets)
-            if not all_done:
+            if not sam_wand._has_model_files(Path(abs_dir)):
                 for fp in targets:
                     if os.path.commonpath([abs_dir, fp]) == abs_dir and os.path.isfile(fp):
                         ModelDownloadManager._remove_part_file_safe(fp)
@@ -2972,7 +2984,8 @@ class ModelDownloadManager:
 
     def _finish_cancelled_or_paused(self, dl_id: str, part_path: str, cur_bytes: int, total_bytes: int) -> None:
         with self._lock:
-            is_discard = dl_id in self._discard_ids
+            rec = self._items.get(dl_id)
+            is_discard = dl_id in self._discard_ids or (rec is not None and rec.get("status") == "cancelling")
         if is_discard:
             self._finalize_cancelled(dl_id, part_path)
         else:
@@ -3048,7 +3061,20 @@ class ModelDownloadManager:
                             break
                 if not dl_id:
                     continue
-                self._download_item(dl_id)
+                try:
+                    self._download_item(dl_id)
+                except Exception as exc:
+                    _log_dl(f"Unexpected worker error for {dl_id}: {exc}")
+                    with self._lock:
+                        rec = self._items.get(dl_id)
+                        if rec and rec.get("status") not in ("done", "cancelled", "paused"):
+                            rec["status"] = "error"
+                            rec["speed_mbps"] = 0.0
+                            rec["eta_s"] = None
+                            rec["detail"] = ""
+                            rec["error"] = str(exc) or "Unexpected download error"
+                            rec["updated_at"] = time.time()
+                            self._emit(rec)
             finally:
                 _COORD.end_model_transfer()
 
@@ -4810,12 +4836,12 @@ class ModelDownloadManager:
                     return
                 except Exception as exc:
                     if cancel_ev.is_set() or self._stop_event.is_set():
-                        cur_b = os.path.getsize(part_path) if os.path.isfile(part_path) else 0
+                        cur_b = _safe_file_size(part_path)
                         self._finish_cancelled_or_paused(dl_id, part_path, cur_b, 0)
                         return
                     last_exc = exc
                     if src_idx + 1 < len(candidate_urls):
-                        cur_part_bytes = os.path.getsize(part_path) if os.path.isfile(part_path) else 0
+                        cur_part_bytes = _safe_file_size(part_path)
                         next_mirror = candidate_urls[src_idx + 1]
                         if _is_mirror_fallback_eligible(exc, cur_part_bytes) and self._probe_mirror_reachable(next_mirror):
                             continue
@@ -4824,21 +4850,19 @@ class ModelDownloadManager:
                 raise last_exc
         except Exception as exc:
             if cancel_ev.is_set() or self._stop_event.is_set():
-                cur_b = os.path.getsize(part_path) if os.path.isfile(part_path) else 0
+                cur_b = _safe_file_size(part_path)
                 self._finish_cancelled_or_paused(dl_id, part_path, cur_b, 0)
                 return
             with self._lock:
                 rec = self._items.get(dl_id)
                 if rec:
                     rec["status"] = "error"
-                    if os.path.isfile(part_path):
-                        part_sz = os.path.getsize(part_path)
-                        rec["downloaded_bytes"] = part_sz
-                        tot_b = int(rec.get("total_bytes") or 0)
-                        if tot_b > 0 and part_sz > 0:
-                            rec["pct"] = round(min(99.9, (part_sz / tot_b) * 100.0), 1)
-                    else:
-                        rec["downloaded_bytes"] = 0
+                    part_sz = _safe_file_size(part_path)
+                    rec["downloaded_bytes"] = part_sz
+                    tot_b = int(rec.get("total_bytes") or 0)
+                    if tot_b > 0 and part_sz > 0:
+                        rec["pct"] = round(min(99.9, (part_sz / tot_b) * 100.0), 1)
+                    elif part_sz <= 0:
                         rec["pct"] = 0.0
                     rec["speed_mbps"] = 0.0
                     rec["eta_s"] = None
@@ -4868,23 +4892,29 @@ class ModelDownloadManager:
             self._emit(rec)
 
     def _mark_paused(self, dl_id: str, cur_bytes: int, total_bytes: int) -> None:
+        cancel_part = ""
         with self._lock:
             rec = self._items.get(dl_id)
             if not rec:
                 return
-            rec["status"] = "paused"
-            rec["downloaded_bytes"] = cur_bytes
-            eff_total = total_bytes if total_bytes > 0 else int(rec.get("total_bytes") or 0)
-            if total_bytes > 0:
-                rec["total_bytes"] = total_bytes
-                rec["total_estimated"] = False
-            if eff_total > 0:
-                rec["pct"] = round(min(99.9, (cur_bytes / eff_total) * 100.0), 1)
-            rec["speed_mbps"] = 0.0
-            rec["eta_s"] = None
-            rec["detail"] = ""
-            rec["updated_at"] = time.time()
-            self._emit(rec)
+            if dl_id in self._discard_ids or rec.get("status") == "cancelling":
+                cancel_part = str(rec.get("part_path") or "")
+            else:
+                rec["status"] = "paused"
+                rec["downloaded_bytes"] = cur_bytes
+                eff_total = total_bytes if total_bytes > 0 else int(rec.get("total_bytes") or 0)
+                if total_bytes > 0:
+                    rec["total_bytes"] = total_bytes
+                    rec["total_estimated"] = False
+                if eff_total > 0:
+                    rec["pct"] = round(min(99.9, (cur_bytes / eff_total) * 100.0), 1)
+                rec["speed_mbps"] = 0.0
+                rec["eta_s"] = None
+                rec["detail"] = ""
+                rec["updated_at"] = time.time()
+                self._emit(rec)
+                return
+        self._finalize_cancelled(dl_id, cancel_part)
 
     def _finish_success(self, dl_id: str, slot_id: str, filename: str, activate: bool, final_bytes: int) -> None:
         slot_def = MODEL_SLOTS[slot_id]
@@ -5158,6 +5188,8 @@ def delete_sam2_variant(variant: str) -> dict[str, Any]:
                 "cancelling",
             ):
                 raise DownloadConflictError(f"{vdef['name']} is currently downloading")
+        if sam_wand._active_ops > 0:
+            raise DownloadConflictError("SAM 2.1 Magic Wand is currently in use — please wait a moment and try again")
 
         if not target_dir.is_dir():
             raise FileNotFoundError(f"SAM 2.1 variant directory not found: {key}")

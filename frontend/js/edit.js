@@ -2067,6 +2067,7 @@ export async function triggerEnhance() {
     });
   } finally {
     enhancePreparing = false;
+    if (!enhancing) syncEnhanceButtonState();
   }
   if (!llmCheck?.ready) {
     syncEnhanceButtonState();

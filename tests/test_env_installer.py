@@ -865,3 +865,48 @@ class TestEnvInstaller(unittest.TestCase):
         self.assertTrue(ok)
         self.assertEqual(dest_ref.read_bytes(), b"GOOD")
         self.assertEqual(ref_calls, [redir_url, refreshed_url])
+
+    def test_p2_blackwell_regex_cuda_release_fallback_and_urllib_404_fast_fail(self) -> None:
+        import urllib.error
+
+        # Workstation RTX 5000 Ada must NOT be classified as Blackwell cu130
+        ada = env_installer.parse_nvidia_smi_output("NVIDIA RTX 5000 Ada Generation, 32760, 572.16")
+        self.assertNotEqual(ada["recommended_torch_cuda"], "cu130")
+        b5060 = env_installer.parse_nvidia_smi_output("NVIDIA GeForce RTX 5060, 8151, 572.16")
+        self.assertEqual(b5060["recommended_torch_cuda"], "cu130")
+
+        # Prefer earlier release with CUDA over newer CPU-only release
+        releases = [
+            {
+                "tag_name": "b9001",
+                "draft": False,
+                "assets": [{"name": "llama-b9001-bin-win-cpu-x64.zip", "browser_download_url": "https://github.com/a/cpu.zip"}],
+            },
+            {
+                "tag_name": "b9000",
+                "draft": False,
+                "assets": [
+                    {"name": "llama-b9000-bin-win-cuda-12.4-x64.zip", "browser_download_url": "https://github.com/a/cuda.zip"},
+                    {"name": "cudart-llama-bin-win-cuda-12.4-x64.zip", "browser_download_url": "https://github.com/a/cudart.zip"},
+                ],
+            },
+        ]
+        tag, assets = env_installer.select_llama_release_from_list(releases, "cuda-12.4")
+        self.assertEqual(tag, "b9000")
+        self.assertEqual(len(assets), 2)
+
+        # Permanent HTTP 404 fails immediately without sleeping through retry delays
+        err_404 = urllib.error.HTTPError("https://github.com/a/missing.zip", 404, "Not Found", {}, None)
+        with (
+            mock.patch.object(env_installer._OPENER, "open", side_effect=err_404) as m_open,
+            mock.patch.object(env_installer, "_DOWNLOAD_RETRY_DELAYS", (5.0, 10.0)),
+        ):
+            with self.assertRaises(RuntimeError) as cm:
+                env_installer._download_file_resumable_urllib(
+                    "https://github.com/a/missing.zip",
+                    self._tmp / "missing.zip",
+                    lambda _d, _t: None,
+                    threading.Event(),
+                )
+            self.assertIn("404", str(cm.exception))
+            self.assertEqual(m_open.call_count, 1)

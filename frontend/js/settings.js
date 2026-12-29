@@ -54,6 +54,7 @@ let hadExplicitInitHash = false;
 
 let lastRenderedEnvSig = '';
 const serviceTransition = { comfy: null, llm: null }; // 'starting' | 'restarting' | 'stopping' | null
+const serviceTransitionSeq = { comfy: 0, llm: 0 };
 const serviceTransitionSawDown = { comfy: false, llm: false };
 
 export function setInitialUrlHadHash(flag) {
@@ -3573,9 +3574,14 @@ export async function ensureLlmSidecarOrPrompt({
 
   const prevErr = sysStatus?.service_errors?.llm || lastPreflightData?.service_errors?.llm || '';
   const prevErrSeq = Number(sysStatus?.service_error_seqs?.llm || state.system?.service_error_seqs?.llm || 0);
+  const myLlmSeq = ++serviceTransitionSeq.llm;
+  serviceTransition.llm = 'starting';
+  renderQuickSetupCard();
   try {
     await apiFetch('/api/system/service/llm/start', { method: 'POST' });
   } catch (err) {
+    if (serviceTransitionSeq.llm === myLlmSeq) serviceTransition.llm = null;
+    renderQuickSetupCard();
     if (err.status === 503) {
       showToast('Tray IPC unavailable — start LLM Sidecar manually via start_studio.bat / Settings', 'warn', 4500);
     } else {
@@ -3593,18 +3599,24 @@ export async function ensureLlmSidecarOrPrompt({
       const st = await apiFetch('/api/system/status');
       renderSystemStats(st);
       if (st?.llm_online) {
+        if (serviceTransitionSeq.llm === myLlmSeq) serviceTransition.llm = null;
+        renderQuickSetupCard();
         showToast('LLM Sidecar is online', 'ok', 2000);
         return { ready: true, started: true };
       }
       const svcErr = st?.service_errors?.llm || '';
       const curErrSeq = Number(st?.service_error_seqs?.llm || 0);
       if (svcErr && (curErrSeq > prevErrSeq || (curErrSeq === 0 && svcErr !== prevErr))) {
+        if (serviceTransitionSeq.llm === myLlmSeq) serviceTransition.llm = null;
+        renderQuickSetupCard();
         showToast(`LLM Sidecar failed to start: ${svcErr}`, 'err', 5000);
         return { ready: false, error: svcErr };
       }
     } catch (_) {}
   }
 
+  if (serviceTransitionSeq.llm === myLlmSeq) serviceTransition.llm = null;
+  renderQuickSetupCard();
   showToast('LLM Sidecar did not come online within 60s — check Settings → Advanced → Open Logs', 'err', 5000);
   return { ready: false, error: 'timeout' };
 }
@@ -3729,6 +3741,7 @@ async function handleServiceAction(svc, action) {
   const label = svc === 'comfy' ? 'ComfyUI' : 'LLM Sidecar';
   const prevErr = state.system?.service_errors?.[svc] || lastPreflightData?.service_errors?.[svc] || '';
   const prevErrSeq = Number(state.system?.service_error_seqs?.[svc] || 0);
+  const mySeq = ++serviceTransitionSeq[svc];
   serviceTransition[svc] = action === 'restart' ? 'restarting' : action === 'start' ? 'starting' : 'stopping';
   serviceTransitionSawDown[svc] = false;
   if (state.system) renderSystemStats({ ...state.system });
@@ -3747,14 +3760,18 @@ async function handleServiceAction(svc, action) {
     } else {
       showToast(`${label}: stop requested via tray`, 'ok', 2200);
       setTimeout(async () => {
-        serviceTransition[svc] = null;
+        if (serviceTransitionSeq[svc] === mySeq) {
+          serviceTransition[svc] = null;
+        }
         await refreshSystemStatusOnly().catch(() => {});
         renderQuickSetupCard();
         loadPreflight({ autoExpandOnIssue: false });
       }, 1500);
     }
   } catch (err) {
-    serviceTransition[svc] = null;
+    if (serviceTransitionSeq[svc] === mySeq) {
+      serviceTransition[svc] = null;
+    }
     if (state.system) renderSystemStats({ ...state.system });
     renderQuickSetupCard();
     if (err.status === 503) {
@@ -4384,7 +4401,13 @@ export async function handleSettingsAction(action, el, ev) {
               method: 'POST',
               json: old.catalog_id
                 ? { catalog_id: old.catalog_id, activate: old.activate }
-                : { custom_url: old.url, slot: old.slot, filename: old.filename, activate: old.activate },
+                : {
+                    custom_url: old.url,
+                    slot: old.slot,
+                    filename: old.filename,
+                    sha256: old.expected_sha256 || undefined,
+                    activate: old.activate,
+                  },
             });
         if (res?.download) {
           if (dlId && res.download.id !== dlId) downloadsMap.delete(dlId);

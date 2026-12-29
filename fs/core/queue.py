@@ -860,9 +860,9 @@ class JobQueue:
                 print(f"[QUEUE worker error] {exc}", flush=True)
                 time.sleep(0.5)
 
-    def _open_ws(self) -> Any:
+    def _open_ws(self, client_id: str | None = None) -> Any:
         try:
-            url = comfy.comfy_ws_url(self.client_id)
+            url = comfy.comfy_ws_url(client_id or self.client_id)
             ws = self._ws_factory(url, 2.0)
             with self._lock:
                 self._active_ws = ws
@@ -928,6 +928,7 @@ class JobQueue:
                             self._batch_prompts.pop(next(iter(self._batch_prompts)))
                 # Total generation time (Preparing/Enhance/Submit/Sampling) for the history record
                 ctx["job_id"] = job["job_id"]
+                ctx["client_id"] = self.client_id
                 ctx["generation_started_at"] = job.get("started_at") or time.time()
                 aborted_mid_submit = False
                 with self._lock:
@@ -948,7 +949,7 @@ class JobQueue:
                     ctx["generation_started_at"] = now_ts
                     job["started_at"] = now_ts
                 self._emit("queue_state", self.snapshot())
-                ws = self._open_ws()
+                ws = self._open_ws(client_id=str(ctx.get("client_id") or "") or None)
 
             result = self._monitor_until_done(ctx, ws, was_recovered=was_recovered, job_id=str(job["job_id"]))
             if result is None:
@@ -1189,8 +1190,15 @@ class JobQueue:
                     except pipeline.JobInterruptedError:
                         raise
                     except Exception as exc:
+                        reason = getattr(exc, "reason", None)
+                        is_timeout = (
+                            isinstance(exc, TimeoutError)
+                            or isinstance(reason, TimeoutError)
+                            or "timed out" in str(exc).lower()
+                        )
                         is_stop_conn_err = (
-                            isinstance(exc, (urllib.error.URLError, ConnectionRefusedError, ConnectionResetError))
+                            not is_timeout
+                            and isinstance(exc, (urllib.error.URLError, ConnectionRefusedError, ConnectionResetError))
                             and not isinstance(exc, urllib.error.HTTPError)
                         )
                         if is_stop_conn_err:

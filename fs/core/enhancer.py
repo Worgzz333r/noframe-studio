@@ -250,6 +250,8 @@ def _extract_choice_content(out: Any) -> str:
 def _strip_think(text: str) -> str:
     cleaned = re.sub(r"<think>.*?</think>", "", text, flags=re.S)
     cleaned = re.sub(r"<think>.*$", "", cleaned, flags=re.S)
+    if "</think>" in cleaned:
+        cleaned = cleaned.split("</think>", 1)[1]
     return cleaned.strip()
 
 
@@ -833,6 +835,11 @@ def _parse_enhancer_json(raw_text: str) -> tuple[str, str]:
                 r'"(?:prompt|rewritten_prompt)"\s*:\s*"((?:\\.|[^"\\])*)"',
                 r'"(?:prompt|rewritten_prompt)"\s*:\s*"((?:\\.|[^"\\])+)$',
             )
+            m_loose = re.search(r'"(?:prompt|rewritten_prompt)"\s*:\s*"(.*)"\s*\}\s*$', text, flags=re.S)
+            if m_loose:
+                loose_val = m_loose.group(1).replace('\\"', '"').replace("\\n", " ").strip()
+                if len(loose_val) > len(val):
+                    val = loose_val
             if val:
                 return val, obs
         return "", ""

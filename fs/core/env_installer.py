@@ -218,7 +218,7 @@ def parse_nvidia_smi_output(raw: str) -> dict[str, Any]:
         }
 
     vram_mb, name, driver_ver, driver_major = best
-    is_blackwell = bool(re.search(r"\bRTX\s*50\d\d\b", name, re.I))
+    is_blackwell = bool(re.search(r"\bRTX\s*50(?:[5-9]0|90D)\b", name, re.I))
     if is_blackwell or driver_major >= 580:
         torch_cuda = "cu130"
     elif driver_major >= 570:
@@ -728,6 +728,8 @@ def _download_file_resumable_urllib(
                 part_path.unlink(missing_ok=True)
                 last_err = exc
                 continue
+            if code not in _RETRYABLE_HTTP_CODES:
+                raise RuntimeError(f"Download failed (HTTP {code}): {exc.reason}") from exc
             last_err = exc
         except (http.client.HTTPException, urllib.error.URLError, TimeoutError, OSError) as exc:
             last_err = exc
@@ -879,7 +881,12 @@ def _safe_asset_filename(name: str) -> str:
     return cleaned
 
 
-def select_llama_release_assets(assets: list[dict[str, Any]], backend: str) -> list[dict[str, Any]]:
+def select_llama_release_assets(
+    assets: list[dict[str, Any]],
+    backend: str,
+    *,
+    allow_cpu_fallback: bool = True,
+) -> list[dict[str, Any]]:
     """Select llama.cpp Windows x64 archive(s) from GitHub release assets."""
     valid = []
     for a in assets or []:
@@ -916,6 +923,8 @@ def select_llama_release_assets(assets: list[dict[str, Any]], backend: str) -> l
             if cudart is None:
                 cudart = _find(r"^cudart-llama-bin-win-cuda-12\.\d+-x64\.zip$")
             return [main, cudart] if cudart is not None else [main]
+        if not allow_cpu_fallback:
+            return []
 
     cpu = _find(r"^llama-.*-bin-win-cpu-x64\.zip$") or _find(r"^llama-.*-bin-win-avx2-x64\.zip$")
     return [cpu] if cpu is not None else []
@@ -925,10 +934,19 @@ def select_llama_release_from_list(
     releases: list[dict[str, Any]], backend: str
 ) -> tuple[str, list[dict[str, Any]]]:
     """Find the first non-draft release (including prereleases) with matching Windows x64 llama.cpp assets."""
+    be = (backend or "cpu").strip().lower()
+    if be.startswith("cuda"):
+        for rel in releases or []:
+            if not isinstance(rel, dict) or rel.get("draft"):
+                continue
+            assets = select_llama_release_assets(rel.get("assets") or [], backend, allow_cpu_fallback=False)
+            if assets:
+                tag = str(rel.get("tag_name") or "").strip()
+                return tag, assets
     for rel in releases or []:
         if not isinstance(rel, dict) or rel.get("draft"):
             continue
-        assets = select_llama_release_assets(rel.get("assets") or [], backend)
+        assets = select_llama_release_assets(rel.get("assets") or [], backend, allow_cpu_fallback=True)
         if assets:
             tag = str(rel.get("tag_name") or "").strip()
             return tag, assets
@@ -957,8 +975,11 @@ def inspect_comfy_folder(raw: str) -> dict[str, Any]:
     if path == path.parent or (path.exists() and not path.is_dir()):
         raise ValueError("Choose a dedicated ComfyUI folder")
     ancestor = next(p for p in (path, *path.parents) if p.exists())
-    if not os.access(ancestor, os.W_OK):
-        raise ValueError("Choose a writable folder")
+    try:
+        with tempfile.TemporaryFile(dir=str(ancestor)):
+            pass
+    except OSError as exc:
+        raise ValueError("Choose a writable folder") from exc
     nodes = path / "comfy_extras" / "nodes_qwen.py"
     source = nodes.read_text("utf-8", errors="ignore") if nodes.is_file() else ""
     python = config.resolve_comfy_python(
@@ -1676,14 +1697,17 @@ class EnvInstaller:
                     raise RuntimeError("llama-server.exe was not found after extracting llama.cpp archive")
 
                 dest.mkdir(parents=True, exist_ok=True)
-                # Remove stale backend DLLs before copying so CUDA->CPU switches never load mismatched DLLs.
+                shutil.copytree(staging_dir, dest, dirs_exist_ok=True)
+                # Remove stale backend DLLs not present in the new staging dir so CUDA->CPU switches stay clean.
+                new_names = {p.name.lower() for p in staging_dir.iterdir() if p.is_file()}
                 for pat in ("ggml-*.dll", "cudart64_*.dll", "cublas*.dll", "llama.dll"):
                     for old_dll in dest.glob(pat):
+                        if old_dll.name.lower() in new_names:
+                            continue
                         try:
                             old_dll.unlink(missing_ok=True)
                         except OSError:
                             pass
-                shutil.copytree(staging_dir, dest, dirs_exist_ok=True)
             finally:
                 shutil.rmtree(staging_dir, ignore_errors=True)
 

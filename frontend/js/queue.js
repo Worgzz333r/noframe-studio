@@ -240,6 +240,7 @@ async function togglePause() {
 
 async function stopCurrent(fromPill = false) {
   if (!state.queue?.running) return;
+  const targetJobId = state.queue?.current_job?.job_id || '';
   if (fromPill) {
     const ok = await showConfirmModal({
       title: 'Stop current generation?',
@@ -260,6 +261,11 @@ async function stopCurrent(fromPill = false) {
     return;
   }
   resetArmedStopCurrent();
+  const curJobId = state.queue?.current_job?.job_id || '';
+  if (targetJobId && curJobId && curJobId !== targetJobId) {
+    showToast('Previous generation already finished', 'info', 2000);
+    return;
+  }
   try {
     const res = await apiFetch('/api/queue/stop-current', { method: 'POST' });
     if (res?.queue) {

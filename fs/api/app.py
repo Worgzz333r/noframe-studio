@@ -79,10 +79,11 @@ def _broadcast_on_loop(event_type: str, payload: dict[str, Any]) -> None:
         except asyncio.QueueFull:
             # Force slow/backgrounded client to disconnect and reconnect cleanly instead of becoming a zombie
             dead.append(q)
-            try:
-                q.get_nowait()
-            except asyncio.QueueEmpty:
-                pass
+            while True:
+                try:
+                    q.get_nowait()
+                except asyncio.QueueEmpty:
+                    break
             try:
                 q.put_nowait(None)
             except asyncio.QueueFull:
@@ -193,7 +194,7 @@ def serve_favicon():
 
 
 @app.get("/api/health")
-def api_health():
+async def api_health():
     return {"status": "ok", "app": "noframe_studio", "version": APP_VERSION, "build_id": BUILD_ID}
 
 

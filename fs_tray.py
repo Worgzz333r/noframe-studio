@@ -447,6 +447,7 @@ def _kill_stale_tray_instances() -> None:
     try:
         import psutil
         skip_pids = {os.getpid(), os.getppid()}
+        app_dir_norm = os.path.normcase(os.path.abspath(APP_DIR))
         for p in psutil.process_iter(["pid", "name", "cmdline"]):
             try:
                 if p.pid in skip_pids:
@@ -455,7 +456,14 @@ def _kill_stale_tray_instances() -> None:
                 cmdline = p.info.get("cmdline") or []
                 cmd_str = " ".join(cmdline).lower()
                 if ("python" in name or "pythonw" in name) and "fs_tray.py" in cmd_str:
-                    p.kill()
+                    same_dir = any(app_dir_norm in os.path.normcase(a) for a in cmdline)
+                    if not same_dir:
+                        try:
+                            same_dir = os.path.normcase(os.path.abspath(p.cwd())) == app_dir_norm
+                        except Exception:
+                            same_dir = False
+                    if same_dir:
+                        p.kill()
             except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
                 pass
     except Exception:
@@ -2285,8 +2293,11 @@ if __name__ == "__main__":
             sys.exit(0)
 
         # 2. Якщо UI не працює (наприклад, сервіси зупинені у треї) — будимо трей через IPC
-        if _try_activate_existing_instance(open_browser=not from_bat):
-            sys.exit(0)
+        for _act_try in range(8):
+            if _try_activate_existing_instance(open_browser=not from_bat):
+                sys.exit(0)
+            if _act_try < 7:
+                time.sleep(0.25)
 
         # 3. Якщо і UI не відповідає, і трей не відповідає на IPC (реальне зависання процесу)
         if os.environ.get("FS_NO_POPUP") == "1":
