@@ -115,8 +115,8 @@
     }
   </script>
   <link rel="icon" href="../assets/favicon.png">
-  <link rel="stylesheet" href="../style.css?v=2">
-  <script src="../site.js?v=2" defer></script>
+  <link rel="stylesheet" href="../style.css?v=3">
+  <script src="../site.js?v=3" defer></script>
 </head>
 <body id="top">
   <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -149,7 +149,7 @@
           <a href="../" lang="en" data-lang="en">EN</a>
           <a href="./" lang="uk" data-lang="uk" aria-current="page">UA</a>
         </div>
-        <a href="https://github.com/Worgzz333r/noframe-studio/releases" class="btn small"><svg><use href="#down"/></svg><span data-uk="Завантажити" data-en="Download">Завантажити</span></a>
+        <a href="https://github.com/Worgzz333r/noframe-studio/releases" target="_blank" rel="noopener" class="btn small"><svg><use href="#down"/></svg><span data-uk="Завантажити" data-en="Download">Завантажити</span></a>
         <button class="menu" aria-controls="nav" aria-expanded="false" aria-label="Меню" data-label-en="Menu" data-label="Меню"><svg viewBox="0 0 24 24"><path d="M2 7h20M2 17h20"/></svg></button>
       </div>
     </div>
@@ -160,18 +160,19 @@
       <div class="intro">
         <div class="eyebrow"><i></i><span data-uk="Локальна ШІ-студія для зображень" data-en="Local AI image studio">Локальна ШІ-студія для зображень</span></div>
         <h1><span data-uk="Твори вільно." data-en="Create freely.">Твори вільно.</span><br><em data-uk="На своєму ПК." data-en="Edit locally.">На своєму ПК.</em></h1>
-        <p data-uk="Створюй зображення за описом і редагуй окремі деталі за допомогою ШІ. Усе працює на твоїй відеокарті." data-en="Generate images from text and edit selected areas with AI, right on your own GPU.">Створюй зображення за описом і редагуй окремі деталі за допомогою ШІ. Усе працює на твоїй відеокарті.</p>
+        <p data-uk="Зручна десктоп-студія поверх ComfyUI — без спагеті з нодів. Описуй правки простими словами з локальним Qwen3-VL покращувачем, виділяй об’єкти в один клік і працюй на відеокартах NVIDIA від 4 до 16+ ГБ." data-en="A clean desktop studio on top of ComfyUI—no node spaghetti. Describe edits in plain words with the local Qwen3-VL enhancer, mask objects in one click, and run smoothly on 4–16+ GB NVIDIA GPUs.">Зручна десктоп-студія поверх ComfyUI — без спагеті з нодів. Описуй правки простими словами з локальним Qwen3-VL покращувачем, виділяй об’єкти в один клік і працюй на відеокартах NVIDIA від 4 до 16+ ГБ.</p>
         <div class="actions">
-          <a class="btn primary" href="https://github.com/Worgzz333r/noframe-studio/releases"><svg><use href="#win"/></svg><span data-uk="Завантажити для Windows" data-en="Download for Windows">Завантажити для Windows</span></a>
-          <a class="btn" href="https://github.com/Worgzz333r/noframe-studio"><svg><use href="#git"/></svg>GitHub<svg class="external"><use href="#external"/></svg></a>
+          <a class="btn primary" href="https://github.com/Worgzz333r/noframe-studio/releases" target="_blank" rel="noopener"><svg><use href="#win"/></svg><span data-uk="Завантажити для Windows" data-en="Download for Windows">Завантажити для Windows</span></a>
+          <button class="btn trailer-btn" type="button" data-open-film aria-haspopup="dialog"><svg><use href="#play"/></svg><span data-uk="Трейлер · 0:29" data-en="Trailer · 0:29">Трейлер · 0:29</span></button>
+          <a class="btn" href="https://github.com/Worgzz333r/noframe-studio" target="_blank" rel="noopener"><svg><use href="#git"/></svg>GitHub<svg class="external"><use href="#external"/></svg></a>
         </div>
         <div class="compat"><span data-uk="Windows 10/11 (64 біти)" data-en="Windows 10/11 (64-bit)">Windows 10/11 (64 біти)</span><b>·</b><span data-uk="Потрібна NVIDIA CUDA" data-en="NVIDIA GPU required">Потрібна NVIDIA CUDA</span></div>
       </div>
 
       <figure class="demo">
         <div class="comparison">
-          <img id="after" src="../assets/portrait-noframe.webp" fetchpriority="high" alt="">
-          <img id="before" src="../assets/portrait-after.webp" fetchpriority="high" alt="">
+          <img id="after" src="../assets/portrait-noframe.webp" fetchpriority="high" alt="Edited image in NoFrame Studio">
+          <img id="before" src="../assets/portrait-after.webp" fetchpriority="high" alt="Original image before NoFrame Studio edit">
           <span class="tag left" data-uk="Оригінал" data-en="Original">Оригінал</span>
           <span class="tag right" data-uk="Після NoFrame" data-en="NoFrame edit">Після NoFrame</span>
           <input type="range" min="0" max="100" value="38" aria-label="Порівняти оригінал і результат NoFrame" data-label-en="Compare original and NoFrame edit" data-label="Порівняти оригінал і результат NoFrame" aria-describedby="about scene">
@@ -200,13 +201,36 @@
       <li><svg><use href="#code"/></svg><div><strong data-uk="Відкритий код" data-en="Open source">Відкритий код</strong><span data-uk="Безкоштовно за GPL-3.0" data-en="Free under GPL-3.0">Безкоштовно за GPL-3.0</span></div></li>
     </ul>
 
+    <section class="section" id="why">
+      <div class="eyebrow" data-uk="Чому NoFrame" data-en="Why NoFrame">Чому NoFrame</div>
+      <h2 data-uk="Потужність ComfyUI для щоденної роботи" data-en="ComfyUI power, built for everyday editing">Потужність ComfyUI для щоденної роботи</h2>
+      <div class="why-grid">
+        <article class="why-card">
+          <h3 data-uk="Без графа нодів" data-en="No node graphs">Без графа нодів</h3>
+          <p data-uk="Без сотень дротів і ручних нодів. Відкрий фото, напиши що змінити й отримай результат у чистому робочому просторі." data-en="Skip wiring complex workflows. Open an image, write what to change, and get results in a clean desktop workspace.">Без сотень дротів і ручних нодів. Відкрий фото, напиши що змінити й отримай результат у чистому робочому просторі.</p>
+        </article>
+        <article class="why-card">
+          <h3 data-uk="Розумний Prompt Enhancer" data-en="Smart local Prompt Enhancer">Розумний Prompt Enhancer</h3>
+          <p data-uk="Напиши коротку фразу навіть українською — локальна модель Qwen3-VL 4B бачить твоє фото й маску і збирає точний промпт." data-en="Write a short instruction in English or Ukrainian—local Qwen3-VL 4B sees your image and mask and turns it into a detailed prompt.">Напиши коротку фразу навіть українською — локальна модель Qwen3-VL 4B бачить твоє фото й маску і збирає точний промпт.</p>
+        </article>
+        <article class="why-card">
+          <h3 data-uk="Маска SAM 2.1 в 1 клік (0 VRAM)" data-en="1-click SAM 2.1 masking (0 VRAM)">Маска SAM 2.1 в 1 клік (0 VRAM)</h3>
+          <p data-uk="Виділяй об’єкти Smart Magic Wand або пензлем. SAM 2.1 працює повністю на CPU і не забирає відеопам’ять у генерації." data-en="Select objects with Smart Magic Wand or paint masks manually. SAM 2.1 runs strictly on CPU so your GPU stays free for generation.">Виділяй об’єкти Smart Magic Wand або пензлем. SAM 2.1 працює повністю на CPU і не забирає відеопам’ять у генерації.</p>
+        </article>
+        <article class="why-card">
+          <h3 data-uk="Оптимізовано під 4–16+ ГБ GPU" data-en="Tuned for 4–16+ GB GPUs">Оптимізовано під 4–16+ ГБ GPU</h3>
+          <p data-uk="Чотири готові профілі VRAM, встановлення ComfyUI та моделей в один клік із паузою, докачкою й перевіркою SHA-256." data-en="Four ready-made VRAM profiles, 1-click ComfyUI &amp;amp; model setup with pause/resume, and SHA-256 verification out of the box.">Чотири готові профілі VRAM, встановлення ComfyUI та моделей в один клік із паузою, докачкою й перевіркою SHA-256.</p>
+        </article>
+      </div>
+    </section>
+
     <section id="features" class="section">
       <div class="section-head">
         <div>
           <div class="eyebrow" data-uk="Можливості" data-en="Features">Можливості</div>
           <h2 data-uk="Усередині NoFrame Studio" data-en="Inside NoFrame Studio">Усередині NoFrame Studio</h2>
         </div>
-        <button class="watch" aria-haspopup="dialog">
+        <button class="watch" type="button" data-open-film aria-haspopup="dialog">
           <span class="film-thumb"><img src="../assets/gallery/coast.webp" loading="lazy" alt=""><img src="../assets/gallery/turquoise.webp" loading="lazy" alt=""><svg><use href="#play"/></svg></span>
           <span><strong data-uk="Дивитися трейлер" data-en="Watch trailer">Дивитися трейлер</strong><small data-uk="0:29 · Зі звуком" data-en="0:29 · Sound on">0:29 · Зі звуком</small></span>
         </button>
@@ -227,7 +251,7 @@
           </button>
         </div>
         <button class="screen" aria-label="Збільшити знімок екрана" data-label-en="Enlarge screenshot" data-label="Збільшити знімок екрана">
-          <img loading="lazy" src="../assets/qwen-edit.png" alt="NoFrame Studio — Qwen Edit">
+          <img loading="lazy" src="../assets/qwen-edit.webp" alt="NoFrame Studio — Qwen Edit">
           <svg><use href="#expand"/></svg>
         </button>
       </div>
@@ -271,11 +295,21 @@
             <button aria-pressed="false" data-uk="12 ГБ" data-en="12 GB">12 ГБ</button>
             <button aria-pressed="false" data-uk="16+ ГБ" data-en="16+ GB">16+ ГБ</button>
           </div>
+          <div class="detect-row">
+            <button type="button" id="detect-gpu" class="btn small"><svg><use href="#cpu"/></svg><span data-uk="Визначити мою відеокарту" data-en="Detect my GPU">Визначити мою відеокарту</span></button>
+            <span id="gpu-detect-msg" class="detect-msg" aria-live="polite"></span>
+          </div>
         </div>
         <div class="suggestion" aria-live="polite">
           <div class="eyebrow" data-uk="Рекомендований профіль · Beta 3" data-en="Suggested profile · Beta 3">Рекомендований профіль · Beta 3</div>
           <h3 id="profile">Balanced Offload</h3>
           <p id="advice" data-uk="Спробуй 768–1024 пікселі. Цей профіль використовує і відеопам’ять, і оперативну пам’ять, щоб залишити вільне місце на відеокарті." data-en="Try 768–1024 px. This profile splits the workload between VRAM and system RAM to leave space on your GPU.">Спробуй 768–1024 пікселі. Цей профіль використовує і відеопам’ять, і оперативну пам’ять, щоб залишити вільне місце на відеокарті.</p>
+          <dl class="gpu-specs">
+            <div><dt data-uk="Роздільність" data-en="Resolution">Роздільність</dt><dd id="spec-res" data-uk="768–1024 пікс." data-en="768–1024 px">768–1024 пікс.</dd></div>
+            <div><dt data-uk="Оперативна пам’ять" data-en="System RAM">Оперативна пам’ять</dt><dd id="spec-ram" data-uk="16 ГБ+ (32 ГБ комфортно)" data-en="16 GB+ (32 GB helpful)">16 ГБ+ (32 ГБ комфортно)</dd></div>
+            <div><dt>Prompt Enhancer</dt><dd id="spec-llm" data-uk="Гібрид GPU + RAM" data-en="Hybrid GPU + RAM">Гібрид GPU + RAM</dd></div>
+            <div><dt>SAM 2.1 Wand</dt><dd id="spec-sam" data-uk="CPU · 0 МБ VRAM" data-en="CPU · 0 MB VRAM">CPU · 0 МБ VRAM</dd></div>
+          </dl>
           <small>Settings → Performance → VRAM Profile</small>
         </div>
       </div>
@@ -287,7 +321,7 @@
       <ol class="steps">
         <li><h3 data-uk="Встанови NoFrame" data-en="Install NoFrame">Встанови NoFrame</h3>
           <p data-uk="Відкрий Assets у потрібному випуску на GitHub. Завантаж інсталятор .exe та SHA256SUMS.txt. Бета без цифрового підпису, тож звір контрольну суму перед запуском." data-en="Open Assets on the GitHub release. Download the .exe installer and SHA256SUMS.txt. The beta is unsigned, so check the file hash before running it.">Відкрий Assets у потрібному випуску на GitHub. Завантаж інсталятор .exe та SHA256SUMS.txt. Бета без цифрового підпису, тож звір контрольну суму перед запуском.</p>
-          <a class="text-link" href="https://github.com/Worgzz333r/noframe-studio/releases">GitHub Releases <svg><use href="#external"/></svg></a>
+          <a class="text-link" href="https://github.com/Worgzz333r/noframe-studio/releases" target="_blank" rel="noopener">GitHub Releases <svg><use href="#external"/></svg></a>
         </li>
         <li><h3 data-uk="Підключи ComfyUI" data-en="Connect ComfyUI">Підключи ComfyUI</h3>
           <p data-uk="У вікні Welcome встанови ComfyUI або вибери його папку на диску. Ці параметри також є у Settings → Engines." data-en="Use Welcome to install ComfyUI or select its folder if you already have it. You can also do this in Settings → Engines.">У вікні Welcome встанови ComfyUI або вибери його папку на диску. Ці параметри також є у Settings → Engines.</p>
@@ -300,7 +334,7 @@
           <a class="text-link" href="#gallery" data-uk="Вибрати промпт ↑" data-en="Pick a prompt ↑">Вибрати промпт ↑</a>
         </li>
       </ol>
-      <a class="text-link" href="https://github.com/Worgzz333r/noframe-studio/blob/main/INSTALL.md"><span data-uk="Повна інструкція зі встановлення" data-en="Full installation guide">Повна інструкція зі встановлення</span><svg><use href="#external"/></svg></a>
+      <a class="text-link" href="https://github.com/Worgzz333r/noframe-studio/blob/main/INSTALL.md" target="_blank" rel="noopener"><span data-uk="Повна інструкція зі встановлення" data-en="Full installation guide">Повна інструкція зі встановлення</span><svg><use href="#external"/></svg></a>
     </section>
 
     <section class="section split" id="faq">
@@ -341,15 +375,15 @@
     </section>
     <section class="end">
       <h2 data-uk="Завантаж NoFrame Studio" data-en="Get NoFrame Studio">Завантаж NoFrame Studio</h2>
-      <a class="btn primary" href="https://github.com/Worgzz333r/noframe-studio/releases"><svg><use href="#win"/></svg><span data-uk="Завантажити для Windows" data-en="Download for Windows">Завантажити для Windows</span></a>
+      <a class="btn primary" href="https://github.com/Worgzz333r/noframe-studio/releases" target="_blank" rel="noopener"><svg><use href="#win"/></svg><span data-uk="Завантажити для Windows" data-en="Download for Windows">Завантажити для Windows</span></a>
     </section>
   </main>
   <footer class="wrap">
     <a class="brand" href="#top"><img src="../assets/logo_256.png" alt="">NoFrame Studio</a>
-    <a href="https://github.com/Worgzz333r/noframe-studio">GitHub</a>
-    <a href="https://github.com/Worgzz333r/noframe-studio/releases" data-uk="Випуски" data-en="Releases">Випуски</a>
-    <a href="https://github.com/Worgzz333r/noframe-studio/issues" data-uk="Повідомити про помилку" data-en="Report a bug">Повідомити про помилку</a>
-    <a href="https://github.com/Worgzz333r/noframe-studio/blob/main/LICENSE">GPL-3.0</a>
+    <a href="https://github.com/Worgzz333r/noframe-studio" target="_blank" rel="noopener">GitHub</a>
+    <a href="https://github.com/Worgzz333r/noframe-studio/releases" target="_blank" rel="noopener" data-uk="Випуски" data-en="Releases">Випуски</a>
+    <a href="https://github.com/Worgzz333r/noframe-studio/issues" target="_blank" rel="noopener" data-uk="Повідомити про помилку" data-en="Report a bug">Повідомити про помилку</a>
+    <a href="https://github.com/Worgzz333r/noframe-studio/blob/main/LICENSE" target="_blank" rel="noopener">GPL-3.0</a>
   </footer>
   <dialog id="film" aria-label="Трейлер NoFrame Studio" data-label-en="NoFrame Studio trailer" data-label="Трейлер NoFrame Studio">
     <form method="dialog">

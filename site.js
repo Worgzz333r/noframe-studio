@@ -58,6 +58,7 @@ function changeLanguage(lang) {
   for (const item of labels) item.element.setAttribute('aria-label', item[lang]);
   metaDescription.content = local(englishDescription, 'Створюй і редагуй зображення локально у NoFrame Studio для Windows. Переглянь приклади з промптами й підбери профіль для своєї відеокарти NVIDIA.');
   showProfile();
+  renderGpuDetectMessage();
   renderGallery();
   updateDescription();
 }
@@ -73,10 +74,6 @@ if (langSwitch) {
     }
     const isHttp = location.protocol === 'http:' || location.protocol === 'https:';
     if (isHttp) {
-      if (location.hash) {
-        event.preventDefault();
-        location.href = link.getAttribute('href') + location.hash;
-      }
       return;
     }
     event.preventDefault();
@@ -140,7 +137,7 @@ choices.addEventListener('click', event => {
   const button = event.target.closest('button');
   if (!button) return;
   for (const item of choices.children) item.setAttribute('aria-pressed', String(item === button));
-  screenshot.src = assetBase + 'assets/' + button.dataset.screen + '.png';
+  screenshot.src = assetBase + 'assets/' + button.dataset.screen + '.webp';
   screenshot.alt = 'NoFrame Studio — ' + button.querySelector('strong').textContent;
 });
 screenButton.addEventListener('click', () => {
@@ -218,22 +215,38 @@ const profiles = [
   {
     name: 'Max RAM Offload',
     en: 'Start at 768 px or below. Model data moves to system RAM, so 32 GB of RAM is recommended. The optional Enhancer runs on CPU.',
-    uk: 'Почни з 768 пікселів або менше. Частина моделі завантажується в оперативну пам’ять, тому бажано мати 32 ГБ RAM. Enhancer працюватиме на процесорі.'
+    uk: 'Почни з 768 пікселів або менше. Частина моделі завантажується в оперативну пам’ять, тому бажано мати 32 ГБ RAM. Enhancer працюватиме на процесорі.',
+    res: { en: '≤768 px', uk: 'до 768 пікс.' },
+    ram: { en: '32 GB recommended', uk: 'Бажано 32 ГБ' },
+    llm: { en: 'CPU-only (auto-start off <6.5 GB)', uk: 'Лише CPU (автостарт вимк. <6.5 ГБ)' },
+    sam: { en: 'CPU · 0 MB VRAM', uk: 'CPU · 0 МБ VRAM' }
   },
   {
     name: 'Balanced Offload',
     en: 'Try 768–1024 px. This profile splits the workload between VRAM and system RAM to leave space on your GPU.',
-    uk: 'Спробуй 768–1024 пікселі. Цей профіль використовує і відеопам’ять, і оперативну пам’ять, щоб залишити вільне місце на відеокарті.'
+    uk: 'Спробуй 768–1024 пікселі. Цей профіль використовує і відеопам’ять, і оперативну пам’ять, щоб залишити вільне місце на відеокарті.',
+    res: { en: '768–1024 px', uk: '768–1024 пікс.' },
+    ram: { en: '16 GB+ (32 GB helpful)', uk: '16 ГБ+ (32 ГБ комфортно)' },
+    llm: { en: 'Hybrid GPU + RAM', uk: 'Гібрид GPU + RAM' },
+    sam: { en: 'CPU · 0 MB VRAM', uk: 'CPU · 0 МБ VRAM' }
   },
   {
     name: 'VRAM Cached',
     en: 'Try 1024–1280 px. Keeping models in VRAM can speed up repeat generations.',
-    uk: 'Спробуй 1024–1280 пікселів. Моделі залишаються у відеопам’яті, що може прискорити повторні генерації.'
+    uk: 'Спробуй 1024–1280 пікселів. Моделі залишаються у відеопам’яті, що може прискорити повторні генерації.',
+    res: { en: '1024–1280 px', uk: '1024–1280 пікс.' },
+    ram: { en: '16 GB+', uk: 'Від 16 ГБ' },
+    llm: { en: 'Mostly GPU (fast)', uk: 'Переважно GPU (швидко)' },
+    sam: { en: 'CPU · 0 MB VRAM', uk: 'CPU · 0 МБ VRAM' }
   },
   {
     name: 'Full GPU Speed',
     en: 'Try 1280–1536 px. This profile uses the GPU for both generation and the optional Enhancer.',
-    uk: 'Спробуй 1280–1536 пікселів. Цей профіль використовує відеокарту і для генерації, і для додаткового інструмента Enhancer.'
+    uk: 'Спробуй 1280–1536 пікселів. Цей профіль використовує відеокарту і для генерації, і для додаткового інструмента Enhancer.',
+    res: { en: '1280–1536 px', uk: '1280–1536 пікс.' },
+    ram: { en: '16 GB+', uk: 'Від 16 ГБ' },
+    llm: { en: '100% GPU (fastest)', uk: '100% GPU (максимум)' },
+    sam: { en: 'CPU · 0 MB VRAM', uk: 'CPU · 0 МБ VRAM' }
   }
 ];
 
@@ -258,8 +271,113 @@ function selectOption(group, index) {
 
 function showProfile() {
   const index = [...gpu.children].findIndex(button => button.getAttribute('aria-pressed') === 'true');
-  document.querySelector('#profile').textContent = profiles[index].name;
-  document.querySelector('#advice').textContent = profiles[index][currentLang];
+  const p = profiles[index];
+  document.querySelector('#profile').textContent = p.name;
+  document.querySelector('#advice').textContent = p[currentLang];
+  const specRes = document.querySelector('#spec-res');
+  if (specRes) {
+    specRes.textContent = p.res[currentLang];
+    document.querySelector('#spec-ram').textContent = p.ram[currentLang];
+    document.querySelector('#spec-llm').textContent = p.llm[currentLang];
+    document.querySelector('#spec-sam').textContent = p.sam[currentLang];
+  }
+}
+
+const detectGpuBtn = document.querySelector('#detect-gpu');
+const gpuDetectMsg = document.querySelector('#gpu-detect-msg');
+let lastGpuDetectState = null;
+
+function setGpuDetectMessage(text, tone) {
+  if (!gpuDetectMsg) return;
+  gpuDetectMsg.textContent = text;
+  gpuDetectMsg.className = 'detect-msg' + (tone ? ' ' + tone : '');
+}
+
+function getWebGLRenderer() {
+  try {
+    const canvas = document.createElement('canvas');
+    const gl = canvas.getContext('webgl2') || canvas.getContext('webgl');
+    if (!gl) return '';
+    const ext = gl.getExtension('WEBGL_debug_renderer_info');
+    if (!ext) return '';
+    return String(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) || '');
+  } catch {
+    return '';
+  }
+}
+
+function cleanGpuName(raw) {
+  const angle = raw.match(/ANGLE\s*\((?:[^,]*,\s*)?([^,(]+)/i);
+  let name = angle ? angle[1] : raw;
+  name = name.replace(/\s+Direct3D.*$/i, '').replace(/\s+vs_\d.*$/i, '').replace(/\s+OpenGL.*$/i, '').trim();
+  return name;
+}
+
+function classifyGpu(raw) {
+  const name = cleanGpuName(raw);
+  const low = raw.toLowerCase();
+  if (!raw || /swiftshader|llvmpipe|microsoft basic|subzero|generic/.test(low)) {
+    return { status: 'unknown', name };
+  }
+  if (!/nvidia|geforce|\brtx\b|\bgtx\b|quadro/.test(low)) {
+    return { status: 'non_nvidia', name };
+  }
+  const isLaptop = /laptop|max-q|\bmobile\b/.test(low);
+  if (/rtx\s*5090|rtx\s*5080|rtx\s*5070\s*ti|rtx\s*4090|rtx\s*4080|rtx\s*4070\s*ti\s*super|rtx\s*3090|rtx\s*a[456]000/.test(low)) {
+    return { status: 'ok', index: 3, name };
+  }
+  if (/rtx\s*3060\s*12\s*gb|rtx\s*3080\s*ti/.test(low) || (!isLaptop && /rtx\s*5070(?!\s*ti)|rtx\s*4070(?!\s*ti)/.test(low))) {
+    return { status: 'ok', index: 2, name };
+  }
+  if (/rtx\s*5060\s*ti|rtx\s*4060\s*ti|rtx\s*3060(?!\s*ti)/.test(low)) {
+    return { status: 'ambiguous', index: 1, name };
+  }
+  if (/rtx\s*3080(?!\s*ti)/.test(low)) {
+    return { status: 'ambiguous', index: 2, name };
+  }
+  if (/rtx\s*5060(?!\s*ti)|rtx\s*5050|rtx\s*4060(?!\s*ti)|rtx\s*3070|rtx\s*3060\s*ti|rtx\s*2080|rtx\s*2070/.test(low) || (isLaptop && /rtx\s*(?:4070|5070)(?!\s*ti)/.test(low))) {
+    return { status: 'ok', index: 1, name };
+  }
+  if (/rtx\s*4050|rtx\s*3050|rtx\s*2050|rtx\s*2060|gtx\s*1650|gtx\s*1660/.test(low)) {
+    return { status: 'ok', index: 0, name };
+  }
+  return { status: 'unknown', name };
+}
+
+function renderGpuDetectMessage() {
+  if (!lastGpuDetectState) return;
+  const { status, name } = lastGpuDetectState;
+  if (status === 'ok') {
+    setGpuDetectMessage(local(`Detected: ${name}`, `Знайдено: ${name}`), 'is-ok');
+  } else if (status === 'ambiguous') {
+    setGpuDetectMessage(
+      local(`${name} comes in multiple VRAM variants — pick your exact GB above.`, `${name} має кілька версій VRAM — перевір точний обсяг вище.`),
+      'is-warn'
+    );
+  } else if (status === 'non_nvidia') {
+    setGpuDetectMessage(
+      local(`Detected ${name}. NoFrame Studio currently requires an NVIDIA CUDA GPU.`, `Знайдено: ${name}. Наразі потрібна відеокарта NVIDIA з CUDA.`),
+      'is-warn'
+    );
+  } else {
+    setGpuDetectMessage(
+      local('Browser hid the exact GPU model — check Task Manager → Performance → GPU.', 'Браузер не передав модель GPU — перевір у Диспетчері завдань → GPU.'),
+      ''
+    );
+  }
+}
+
+if (detectGpuBtn) {
+  detectGpuBtn.addEventListener('click', () => {
+    const raw = getWebGLRenderer();
+    const res = classifyGpu(raw);
+    lastGpuDetectState = res;
+    if (typeof res.index === 'number') {
+      selectOption(gpu, res.index);
+      showProfile();
+    }
+    renderGpuDetectMessage();
+  });
 }
 
 function renderGallery() {
@@ -343,11 +461,13 @@ document.querySelector('#copy-prompt').addEventListener('click', async () => {
 
 const film = document.querySelector('#film');
 const player = film.querySelector('video');
-document.querySelector('.watch').addEventListener('click', () => {
-  player.src = assetBase + 'assets/demo-' + currentLang + '.mp4?v=15';
-  film.showModal();
-  player.play().catch(() => { /* Native controls remain available. */ });
-});
+for (const trigger of document.querySelectorAll('[data-open-film]')) {
+  trigger.addEventListener('click', () => {
+    player.src = assetBase + 'assets/demo-' + currentLang + '.mp4?v=15';
+    film.showModal();
+    player.play().catch(() => { /* Native controls remain available. */ });
+  });
+}
 film.addEventListener('close', () => player.pause());
 for (const dialog of document.querySelectorAll('dialog')) {
   dialog.addEventListener('click', event => {
