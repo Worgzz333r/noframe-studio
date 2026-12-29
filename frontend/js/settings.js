@@ -80,13 +80,6 @@ try {
   onboardingDismissed = sessionStorage.getItem('fs_onboarding_dismissed') === '1';
 } catch (_) {}
 const catalogSlotOverrides = new Map();
-
-function isSlotCatalogOpen(slotId, defaultOpen) {
-  if (catalogSlotOverrides.has(slotId)) {
-    return Boolean(catalogSlotOverrides.get(slotId));
-  }
-  return Boolean(defaultOpen);
-}
 const downloadsMap = new Map();
 const pendingRestartServices = { llm: false };
 const pendingPerfRestart = { comfy: false, llm: false };
@@ -633,17 +626,6 @@ export function renderSystemStats(stats) {
   if (prevComfyOnline !== true && stats.comfy_online === true && state.activeTab === 'settings') {
     loadPreflight({ autoExpandOnIssue: false });
   }
-}
-
-function setDropdownSelected(menuId, valAttr, labelElId, labelText) {
-  const menu = document.getElementById(menuId);
-  if (menu) {
-    menu.querySelectorAll('.select-opt').forEach((opt) => {
-      opt.classList.toggle('selected', String(opt.dataset.value) === String(valAttr));
-    });
-  }
-  const lbl = document.getElementById(labelElId);
-  if (lbl) lbl.textContent = labelText;
 }
 
 function setSegmentedSelected(containerId, valAttr) {
@@ -1573,141 +1555,6 @@ function renderCatalogItemAction(item, dl, engineReady, engineMissingTitle) {
   return `<button type="button" data-action="model-download" data-catalog-id="${esc(item.id)}"${dlDisabledAttr} class="btn btn-sm btn-primary text-xs !h-7 btn-compact">Download</button>`;
 }
 
-function renderCatalogRows(catalogItems, engineReady, engineMissingTitle) {
-  return catalogItems
-    .map((item) => {
-      const dl = findDownloadForCatalogItem(item);
-      const actionHtml = renderCatalogItemAction(item, dl, engineReady, engineMissingTitle);
-      const inlineProgressHtml = renderInlineDlProgress(item.id, dl);
-
-      if (item.slot === 'unet') {
-        const srcLabels = Array.isArray(item.source_labels) && item.source_labels.length ? item.source_labels : [];
-        const srcShort = srcLabels.map((l) => (l === 'Hugging Face' ? 'HF' : l)).join(' · ');
-        return renderFlatModelRow({
-          iconSvg: MODEL_ICONS.unet,
-          muted: !item.installed && !item.active,
-          title: item.display_name || item.name,
-          subtitle: `${item.variant || item.badge} · Generation & editing`,
-          specs: [item.precision || '', `${item.size_gb} GB`, item.vram_gb ? `${item.vram_gb} GB+ VRAM` : '', srcShort],
-          pageUrl: item.page_url,
-          actionHtml,
-          inlineProgressHtml,
-        });
-      }
-
-      const rawBadge = String(item.badge || '').trim();
-      const showBadge = rawBadge && !/^(optional|required)$/i.test(rawBadge) && !item.active;
-      const srcLabels = Array.isArray(item.source_labels) ? item.source_labels : [];
-      const srcPillsHtml = srcLabels
-        .map((l) => `<span class="fs-model-source-pill">${esc(l === 'Hugging Face' ? 'HF' : l)}</span>`)
-        .join('');
-      return `
-        <div class="fs-model-cat-row">
-          <div class="fs-model-cat-main">
-            <div class="fs-model-cat-meta">
-              <div class="fs-model-cat-top">
-                <span class="text-xs font-medium text-[var(--fs-text-hi)]">${esc(item.name)}</span>
-                ${showBadge ? `<span class="fs-model-badge">${esc(rawBadge)}</span>` : ''}
-                ${srcPillsHtml}
-                <span class="text-[10.5px] font-mono text-[var(--fs-mut)]">${esc(item.size_gb)} GB</span>
-              </div>
-              <div class="text-[11px] text-[var(--fs-mut)] mt-0.5">${esc(item.description)}</div>
-            </div>
-            <div class="flex items-center gap-1.5 shrink-0">
-              ${renderExtLink(item.page_url)}
-              ${actionHtml}
-            </div>
-          </div>
-          ${inlineProgressHtml}
-        </div>
-      `;
-    })
-    .join('');
-}
-
-function renderSlotCard(slot, catalogItems, { engineReady = true, engineMissingTitle = '', hiddenDiscoverCount = 0 } = {}) {
-  const statusCls = slot.active_exists ? 'is-ok' : slot.required ? 'is-missing' : 'is-opt';
-  const statusTxt = slot.active_exists ? 'Ready' : slot.required ? 'Missing' : 'Optional';
-
-  const files = Array.isArray(slot.files) ? slot.files : [];
-  const menuId = `select-model-slot-${slot.id}`;
-  const activeLabel = files.find((f) => f.active)?.name || slot.active || 'Select model…';
-  const dropdownOptions = files.length
-    ? files
-        .map(
-          (f) =>
-            `<div class="select-opt ${f.active ? 'selected' : ''}" data-action="model-select-local" data-slot="${esc(slot.id)}" data-value="${esc(f.name)}">${esc(f.name)} <span class="text-[10px] text-[var(--fs-mut)] font-mono">(${f.size_gb} GB)</span></div>`,
-        )
-        .join('')
-    : `<div class="px-3 py-2 text-[11px] text-[var(--fs-mut)]">No files found in ${esc(slot.primary_dir)}</div>`;
-
-  const hasDownloadInSlot = catalogItems.some((c) => {
-    const dl = findDownloadForCatalogItem(c);
-    return dl && ACTIVE_DL_STATUSES.has(dl.status);
-  });
-  const showCatalog = isSlotCatalogOpen(slot.id, !slot.active_exists || hasDownloadInSlot);
-
-  const catalogRowsHtml = renderCatalogRows(catalogItems, engineReady, engineMissingTitle);
-
-  const toggleHtml = catalogItems.length
-    ? `
-      <button type="button" data-action="model-toggle-catalog" data-slot="${esc(slot.id)}" data-open="${showCatalog ? '1' : '0'}" aria-expanded="${showCatalog ? 'true' : 'false'}" class="fs-model-cat-toggle">
-        <span>${showCatalog ? 'Hide catalog options' : `Available downloads & variants (${catalogItems.length})`}</span>
-      </button>
-    `
-    : '';
-
-  const activeFileObj = files.find((f) => f.active);
-  const activeRelName = activeFileObj?.name || '';
-  const deleteActiveBtn = slot.active_exists && activeRelName
-    ? `<button type="button" data-action="model-delete-local" data-slot="${esc(slot.id)}" data-name="${esc(activeRelName)}" class="btn btn-sm btn-secondary fs-dl-cancel-btn text-xs !h-[34px] !px-2.5 shrink-0" title="Delete active model file from disk">Delete</button>`
-    : '';
-
-  const discoverHintHtml =
-    !catalogItems.length && hiddenDiscoverCount > 0 && !slot.active_exists
-      ? `
-        <div class="flex items-center justify-between gap-2 pt-2 border-t border-[var(--fs-line-0)] text-[11px] text-[var(--fs-mut)]">
-          <span>Not installed yet — switch to Discover to download.</span>
-          ${renderDiscoverButton(`discover-slot-${slot.id}`)}
-        </div>
-      `
-      : '';
-
-  return `
-    <div class="fs-model-slot" data-slot-card="${esc(slot.id)}"${modelsView === 'discover' ? ` id="discover-slot-${esc(slot.id)}"` : ''}>
-      <div class="fs-model-slot-head">
-        <div class="fs-model-slot-title">
-          <span class="fs-model-status ${statusCls}">${esc(statusTxt)}</span>
-          <span class="text-xs font-semibold text-[var(--fs-text-hi)]">${esc(slot.label)}</span>
-          <span class="text-[10.5px] font-mono text-[var(--fs-mut)] truncate">${esc(slot.primary_dir)}</span>
-        </div>
-        <button type="button" data-action="open-folder" data-target="${esc(slot.open_target)}" class="btn btn-sm btn-secondary fs-model-dir-btn" title="Open model folder">
-          <svg class="w-3.5 h-3.5 text-[var(--fs-mut)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
-          <span>Folder</span>
-        </button>
-      </div>
-      ${slot.hint ? `<p class="text-[11px] text-[var(--fs-mut)] m-0 leading-relaxed">${esc(slot.hint)}</p>` : ''}
-
-      <div class="flex items-center gap-2">
-        <div class="custom-select flex-1 min-w-0">
-          <button type="button" class="select-btn text-xs !py-2" data-action="toggle-dropdown" data-menu="${esc(menuId)}">
-            <span class="truncate font-mono ${slot.active_exists ? 'text-[var(--fs-text-hi)]' : 'text-amber-300'}">${esc(activeLabel)}${slot.active_exists ? '' : ' (not found on disk)'}</span>
-            <svg class="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6"/></svg>
-          </button>
-          <div class="select-menu" id="${esc(menuId)}">
-            ${dropdownOptions}
-          </div>
-        </div>
-        ${deleteActiveBtn}
-      </div>
-
-      ${toggleHtml}
-      ${catalogItems.length ? `<div class="fs-model-catalog ${showCatalog ? '' : 'hidden'}">${catalogRowsHtml}</div>` : ''}
-      ${discoverHintHtml}
-    </div>
-  `;
-}
-
 function getEngineFlags() {
   const comfyJob = envJobsMap.get('comfy') || lastEnvStatus?.jobs?.comfy || null;
   const llmJob = envJobsMap.get('llm') || lastEnvStatus?.jobs?.llm || null;
@@ -1719,58 +1566,6 @@ function getEngineFlags() {
   const llmExeOk = Boolean(lastInventory?.summary?.llm_exe_ok || lastEnvStatus?.llm?.installed);
   const llmInstalling = llmJob?.status === 'running';
   return { comfyEngineOk, comfyInstalling, llmExeOk, llmInstalling };
-}
-
-function renderSamAdvancedCard(sam) {
-  const allVariants = Array.isArray(sam?.variants) ? sam.variants : [];
-  const cfgVar = sam?.configured_variant || 'auto';
-  const badgeCls = cfgVar === 'off' ? 'is-opt' : sam?.available ? 'is-ok' : 'is-opt';
-  const badgeTxt = cfgVar === 'off' ? 'Disabled' : sam?.available ? 'Ready' : 'Optional';
-
-  const modeLabels = {
-    auto: sam?.model ? `Auto · active: ${sam.model}` : 'Auto (prefer Base+)',
-    'sam2.1-base-plus': 'SAM 2.1 Base+',
-    'sam2.1-tiny': 'SAM 2.1 Tiny',
-    off: 'Off (Color Wand only)',
-  };
-  const activeModeLabel = modeLabels[cfgVar] || cfgVar;
-
-  const dropdownOpts = [
-    `<div class="select-opt ${cfgVar === 'auto' ? 'selected' : ''}" data-action="model-select-sam" data-value="auto">Auto (prefer Base+)</div>`,
-    ...allVariants
-      .filter((v) => v.installed)
-      .map(
-        (v) =>
-          `<div class="select-opt ${cfgVar === v.id ? 'selected' : ''}" data-action="model-select-sam" data-value="${esc(v.id)}">${esc(v.name)} <span class="text-[10px] text-[var(--fs-mut)] font-mono">(${v.size_mb_actual || v.size_mb} MB)</span></div>`,
-      ),
-    `<div class="select-opt ${cfgVar === 'off' ? 'selected' : ''}" data-action="model-select-sam" data-value="off">Off (Color Wand only)</div>`,
-  ].join('');
-
-  return `
-    <div class="fs-model-slot" data-slot-card="sam2">
-      <div class="fs-model-slot-head">
-        <div class="fs-model-slot-title">
-          <span class="fs-model-status ${badgeCls}">${esc(badgeTxt)}</span>
-          <span class="text-xs font-semibold text-[var(--fs-text-hi)]">Magic Wand Mode (SAM 2.1)</span>
-          <span class="text-[10.5px] font-mono text-[var(--fs-mut)] truncate">models/</span>
-        </div>
-        <button type="button" data-action="open-folder" data-target="sam2" class="btn btn-sm btn-secondary fs-model-dir-btn" title="Open SAM models folder">
-          <svg class="w-3.5 h-3.5 text-[var(--fs-mut)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
-          <span>Folder</span>
-        </button>
-      </div>
-      <p class="text-[11px] text-[var(--fs-mut)] m-0 leading-relaxed">CPU ONNX segmentation (0 MB GPU VRAM). Falls back to Color Wand when Off or uninstalled.</p>
-      <div class="custom-select">
-        <button type="button" class="select-btn text-xs !py-2" data-action="toggle-dropdown" data-menu="select-model-slot-sam2">
-          <span class="truncate font-mono ${sam?.available && cfgVar !== 'off' ? 'text-[var(--fs-text-hi)]' : 'text-[var(--fs-mut)]'}">${esc(activeModeLabel)}</span>
-          <svg class="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6"/></svg>
-        </button>
-        <div class="select-menu" id="select-model-slot-sam2">
-          ${dropdownOpts}
-        </div>
-      </div>
-    </div>
-  `;
 }
 
 function renderSamVariantAction(v, dl) {
