@@ -334,6 +334,9 @@ h3 { margin: 0; font-size: clamp(21px, 1.85vw, 28px); line-height: 1.2; letter-s
 .detect-msg { font-size: 13px; color: var(--dim); line-height: 1.45; }
 .detect-msg.is-ok { color: var(--lime); }
 .detect-msg.is-warn { color: #f5c469; }
+#detect-gpu svg { color: var(--lime); }
+.suggestion.is-empty { background: transparent; }
+.suggestion.is-empty h3 { color: var(--dim); }
 .gpu-specs { margin-top: 18px; border-top: 1px solid var(--line); }
 .gpu-specs > div { grid-template-columns: 42% 1fr; padding: 10px 0; font-size: 13.5px; gap: 10px; }
 .suggestion h3, .suggestion small, .profiles { margin-top: 18px; }

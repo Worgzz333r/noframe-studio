@@ -111,8 +111,8 @@
     }
   </script>
   <link rel="icon" href="assets/favicon.png">
-  <link rel="stylesheet" href="style.css?v=3">
-  <script src="site.js?v=3" defer></script>
+  <link rel="stylesheet" href="style.css?v=4">
+  <script src="site.js?v=4" defer></script>
 </head>
 <body id="top">
   <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -287,7 +287,7 @@
           <p data-uk="У Диспетчері завдань відкрий Продуктивність → GPU. Подивись обсяг виділеної пам’яті.">In Task Manager, open Performance → GPU and check Dedicated GPU memory.</p>
           <div class="switch profiles" role="group" aria-label="GPU memory in GB" data-label="Обсяг відеопам’яті в ГБ">
             <button aria-pressed="false" data-uk="4–6 ГБ">4–6 GB</button>
-            <button aria-pressed="true" data-uk="8 ГБ">8 GB</button>
+            <button aria-pressed="false" data-uk="8 ГБ">8 GB</button>
             <button aria-pressed="false" data-uk="12 ГБ">12 GB</button>
             <button aria-pressed="false" data-uk="16+ ГБ">16+ GB</button>
           </div>
@@ -296,17 +296,17 @@
             <span id="gpu-detect-msg" class="detect-msg" aria-live="polite"></span>
           </div>
         </div>
-        <div class="suggestion" aria-live="polite">
+        <div class="suggestion is-empty" aria-live="polite">
           <div class="eyebrow" data-uk="Рекомендований профіль · Beta 3">Suggested profile · Beta 3</div>
-          <h3 id="profile">Balanced Offload</h3>
-          <p id="advice" data-uk="Спробуй 768–1024 пікселі. Цей профіль використовує і відеопам’ять, і оперативну пам’ять, щоб залишити вільне місце на відеокарті.">Try 768–1024 px. This profile splits the workload between VRAM and system RAM to leave space on your GPU.</p>
-          <dl class="gpu-specs">
+          <h3 id="profile" data-uk="Вибери VRAM або визнач GPU">Pick your VRAM or detect GPU</h3>
+          <p id="advice" data-uk="Вибери обсяг відеопам’яті зліва або натисни «Визначити мою відеокарту», щоб побачити рекомендований профіль, роздільність і режим Prompt Enhancer.">Select your GPU memory on the left—or click Detect my GPU—to see the recommended profile, resolution, and Prompt Enhancer mode.</p>
+          <dl class="gpu-specs" id="gpu-specs" hidden>
             <div><dt data-uk="Роздільність">Resolution</dt><dd id="spec-res" data-uk="768–1024 пікс.">768–1024 px</dd></div>
             <div><dt data-uk="Оперативна пам’ять">System RAM</dt><dd id="spec-ram" data-uk="16 ГБ+ (32 ГБ комфортно)">16 GB+ (32 GB helpful)</dd></div>
             <div><dt>Prompt Enhancer</dt><dd id="spec-llm" data-uk="Гібрид GPU + RAM">Hybrid GPU + RAM</dd></div>
             <div><dt>SAM 2.1 Wand</dt><dd id="spec-sam" data-uk="CPU · 0 МБ VRAM">CPU · 0 MB VRAM</dd></div>
           </dl>
-          <small>Settings → Performance → VRAM Profile</small>
+          <small id="gpu-path" hidden>Settings → Performance → VRAM Profile</small>
         </div>
       </div>
     </section>

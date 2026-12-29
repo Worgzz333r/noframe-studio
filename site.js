@@ -271,6 +271,23 @@ function selectOption(group, index) {
 
 function showProfile() {
   const index = [...gpu.children].findIndex(button => button.getAttribute('aria-pressed') === 'true');
+  const suggestion = document.querySelector('.suggestion');
+  const specList = document.querySelector('#gpu-specs');
+  const gpuPath = document.querySelector('#gpu-path');
+  if (index < 0) {
+    if (suggestion) suggestion.classList.add('is-empty');
+    if (specList) specList.hidden = true;
+    if (gpuPath) gpuPath.hidden = true;
+    document.querySelector('#profile').textContent = local('Pick your VRAM or detect GPU', 'Вибери VRAM або визнач GPU');
+    document.querySelector('#advice').textContent = local(
+      'Select your GPU memory on the left—or click Detect my GPU—to see the recommended profile, resolution, and Prompt Enhancer mode.',
+      'Вибери обсяг відеопам’яті зліва або натисни «Визначити мою відеокарту», щоб побачити рекомендований профіль, роздільність і режим Prompt Enhancer.'
+    );
+    return;
+  }
+  if (suggestion) suggestion.classList.remove('is-empty');
+  if (specList) specList.hidden = false;
+  if (gpuPath) gpuPath.hidden = false;
   const p = profiles[index];
   document.querySelector('#profile').textContent = p.name;
   document.querySelector('#advice').textContent = p[currentLang];
