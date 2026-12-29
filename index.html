@@ -1,0 +1,365 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0a0b0b">
+  <meta name="description" content="Generate images from text and edit selected areas on your Windows PC with NoFrame Studio, a free, open-source AI image editor for NVIDIA GPUs.">
+  <meta name="robots" content="index, follow, max-image-preview:large">
+  <title>NoFrame Studio — Local AI image generation and editing</title>
+  <link rel="canonical" href="https://worgzz333r.github.io/noframe-studio/">
+  <link rel="alternate" hreflang="en" href="https://worgzz333r.github.io/noframe-studio/">
+  <link rel="alternate" hreflang="uk" href="https://worgzz333r.github.io/noframe-studio/uk/">
+  <link rel="alternate" hreflang="x-default" href="https://worgzz333r.github.io/noframe-studio/">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="NoFrame Studio">
+  <meta property="og:url" content="https://worgzz333r.github.io/noframe-studio/">
+  <meta property="og:locale" content="en_US">
+  <meta property="og:locale:alternate" content="uk_UA">
+  <meta property="og:title" content="NoFrame Studio — Local AI image generation and editing">
+  <meta property="og:description" content="Explore real prompts, compare edits and find the right settings for your NVIDIA GPU. Free for Windows.">
+  <meta property="og:image" content="https://worgzz333r.github.io/noframe-studio/assets/og-preview.jpg">
+  <meta property="og:image:type" content="image/jpeg">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="NoFrame Studio interface preview — local AI image generation and editing for Windows">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="NoFrame Studio — Local AI image generation and editing">
+  <meta name="twitter:description" content="Explore real prompts, compare edits and find the right settings for your NVIDIA GPU. Free for Windows.">
+  <meta name="twitter:image" content="https://worgzz333r.github.io/noframe-studio/assets/og-preview.jpg">
+  <script type="application/ld+json">
+    {
+      "@context": "https://schema.org",
+      "@type": "SoftwareApplication",
+      "name": "NoFrame Studio",
+      "url": "https://worgzz333r.github.io/noframe-studio/",
+      "image": "https://worgzz333r.github.io/noframe-studio/assets/og-preview.jpg",
+      "description": "Free, open-source local AI image generation and editing studio for Windows with NVIDIA GPUs, powered by ComfyUI.",
+      "applicationCategory": "MultimediaApplication",
+      "operatingSystem": "Windows 10 or 11 (64-bit)",
+      "softwareRequirements": "NVIDIA GPU with CUDA",
+      "downloadUrl": "https://github.com/Worgzz333r/noframe-studio/releases",
+      "codeRepository": "https://github.com/Worgzz333r/noframe-studio",
+      "license": "https://github.com/Worgzz333r/noframe-studio/blob/main/LICENSE",
+      "offers": {"@type": "Offer", "price": "0", "priceCurrency": "USD"}
+    }
+  </script>
+  <script type="application/ld+json">
+    {
+      "@context": "https://schema.org",
+      "@type": "FAQPage",
+      "mainEntity": [
+        {
+          "@type": "Question",
+          "name": "How do I get the beta?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Open the latest release on GitHub and choose NoFrameStudio-Setup-….exe under Assets. The beta installer is unsigned. Check its SHA-256 against SHA256SUMS.txt before running it."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Do I need to install Python or ComfyUI myself?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "The Windows installer sets up an isolated Python environment automatically. In NoFrame settings you can install ComfyUI or point to an existing installation."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Can I use a GPU with 4–6 GB of VRAM?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Yes. Choose the 4–6 GB profile and start at 768 px or less. Some model data moves to system memory, which can slow down generation."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Where do my images and prompts go?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "In the local setup, the editor sends prompts to ComfyUI on your PC and saves the images on disk. The optional Prompt Enhancer uses a local Qwen3-VL model to refine your descriptions."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Are any tools behind a paywall?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "All NoFrame Studio tools are free. The source code is available under GPL-3.0. Third-party engines and model weights have their own licenses."
+          }
+        }
+      ]
+    }
+  </script>
+  <link rel="icon" href="assets/favicon.png">
+  <link rel="stylesheet" href="style.css">
+  <script src="site.js" defer></script>
+</head>
+<body id="top">
+  <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="external" viewBox="0 0 24 24"><path d="M6 18 18 6M6 6h12v12"/></symbol>
+    <symbol id="down" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></symbol>
+    <symbol id="globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.5"/><ellipse cx="12" cy="12" rx="4.4" ry="9.5"/><path d="M2.5 12h19"/></symbol>
+    <symbol id="win" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M1 1h10.3v10.3H1zm11.7 0H23v10.3H12.7zM1 12.7h10.3V23H1zm11.7 0H23V23H12.7z"/></symbol>
+    <symbol id="git" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M12 .7a11.6 11.6 0 0 0-3.67 22.6c.58.11.79-.25.79-.56v-2.16c-3.23.7-3.91-1.37-3.91-1.37-.52-1.34-1.29-1.7-1.29-1.7-1.06-.73.08-.71.08-.71 1.17.08 1.78 1.2 1.78 1.2 1.04 1.78 2.73 1.27 3.39.97.1-.75.41-1.27.74-1.56-2.58-.29-5.29-1.29-5.29-5.73 0-1.27.45-2.31 1.2-3.12-.12-.29-.52-1.48.12-3.08 0 0 .98-.31 3.2 1.19a11 11 0 0 1 5.83 0c2.22-1.5 3.19-1.19 3.19-1.19.65 1.6.25 2.79.13 3.08a4.5 4.5 0 0 1 1.2 3.12c0 4.45-2.72 5.43-5.3 5.72.42.36.79 1.06.79 2.14v3.2c0 .32.2.68.8.56A11.6 11.6 0 0 0 12 .7Z"/></symbol>
+    <symbol id="lock" viewBox="0 0 24 24"><rect x="4" y="10" width="16" height="12" rx="3"/><path d="M7 10V7a5 5 0 0 1 10 0v3m-5 5v2"/></symbol>
+    <symbol id="infinity" viewBox="0 0 24 24"><path d="M12 12C9 8.6 8 7 6 7a5 5 0 0 0 0 10c4.4 0 7.6-10 12-10a5 5 0 0 1 0 10c-2 0-3-1.6-6-5Z"/></symbol>
+    <symbol id="cpu" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2"/><path d="M9 9h6v6H9zm0-7v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3"/></symbol>
+    <symbol id="code" viewBox="0 0 24 24"><path d="m6.5 7-5 5 5 5m11-10 5 5-5 5M14 4l-4 16"/></symbol>
+    <symbol id="expand" viewBox="0 0 24 24"><path d="M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6"/></symbol>
+    <symbol id="close" viewBox="0 0 24 24"><path d="M5 5l14 14M19 5 5 19"/></symbol>
+    <symbol id="play" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M6 3v18l15-9z"/></symbol>
+    <symbol id="copy" viewBox="0 0 24 24"><rect x="8" y="8" width="13" height="13" rx="3"/><path d="M4 16a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2"/></symbol>
+  </svg>
+  <header>
+    <div class="wrap bar">
+      <a href="#top" class="brand"><img src="assets/logo_256.png" alt="">NoFrame Studio</a>
+      <nav id="nav" aria-label="Main" data-label="Головне меню">
+        <a href="#features" data-uk="Можливості">Features</a>
+        <a href="#gallery" data-uk="Галерея">Gallery</a>
+        <a href="#requirements" data-uk="Системні вимоги">Requirements</a>
+        <a href="#start" data-uk="Встановлення">Get started</a>
+        <a href="#faq" data-uk="Питання">FAQ</a>
+      </nav>
+      <div class="tools">
+        <label class="language">
+          <svg><use href="#globe"/></svg>
+          <span id="locale">EN</span>
+          <svg viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>
+          <select aria-label="Language" data-label="Мова" id="language">
+            <option value="en" lang="en">English</option>
+            <option value="uk" lang="uk">Українська</option>
+          </select>
+        </label>
+        <a href="https://github.com/Worgzz333r/noframe-studio/releases" class="btn small"><svg><use href="#down"/></svg><span data-uk="Завантажити">Download</span></a>
+        <button class="menu" aria-controls="nav" aria-expanded="false" aria-label="Menu" data-label="Меню"><svg viewBox="0 0 24 24"><path d="M2 7h20M2 17h20"/></svg></button>
+      </div>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <section class="hero">
+      <div class="intro">
+        <div class="eyebrow"><i></i><span data-uk="Локальна ШІ-студія для зображень">Local AI image studio</span></div>
+        <h1><span data-uk="Твори вільно.">Create freely.</span><br><em data-uk="На своєму ПК.">Edit locally.</em></h1>
+        <p data-uk="Створюй зображення за описом і редагуй окремі деталі за допомогою ШІ. Усе працює на твоїй відеокарті.">Generate images from text and edit selected areas with AI, right on your own GPU.</p>
+        <div class="actions">
+          <a class="btn primary" href="https://github.com/Worgzz333r/noframe-studio/releases"><svg><use href="#win"/></svg><span data-uk="Завантажити для Windows">Download for Windows</span></a>
+          <a class="btn" href="https://github.com/Worgzz333r/noframe-studio"><svg><use href="#git"/></svg>GitHub<svg class="external"><use href="#external"/></svg></a>
+        </div>
+        <div class="compat"><span data-uk="Windows 10/11 (64 біти)">Windows 10/11 (64-bit)</span><b>·</b><span data-uk="Потрібна NVIDIA CUDA">NVIDIA GPU required</span></div>
+      </div>
+
+      <figure class="demo">
+        <div class="comparison">
+          <img id="after" src="assets/portrait-noframe.webp" fetchpriority="high" alt="">
+          <img id="before" src="assets/portrait-after.webp" fetchpriority="high" alt="">
+          <span class="tag left" data-uk="Оригінал">Original</span>
+          <span class="tag right" data-uk="Після NoFrame">NoFrame edit</span>
+          <input type="range" min="0" max="100" value="38" aria-label="Compare original and NoFrame edit" data-label="Порівняти оригінал і результат NoFrame" aria-describedby="about scene">
+          <span class="divider"><span><svg viewBox="0 0 24 24"><path d="m8.5 7-5 5 5 5m7-10 5 5-5 5"/></svg></span></span>
+        </div>
+        <figcaption>
+          <div class="examples" role="group" aria-label="NoFrame edits" data-label="Приклади редагування в NoFrame">
+            <button data-scene="portrait" aria-pressed="true" aria-label="Portrait" data-label="Портрет"><img src="assets/portrait-after.webp" alt=""></button>
+            <button data-scene="cabin" aria-pressed="false" aria-label="Landscape" data-label="Краєвид"><img src="assets/cabin-after.webp" alt=""></button>
+            <button data-scene="car" aria-pressed="false" aria-label="Car" data-label="Авто"><img src="assets/car-after.webp" alt=""></button>
+          </div>
+          <span class="hint"><svg viewBox="0 0 24 24"><path d="M2 12h20M7 7l-5 5 5 5m10-10 5 5-5 5"/></svg><span data-uk="Рухай повзунок">Drag to compare</span></span>
+          <span class="source" id="about">
+            <span data-uk="Оригінали створено в ImageGen і відредаговано в NoFrame Studio Beta 3.">Originals created in ImageGen and edited in NoFrame Studio Beta 3.</span>
+            <a href="#features" data-uk="Оглянути редактор ↓">Explore the editor ↓</a>
+          </span>
+          <span class="sr" id="scene" aria-live="polite"></span>
+        </figcaption>
+      </figure>
+    </section>
+
+    <ul class="benefits">
+      <li><svg><use href="#lock"/></svg><div><strong data-uk="Приватність">Private by design</strong><span data-uk="Зображення лишаються на ПК">Your images stay on your PC</span></div></li>
+      <li><svg><use href="#infinity"/></svg><div><strong data-uk="Без лімітів">Unlimited generations</strong><span data-uk="Без кредитів і підписок">No credits or subscriptions</span></div></li>
+      <li><svg><use href="#cpu"/></svg><div><strong data-uk="Локальний ШІ">Runs locally</strong><span data-uk="Після встановлення — офлайн">Offline after setup</span></div></li>
+      <li><svg><use href="#code"/></svg><div><strong data-uk="Відкритий код">Open source</strong><span data-uk="Безкоштовно за GPL-3.0">Free under GPL-3.0</span></div></li>
+    </ul>
+
+    <section id="features" class="section">
+      <div class="section-head">
+        <div>
+          <div class="eyebrow" data-uk="Можливості">Features</div>
+          <h2 data-uk="Усередині NoFrame Studio">Inside NoFrame Studio</h2>
+        </div>
+        <button class="watch" aria-haspopup="dialog">
+          <span class="film-thumb"><img src="assets/gallery/coast.webp" loading="lazy" alt=""><img src="assets/gallery/turquoise.webp" loading="lazy" alt=""><svg><use href="#play"/></svg></span>
+          <span><strong data-uk="Дивитися трейлер">Watch trailer</strong><small data-uk="0:29 · Зі звуком">0:29 · Sound on</small></span>
+        </button>
+      </div>
+      <div class="tour">
+        <div class="choices">
+          <button aria-pressed="true" data-screen="qwen-edit">
+            <strong data-uk="Генерація та редагування">Generate & edit</strong>
+            <span data-uk="Створи кадр за описом, а потім напиши, що хочеш змінити. Тут Qwen Image 2.1 перефарбував помаранчеве купе в бірюзовий колір за одним запитом без маски.">Generate a scene, then describe what to change. Here, a single prompt turned the orange coupe turquoise in Qwen Image 2.1 without a mask.</span>
+          </button>
+          <button aria-pressed="false" data-screen="studio">
+            <strong>Prompt Studio</strong>
+            <span data-uk="Створи власні повзунки для промптів. У цьому прикладі Lighting Warmth змінює опис світла від холодного денного до теплого вечірнього. Функція експериментальна.">Build custom prompt sliders. In this example, Lighting Warmth shifts the description from cool daylight to a warm sunset. This feature is experimental.</span>
+          </button>
+          <button aria-pressed="false" data-screen="library">
+            <strong data-uk="Бібліотека">Library</strong>
+            <span data-uk="Порівнюй варіанти, додавай вдалі кадри в закладки й повертайся до редагування зі збереженими параметрами.">Compare variations, bookmark your favorites and reopen a result with its original settings.</span>
+          </button>
+        </div>
+        <button class="screen" aria-label="Enlarge screenshot" data-label="Збільшити знімок екрана">
+          <img loading="lazy" src="assets/qwen-edit.png" alt="NoFrame Studio — Qwen Edit">
+          <svg><use href="#expand"/></svg>
+        </button>
+      </div>
+    </section>
+
+    <section class="section" id="gallery">
+      <div class="section-head">
+        <div>
+          <div class="eyebrow" data-uk="Галерея · Beta 3">Gallery · Beta 3</div>
+          <h2 data-uk="Створено в NoFrame">Made in NoFrame</h2>
+        </div>
+        <div class="switch filters" role="group" aria-label="Gallery type" data-label="Тип прикладів">
+          <button aria-pressed="true" data-kind="generate" data-uk="За описом">Text to image</button>
+          <button aria-pressed="false" data-kind="edit" data-uk="Редагування">Edits</button>
+        </div>
+      </div>
+      <p data-uk="Відкрий зображення, щоб переглянути параметри й скопіювати точний промпт.">Open an image to see the settings and copy the exact prompt.</p>
+      <div class="grid" id="artworks"></div>
+    </section>
+
+    <section class="section split" id="requirements">
+      <div>
+        <div class="eyebrow" data-uk="Системні вимоги">System requirements</div>
+        <h2 data-uk="Що знадобиться">What you’ll need</h2>
+        <p data-uk="Під час першого налаштування потрібен інтернет, щоб завантажити ComfyUI та моделі. Далі можна працювати офлайн.">Connect to the internet for the initial ComfyUI and model downloads. After setup you can work offline.</p>
+        <a class="text-link" href="#start" data-uk="Перейти до встановлення ↓">Go to setup ↓</a>
+      </div>
+      <dl>
+        <div><dt data-uk="Система">OS</dt><dd data-uk="Windows 10 або 11, 64 біти">Windows 10 or 11, 64-bit</dd></div>
+        <div><dt data-uk="Відеокарта">GPU</dt><dd data-uk="NVIDIA з CUDA, бажано від 8 ГБ відеопам’яті">NVIDIA with CUDA, 8 GB+ VRAM recommended</dd></div>
+        <div><dt data-uk="Пам’ять">RAM</dt><dd data-uk="Від 16 ГБ, бажано 32 ГБ для карт із 4–6 ГБ відеопам’яті">16 GB or more, ideally 32 GB for 4–6 GB GPUs</dd></div>
+        <div><dt data-uk="Диск">Storage</dt><dd data-uk="25–30 ГБ для рушія та базових моделей, ще близько 3,5 ГБ для додаткових інструментів">25–30 GB for the engine and base models, plus about 3.5 GB for optional tools</dd></div>
+      </dl>
+      <div class="gpu">
+        <div>
+          <h3 data-uk="Скільки відеопам’яті у твоєї NVIDIA?">How much VRAM does your NVIDIA GPU have?</h3>
+          <p data-uk="У Диспетчері завдань відкрий Продуктивність → GPU. Подивись обсяг виділеної пам’яті.">In Task Manager, open Performance → GPU and check Dedicated GPU memory.</p>
+          <div class="switch profiles" role="group" aria-label="GPU memory in GB" data-label="Обсяг відеопам’яті в ГБ">
+            <button aria-pressed="false" data-uk="4–6 ГБ">4–6 GB</button>
+            <button aria-pressed="true" data-uk="8 ГБ">8 GB</button>
+            <button aria-pressed="false" data-uk="12 ГБ">12 GB</button>
+            <button aria-pressed="false" data-uk="16+ ГБ">16+ GB</button>
+          </div>
+        </div>
+        <div class="suggestion" aria-live="polite">
+          <div class="eyebrow" data-uk="Рекомендований профіль · Beta 3">Suggested profile · Beta 3</div>
+          <h3 id="profile"></h3>
+          <p id="advice"></p>
+          <small>Settings → Performance → VRAM Profile</small>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="start">
+      <div class="eyebrow" data-uk="Перший запуск · Beta 3">Quick start · Beta 3</div>
+      <h2 data-uk="Від встановлення до першого кадру">From setup to your first image</h2>
+      <ol class="steps">
+        <li><h3 data-uk="Встанови NoFrame">Install NoFrame</h3>
+          <p data-uk="Відкрий Assets у потрібному випуску на GitHub. Завантаж інсталятор .exe та SHA256SUMS.txt. Бета без цифрового підпису, тож звір контрольну суму перед запуском.">Open Assets on the GitHub release. Download the .exe installer and SHA256SUMS.txt. The beta is unsigned, so check the file hash before running it.</p>
+          <a class="text-link" href="https://github.com/Worgzz333r/noframe-studio/releases">GitHub Releases <svg><use href="#external"/></svg></a>
+        </li>
+        <li><h3 data-uk="Підключи ComfyUI">Connect ComfyUI</h3>
+          <p data-uk="У вікні Welcome встанови ComfyUI або вибери його папку на диску. Ці параметри також є у Settings → Engines.">Use Welcome to install ComfyUI or select its folder if you already have it. You can also do this in Settings → Engines.</p>
+        </li>
+        <li><h3 data-uk="Завантаж моделі">Get the models</h3>
+          <p data-uk="У Settings → Models → Discover вибери Install base set. Дочекайся завантаження й запусти ComfyUI у вкладці Engines. Для першої спроби Enhancer можна пропустити.">Choose Install base set in Settings → Models → Discover. Wait for the downloads, then start ComfyUI under Engines. You can skip the optional Enhancer.</p>
+        </li>
+        <li><h3 data-uk="Створи зображення">Generate an image</h3>
+          <p data-uk="Відкрий Qwen Edit з порожнім полотном. Встав промпт із галереї, вибери Fast і натисни Ctrl+Enter. Результат з’явиться в Library.">Start with an empty canvas in Qwen Edit. Paste a gallery prompt, choose Fast and press Ctrl+Enter. Find your result in Library.</p>
+          <a class="text-link" href="#gallery" data-uk="Вибрати промпт ↑">Pick a prompt ↑</a>
+        </li>
+      </ol>
+      <a class="text-link" href="https://github.com/Worgzz333r/noframe-studio/blob/main/INSTALL.md"><span data-uk="Повна інструкція зі встановлення">Full installation guide</span><svg><use href="#external"/></svg></a>
+    </section>
+
+    <section class="section split" id="faq">
+      <div>
+        <div class="eyebrow" data-uk="Підтримка">Support</div>
+        <h2 data-uk="Часті питання">Frequently asked questions</h2>
+      </div>
+      <div class="answers">
+        <details>
+          <summary data-uk="Як завантажити бета-версію?">How do I get the beta?</summary>
+          <p data-uk="На сторінці GitHub Releases відкрий Assets останнього випуску й вибери NoFrameStudio-Setup-…exe. Бета-версія без цифрового підпису. Перед запуском звір SHA-256 зі значенням у SHA256SUMS.txt.">Open the latest release on GitHub and choose NoFrameStudio-Setup-…exe under Assets. The beta installer is unsigned. Check its SHA-256 against SHA256SUMS.txt before running it.</p>
+        </details>
+        <details>
+          <summary data-uk="Чи потрібно встановлювати Python або ComfyUI окремо?">Do I need to install Python or ComfyUI myself?</summary>
+          <p data-uk="Інсталятор для Windows автоматично налаштовує ізольоване середовище Python. У налаштуваннях NoFrame можна встановити ComfyUI або вказати папку наявної інсталяції.">The Windows installer sets up an isolated Python environment automatically. In NoFrame settings you can install ComfyUI or point to an existing installation.</p>
+        </details>
+        <details>
+          <summary data-uk="Чи вистачить 4–6 ГБ відеопам’яті?">Can I use a GPU with 4–6 GB of VRAM?</summary>
+          <p data-uk="Так. Вибери профіль 4–6 ГБ та почни з роздільності до 768 пікселів. Частину роботи бере на себе оперативна пам’ять, тому генерація може тривати довше.">Yes. Choose the 4–6 GB profile and start at 768 px or less. Some model data moves to system memory, which can slow down generation.</p>
+        </details>
+        <details>
+          <summary data-uk="Куди передаються мої зображення й запити?">Where do my images and prompts go?</summary>
+          <p data-uk="За локального налаштування редактор передає запити до ComfyUI на твоєму ПК. Зображення зберігаються на диску. Додатковий інструмент Prompt Enhancer допомагає уточнити опис за допомогою локальної моделі Qwen3-VL.">In the local setup, the editor sends prompts to ComfyUI on your PC and saves the images on disk. The optional Prompt Enhancer uses a local Qwen3-VL model to refine your descriptions.</p>
+        </details>
+        <details>
+          <summary data-uk="Чи є платні функції?">Are any tools behind a paywall?</summary>
+          <p data-uk="Усі інструменти NoFrame Studio безкоштовні. Вихідний код доступний за GPL-3.0. Сторонні рушії й моделі мають власні ліцензії.">All NoFrame Studio tools are free. The source code is available under GPL-3.0. Third-party engines and model weights have their own licenses.</p>
+        </details>
+      </div>
+    </section>
+    <section class="end">
+      <h2 data-uk="Завантаж NoFrame Studio">Get NoFrame Studio</h2>
+      <a class="btn primary" href="https://github.com/Worgzz333r/noframe-studio/releases"><svg><use href="#win"/></svg><span data-uk="Завантажити для Windows">Download for Windows</span></a>
+    </section>
+  </main>
+  <footer class="wrap">
+    <a class="brand" href="#top"><img src="assets/logo_256.png" alt="">NoFrame Studio</a>
+    <a href="https://github.com/Worgzz333r/noframe-studio">GitHub</a>
+    <a href="https://github.com/Worgzz333r/noframe-studio/releases" data-uk="Випуски">Releases</a>
+    <a href="https://github.com/Worgzz333r/noframe-studio/issues" data-uk="Повідомити про помилку">Report a bug</a>
+    <a href="https://github.com/Worgzz333r/noframe-studio/blob/main/LICENSE">GPL-3.0</a>
+  </footer>
+  <dialog id="film" aria-label="NoFrame Studio trailer" data-label="Трейлер NoFrame Studio">
+    <form method="dialog">
+      <strong>NoFrame Studio · Beta 3</strong>
+      <button aria-label="Close" data-label="Закрити"><svg><use href="#close"/></svg></button>
+    </form>
+    <video controls playsinline preload="none" aria-describedby="film-note" aria-label="Generating a surfer image, making three edits and returning to the editor from the library" data-label="Генерація зображення серфера, три приклади редагування й повернення з бібліотеки до редактора"></video>
+    <p id="film-note" data-uk="Зображення серфера згенеровано в NoFrame за 46,5 с. Три оригінали з ImageGen відредаговано в NoFrame. У трейлері скорочено час очікування й додано анімацію.">NoFrame generated the surfer image in 46.5 seconds. Three ImageGen originals were edited in NoFrame. The trailer shortens the wait and adds animation.</p>
+  </dialog>
+  <dialog id="art" aria-labelledby="art-title">
+    <form method="dialog"><button aria-label="Close" data-label="Закрити"><svg><use href="#close"/></svg></button></form>
+    <div class="art-body">
+      <div class="art-image"><img alt=""></div>
+      <div class="art-detail">
+        <div class="pager">
+          <button id="prev" aria-label="Previous" data-label="Попереднє">←</button>
+          <span id="position"></span>
+          <button id="next" aria-label="Next" data-label="Наступне">→</button>
+        </div>
+        <h3 id="art-title" aria-live="polite"></h3>
+        <div class="switch versions" role="group" aria-label="Image version" data-label="Версія зображення">
+          <button aria-pressed="false" data-uk="Оригінал">Original</button>
+          <button aria-pressed="true" data-uk="Після NoFrame">NoFrame edit</button>
+        </div>
+        <p class="origin"></p>
+        <p id="prompt" lang="en"></p>
+        <button id="copy-prompt" class="btn small primary"><svg><use href="#copy"/></svg><span data-uk="Скопіювати промпт">Copy prompt</span></button>
+        <span id="copy-status" role="status"></span>
+        <p id="params"></p>
+      </div>
+    </div>
+  </dialog>
+  <dialog id="screenshot" aria-label="NoFrame Studio">
+    <form method="dialog"><button aria-label="Close" data-label="Закрити"><svg><use href="#close"/></svg></button></form>
+    <img alt="">
+  </dialog>
+</body>
+</html>

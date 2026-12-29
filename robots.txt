@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://worgzz333r.github.io/noframe-studio/sitemap.xml
