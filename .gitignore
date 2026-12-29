@@ -51,3 +51,7 @@ tools/
 dist/
 installer/stage/
 NoFrameStudio.exe
+
+# static website (deployed via orphan gh-pages branch) & internal UI review drafts
+website/
+docs/UI-UX-review-*.md
