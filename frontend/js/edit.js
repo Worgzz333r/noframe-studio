@@ -115,11 +115,13 @@ let generatePreparing = false;
 let finalPromptManuallyEdited = false;
 let settingsSaveTimer = null;
 let settingsDirty = false;
+let pendingPreHydrateSave = false;
 let promptPersistTimer = null;
 let promptPersistDirty = false;
 let promptPersistSeq = 0;
 let promptUserTouched = false;
 let hydrated = false;
+let initialCatalogsPromise = null;
 let tabSwitchFn = null;
 let studioSubtabFn = null;
 let editorLoadSeq = 0;
@@ -185,10 +187,12 @@ function buildSettingsPayload() {
 }
 
 function flushSettingsNow({ keepalive = false } = {}) {
-  if (!hydrated || !settingsDirty) return Promise.resolve();
+  if (!settingsDirty) return Promise.resolve();
+  if (!hydrated && !(keepalive && pendingPreHydrateSave)) return Promise.resolve();
   clearTimeout(settingsSaveTimer);
   settingsSaveTimer = null;
   settingsDirty = false;
+  pendingPreHydrateSave = false;
   const payload = buildSettingsPayload();
   if (keepalive) {
     try {
@@ -212,8 +216,11 @@ export function flushEditSettingsIfNeeded() {
 
 function scheduleSettingsSave() {
   editorSettingsSeq += 1;
-  if (!hydrated) return;
   settingsDirty = true;
+  if (!hydrated) {
+    pendingPreHydrateSave = true;
+    return;
+  }
   clearTimeout(settingsSaveTimer);
   settingsSaveTimer = setTimeout(() => {
     flushSettingsNow({ keepalive: false });
@@ -292,6 +299,11 @@ async function restoreEditSessionFromIDB() {
   const startRef2Seq = refLoadSeq.ref2;
   const startRef3Seq = refLoadSeq.ref3;
   try {
+    if (initialCatalogsPromise) {
+      try {
+        await initialCatalogsPromise;
+      } catch (_) {}
+    }
     const [promptRec, ref2Rec, ref3Rec, resRec] = await Promise.all([
       sessionIdbGet(IDB_EDIT_PROMPTS_KEY),
       sessionIdbGet(IDB_EDIT_REF_KEYS.ref2),
@@ -2010,6 +2022,7 @@ export async function triggerEnhance() {
   const snapshotParams = {
     prompt: promptText,
     final_prompt: effectiveFinal,
+    model: currentSettings.model || '',
     enhancer_mode: currentSettings.enhancer_mode || 'balanced',
     pills: Array.from(activePillIds),
     sliders: { ...sliderValues },
@@ -2968,15 +2981,50 @@ export async function refreshEditCatalogs({ reloadSettings = false } = {}) {
   const myCatSeq = ++catalogRefreshSeq;
   const mySetSeq = editorSettingsSeq;
   try {
+    const shouldFetchSettings = (reloadSettings || !hydrated) && !settingsDirty;
     const tasks = [
       apiFetch('/api/pills'),
       apiFetch('/api/sliders'),
       apiFetch('/api/models'),
     ];
-    if ((reloadSettings || !hydrated) && !settingsDirty) {
+    if (shouldFetchSettings) {
       tasks.push(apiFetch('/api/ui-settings'));
     }
     const settled = await Promise.allSettled(tasks);
+    const settingsRes =
+      shouldFetchSettings && settled[3]?.status === 'fulfilled' ? settled[3].value : null;
+
+    if (shouldFetchSettings) {
+      if (settingsRes && typeof settingsRes === 'object' && mySetSeq === editorSettingsSeq && !settingsDirty) {
+        const s = settingsRes;
+        for (const k of Object.keys(currentSettings)) {
+          if (s[k] !== undefined) currentSettings[k] = s[k];
+        }
+        currentSettings.resolution = normalizeResolutionPreset(currentSettings.resolution);
+        activePillIds = new Set(Array.isArray(s.pills) ? s.pills : []);
+        sliderValues = s.sliders && typeof s.sliders === 'object' ? { ...s.sliders } : {};
+        hydrated = true;
+      } else {
+        hydrated = true;
+        if (pendingPreHydrateSave && settingsDirty) {
+          pendingPreHydrateSave = false;
+          clearTimeout(settingsSaveTimer);
+          settingsSaveTimer = setTimeout(() => {
+            flushSettingsNow({ keepalive: false });
+          }, 400);
+        }
+      }
+    } else if (!hydrated && settingsDirty) {
+      hydrated = true;
+      if (pendingPreHydrateSave) {
+        pendingPreHydrateSave = false;
+        clearTimeout(settingsSaveTimer);
+        settingsSaveTimer = setTimeout(() => {
+          flushSettingsNow({ keepalive: false });
+        }, 400);
+      }
+    }
+
     if (myCatSeq !== catalogRefreshSeq) return;
     settled.forEach((r, idx) => {
       if (r.status === 'rejected') {
@@ -2986,7 +3034,6 @@ export async function refreshEditCatalogs({ reloadSettings = false } = {}) {
     const pillsRes = settled[0]?.status === 'fulfilled' ? settled[0].value : null;
     const slidersRes = settled[1]?.status === 'fulfilled' ? settled[1].value : null;
     const modelsRes = settled[2]?.status === 'fulfilled' ? settled[2].value : null;
-    const settingsRes = settled[3]?.status === 'fulfilled' ? settled[3].value : null;
 
     if (pillsRes !== null) {
       pillDefs = Array.isArray(pillsRes?.items) ? pillsRes.items : Array.isArray(pillsRes) ? pillsRes : [];
@@ -3003,17 +3050,6 @@ export async function refreshEditCatalogs({ reloadSettings = false } = {}) {
       const activeUpObj =
         upscalerDefs.find((u) => u.id === m.active_upscaler) || upscalerDefs[0] || null;
       activeUpscalerLabel = activeUpObj ? activeUpObj.label : '';
-    }
-
-    if (settingsRes && typeof settingsRes === 'object' && mySetSeq === editorSettingsSeq && !settingsDirty) {
-      const s = settingsRes;
-      for (const k of Object.keys(currentSettings)) {
-        if (s[k] !== undefined) currentSettings[k] = s[k];
-      }
-      currentSettings.resolution = normalizeResolutionPreset(currentSettings.resolution);
-      activePillIds = new Set(Array.isArray(s.pills) ? s.pills : []);
-      sliderValues = s.sliders && typeof s.sliders === 'object' ? { ...s.sliders } : {};
-      hydrated = true;
     }
 
     if (modelDefs.length && !modelDefs.some((m) => m.id === currentSettings.model)) {
@@ -3075,8 +3111,8 @@ export function initEdit({ autoRestore = true } = {}) {
   syncLlmControlsAvailability();
   restoreIdleOrLastStatus();
   syncClearButtons();
+  initialCatalogsPromise = refreshEditCatalogs({ reloadSettings: true });
   if (autoRestore) {
     restoreEditSessionFromIDB();
   }
-  refreshEditCatalogs({ reloadSettings: true });
 }

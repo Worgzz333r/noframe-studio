@@ -755,3 +755,113 @@ class TestEnvInstaller(unittest.TestCase):
                     threading.Event(),
                 )
         self.assertFalse(dest.exists())
+
+    def test_download_file_resumable_curl_redirects_and_refresh(self) -> None:
+        dest = self._tmp / "pkg.zip"
+        part = dest.with_suffix(".zip.part")
+        base_url = "https://github.com/org/repo/archive/refs/tags/v1.0.0.zip"
+        redir_url = "https://codeload.github.com/org/repo/zip/refs/tags/v1.0.0"
+        refreshed_url = "https://release-assets.githubusercontent.com/fresh.zip"
+        calls: list[str] = []
+
+        class _FakeCurlProc:
+            def __init__(self, rc: int, hdr_path: str, hdr_txt: str = "", body: bytes = b"", stderr_txt: str = "") -> None:
+                self.returncode = rc
+                self.stdin = io.BytesIO()
+                self.stderr = io.BytesIO(stderr_txt.encode("utf-8"))
+                self._hdr_path = hdr_path
+                self._hdr_txt = hdr_txt
+                self._body = body
+                self._polled = False
+
+            def poll(self):
+                if not self._polled:
+                    self._polled = True
+                    if self._hdr_txt and self._hdr_path:
+                        Path(self._hdr_path).write_bytes(self._hdr_txt.encode("utf-8"))
+                    if self._body:
+                        with open(part, "ab") as f:
+                            f.write(self._body)
+                    return self.returncode
+                return self.returncode
+
+        def _fake_popen_redirect(cmd, **_kw):
+            hdr_p = cmd[cmd.index("--dump-header") + 1]
+            url = cmd[-1]
+            calls.append(url)
+            if len(calls) == 1:
+                return _FakeCurlProc(
+                    0,
+                    hdr_p,
+                    hdr_txt=f"HTTP/1.1 302 Found\r\nLocation: {redir_url}\r\n\r\n",
+                    body=b"<html>redirect</html>",
+                )
+            return _FakeCurlProc(
+                0,
+                hdr_p,
+                hdr_txt="HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\n",
+                body=b"PK1234",
+            )
+
+        with mock.patch.object(env_installer, "_resolve_allowed_download_url", return_value=base_url), mock.patch.object(
+            env_installer.subprocess, "Popen", side_effect=_fake_popen_redirect
+        ):
+            ok = env_installer._download_file_resumable_curl(
+                "curl.exe", base_url, dest, lambda _d, _t: None, threading.Event()
+            )
+        self.assertTrue(ok)
+        self.assertEqual(dest.read_bytes(), b"PK1234")
+        self.assertEqual(calls, [base_url, redir_url])
+
+        # Disallowed redirect host must raise ValueError
+        dest_bad = self._tmp / "bad.zip"
+        part = dest_bad.with_suffix(".zip.part")
+
+        def _fake_popen_bad_redir(cmd, **_kw):
+            hdr_p = cmd[cmd.index("--dump-header") + 1]
+            return _FakeCurlProc(
+                0,
+                hdr_p,
+                hdr_txt="HTTP/1.1 302 Found\r\nLocation: https://evil.example/x.zip\r\n\r\n",
+                body=b"nope",
+            )
+
+        with mock.patch.object(env_installer, "_resolve_allowed_download_url", return_value=base_url), mock.patch.object(
+            env_installer.subprocess, "Popen", side_effect=_fake_popen_bad_redir
+        ):
+            with self.assertRaises(ValueError):
+                env_installer._download_file_resumable_curl(
+                    "curl.exe", base_url, dest_bad, lambda _d, _t: None, threading.Event()
+                )
+
+        # Presigned 403 refreshes target_url and succeeds
+        dest_ref = self._tmp / "refresh.zip"
+        part = dest_ref.with_suffix(".zip.part")
+        ref_calls: list[str] = []
+
+        def _fake_popen_refresh(cmd, **_kw):
+            hdr_p = cmd[cmd.index("--dump-header") + 1]
+            url = cmd[-1]
+            ref_calls.append(url)
+            if len(ref_calls) == 1:
+                return _FakeCurlProc(
+                    22,
+                    hdr_p,
+                    stderr_txt="curl: (22) The requested URL returned error: 403",
+                )
+            return _FakeCurlProc(
+                0,
+                hdr_p,
+                hdr_txt="HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\n",
+                body=b"GOOD",
+            )
+
+        with mock.patch.object(
+            env_installer, "_resolve_allowed_download_url", side_effect=[redir_url, refreshed_url]
+        ), mock.patch.object(env_installer.subprocess, "Popen", side_effect=_fake_popen_refresh):
+            ok = env_installer._download_file_resumable_curl(
+                "curl.exe", base_url, dest_ref, lambda _d, _t: None, threading.Event()
+            )
+        self.assertTrue(ok)
+        self.assertEqual(dest_ref.read_bytes(), b"GOOD")
+        self.assertEqual(ref_calls, [redir_url, refreshed_url])

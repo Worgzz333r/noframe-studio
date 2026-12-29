@@ -1330,6 +1330,7 @@ let wandWorkerFailed = false;
 let wandWorkerSeq = -1;
 let wandReqSeq = 0;
 let wandPending = 0;
+let wandPendingGen = 0;
 let samSegmentPromise = null;
 let wandIdleResolvers = [];
 let wandBusyTimer = 0;
@@ -1449,10 +1450,19 @@ function clearWandWorkerImage() {
   wandWorkerSeq = -1;
   wandInFlightMeta.clear();
   wandPending = 0;
+  wandPendingGen++;
   samEncoding = false;
   samEncodedKey = '';
   samEncodePromise = null;
   samEncodeKeyInFlight = '';
+  if (samSession.abortCtrl) {
+    try {
+      samSession.abortCtrl.abort();
+    } catch {
+      /* ignore */
+    }
+    samSession.abortCtrl = null;
+  }
   if (samEncodeAbortCtrl) {
     try {
       samEncodeAbortCtrl.abort();
@@ -1855,6 +1865,7 @@ function runSamSegment() {
 
     const seq = S.loadSeq;
     const maskEpoch = S.maskEpoch;
+    const myPendingGen = wandPendingGen;
     wandPending++;
     if (!wandBusyTimer) {
       wandBusyTimer = setTimeout(() => {
@@ -1966,8 +1977,10 @@ function runSamSegment() {
       if (samSession.abortCtrl === ctrl) {
         samSession.abortCtrl = null;
       }
-      wandPending = Math.max(0, wandPending - 1);
-      if (wandPending === 0) setWandBusy(false);
+      if (myPendingGen === wandPendingGen) {
+        wandPending = Math.max(0, wandPending - 1);
+        if (wandPending === 0) setWandBusy(false);
+      }
     }
   })();
 
@@ -2043,12 +2056,15 @@ function ensureWandWorker() {
     wandWorker.onmessage = (ev) => {
       const msg = ev.data;
       if (!msg || msg.type !== 'result') return;
+      const hadMeta = wandInFlightMeta.has(msg.reqId);
       const meta = wandInFlightMeta.get(msg.reqId);
-      wandInFlightMeta.delete(msg.reqId);
-      wandPending = Math.max(0, wandPending - 1);
-      if (wandPending === 0) setWandBusy(false);
+      if (hadMeta) {
+        wandInFlightMeta.delete(msg.reqId);
+        wandPending = Math.max(0, wandPending - 1);
+        if (wandPending === 0) setWandBusy(false);
+      }
 
-      if (!S.hasImg || !S.alpha || msg.seq !== S.loadSeq || msg.wandEpoch !== S.wandEpoch) {
+      if (!S.hasImg || !S.alpha || S.drawing || msg.seq !== S.loadSeq || msg.wandEpoch !== S.wandEpoch) {
         return;
       }
       if (msg.reason === 'stale-image' && meta) {
@@ -2073,6 +2089,7 @@ function ensureWandWorker() {
       const pending = Array.from(wandInFlightMeta.values());
       wandInFlightMeta.clear();
       wandPending = 0;
+      wandPendingGen++;
       wandWorkerSeq = -1;
       setWandBusy(false);
       try {

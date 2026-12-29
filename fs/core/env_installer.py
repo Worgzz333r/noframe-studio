@@ -18,10 +18,10 @@ import uuid
 import zipfile
 from pathlib import Path
 from typing import Any, Callable
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 from fs import APP_VERSION
-from fs.core import config
+from fs.core import comfy, config
 from fs.core.models_manager import (
     _COORD,
     _CURL_ETH_AUTO_STEPS_MBPS,
@@ -36,9 +36,11 @@ from fs.core.models_manager import (
     _is_wifi_default_route,
     _parse_curl_dump_headers,
     _parse_curl_http_error_code,
+    _parse_curl_status_and_location,
     _set_current_thread_below_normal,
     _set_process_low_io_priority,
     _terminate_proc_soft,
+    _truncate_part_to_offset,
     bump_session_drop_step,
     get_session_drop_step,
     is_group_busy,
@@ -150,6 +152,7 @@ def _is_venv_python_healthy(venv_py: Path) -> bool:
         res = subprocess.run(
             [str(venv_py), "-c", "import sys"],
             timeout=10.0,
+            env=config.sanitized_subprocess_env(),
             creationflags=_NO_WINDOW,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
@@ -406,6 +409,8 @@ def _download_file_resumable_curl(
     max_error_attempts = 40
     ev_key = id(cancel_ev)
     target_url = _resolve_allowed_download_url(url)
+    curl_redirects = 0
+    cdn_refreshes = 0
 
     while error_attempts < max_error_attempts:
         if cancel_ev.is_set():
@@ -439,6 +444,7 @@ def _download_file_resumable_curl(
                     stdin=subprocess.PIPE,
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.PIPE,
+                    env=config.sanitized_subprocess_env(),
                     creationflags=_NO_WINDOW | _BELOW_NORMAL_PRIORITY,
                 )
             except OSError:
@@ -524,6 +530,19 @@ def _download_file_resumable_curl(
             if cancel_ev.is_set():
                 raise InterruptedError("Cancelled")
 
+            last_status, last_loc = _parse_curl_status_and_location(header_tmp_path)
+            if 300 <= last_status < 400 and last_loc:
+                _truncate_part_to_offset(str(part_path), start_offset)
+                cur_bytes = start_offset
+                curl_redirects += 1
+                if curl_redirects > 10:
+                    raise RuntimeError("Too many redirects")
+                next_url = urljoin(target_url, last_loc)
+                _validate_https_url(next_url)
+                target_url = next_url
+                continue
+            curl_redirects = 0
+
             if rc == 0:
                 if cur_bytes <= 0 or (total > 0 and cur_bytes < total):
                     error_attempts += 1
@@ -554,6 +573,12 @@ def _download_file_resumable_curl(
                     consec_failures += 1
                     continue
                 raise RuntimeError("Server rejected resume range")
+
+            if rc == 22 and http_code in (401, 403) and target_url != url and cdn_refreshes < 2:
+                cdn_refreshes += 1
+                curl_redirects = 0
+                target_url = _resolve_allowed_download_url(url)
+                continue
 
             is_retryable = rc in _CURL_RETRYABLE_CODES or (rc == 22 and http_code in _RETRYABLE_HTTP_CODES)
             if not is_retryable:
@@ -1158,10 +1183,15 @@ class EnvInstaller:
         if cancel_ev.is_set():
             raise InterruptedError("Cancelled")
 
+        clean_env = {
+            k: v
+            for k, v in env.items()
+            if k not in config._SENSITIVE_SUBPROC_ENV_KEYS
+        }
         proc = subprocess.Popen(
             cmd,
             cwd=str(cwd),
-            env=env,
+            env=clean_env,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
@@ -1511,7 +1541,8 @@ class EnvInstaller:
 
         try:
             m_url = config.llm_url().rstrip("/") + "/v1/models"
-            with urllib.request.urlopen(m_url, timeout=1.5) as resp:
+            req = urllib.request.Request(m_url, headers=comfy.llm_auth_headers(m_url))
+            with urllib.request.urlopen(req, timeout=1.5) as resp:
                 if 200 <= getattr(resp, "status", 0) < 400:
                     raise InstallConflictError("LLM server is currently running; stop it before updating")
         except InstallConflictError:

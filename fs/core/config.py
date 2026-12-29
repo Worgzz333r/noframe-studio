@@ -325,6 +325,17 @@ def _validate_sam_variant(raw: str) -> str:
     return cleaned
 
 
+_SENSITIVE_SUBPROC_ENV_KEYS = ("FS_TRAY_TOKEN", "FS_TRAY_PORT", "FS_LLM_API_KEY", "LLAMA_API_KEY")
+
+
+def sanitized_subprocess_env(extra: dict[str, str] | None = None) -> dict[str, str]:
+    """Return a copy of os.environ without tray/LLM secrets, optionally adding extra entries."""
+    env = {k: v for k, v in os.environ.items() if k not in _SENSITIVE_SUBPROC_ENV_KEYS}
+    if extra:
+        env.update(extra)
+    return env
+
+
 def _validate_extra_args(raw: str) -> str:
     cleaned = raw.strip()
     if len(cleaned) > 500:
@@ -334,11 +345,14 @@ def _validate_extra_args(raw: str) -> str:
             tokens = shlex.split(cleaned, posix=False)
         except ValueError as exc:
             raise ValueError(f"Invalid comfy_extra_args: {exc}") from exc
+        managed_flags = ("--port", "--listen", "--enable-cors-header")
         for tok in tokens:
             flag = tok.strip("\"'").lower()
-            if (
-                flag in ("--port", "--listen", "--enable-cors-header")
-                or flag.startswith(("--port=", "--listen=", "--enable-cors-header="))
+            flag_name = flag.split("=", 1)[0]
+            if flag_name in managed_flags or (
+                len(flag_name) >= 4
+                and flag_name.startswith("--")
+                and any(b.startswith(flag_name) for b in managed_flags)
             ):
                 raise ValueError(f"Flag {tok!r} is managed by NoFrame Studio and not allowed in comfy_extra_args")
     return cleaned

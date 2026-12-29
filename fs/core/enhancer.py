@@ -10,6 +10,7 @@ import mimetypes
 import os
 import random
 import re
+import secrets
 import socket
 import subprocess
 import sys
@@ -171,7 +172,12 @@ def ensure_sidecar(auto_start: bool = False) -> None:
             else 0
         )
         profile = config.vram_profile()
-        ctx_tokens = "4096" if profile in ("4gb", "8gb") else "8192"
+        ctx_tokens = "6144" if profile == "4gb" else "8192"
+        ui_port = int((os.environ.get("FS_PORT") or "7870").strip() or "7870")
+        key = (os.environ.get("FS_LLM_API_KEY") or os.environ.get("LLAMA_API_KEY") or "").strip()
+        if not key:
+            key = secrets.token_urlsafe(24)
+            os.environ["FS_LLM_API_KEY"] = key
         cmd = [
             exe,
             "-m",
@@ -181,13 +187,18 @@ def ensure_sidecar(auto_start: bool = False) -> None:
             "-ngl",
             str(ngl),
         ]
-        if ngl == 0 or profile == "8gb":
+        if ngl <= 6 or profile in ("4gb", "8gb"):
             cmd.append("--no-mmproj-offload")
         cmd.extend([
             "--host",
             "127.0.0.1",
             "--port",
             port,
+            "--no-webui",
+            "--no-slots",
+            "--no-cors-credentials",
+            "--cors-origins",
+            f"http://127.0.0.1:{ui_port}",
             "-np",
             "1",
             "-c",
@@ -197,6 +208,7 @@ def ensure_sidecar(auto_start: bool = False) -> None:
             proc = subprocess.Popen(
                 cmd,
                 cwd=llm_dir,
+                env=config.sanitized_subprocess_env({"LLAMA_API_KEY": key}),
                 stdout=log_f,
                 stderr=subprocess.STDOUT,
                 creationflags=flags,
@@ -330,7 +342,9 @@ def complete_pill(
     new_snippet = ""
     for attempt in range(2):
         body["seed"] = random.randint(1, 2**31 - 1)
-        out = comfy.api(f"{config.llm_url()}/v1/chat/completions", body, timeout=120)
+        llm_ep = f"{config.llm_url()}/v1/chat/completions"
+        auth_hdrs = comfy.llm_auth_headers(llm_ep)
+        out = comfy.api(llm_ep, body, timeout=120, headers=auth_hdrs) if auth_hdrs else comfy.api(llm_ep, body, timeout=120)
         raw = _extract_choice_content(out)
         if is_llm_refusal(raw):
             refused = True
@@ -445,7 +459,9 @@ def complete_slider(
     refused = False
     for attempt in range(2):
         body["seed"] = random.randint(1, 2**31 - 1)
-        out = comfy.api(f"{config.llm_url()}/v1/chat/completions", body, timeout=120)
+        llm_ep = f"{config.llm_url()}/v1/chat/completions"
+        auth_hdrs = comfy.llm_auth_headers(llm_ep)
+        out = comfy.api(llm_ep, body, timeout=120, headers=auth_hdrs) if auth_hdrs else comfy.api(llm_ep, body, timeout=120)
         raw = _strip_think(_extract_choice_content(out))
         if is_llm_refusal(raw):
             refused = True
@@ -835,8 +851,9 @@ def _post_llm_json(
     cancel_event: threading.Event | None = None,
 ) -> Any:
     """POST JSON to llama-server, aborting the socket promptly if cancel_event is set."""
+    auth_hdrs = comfy.llm_auth_headers(url)
     if cancel_event is None:
-        return comfy.api(url, body, timeout=timeout)
+        return comfy.api(url, body, timeout=timeout, headers=auth_hdrs) if auth_hdrs else comfy.api(url, body, timeout=timeout)
     if cancel_event.is_set():
         raise EnhanceCancelledError("Prompt enhance cancelled")
 
@@ -879,7 +896,7 @@ def _post_llm_json(
         payload = json.dumps(body).encode("utf-8")
         if cancel_event.is_set():
             raise EnhanceCancelledError("Prompt enhance cancelled")
-        conn.request("POST", path, body=payload, headers={"Content-Type": "application/json"})
+        conn.request("POST", path, body=payload, headers={"Content-Type": "application/json", **auth_hdrs})
         resp = conn.getresponse()
         raw_bytes = resp.read()
         if cancel_event.is_set():

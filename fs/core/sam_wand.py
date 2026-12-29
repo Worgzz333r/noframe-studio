@@ -102,31 +102,36 @@ def _cancel_idle_timer_locked() -> None:
         timer.cancel()
 
 
-def _schedule_idle_unload_locked() -> None:
+def _schedule_idle_unload_locked(delay: float | None = None) -> None:
     global _idle_timer
     _cancel_idle_timer_locked()
     if not config.sam_auto_unload():
         return
     if _encoder_sess is None and _decoder_sess is None:
         return
-    timer = threading.Timer(IDLE_UNLOAD_SECONDS, unload_if_unused)
+    wait_s = IDLE_UNLOAD_SECONDS if delay is None else float(delay)
+    timer = threading.Timer(wait_s, unload_if_unused)
     timer.daemon = True
     _idle_timer = timer
     timer.start()
 
 
+def _reset_sessions_locked() -> None:
+    global _encoder_sess, _decoder_sess, _active_model_name, _session_gen, _pending_unload
+    _cancel_idle_timer_locked()
+    _encoder_sess = None
+    _decoder_sess = None
+    _active_model_name = None
+    _pending_unload = False
+    _session_gen += 1
+    with _cache_lock:
+        _emb_cache.clear()
+
+
 def reset_sessions() -> None:
     """Unload cached ONNX Runtime sessions and image embeddings so variant switches take effect."""
-    global _encoder_sess, _decoder_sess, _active_model_name, _session_gen, _pending_unload
     with _session_lock:
-        _cancel_idle_timer_locked()
-        _encoder_sess = None
-        _decoder_sess = None
-        _active_model_name = None
-        _pending_unload = False
-        _session_gen += 1
-        with _cache_lock:
-            _emb_cache.clear()
+        _reset_sessions_locked()
     gc.collect()
 
 
@@ -141,7 +146,8 @@ def unload_if_unused() -> bool:
         if _active_ops > 0:
             _pending_unload = True
             return False
-    reset_sessions()
+        _reset_sessions_locked()
+    gc.collect()
     return True
 
 
@@ -245,6 +251,7 @@ def encode_image(image_bytes: bytes, image_key: str, orig_w: int = 0, orig_h: in
     pixel_values = np.ascontiguousarray((nchw - _MEAN) / _STD, dtype=np.float32)
 
     global _active_ops, _pending_unload
+    encode_ok = False
     with _session_lock:
         _cancel_idle_timer_locked()
         _active_ops += 1
@@ -261,13 +268,21 @@ def encode_image(image_bytes: bytes, image_key: str, orig_w: int = 0, orig_h: in
                 _emb_cache.move_to_end(image_key)
                 while len(_emb_cache) > _MAX_CACHED_IMAGES:
                     _emb_cache.popitem(last=False)
+        encode_ok = True
     finally:
+        did_unload = False
         with _session_lock:
             _active_ops = max(0, _active_ops - 1)
             if _active_ops == 0:
+                was_pending = _pending_unload
                 _pending_unload = False
-                if _encoder_sess is not None or _decoder_sess is not None:
-                    _schedule_idle_unload_locked()
+                if was_pending and not encode_ok and config.sam_auto_unload():
+                    _reset_sessions_locked()
+                    did_unload = True
+                elif _encoder_sess is not None or _decoder_sess is not None:
+                    _schedule_idle_unload_locked(15.0 if was_pending else None)
+        if did_unload:
+            gc.collect()
 
     return {"ok": True, "image_key": image_key, "w": target_w, "h": target_h, "cached": False}
 
@@ -423,15 +438,17 @@ def segment_prompt(
             },
         )
     finally:
+        did_unload = False
         with _session_lock:
             _active_ops = max(0, _active_ops - 1)
             if _active_ops == 0:
                 if _pending_unload and config.sam_auto_unload():
-                    should_unload = True
+                    _reset_sessions_locked()
+                    did_unload = True
                 elif _encoder_sess is not None or _decoder_sess is not None:
                     _schedule_idle_unload_locked()
-        if should_unload:
-            reset_sessions()
+        if did_unload:
+            gc.collect()
 
     masks_3 = pred_masks[0, 0]
     areas = [int((masks_3[i] > 0.0).sum()) for i in range(3)]

@@ -95,9 +95,19 @@ jobs:
       - name: Ensure uv and Inno Setup 6
         shell: pwsh
         run: |
+          $uvBinDir = Join-Path $env:USERPROFILE ".local\bin"
+          $uvExe = Join-Path $uvBinDir "uv.exe"
           $uv = Get-Command uv -ErrorAction SilentlyContinue
-          if (-not $uv -and -not (Test-Path (Join-Path $env:USERPROFILE ".local\bin\uv.exe"))) {
-            irm https://astral.sh/uv/install.ps1 | iex
+          if (-not $uv -and -not (Test-Path $uvExe)) {
+            $uvVer = "0.14.0"
+            $uvSha = "4599e5fcab7f4eb1c1524c2ead0a95f825971b5d32015cdc22477193b4b7e27f"
+            $uvZip = Join-Path $env:TEMP "uv-$uvVer-win64.zip"
+            Invoke-WebRequest -Uri "https://github.com/astral-sh/uv/releases/download/$uvVer/uv-x86_64-pc-windows-msvc.zip" -OutFile $uvZip
+            $actual = (Get-FileHash -Path $uvZip -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($actual -ne $uvSha) { throw "uv SHA256 mismatch: expected $uvSha got $actual" }
+            New-Item -ItemType Directory -Force -Path $uvBinDir | Out-Null
+            Expand-Archive -Path $uvZip -DestinationPath $uvBinDir -Force
+            Remove-Item -Force $uvZip -ErrorAction SilentlyContinue
           }
           $isccPaths = @(
             (Get-Command ISCC -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source -ErrorAction SilentlyContinue),

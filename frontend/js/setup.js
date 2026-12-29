@@ -120,11 +120,25 @@ export function inviteTour() {
 function positionTour() {
   if (page !== 'tour') return;
   const d = modal();
-  let target = document.querySelector('#' + steps[step][0]);
-  if (!target?.offsetWidth) target = byId('set-sec-services').querySelector('[data-svc="comfy"]') || byId('set-nav-services');
+  const targetId = steps[step][0];
+  let target = byId(targetId);
+  if (targetId === 'mc-stage' && !target?.offsetWidth) {
+    target = byId('mc-collapsed-bar')?.offsetWidth ? byId('mc-collapsed-bar') : byId('mc-card');
+  }
+  if (!target?.offsetWidth && targetId === 'btn-svc-comfy-toggle') {
+    target = byId('set-sec-services')?.querySelector('[data-svc="comfy"]') || byId('set-nav-services');
+  }
+  const hl = byId('tour-highlight');
+  if (!target || !target.offsetWidth) {
+    if (hl) hl.style.display = 'none';
+    d.style.left = Math.max(12, Math.round((innerWidth - d.offsetWidth) / 2)) + 'px';
+    d.style.top = Math.max(12, Math.round((innerHeight - d.offsetHeight) / 2)) + 'px';
+    return;
+  }
+  if (hl) hl.style.display = '';
   target.scrollIntoView({block:'nearest',behavior:'instant'});
   const r = target.getBoundingClientRect();
-  Object.assign(byId('tour-highlight').style, {left:r.left-4+'px', top:r.top-4+'px', width:r.width+8+'px', height:r.height+8+'px'});
+  Object.assign(hl.style, {left:r.left-4+'px', top:r.top-4+'px', width:r.width+8+'px', height:r.height+8+'px'});
   const clamp = (n,max) => Math.max(12,Math.min(n,max-12));
   const x = innerWidth - d.offsetWidth, y = innerHeight - d.offsetHeight;
   const side = r.right + 28 < x ? r.right+16 : r.left>d.offsetWidth+28 ? r.left-d.offsetWidth-16 : null;

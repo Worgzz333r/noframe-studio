@@ -173,6 +173,13 @@ MODEL_SLOTS: dict[str, dict[str, Any]] = {
     },
 }
 
+def _log_dl(msg: str) -> None:
+    try:
+        print(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] [MODELS] {msg}", flush=True)
+    except Exception:
+        pass
+
+
 def _infer_source_label(url: str) -> str:
     host = (urlparse(str(url or "")).hostname or "").lower()
     if host in _ALLOWED_HF_HOSTS:
@@ -449,6 +456,42 @@ def _catalog_entry_for_filename(slot_id: str, filename: str) -> dict[str, Any] |
     return None
 
 
+def _is_other_family_component(slot_id: str, filename: str, catalog_id: str | None = None) -> bool:
+    """Return True if a clip/vae component belongs strictly to a non-qwen21 family."""
+    if slot_id not in ("clip", "vae"):
+        return False
+    if catalog_id:
+        item = get_catalog_item(catalog_id)
+        if item and str(item.get("family") or "") not in ("", "qwen21"):
+            return True
+    base = os.path.basename(str(filename or "").replace("\\", "/")).lower()
+    if not base:
+        return False
+    qwen_cands: set[str] = set()
+    other_cands: set[str] = set()
+    for fam in MODEL_FAMILIES:
+        fid = str(fam.get("id") or "").strip()
+        comps = (fam.get("components") or {}).get(slot_id) or ()
+        target = qwen_cands if fid == "qwen21" else other_cands
+        for c in comps:
+            target.add(os.path.basename(str(c).replace("\\", "/")).lower())
+    for item in get_catalog_items():
+        if item.get("slot") != slot_id:
+            continue
+        fid = str(item.get("family") or "").strip()
+        if not fid:
+            continue
+        target = qwen_cands if fid == "qwen21" else other_cands
+        fn = str(item.get("filename") or "").strip().lower()
+        if fn:
+            target.add(os.path.basename(fn.replace("\\", "/")))
+        for a in item.get("aliases") or ():
+            an = str(a or "").strip().lower()
+            if an:
+                target.add(os.path.basename(an.replace("\\", "/")))
+    return base in other_cands and base not in qwen_cands
+
+
 def resolve_family_components(
     unet_name: str | None,
     *,
@@ -487,9 +530,9 @@ def resolve_family_components(
     if is_qwen:
         cfg_clip = config.comfy_clip()
         cfg_vae = config.comfy_vae()
-        if cfg_clip and cfg_clip not in clip_cands:
+        if cfg_clip and cfg_clip not in clip_cands and not _is_other_family_component("clip", cfg_clip):
             clip_cands.insert(0, cfg_clip)
-        if cfg_vae and cfg_vae not in vae_cands:
+        if cfg_vae and cfg_vae not in vae_cands and not _is_other_family_component("vae", cfg_vae):
             vae_cands.insert(0, cfg_vae)
 
     clip_rel = _find_component("clip", clip_cands, online_clips)
@@ -592,6 +635,9 @@ def _auth_headers_for_url(url: str) -> dict[str, str]:
 _hf_auth_headers = _auth_headers_for_url
 
 
+_CGNAT_NET = ipaddress.ip_network("100.64.0.0/10")
+
+
 def _is_blocked_ip(ip_str: str) -> bool:
     try:
         ip = ipaddress.ip_address(ip_str)
@@ -600,6 +646,8 @@ def _is_blocked_ip(ip_str: str) -> bool:
     mapped = getattr(ip, "ipv4_mapped", None)
     if mapped is not None:
         ip = mapped
+    if isinstance(ip, ipaddress.IPv4Address) and ip in _CGNAT_NET:
+        return True
     return bool(
         ip.is_private
         or ip.is_loopback
@@ -627,10 +675,9 @@ def _assert_resolved_host_public(host: str, port: int = 443, *, allow_localhost_
     _validate_public_host(h, allow_localhost_for_tests=allow_localhost_for_tests)
     if allow_localhost_for_tests and h in ("127.0.0.1", "localhost"):
         return
-    try:
-        infos = socket.getaddrinfo(h, port or 443, type=socket.SOCK_STREAM)
-    except OSError:
-        return
+    infos = socket.getaddrinfo(h, port or 443, type=socket.SOCK_STREAM)
+    if not infos:
+        raise OSError(f"DNS lookup returned no addresses for '{h}'")
     for info in infos:
         sockaddr = info[4]
         if not sockaddr:
@@ -1146,6 +1193,11 @@ def validate_model_file_format(path: str, filename: str = "", *, strict: bool = 
     elif target.endswith(".gguf"):
         if size < 4 or head[:4] != b"GGUF":
             raise ValueError("Invalid .gguf file (missing GGUF magic header)")
+    elif target.endswith((".pth", ".pt", ".ckpt")):
+        is_zip = head[:2] == b"PK"
+        is_pickle = len(head) >= 2 and head[0] == 0x80 and head[1] in (2, 3, 4, 5)
+        if not (is_zip or is_pickle):
+            raise ValueError("Invalid PyTorch checkpoint file (expected ZIP or pickle header)")
 
 
 _LORA_DOUBLE_BLOCK_RE = re.compile(r"double_blocks[._](\d+)(?:[._]|$)")
@@ -1385,13 +1437,6 @@ def _parse_content_range_total(header_val: str | None) -> int:
     if tail.isdigit():
         return int(tail)
     return 0
-
-
-def _log_dl(msg: str) -> None:
-    try:
-        print(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] [MODELS] {msg}", flush=True)
-    except Exception:
-        pass
 
 
 def _is_dns_or_offline_error(exc: BaseException) -> bool:
@@ -1965,7 +2010,7 @@ def _parse_curl_dump_headers(header_path: str, offset: int = 0) -> tuple[int, st
     except OSError:
         return (0, None)
 
-    norm_raw = raw.replace("\r\n", "\n").replace("\r", "\n")
+    norm_raw = raw.replace("\r\r\n", "\n").replace("\r\n", "\n").replace("\r", "\n")
     blocks = [b.strip() for b in re.split(r"\n\s*\n", norm_raw) if b.strip()]
     http_blocks: list[list[str]] = []
     for blk in blocks:
@@ -2033,7 +2078,7 @@ def _parse_curl_status_and_location(header_path: str) -> tuple[int, str]:
     except OSError:
         return (0, "")
 
-    norm_raw = raw.replace("\r\n", "\n").replace("\r", "\n")
+    norm_raw = raw.replace("\r\r\n", "\n").replace("\r\n", "\n").replace("\r", "\n")
     blocks = [b.strip() for b in re.split(r"\n\s*\n", norm_raw) if b.strip()]
     http_blocks: list[list[str]] = []
     for blk in blocks:
@@ -2079,18 +2124,16 @@ def _is_mirror_fallback_eligible(exc: BaseException, part_bytes: int) -> bool:
     """Return True when switching to a mirror URL is safe without losing resumable progress."""
     if "Refusing " in str(exc):
         return False
+    low = str(exc).lower()
+    if any(tok in low for tok in ("insufficient disk space", "disk write error")):
+        return False
     if isinstance(exc, urllib.error.HTTPError):
         return True
     if isinstance(exc, RuntimeError):
-        low = str(exc).lower()
         if any(tok in low for tok in ("sha256 mismatch", "format check", "integrity check")):
             return True
     if part_bytes > 0:
-        if (
-            _is_dns_or_offline_error(exc)
-            or isinstance(exc, (TimeoutError, ConnectionError, urllib.error.URLError, OSError))
-        ):
-            return False
+        return False
     return True
 
 
@@ -2278,6 +2321,11 @@ class ModelDownloadManager:
                 if already_tracked:
                     continue
                 dl_id = f"dl_{uuid.uuid4().hex[:10]}"
+                item_fam = str(item.get("family") or "").strip()
+                should_auto_activate = (
+                    item_fam in ("", "qwen21", "qwen3vl_enhancer", "tools")
+                    and not _is_other_family_component(slot_id, item["filename"], item["id"])
+                )
                 rec = {
                     "id": dl_id,
                     "catalog_id": item["id"],
@@ -2288,7 +2336,7 @@ class ModelDownloadManager:
                     "dest_dir": dest_dir,
                     "dest_path": dest_path,
                     "part_path": part_path,
-                    "activate": True,
+                    "activate": should_auto_activate,
                     "status": "paused",
                     "downloaded_bytes": part_bytes,
                     "total_bytes": expected_total,
@@ -2780,6 +2828,8 @@ class ModelDownloadManager:
             local_files, _ = scan_slot_files(slot_id)
             cand_names = {item["filename"].lower(), *(str(a).lower() for a in item.get("aliases", ()))}
             active_ok = _active_file_exists(slot_id, active_map.get(slot_id, ""), local_files)
+            if active_ok and slot_id in ("clip", "vae") and _is_other_family_component(slot_id, active_map.get(slot_id, "")):
+                active_ok = False
             matched_local = next(
                 (
                     f
@@ -3237,6 +3287,7 @@ class ModelDownloadManager:
                         stdin=subprocess.PIPE,
                         stdout=subprocess.DEVNULL,
                         stderr=subprocess.PIPE,
+                        env=config.sanitized_subprocess_env(),
                         creationflags=creationflags,
                     )
                 except OSError as exc:
@@ -3432,6 +3483,8 @@ class ModelDownloadManager:
                 last_status, last_loc = _parse_curl_status_and_location(header_tmp_path)
                 if 300 <= last_status < 400 and last_loc:
                     _truncate_part_to_offset(part_path, start_offset)
+                    if hasher.offset > start_offset:
+                        hasher.reset()
                     cur_bytes = start_offset
                     curl_redirects += 1
                     if curl_redirects > 10:
@@ -4836,14 +4889,13 @@ class ModelDownloadManager:
     def _finish_success(self, dl_id: str, slot_id: str, filename: str, activate: bool, final_bytes: int) -> None:
         slot_def = MODEL_SLOTS[slot_id]
         cfg_key = slot_def.get("config_key") or ""
-        if not cfg_key:
+        with self._lock:
+            rec_existing = self._items.get(dl_id)
+            cat_id = rec_existing.get("catalog_id") if rec_existing else None
+        if not cfg_key or _is_other_family_component(slot_id, filename, cat_id):
             should_activate = False
         else:
             should_activate = bool(activate)
-            if not should_activate:
-                files, _ = scan_slot_files(slot_id)
-                active_val = get_active_model_map().get(slot_id, "")
-                should_activate = not _active_file_exists(slot_id, active_val, files)
             if should_activate:
                 config.save_app_config({cfg_key: filename})
 
@@ -4919,6 +4971,8 @@ def import_local_model(
     raw_src = (source_path or "").strip()
     if not raw_src:
         raise ValueError("Source file path cannot be empty")
+    if config._is_unc_path(raw_src) or raw_src.startswith(("\\\\", "//")):
+        raise ValueError("Network UNC paths are not supported for model import")
     abs_src = os.path.abspath(raw_src)
     if not os.path.isfile(abs_src):
         raise FileNotFoundError(f"Source file not found: {source_path}")
@@ -4977,14 +5031,10 @@ def import_local_model(
                 pass
 
     cfg_key = slot_def.get("config_key") or ""
-    if not cfg_key:
+    if not cfg_key or _is_other_family_component(slot_id, safe_filename):
         should_activate = False
     else:
         should_activate = bool(activate)
-        if not should_activate:
-            files, _ = scan_slot_files(slot_id)
-            active_val = get_active_model_map().get(slot_id, "")
-            should_activate = not _active_file_exists(slot_id, active_val, files)
         if should_activate:
             config.save_app_config({cfg_key: safe_filename})
 
@@ -5067,10 +5117,20 @@ def delete_local_model(slot_id: str, rel_name: str) -> dict[str, Any]:
                     ),
                     None,
                 )
-            if fallback is None:
+            if fallback is None and slot_id in ("clip", "vae"):
+                fallback = next(
+                    (
+                        f
+                        for f in rem_nonempty
+                        if not _is_other_family_component(slot_id, str(f.get("filename") or ""))
+                    ),
+                    None,
+                )
+            elif fallback is None:
                 fallback = rem_nonempty[0]
-            reassigned_to = str(fallback["name"])
-            config.save_app_config({cfg_key: reassigned_to})
+            if fallback is not None:
+                reassigned_to = str(fallback["name"])
+                config.save_app_config({cfg_key: reassigned_to})
 
     return {
         "ok": True,

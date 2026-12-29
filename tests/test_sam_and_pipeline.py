@@ -573,10 +573,162 @@ class TestRefTokenExpansionAndEnhancerIndexing(unittest.TestCase):
             ):
                 enhancer.ensure_sidecar(auto_start=True)
             cmd = m_popen.call_args[0][0]
+            env = m_popen.call_args.kwargs.get("env") or {}
             self.assertIn("--no-mmproj-offload", cmd)
+            self.assertIn("--no-webui", cmd)
+            self.assertIn("--no-slots", cmd)
+            self.assertIn("--no-cors-credentials", cmd)
+            self.assertIn("--cors-origins", cmd)
             self.assertIn("-np", cmd)
             self.assertEqual(cmd[cmd.index("-np") + 1], "1")
-            self.assertEqual(cmd[-2:], ["-c", "4096"])
+            self.assertEqual(cmd[-2:], ["-c", "8192"])
+            self.assertTrue(env.get("LLAMA_API_KEY"))
+
+    def test_enhancer_profiles_and_llm_auth_headers_scope(self) -> None:
+        from fs.core import comfy, enhancer
+
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = os.path.join(tmp, "llama-server.exe")
+            models_dir = os.path.join(tmp, "models")
+            os.makedirs(models_dir, exist_ok=True)
+            for name in ("m.gguf", "mm.gguf"):
+                with open(os.path.join(models_dir, name), "w", encoding="utf-8") as f:
+                    f.write("stub")
+            with open(exe, "w", encoding="utf-8") as f:
+                f.write("stub")
+
+            fake_proc = mock.MagicMock()
+            fake_proc.poll.return_value = None
+            for prof, ngl, expect_ctx in (("custom", 6, "8192"), ("4gb", 0, "6144")):
+                with (
+                    mock.patch.object(enhancer.comfy, "check_llm_online", side_effect=[False, False, True]),
+                    mock.patch.object(enhancer.config, "reload_config"),
+                    mock.patch.object(enhancer.config, "auto_start_llm", return_value=True),
+                    mock.patch.object(enhancer.config, "llm_dir", return_value=tmp),
+                    mock.patch.object(enhancer.config, "llm_url", return_value="http://127.0.0.1:8081"),
+                    mock.patch.object(enhancer.config, "llm_model", return_value="m.gguf"),
+                    mock.patch.object(enhancer.config, "llm_mmproj", return_value="mm.gguf"),
+                    mock.patch.object(enhancer.config, "vram_profile", return_value=prof),
+                    mock.patch.object(enhancer.config, "vram_profile_args", return_value=([], ngl)),
+                    mock.patch.object(enhancer.time, "sleep"),
+                    mock.patch.object(enhancer.subprocess, "Popen", return_value=fake_proc) as m_popen,
+                ):
+                    enhancer.ensure_sidecar(auto_start=True)
+                cmd = m_popen.call_args[0][0]
+                self.assertIn("--no-mmproj-offload", cmd)
+                self.assertEqual(cmd[-2:], ["-c", expect_ctx])
+
+        with mock.patch.dict(os.environ, {"FS_LLM_API_KEY": "secret123"}, clear=False):
+            self.assertEqual(comfy.llm_auth_headers("http://127.0.0.1:8081/v1/models"), {"Authorization": "Bearer secret123"})
+            self.assertEqual(comfy.llm_auth_headers("http://localhost:8081/v1/models"), {"Authorization": "Bearer secret123"})
+            self.assertEqual(comfy.llm_auth_headers("https://remote.example.com/v1/models"), {})
+
+    def test_encode_image_unloads_on_error_when_pending_and_short_timer_on_success(self) -> None:
+        sam_wand.reset_sessions()
+        small_png = io.BytesIO()
+        Image.new("RGB", (64, 64), (10, 20, 30)).save(small_png, format="PNG")
+
+        class _FakeEncFail:
+            def run(self, _out, _feed):
+                sam_wand.unload_if_unused()
+                raise RuntimeError("boom")
+
+        sam_wand._encoder_sess = _FakeEncFail()
+        sam_wand._decoder_sess = object()
+        try:
+            with mock.patch.object(sam_wand.config, "sam_auto_unload", return_value=True):
+                with self.assertRaises(RuntimeError):
+                    sam_wand.encode_image(small_png.getvalue(), "fail_key")
+            self.assertFalse(sam_wand.is_sam_loaded())
+            self.assertFalse(sam_wand._pending_unload)
+        finally:
+            sam_wand.reset_sessions()
+
+        class _FakeEncOk:
+            def run(self, _out, _feed):
+                sam_wand.unload_if_unused()
+                return [np.zeros((1, 1), dtype=np.float32)] * 3
+
+        sam_wand._encoder_sess = _FakeEncOk()
+        sam_wand._decoder_sess = object()
+        try:
+            with (
+                mock.patch.object(sam_wand.config, "sam_auto_unload", return_value=True),
+                mock.patch.object(sam_wand.threading, "Timer") as m_timer,
+            ):
+                res = sam_wand.encode_image(small_png.getvalue(), "ok_short_key")
+            self.assertTrue(res["ok"])
+            self.assertIn("ok_short_key", sam_wand._emb_cache)
+            self.assertTrue(sam_wand.is_sam_loaded())
+            self.assertEqual(m_timer.call_args[0][0], 15.0)
+        finally:
+            sam_wand.reset_sessions()
+
+    def test_enhance_edit_prompt_ignores_images_for_t2i_only_model(self) -> None:
+        from fs.core import enhancer, pipeline
+
+        with tempfile.TemporaryDirectory() as tmp:
+            img_p = os.path.join(tmp, "src.png")
+            mask_p = os.path.join(tmp, "mask.png")
+            Image.new("RGB", (64, 64), (10, 20, 30)).save(img_p, format="PNG")
+            Image.new("L", (64, 64), 255).save(mask_p, format="PNG")
+            with mock.patch.object(enhancer, "enhance_prompt", return_value="enhanced t2i") as m_enh:
+                out = pipeline.enhance_edit_prompt(
+                    prompt="neon cafe sign",
+                    image_path=img_p,
+                    mask_path=mask_p,
+                    model="z_image_turbo_int8_convrot.safetensors",
+                )
+            self.assertIn("enhanced t2i", out)
+            self.assertIsNone(m_enh.call_args.kwargs.get("image_path"))
+            self.assertIsNone(m_enh.call_args.kwargs.get("mask_path"))
+
+    def test_prepare_and_submit_probes_online_clips_and_vaes_for_optional_family(self) -> None:
+        from fs.core import comfy, models_manager, pipeline
+
+        miss_comp = {
+            "family": {
+                "id": "flux2_klein",
+                "name": "FLUX.2 Klein 4B",
+                "workflow": "flux2_klein",
+                "roles": ["t2i", "edit"],
+                "max_refs": 2,
+                "clip_type": "flux2",
+                "defaults": {"steps": 4, "cfg": 1.0, "denoise": 1.0},
+                "components": {"clip": ["qwen_3_4b_fp8_mixed.safetensors"], "vae": ["flux2-vae.safetensors"]},
+            },
+            "clip": "",
+            "vae": "",
+            "ready": False,
+            "missing_components": [{"slot": "clip", "filename": "qwen_3_4b_fp8_mixed.safetensors"}],
+        }
+        ready_comp = {**miss_comp, "clip": "remote/qwen_3_4b_fp8_mixed.safetensors", "vae": "remote/flux2-vae.safetensors", "ready": True, "missing_components": []}
+
+        def _fake_resolve(unet, *, online_clips=None, online_vaes=None):
+            if online_clips and online_vaes:
+                return ready_comp
+            return miss_comp
+
+        def _fake_obj_info(node, **_kw):
+            if node == "CLIPLoader":
+                return {"CLIPLoader": {"input": {"required": {"clip_name": [["remote/qwen_3_4b_fp8_mixed.safetensors"]]}}}}
+            if node == "VAELoader":
+                return {"VAELoader": {"input": {"required": {"vae_name": [["remote/flux2-vae.safetensors"]]}}}}
+            return {}
+
+        with (
+            mock.patch.object(models_manager, "resolve_family_components", side_effect=_fake_resolve) as m_res,
+            mock.patch.object(comfy, "get_object_info", side_effect=_fake_obj_info),
+            mock.patch.object(comfy, "build_workflow", return_value={"1": {}}),
+            mock.patch.object(comfy, "submit_prompt", return_value={"prompt_id": "pid_f2"}),
+        ):
+            ctx = pipeline.prepare_and_submit(
+                {"params": {"model": "flux-2-klein-4b-nvfp4.safetensors", "final_prompt": "test", "auto_enhance": False}, "files": {}}
+            )
+        self.assertEqual(ctx["prompt_id"], "pid_f2")
+        self.assertEqual(m_res.call_count, 2)
+        self.assertEqual(m_res.call_args_list[1].kwargs["online_clips"], ["remote/qwen_3_4b_fp8_mixed.safetensors"])
+        self.assertEqual(m_res.call_args_list[1].kwargs["online_vaes"], ["remote/flux2-vae.safetensors"])
 
 
 if __name__ == "__main__":

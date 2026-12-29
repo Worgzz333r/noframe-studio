@@ -380,7 +380,7 @@ class TestTrayIPC(unittest.TestCase):
             self.assertIsNone(err)
             self.assertEqual(
                 cmd,
-                [fake_py, "main.py", "--port", "8199", "--preview-method", "auto", "--output-directory", r"D:\My Folder"],
+                [fake_py, "main.py", "--listen", "127.0.0.1", "--port", "8199", "--preview-method", "auto", "--output-directory", r"D:\My Folder"],
             )
 
             with mock.patch.object(fs_tray._cfg, "resolve_comfy_python", return_value=fake_py), mock.patch.object(
@@ -392,7 +392,7 @@ class TestTrayIPC(unittest.TestCase):
             ):
                 cmd_override, err2 = fs_tray._build_comfy_cmd(Path_cdir)
             self.assertIsNone(err2)
-            self.assertEqual(cmd_override, [fake_py, "main.py", "--port", "8199", "--preview-method", "none"])
+            self.assertEqual(cmd_override, [fake_py, "main.py", "--listen", "127.0.0.1", "--port", "8199", "--preview-method", "none"])
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
@@ -487,7 +487,7 @@ class TestTrayIPC(unittest.TestCase):
             self.assertEqual(cmd_4[ngl_idx + 1], "0")
             self.assertIn("-np", cmd_4)
             self.assertEqual(cmd_4[cmd_4.index("-np") + 1], "1")
-            self.assertEqual(cmd_4[-2:], ["-c", "4096"])
+            self.assertEqual(cmd_4[-2:], ["-c", "6144"])
 
             with (
                 mock.patch.object(fs_tray._cfg, "resolve_llm_file", side_effect=lambda d, p: os.path.join(d, "models", p)),
@@ -501,7 +501,7 @@ class TestTrayIPC(unittest.TestCase):
             self.assertIn("--no-mmproj-offload", cmd_8)
             self.assertIn("-np", cmd_8)
             self.assertEqual(cmd_8[cmd_8.index("-np") + 1], "1")
-            self.assertEqual(cmd_8[-2:], ["-c", "4096"])
+            self.assertEqual(cmd_8[-2:], ["-c", "8192"])
 
             with (
                 mock.patch.object(fs_tray._cfg, "resolve_llm_file", side_effect=lambda d, p: os.path.join(d, "models", p)),
@@ -730,6 +730,76 @@ class TestTrayIPC(unittest.TestCase):
                 ok = fs_tray._focus_ui_window(exact_only=True)
             self.assertEqual(ok, expect, msg=f"title={title!r}")
             self.assertEqual(focused, [1234] if expect else [])
+
+    def test_build_comfy_cmd_enforces_listen_and_blocks_abbreviated_flags(self):
+        import shutil
+        import tempfile
+
+        tmp = tempfile.mkdtemp(prefix="fs_tray_cmd_")
+        try:
+            main_py = os.path.join(tmp, "main.py")
+            py_exe = os.path.join(tmp, "python.exe")
+            for p in (main_py, py_exe):
+                with open(p, "w", encoding="utf-8") as f:
+                    f.write("")
+            with (
+                mock.patch.object(fs_tray, "_maybe_reload_cfg"),
+                mock.patch.object(fs_tray._cfg, "resolve_comfy_python", return_value=py_exe),
+                mock.patch.object(fs_tray._cfg, "vram_profile_args", return_value=([], 0)),
+                mock.patch.object(fs_tray._cfg, "comfy_extra_args", return_value="--lowvram"),
+            ):
+                cmd, err = fs_tray._build_comfy_cmd(tmp)
+            self.assertIsNone(err)
+            assert cmd is not None
+            self.assertIn("--listen", cmd)
+            self.assertEqual(cmd[cmd.index("--listen") + 1], "127.0.0.1")
+
+            for bad in ("--lis 0.0.0.0", "--po 9999", "--enable-cors *", "--enable-c=*"):
+                with (
+                    mock.patch.object(fs_tray, "_maybe_reload_cfg"),
+                    mock.patch.object(fs_tray._cfg, "resolve_comfy_python", return_value=py_exe),
+                    mock.patch.object(fs_tray._cfg, "vram_profile_args", return_value=([], 0)),
+                    mock.patch.object(fs_tray._cfg, "comfy_extra_args", return_value=bad),
+                ):
+                    cmd_b, err_b = fs_tray._build_comfy_cmd(tmp)
+                self.assertIsNone(cmd_b, msg=bad)
+                self.assertIsNotNone(err_b, msg=bad)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_internal_shutdown_endpoint_and_ipc_file_location(self):
+        from fastapi.testclient import TestClient
+        from fs.api import app as app_mod
+
+        norm_ipc = os.path.normcase(os.path.abspath(fs_tray.IPC_FILE_PATH))
+        logs_dir = os.path.normcase(os.path.abspath(os.path.join(fs_tray.APP_DIR, "logs")))
+        self.assertFalse(norm_ipc.startswith(logs_dir + os.sep))
+
+        fake_srv = mock.MagicMock()
+        fake_srv.should_exit = False
+        app_mod.register_uvicorn_server(fake_srv)
+        try:
+            with TestClient(app_mod.app) as client, mock.patch.dict(
+                os.environ, {"FS_TRAY_TOKEN": "tok_test_xyz"}, clear=False
+            ):
+                r_no = client.post(
+                    "/api/internal/shutdown",
+                    headers={"Host": "127.0.0.1:7870", "Origin": "http://127.0.0.1:7870"},
+                )
+                self.assertEqual(r_no.status_code, 403)
+                r_bad = client.post(
+                    "/api/internal/shutdown",
+                    headers={"Host": "127.0.0.1:7870", "Origin": "http://127.0.0.1:7870", "X-FS-Token": "wrong"},
+                )
+                self.assertEqual(r_bad.status_code, 403)
+                r_ok = client.post(
+                    "/api/internal/shutdown",
+                    headers={"Host": "127.0.0.1:7870", "Origin": "http://127.0.0.1:7870", "X-FS-Token": "tok_test_xyz"},
+                )
+                self.assertEqual(r_ok.status_code, 200)
+                self.assertTrue(fake_srv.should_exit)
+        finally:
+            app_mod.register_uvicorn_server(None)
 
 
 if __name__ == "__main__":

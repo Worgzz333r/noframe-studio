@@ -1455,8 +1455,9 @@ const MODEL_ICONS = {
 };
 
 function renderExtLink(url) {
-  if (!url) return '';
-  return `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer" class="fs-model-ext-link" title="Open on Hugging Face" aria-label="Open on Hugging Face">${EXT_LINK_ICON_SVG}</a>`;
+  const trimmed = String(url || '').trim();
+  if (!/^https?:\/\//i.test(trimmed)) return '';
+  return `<a href="${esc(trimmed)}" target="_blank" rel="noopener noreferrer" class="fs-model-ext-link" title="Open on Hugging Face" aria-label="Open on Hugging Face">${EXT_LINK_ICON_SVG}</a>`;
 }
 
 function renderInlineDlProgress(trackId, dl) {

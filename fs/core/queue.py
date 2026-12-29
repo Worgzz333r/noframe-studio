@@ -26,6 +26,10 @@ EmitterFn = Callable[[str, dict[str, Any]], None]
 WsFactoryFn = Callable[[str, float], Any]
 
 
+class _RequeueRecoveredJobError(Exception):
+    """Internal signal to requeue a recovered job whose prompt_id is absent in a restarted ComfyUI."""
+
+
 def _default_ws_factory(url: str, timeout: float = 2.0) -> Any:
     if _websocket_mod is None:
         return None
@@ -960,6 +964,35 @@ class JobQueue:
             self._emit("job_done", done_payload)
             self._emit("queue_state", self.snapshot())
 
+        except _RequeueRecoveredJobError:
+            if self._stop_event.is_set():
+                return
+            requeued_ok = False
+            with self._lock:
+                if not self._stop_requested:
+                    job["status"] = "queued"
+                    job["started_at"] = None
+                    job["ctx"] = None
+                    self._items.insert(0, job)
+                    self._current = None
+                    self._progress_pct = 0
+                    self._phase = ""
+                    self._stop_requested = False
+                    self._save_unlocked()
+                    requeued_ok = True
+            if requeued_ok:
+                self._emit("queue_state", self.snapshot())
+                return
+            error_payload = {
+                "job_id": job["job_id"],
+                "interrupted": True,
+                "message": "Generation stopped",
+            }
+            if not self._persist_terminal_state(error_payload=error_payload):
+                return
+            self._cleanup_staging(job)
+            self._emit("job_error", error_payload)
+            self._emit("queue_state", self.snapshot())
         except Exception as exc:
             interrupted = isinstance(exc, pipeline.JobInterruptedError)
             error_payload = {
@@ -1179,12 +1212,14 @@ class JobQueue:
                                     final_res = pipeline.check_and_finish(ctx)
                                     if final_res is not None:
                                         return final_res
+                                    if was_recovered:
+                                        raise _RequeueRecoveredJobError(
+                                            "Recovered job no longer exists in ComfyUI"
+                                        )
                                     raise RuntimeError(
-                                        "Recovered job no longer exists in ComfyUI"
-                                        if was_recovered
-                                        else "Job disappeared from ComfyUI (ComfyUI may have restarted)"
+                                        "Job disappeared from ComfyUI (ComfyUI may have restarted)"
                                     )
-                    except (RuntimeError, pipeline.JobInterruptedError):
+                    except (_RequeueRecoveredJobError, RuntimeError, pipeline.JobInterruptedError):
                         raise
                     except urllib.error.HTTPError as exc:
                         consecutive_finish_errors += 1

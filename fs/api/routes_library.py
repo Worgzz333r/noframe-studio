@@ -12,7 +12,7 @@ from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel
 
 from fs.api import routes_system
-from fs.core import history, pills as pills_mod, pipeline, queue as queue_core, sliders as sliders_mod
+from fs.core import config, history, pills as pills_mod, pipeline, queue as queue_core, sliders as sliders_mod
 
 _SAFE_IMAGE_MIMES = {"image/png", "image/webp", "image/jpeg"}
 
@@ -110,7 +110,7 @@ def post_library_reveal(gen_id: str, kind: str = Query("out")):
     if not path:
         return JSONResponse({"error": "not_found"}, status_code=404)
     if sys.platform == "win32":
-        subprocess.Popen(["explorer", "/select,", os.path.normpath(path)])
+        subprocess.Popen(["explorer", "/select,", os.path.normpath(path)], env=config.sanitized_subprocess_env())
     return {"ok": True, "path": path}
 
 

@@ -893,6 +893,72 @@ class TestJobQueue(_SandboxMixin, unittest.TestCase):
             self.assertTrue(ok)
             self.assertGreaterEqual(attempts, 7)
 
+    def test_recovered_job_missing_in_restarted_comfy_is_requeued_preserving_staging(self) -> None:
+        job_id = "job_requeue_after_restart"
+        sdir = self._staging / job_id
+        sdir.mkdir(parents=True, exist_ok=True)
+        src_img = sdir / "image.png"
+        _make_png_file(src_img, (64, 64), (10, 20, 30))
+        persisted = {
+            "paused": False,
+            "current_job": {
+                "job_id": job_id,
+                "created_at": time.time() - 10,
+                "started_at": time.time() - 9,
+                "status": "running",
+                "params": {"final_prompt": "requeue me", "auto_enhance": False, "seed": 42},
+                "staging_dir": str(sdir),
+                "files": {"image": str(src_img), "mask": None, "ref2": None, "ref3": None},
+                "ctx": {"prompt_id": "pid_gone", "params": {"final_prompt": "requeue me"}, "seed": 42},
+            },
+            "items": [],
+        }
+        self._jobs_file.write_text(json.dumps(persisted), encoding="utf-8")
+
+        out_img = self._tmp / "requeued_ok.png"
+        _make_png_file(out_img, (64, 64), (30, 140, 220))
+        submitted = threading.Event()
+        hist_calls = 0
+
+        def _fake_history(pid, timeout=5.0):
+            nonlocal hist_calls
+            hist_calls += 1
+            if pid == "pid_gone":
+                if hist_calls == 1:
+                    raise ConnectionRefusedError("offline")
+                return {}
+            return {pid: {"status": {"status_str": "success"}, "outputs": {"99": {"images": []}}}}
+
+        def _fake_queue(timeout=3.0):
+            return {"queue_running": [], "queue_pending": []}
+
+        def _fake_prepare(job_spec, **_kw):
+            self.assertTrue(Path(job_spec["files"]["image"]).is_file())
+            submitted.set()
+            return {"prompt_id": "pid_new", "params": job_spec["params"], "seed": 42}
+
+        def _fake_check(ctx, **_kw):
+            if ctx.get("prompt_id") == "pid_new":
+                return {"gen_id": "gen_requeued", "seed": 42, "rec": {"prompt": "requeue me", "out": str(out_img)}}
+            return None
+
+        with (
+            mock.patch.object(comfy, "get_history", side_effect=_fake_history),
+            mock.patch.object(comfy, "get_comfy_queue", side_effect=_fake_queue),
+            mock.patch.object(pipeline, "prepare_and_submit", side_effect=_fake_prepare),
+            mock.patch.object(pipeline, "check_and_finish", side_effect=_fake_check),
+            mock.patch.object(pipeline, "finalized_result", return_value=None),
+        ):
+            q = self._make_queue(poll_interval=0.02)
+            q.start(recover_async=False)
+            self.assertTrue(submitted.wait(timeout=5.0))
+            ok = self._wait_until(
+                lambda: any(ev == "job_done" and p.get("gen_id") == "gen_requeued" for ev, p in self._events),
+                timeout=5.0,
+            )
+            self.assertTrue(ok)
+            self.assertFalse(any(ev == "job_error" for ev, _ in self._events))
+
     def test_enhancer_post_llm_json_pre_cancelled_aborts_immediately(self) -> None:
         from fs.core import enhancer
 

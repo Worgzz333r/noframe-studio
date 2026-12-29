@@ -18,7 +18,7 @@ from typing import Any
 
 from fastapi import APIRouter
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
 
 from fs import APP_VERSION
 from fs.core import comfy, config, env_installer, history, models_manager, queue as queue_core, sam_wand
@@ -281,6 +281,7 @@ def _python_has_torch(py_path: str) -> bool | None:
             stderr=subprocess.DEVNULL,
             timeout=5,
             creationflags=flags,
+            env=config.sanitized_subprocess_env(),
         )
         return proc.returncode == 0
     except (OSError, subprocess.TimeoutExpired):
@@ -295,8 +296,19 @@ def _tail_log_lines(path: Path, max_lines: int = 40) -> list[str]:
     if not path.is_file():
         return []
     try:
-        with open(path, "r", encoding="utf-8", errors="replace") as f:
-            return [line.rstrip("\r\n") for line in deque(f, maxlen=max_lines)]
+        with open(path, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            size = f.tell()
+            window = max(65536, max_lines * 512)
+            start = max(0, size - window)
+            f.seek(start)
+            raw = f.read()
+        if start > 0 and raw:
+            nl_pos = raw.find(b"\n")
+            if nl_pos != -1:
+                raw = raw[nl_pos + 1 :]
+        lines = raw.decode("utf-8", errors="replace").splitlines()
+        return lines[-max_lines:]
     except OSError as exc:
         return [f"<unreadable: {exc}>"]
 
@@ -834,6 +846,13 @@ class ConfigUpdateBody(BaseModel):
     sam_auto_unload: bool | None = None
     download_speed_limit_mbps: Any = None
     confirm: bool = False
+
+    @field_validator("history_limit", mode="before")
+    @classmethod
+    def _reject_bool_history_limit(cls, v: Any) -> Any:
+        if isinstance(v, bool):
+            raise ValueError("history_limit must be an integer, not boolean")
+        return v
 
 
 @router.put("/config")

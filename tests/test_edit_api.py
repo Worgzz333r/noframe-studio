@@ -259,6 +259,32 @@ class TestEditAndQueueAPI(unittest.TestCase):
         )
         self.assertEqual(r.status_code, 403)
 
+    def test_put_config_rejects_bool_history_limit_and_log_helpers(self) -> None:
+        from fs.api import routes_system
+        from fs.core import history
+
+        r = self.client.put("/api/config", headers=HEADERS, json={"history_limit": True})
+        self.assertEqual(r.status_code, 422)
+
+        fake_root = self._tmp / "root_for_logs"
+        (fake_root / "logs").mkdir(parents=True, exist_ok=True)
+        ui_p = fake_root / "logs" / "ui_log.txt"
+        ui_p.write_bytes(b"a" * (11 * 1024 * 1024))
+        extra_p = fake_root / "logs" / "extra.log"
+        extra_p.write_bytes(("Тест рядок\n".encode("utf-8")) * 600_000)
+
+        with mock.patch.object(history.config, "ROOT_DIR", fake_root):
+            history.cleanup_temp_and_logs()
+        self.assertEqual(ui_p.stat().st_size, 11 * 1024 * 1024)
+        self.assertLessEqual(extra_p.stat().st_size, 1024 * 1024)
+        # Must decode strictly as valid UTF-8 with no split characters
+        extra_p.read_bytes().decode("utf-8")
+
+        tail_p = fake_root / "logs" / "tail.log"
+        tail_p.write_text("\n".join(f"line {i}" for i in range(500)) + "\n", encoding="utf-8")
+        lines = routes_system._tail_log_lines(tail_p, max_lines=5)
+        self.assertEqual(lines, [f"line {i}" for i in range(495, 500)])
+
     def test_enhance_multipart_with_mask_and_mismatch_400(self) -> None:
         img = _png_bytes((128, 128), (40, 60, 80))
         mask_ok = _png_bytes((128, 128), (255, 255, 255))

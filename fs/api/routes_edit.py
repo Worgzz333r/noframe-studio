@@ -276,6 +276,7 @@ def _run_enhance_sync(
             "work_dir": tmp_dir,
             "enhancer_mode": str(p.get("enhancer_mode") or "balanced"),
             "meta_out": meta_out,
+            "model": str(p.get("model") or "").strip() or None,
         }
         if cancel_event is not None:
             enh_kwargs["cancel_event"] = cancel_event

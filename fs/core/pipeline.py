@@ -949,9 +949,17 @@ def enhance_edit_prompt(
     enhancer_mode: str = "balanced",
     cancel_event: threading.Event | None = None,
     meta_out: dict[str, str] | None = None,
+    model: str | None = None,
 ) -> str:
     """Rule 2: Enhance Final Prompt (if non-empty) else Prompt, passing mask, then append pills & sliders."""
-    image_paths, eff_mask = resolve_inputs(image_path, mask_path, ref2_path, ref3_path)
+    eff_model = (model or "").strip() or config.comfy_unet()
+    fam = models_manager.resolve_model_family(eff_model)
+    is_t2i_only = "edit" not in (fam.get("roles") or [])
+    if is_t2i_only:
+        image_paths: list[str] = []
+        eff_mask: str | None = None
+    else:
+        image_paths, eff_mask = resolve_inputs(image_path, mask_path, ref2_path, ref3_path)
 
     bin_mask: str | None = None
     tmp_mask: str | None = None
@@ -970,9 +978,9 @@ def enhance_edit_prompt(
         src_text = (final_prompt or "").strip() or (prompt or "").strip()
         src_text = expand_ref_tokens(
             src_text,
-            image_path=image_path,
-            ref2_path=ref2_path,
-            ref3_path=ref3_path,
+            image_path=None if is_t2i_only else image_path,
+            ref2_path=None if is_t2i_only else ref2_path,
+            ref3_path=None if is_t2i_only else ref3_path,
         )
         if src_text:
             enh_kwargs: dict[str, Any] = {
@@ -1039,6 +1047,28 @@ def prepare_and_submit(
     fam = comp["family"]
     family_id = str(fam.get("id") or "qwen21")
     is_t2i_only = "edit" not in (fam.get("roles") or [])
+    if family_id != "qwen21" and not comp["ready"]:
+        online_clips: list[str] | None = None
+        online_vaes: list[str] | None = None
+        try:
+            c_url = config.comfy_url()
+            clip_info = comfy.get_object_info("CLIPLoader", base_url=c_url, timeout=2.0)
+            if clip_info is not None:
+                online_clips = comfy.extract_loader_choices(clip_info, "CLIPLoader", "clip_name")
+            vae_info = comfy.get_object_info("VAELoader", base_url=c_url, timeout=2.0)
+            if vae_info is not None:
+                online_vaes = comfy.extract_loader_choices(vae_info, "VAELoader", "vae_name")
+        except Exception:
+            pass
+        if online_clips is not None or online_vaes is not None:
+            comp = models_manager.resolve_family_components(
+                effective_unet,
+                online_clips=online_clips,
+                online_vaes=online_vaes,
+            )
+            fam = comp["family"]
+            family_id = str(fam.get("id") or "qwen21")
+            is_t2i_only = "edit" not in (fam.get("roles") or [])
     if family_id != "qwen21" and not comp["ready"]:
         missing_names = ", ".join(m["filename"] for m in (comp.get("missing_components") or []))
         raise RuntimeError(

@@ -5,7 +5,7 @@ Launch: .venv/Scripts/pythonw.exe fs_tray.py   (no console window)
 """
 
 from __future__ import annotations
-import os, sys, time, json, queue, re, secrets, shlex, socket, threading, webbrowser, subprocess, ctypes, ctypes.wintypes, atexit
+import os, sys, time, json, queue, re, secrets, shlex, socket, tempfile, threading, webbrowser, subprocess, ctypes, ctypes.wintypes, atexit
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import tkinter as tk
 from tkinter import filedialog
@@ -46,7 +46,12 @@ except Exception:
 
 _IPC_PORT = 0
 _IPC_TOKEN = ""
-IPC_FILE_PATH = os.path.join(APP_DIR, "logs", "tray_ipc.json")
+_LLM_API_KEY = (os.environ.get("FS_LLM_API_KEY") or "").strip() or secrets.token_urlsafe(24)
+IPC_FILE_PATH = os.path.join(
+    os.environ.get("LOCALAPPDATA") or tempfile.gettempdir(),
+    "NoFrameStudio",
+    "tray_ipc.json",
+)
 
 COMFY_PORT = 8188
 LLM_PORT   = 8081
@@ -533,6 +538,27 @@ def _is_expected_service_proc(proc, key: str) -> bool:
     return True
 
 
+def _request_ui_graceful_shutdown(port: int, timeout: float = 1.5) -> bool:
+    """Ask app_comfy.py to exit cleanly so FastAPI lifespan runs before TerminateProcess."""
+    if not _IPC_TOKEN:
+        return False
+    try:
+        req = Request(
+            f"http://127.0.0.1:{port}/api/internal/shutdown",
+            data=b"{}",
+            headers={
+                "Content-Type": "application/json",
+                "Origin": f"http://127.0.0.1:{port}",
+                "X-FS-Token": _IPC_TOKEN,
+            },
+            method="POST",
+        )
+        with urlopen(req, timeout=timeout) as r:
+            return r.status == 200
+    except Exception:
+        return False
+
+
 def _kill_port(port: int, service_key: str | None = None) -> None:
     try:
         import psutil
@@ -556,6 +582,10 @@ def _kill_port(port: int, service_key: str | None = None) -> None:
                     targets.append(p)
                 except Exception:
                     pass
+        if service_key == "ui" and targets and _IPC_TOKEN:
+            _request_ui_graceful_shutdown(port)
+            _, alive = psutil.wait_procs(targets, timeout=4.0)
+            targets = list(alive)
         for proc in targets:
             try:
                 proc.terminate()
@@ -599,6 +629,10 @@ def _kill_service(key: str, port: int) -> None:
             if p.pid not in seen_pids:
                 seen_pids.add(p.pid)
                 targets.append(p)
+        if key == "ui" and targets and _IPC_TOKEN:
+            _request_ui_graceful_shutdown(port)
+            _, alive = psutil.wait_procs(targets, timeout=4.0)
+            targets = list(alive)
         for proc in targets:
             try:
                 proc.terminate()
@@ -826,7 +860,7 @@ def _clear_service_error(key: str) -> None:
         _SERVICE_ERRORS.pop(key, None)
 
 
-def _rotate_log_if_needed(log_path: str, max_bytes: int = 10 * 1024 * 1024, max_days: int = 7) -> None:
+def _rotate_log_if_needed(log_path: str, max_bytes: int = 5 * 1024 * 1024, max_days: int = 7) -> None:
     """Rotate log_path -> log_path.1 when size > max_bytes or mtime > max_days before spawning."""
     try:
         if not os.path.isfile(log_path):
@@ -887,6 +921,11 @@ def _build_comfy_cmd(cdir: str) -> tuple[list[str] | None, str | None]:
 
     extra_args: list[str] = []
     if extra_raw:
+        if _cfg is not None:
+            try:
+                extra_raw = _cfg._validate_extra_args(extra_raw)
+            except ValueError as exc:
+                return None, str(exc)
         try:
             extra_args = [_strip_outer_quotes(tok) for tok in shlex.split(extra_raw, posix=False)]
         except ValueError as exc:
@@ -899,7 +938,17 @@ def _build_comfy_cmd(cdir: str) -> tuple[list[str] | None, str | None]:
     preview_flags = [] if has_preview_flag else ["--preview-method", "auto"]
 
     comfy_port = _get_service_port("comfy", COMFY_PORT)
-    cmd = [py_exe, "main.py", "--port", str(comfy_port), *profile_flags, *preview_flags, *extra_args]
+    cmd = [
+        py_exe,
+        "main.py",
+        "--listen",
+        "127.0.0.1",
+        "--port",
+        str(comfy_port),
+        *profile_flags,
+        *preview_flags,
+        *extra_args,
+    ]
     return cmd, None
 
 
@@ -933,8 +982,9 @@ def _build_llm_cmd(ldir: str) -> tuple[list[str] | None, str | None]:
     if not mmproj_path or not os.path.isfile(mmproj_path):
         return None, f"LLM mmproj file not found: {mmproj_path}"
 
-    ctx_tokens = "4096" if profile in ("4gb", "8gb") else "8192"
+    ctx_tokens = "6144" if profile == "4gb" else "8192"
     llm_port = _get_service_port("llm", LLM_PORT)
+    ui_port = _get_service_port("ui", UI_PORT)
     cmd = [
         exe,
         "-m",
@@ -944,13 +994,18 @@ def _build_llm_cmd(ldir: str) -> tuple[list[str] | None, str | None]:
         "-ngl",
         str(ngl),
     ]
-    if ngl == 0 or profile == "8gb":
+    if ngl <= 6 or profile in ("4gb", "8gb"):
         cmd.append("--no-mmproj-offload")
     cmd.extend([
         "--host",
         "127.0.0.1",
         "--port",
         str(llm_port),
+        "--no-webui",
+        "--no-slots",
+        "--no-cors-credentials",
+        "--cors-origins",
+        f"http://127.0.0.1:{ui_port}",
         "-np",
         "1",
         "-c",
@@ -1022,10 +1077,16 @@ def _start_comfy() -> bool:
     try:
         comfy_log = os.path.join(_logs(), "comfy_log.txt")
         _rotate_log_if_needed(comfy_log)
+        comfy_env = (
+            _cfg.sanitized_subprocess_env()
+            if _cfg is not None
+            else {k: v for k, v in os.environ.items() if k not in ("FS_TRAY_TOKEN", "FS_TRAY_PORT", "FS_LLM_API_KEY", "LLAMA_API_KEY")}
+        )
         with open(comfy_log, "a", encoding="utf-8") as lf:
             proc = subprocess.Popen(
                 cmd,
                 cwd=cdir,
+                env=comfy_env,
                 stdout=lf,
                 stderr=subprocess.STDOUT,
                 creationflags=BG_WORKER_FLAGS,
@@ -1061,10 +1122,19 @@ def _start_llm() -> bool:
     try:
         llm_log = os.path.join(_logs(), "llm_log.txt")
         _rotate_log_if_needed(llm_log)
+        llm_env = (
+            _cfg.sanitized_subprocess_env({"LLAMA_API_KEY": _LLM_API_KEY})
+            if _cfg is not None
+            else {
+                **{k: v for k, v in os.environ.items() if k not in ("FS_TRAY_TOKEN", "FS_TRAY_PORT", "FS_LLM_API_KEY", "LLAMA_API_KEY")},
+                "LLAMA_API_KEY": _LLM_API_KEY,
+            }
+        )
         with open(llm_log, "a", encoding="utf-8") as lf:
             proc = subprocess.Popen(
                 cmd,
                 cwd=ldir,
+                env=llm_env,
                 stdout=lf,
                 stderr=subprocess.STDOUT,
                 creationflags=BG_WORKER_FLAGS,
@@ -1186,6 +1256,7 @@ def _start_ui() -> bool:
     # FS_STARTUP_BROWSER=1 — app_comfy НЕ відкриває свою вкладку (інакше
     # виходило дві: його inbrowser + наш _wait_open_ui)
     env = dict(os.environ, FS_STARTUP_BROWSER="1")
+    env["FS_LLM_API_KEY"] = _LLM_API_KEY
     if _IPC_PORT and _IPC_TOKEN:
         env["FS_TRAY_PORT"] = str(_IPC_PORT)
         env["FS_TRAY_TOKEN"] = _IPC_TOKEN

@@ -71,11 +71,36 @@ NODE_PHASES: dict[str, str] = {
 }
 
 
-def api(url: str, data: dict[str, Any] | None = None, timeout: float = 30.0) -> Any:
+def llm_auth_headers(url: str | None = None) -> dict[str, str]:
+    """Return Bearer auth header for the local llama-server sidecar only."""
+    key = (os.environ.get("FS_LLM_API_KEY") or os.environ.get("LLAMA_API_KEY") or "").strip()
+    if not key:
+        return {}
+    if url:
+        try:
+            host = (urllib.parse.urlparse(url).hostname or "").lower()
+            if host not in ("127.0.0.1", "localhost", "::1"):
+                return {}
+        except Exception:
+            return {}
+    return {"Authorization": f"Bearer {key}"}
+
+
+def api(
+    url: str,
+    data: dict[str, Any] | None = None,
+    timeout: float = 30.0,
+    headers: dict[str, str] | None = None,
+) -> Any:
+    req_headers: dict[str, str] = {}
+    if data is not None:
+        req_headers["Content-Type"] = "application/json"
+    if headers:
+        req_headers.update(headers)
     req = urllib.request.Request(
         url,
         data=json.dumps(data).encode("utf-8") if data is not None else None,
-        headers={"Content-Type": "application/json"} if data is not None else {},
+        headers=req_headers,
     )
     with urllib.request.urlopen(req, timeout=timeout) as r:
         raw = r.read()
@@ -117,7 +142,7 @@ def get_llm_model_name(base_url: str | None = None, timeout: float = 1.5) -> str
     """Query OpenAI-compatible /v1/models on the LLM sidecar and return a clean model name."""
     url = (base_url or cfg.llm_url()).rstrip("/")
     try:
-        out = api(f"{url}/v1/models", timeout=timeout)
+        out = api(f"{url}/v1/models", timeout=timeout, headers=llm_auth_headers(url))
         if not isinstance(out, dict):
             return ""
         raw = ""

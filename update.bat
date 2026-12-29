@@ -53,9 +53,9 @@ if not exist ".venv\Scripts\python.exe" (
 echo.
 echo [2/2] Updating NoFrame Studio dependencies from requirements.txt ...
 if exist "%~dp0tools\uv.exe" (
-  "%~dp0tools\uv.exe" pip install --python "%~dp0.venv\Scripts\python.exe" -r requirements.txt
+  "%~dp0tools\uv.exe" pip install --upgrade --python "%~dp0.venv\Scripts\python.exe" -r requirements.txt
 ) else (
-  ".venv\Scripts\python.exe" -m pip install -r requirements.txt
+  ".venv\Scripts\python.exe" -m pip install --upgrade -r requirements.txt
 )
 if errorlevel 1 (
   echo [ERROR] Failed to update packages from requirements.txt.

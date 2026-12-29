@@ -802,14 +802,15 @@ class TestModelsManager(unittest.TestCase):
         with self.assertRaises(urllib.error.URLError):
             handler.redirect_request(req, io.BytesIO(), 302, "Found", {}, "http://huggingface.co/downgraded.gguf")
 
-        cdn_req = handler.redirect_request(
-            req,
-            io.BytesIO(),
-            302,
-            "Found",
-            {"X-Linked-Etag": '"' + ("a" * 64) + '"'},
-            "https://cdn-lfs.huggingface.co/blob/abc",
-        )
+        with mock.patch.object(models_manager, "_assert_resolved_host_public"):
+            cdn_req = handler.redirect_request(
+                req,
+                io.BytesIO(),
+                302,
+                "Found",
+                {"X-Linked-Etag": '"' + ("a" * 64) + '"'},
+                "https://cdn-lfs.huggingface.co/blob/abc",
+            )
         self.assertEqual(handler.linked_sha256, "a" * 64)
         self.assertNotIn("Authorization", cdn_req.headers)
 
@@ -3688,5 +3689,176 @@ class TestModelsManager(unittest.TestCase):
         self.assertEqual((status, final_b, total_b), ("ok", 8, 8))
         self.assertEqual(len(probe_calls), 2)
         self.assertEqual(curl_urls, cdn_urls)
+
+    def test_curl_redirect_resets_hasher_and_sha_verifies(self) -> None:
+        import hashlib
+
+        mgr = models_manager.ModelDownloadManager(allow_localhost_for_tests=False)
+        dest_dir = self._tmp / "curl_hash_reset"
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        dest_p = dest_dir / "model.safetensors"
+        part_p = dest_dir / "model.safetensors.part"
+        payload = b"PAYLOAD_DATA_1234567890"
+        expected_sha = hashlib.sha256(payload).hexdigest()
+        base_url = "https://huggingface.co/owner/repo/resolve/main/model.safetensors"
+        next_url = "https://cdn.example.com/model.safetensors"
+        calls: list[str] = []
+
+        class _FakeProc:
+            def __init__(self, hdr_path: str, hdr_txt: str, body: bytes) -> None:
+                self.returncode = 0
+                self.stdin = io.BytesIO()
+                self.stderr = io.BytesIO(b"")
+                self._hdr_path = hdr_path
+                self._hdr_txt = hdr_txt
+                self._body = body
+                self._polls = 0
+
+            def poll(self):
+                self._polls += 1
+                if self._polls == 1:
+                    Path(self._hdr_path).write_bytes(self._hdr_txt.encode("utf-8"))
+                    with open(part_p, "ab") as f:
+                        f.write(self._body)
+                    return None
+                return 0
+
+        def _fake_popen(popen_cmd, **_kw):
+            hdr_p = popen_cmd[popen_cmd.index("--dump-header") + 1]
+            calls.append(popen_cmd[-1])
+            if len(calls) == 1:
+                return _FakeProc(hdr_p, f"HTTP/1.1 302 Found\r\nLocation: {next_url}\r\n\r\n", b"<html>302</html>")
+            return _FakeProc(hdr_p, f"HTTP/1.1 200 OK\r\nContent-Length: {len(payload)}\r\n\r\n", payload)
+
+        with mock.patch.object(mgr, "_probe_download_head", return_value=(0, None, base_url)), mock.patch.object(
+            models_manager, "_assert_resolved_host_public"
+        ), mock.patch.object(models_manager, "validate_model_file_format"), mock.patch.object(
+            models_manager.subprocess, "Popen", side_effect=_fake_popen
+        ):
+            status, final_b, total_b = mgr._stream_http_to_part_curl(
+                "dl_hr",
+                r"C:\Windows\System32\curl.exe",
+                base_url,
+                str(dest_dir),
+                str(dest_p),
+                str(part_p),
+                threading.Event(),
+                expected_sha256=expected_sha,
+            )
+        self.assertEqual((status, final_b, total_b), ("ok", len(payload), len(payload)))
+        self.assertEqual(dest_p.read_bytes(), payload)
+
+    def test_mirror_fallback_blocks_runtime_errors_with_part_or_disk_error(self) -> None:
+        self.assertFalse(models_manager._is_mirror_fallback_eligible(RuntimeError("Insufficient disk space: 1 GB free"), 0))
+        self.assertFalse(models_manager._is_mirror_fallback_eligible(RuntimeError("Disk write error while downloading"), 0))
+        self.assertFalse(models_manager._is_mirror_fallback_eligible(RuntimeError("Download failed (curl exit 18)"), 4096))
+        self.assertFalse(models_manager._is_mirror_fallback_eligible(RuntimeError("Server rejected resume range"), 4096))
+        self.assertTrue(models_manager._is_mirror_fallback_eligible(RuntimeError("SHA256 mismatch"), 4096))
+        self.assertTrue(models_manager._is_mirror_fallback_eligible(RuntimeError("Download failed (curl exit 18)"), 0))
+
+    def test_load_catalog_data_corrupt_user_models_no_name_error(self) -> None:
+        bad_user = self._tmp / "bad_user_models.json"
+        bad_user.write_text("{corrupt json", encoding="utf-8")
+        with mock.patch.object(models_manager, "USER_MODELS_PATH", bad_user):
+            fams, items = models_manager.load_catalog_data()
+        self.assertGreater(len(fams), 0)
+        self.assertGreater(len(items), 0)
+
+    def test_multifamily_slot_isolation_prevents_cross_contamination(self) -> None:
+        import json as _json
+        import struct as _struct
+
+        header = _json.dumps({"__metadata__": {"t": "1"}}).encode("utf-8")
+        st_bytes = _struct.pack("<Q", len(header)) + header + b"\x00\x00"
+
+        # 1. import_local_model must never write FLUX.2/Z-Image clip/vae into comfy_clip/comfy_vae
+        src_clip = self._tmp / "qwen_3_4b_fp8_mixed.safetensors"
+        src_clip.write_bytes(st_bytes)
+        src_vae = self._tmp / "flux2-vae.safetensors"
+        src_vae.write_bytes(st_bytes)
+        cur_cfg = dict(config.get_app_config())
+        cur_cfg["comfy_clip"] = ""
+        cur_cfg["comfy_vae"] = ""
+        config.APP_CONFIG_PATH.write_text(_json.dumps(cur_cfg), encoding="utf-8")
+        config.reload_config()
+
+        r_clip = models_manager.import_local_model("clip", str(src_clip), mode="copy", activate=True)
+        r_vae = models_manager.import_local_model("vae", str(src_vae), mode="copy", activate=True)
+        self.assertFalse(r_clip["activated"])
+        self.assertFalse(r_vae["activated"])
+        raw_cfg = _json.loads(config.APP_CONFIG_PATH.read_text(encoding="utf-8"))
+        self.assertEqual(raw_cfg["comfy_clip"], "")
+        self.assertEqual(raw_cfg["comfy_vae"], "")
+
+        # 2. Explicit activate=False must NOT overwrite an empty slot
+        src_q_clip = self._tmp / "qwen3vl_8b_w4a8.safetensors"
+        src_q_clip.write_bytes(st_bytes)
+        r_opt_out = models_manager.import_local_model("clip", str(src_q_clip), mode="copy", activate=False)
+        self.assertFalse(r_opt_out["activated"])
+        raw_cfg = _json.loads(config.APP_CONFIG_PATH.read_text(encoding="utf-8"))
+        self.assertEqual(raw_cfg["comfy_clip"], "")
+
+        # 3. _finish_success must respect activate=False and reject other-family clip/vae
+        mgr = models_manager.ModelDownloadManager()
+        mgr._items["dl_f2"] = {"id": "dl_f2", "catalog_id": "flux2_vae", "slot": "vae", "status": "downloading"}
+        mgr._finish_success("dl_f2", "vae", "flux2-vae.safetensors", True, 100)
+        raw_cfg = _json.loads(config.APP_CONFIG_PATH.read_text(encoding="utf-8"))
+        self.assertEqual(raw_cfg["comfy_vae"], "")
+
+        mgr._items["dl_q"] = {"id": "dl_q", "catalog_id": "qwen21_vae_bf16", "slot": "vae", "status": "downloading"}
+        mgr._finish_success("dl_q", "vae", "qwen_image_2.1_vae_bf16.safetensors", False, 100)
+        raw_cfg = _json.loads(config.APP_CONFIG_PATH.read_text(encoding="utf-8"))
+        self.assertEqual(raw_cfg["comfy_vae"], "")
+
+        # 4. hydrate_partials_from_disk sets activate=False for optional family components
+        vae_dir = self._comfy_dir / "models" / "vae"
+        vae_dir.mkdir(parents=True, exist_ok=True)
+        (vae_dir / "ae.safetensors.part").write_bytes(b"1234")
+        added = mgr.hydrate_partials_from_disk()
+        self.assertGreaterEqual(added, 1)
+        hyd = next(r for r in mgr._items.values() if r.get("filename") == "ae.safetensors")
+        self.assertFalse(hyd["activate"])
+
+        # 5. delete_local_model on active qwen clip does not reassign to qwen_3_4b_fp8_mixed.safetensors
+        config.save_app_config({"comfy_clip": "qwen3vl_8b_w4a8.safetensors"})
+        del_res = models_manager.delete_local_model("clip", "qwen3vl_8b_w4a8.safetensors")
+        self.assertIsNone(del_res["reassigned_to"])
+        self.assertEqual(config.comfy_clip(), "qwen3vl_8b_w4a8.safetensors")
+
+        # 6. resolve_family_components ignores contaminated config clip/vae for qwen21
+        config.save_app_config({"comfy_clip": "qwen_3_4b_fp8_mixed.safetensors", "comfy_vae": "flux2-vae.safetensors"})
+        comp_q = models_manager.resolve_family_components("qwen-image-2.1-UC-int8_convrot.safetensors")
+        self.assertFalse(comp_q["ready"])
+        self.assertEqual(comp_q["clip"], "")
+        self.assertEqual(comp_q["vae"], "")
+
+    def test_security_unc_import_pth_magic_cgnat_and_dns_fail_closed(self) -> None:
+        # 1. UNC paths rejected before filesystem access
+        for unc in (r"\\server\share\model.safetensors", "//server/share/model.safetensors"):
+            with self.assertRaises(ValueError, msg=unc):
+                models_manager.import_local_model("unet", unc, mode="copy")
+
+        # 2. .pth/.pt/.ckpt magic header validation
+        pth_zip = self._tmp / "ok_zip.pth"
+        pth_zip.write_bytes(b"PK\x03\x04" + b"\x00" * 16)
+        models_manager.validate_model_file_format(str(pth_zip), "ok_zip.pth", strict=True)
+
+        pth_pkl = self._tmp / "ok_pkl.pth"
+        pth_pkl.write_bytes(b"\x80\x04" + b"\x00" * 16)
+        models_manager.validate_model_file_format(str(pth_pkl), "ok_pkl.pth", strict=True)
+
+        pth_mz = self._tmp / "fake_exe.pth"
+        pth_mz.write_bytes(b"MZ\x90\x00" + b"\x00" * 16)
+        with self.assertRaises(ValueError):
+            models_manager.validate_model_file_format(str(pth_mz), "fake_exe.pth", strict=True)
+
+        # 3. CGNAT/Tailscale 100.64.0.0/10 blocked
+        self.assertTrue(models_manager._is_blocked_ip("100.64.0.1"))
+        self.assertTrue(models_manager._is_blocked_ip("100.127.255.254"))
+
+        # 4. DNS lookup failure fails closed (raises OSError)
+        with mock.patch.object(models_manager.socket, "getaddrinfo", side_effect=OSError(11001, "getaddrinfo failed")):
+            with self.assertRaises(OSError):
+                models_manager._assert_resolved_host_public("nonexistent.example.invalid", 443)
 
 

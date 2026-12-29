@@ -6,12 +6,26 @@ Direct dev launch: set FS_ALLOW_NO_TRAY=1 && .venv/Scripts/python app_comfy.py
 """
 from __future__ import annotations
 
+import logging
 import os
 import socket
 import sys
 import threading
 import time
 import webbrowser
+
+
+class _HealthAccessFilter(logging.Filter):
+    """Suppress high-frequency 200 OK GET /api/health lines from uvicorn.access log."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            msg = record.getMessage()
+            if "GET /api/health" in msg and " 200" in msg:
+                return False
+        except Exception:
+            pass
+        return True
 
 # Force UTF-8 stdout/stderr instead of system CP1251 (prevents crashes on Cyrillic logs)
 for _stream in (sys.stdout, sys.stderr):
@@ -114,13 +128,19 @@ def main() -> None:
     except Exception as exc:
         print(f"[FS] Warning: could not reset session UI settings: {exc}", flush=True)
 
-    uvicorn.run(
-        "fs.api.app:app",
+    from fs.api import app as _app_mod
+
+    uv_cfg = uvicorn.Config(
+        _app_mod.app,
         host=host,
         port=port,
         log_level="info",
         timeout_graceful_shutdown=2,
     )
+    server = uvicorn.Server(uv_cfg)
+    _app_mod.register_uvicorn_server(server)
+    logging.getLogger("uvicorn.access").addFilter(_HealthAccessFilter())
+    server.run()
 
 
 if __name__ == "__main__":

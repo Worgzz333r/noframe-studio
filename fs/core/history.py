@@ -161,6 +161,7 @@ def cleanup_temp_and_logs() -> int:
     if logs_dir.is_dir():
         max_bytes = 10 * 1024 * 1024
         keep_tail = 1 * 1024 * 1024
+        active_service_logs = {"ui_log.txt", "comfy_log.txt", "llm_log.txt"}
         try:
             log_entries = list(logs_dir.iterdir())
         except OSError:
@@ -168,17 +169,36 @@ def cleanup_temp_and_logs() -> int:
         for lp in log_entries:
             if not lp.is_file() or lp.suffix.lower() not in (".log", ".txt"):
                 continue
+            if lp.name.lower() in active_service_logs:
+                # Active service logs are rotated safely by fs_tray.py before spawn.
+                continue
+            tmp_path = lp.with_name(lp.name + ".trim.tmp")
             try:
                 st = lp.stat()
                 if st.st_size > max_bytes:
                     with lp.open("rb") as f:
-                        f.seek(max(0, st.st_size - keep_tail))
+                        start = max(0, st.st_size - keep_tail)
+                        f.seek(start)
                         tail = f.read()
-                    with lp.open("wb") as f:
+                    if start > 0 and tail:
+                        nl_pos = tail.find(b"\n", 0, min(len(tail), 4096))
+                        if nl_pos != -1:
+                            tail = tail[nl_pos + 1 :]
+                        else:
+                            idx = 0
+                            while idx < len(tail) and 0x80 <= tail[idx] <= 0xBF:
+                                idx += 1
+                            tail = tail[idx:]
+                    with tmp_path.open("wb") as f:
                         f.write(tail)
+                    os.replace(tmp_path, lp)
                     removed += 1
             except OSError:
-                pass
+                try:
+                    if tmp_path.is_file():
+                        tmp_path.unlink()
+                except OSError:
+                    pass
 
     return removed
 

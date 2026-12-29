@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hmac
 import json
 import os
 import secrets
@@ -35,9 +36,16 @@ from fs.core import env_installer, history as history_core, models_manager, queu
 
 _shutdown_event: asyncio.Event | None = None
 _event_loop: asyncio.AbstractEventLoop | None = None
+_uvicorn_server: Any = None
 _sse_subscribers: set[asyncio.Queue[tuple[str, dict[str, Any]] | None]] = set()
 _stats_task: asyncio.Task[None] | None = None
 _cleanup_task: asyncio.Task[Any] | None = None
+
+
+def register_uvicorn_server(server: Any) -> None:
+    """Register the active Uvicorn server instance for graceful tray-initiated shutdown."""
+    global _uvicorn_server
+    _uvicorn_server = server
 
 
 async def _system_stats_loop() -> None:
@@ -187,6 +195,18 @@ def serve_favicon():
 @app.get("/api/health")
 def api_health():
     return {"status": "ok", "app": "noframe_studio", "version": APP_VERSION, "build_id": BUILD_ID}
+
+
+@app.post("/api/internal/shutdown")
+async def api_internal_shutdown(request: Request):
+    expected = os.environ.get("FS_TRAY_TOKEN", "").strip()
+    provided = (request.headers.get("x-fs-token") or "").strip()
+    if not expected or not provided or not hmac.compare_digest(provided, expected):
+        return JSONResponse({"ok": False, "error": "forbidden"}, status_code=403)
+    get_shutdown_event().set()
+    if _uvicorn_server is not None:
+        _uvicorn_server.should_exit = True
+    return {"ok": True}
 
 
 @app.get("/api/events")
