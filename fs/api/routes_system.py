@@ -745,6 +745,7 @@ def post_browse_dir(body: BrowseDirBody):
             cwd=str(config.ROOT_DIR),
             timeout=120,
             creationflags=flags,
+            env=config.sanitized_subprocess_env(),
             text=True,
             encoding="utf-8",
         )
@@ -769,6 +770,7 @@ def post_browse_file(body: BrowseFileBody):
             cwd=str(config.ROOT_DIR),
             timeout=120,
             creationflags=flags,
+            env=config.sanitized_subprocess_env(),
             text=True,
             encoding="utf-8",
         )

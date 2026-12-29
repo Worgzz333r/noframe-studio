@@ -59,23 +59,6 @@ UI_PORT    = int(os.environ.get("FS_PORT", "7870") or "7870")
 NO_WINDOW  = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 BG_WORKER_FLAGS = NO_WINDOW | getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)
 
-COMFY_CMD = [
-    VENV_PYC,
-    "main.py",
-    "--port",
-    str(COMFY_PORT),
-    "--cache-none",
-    "--disable-cuda-malloc",
-    "--disable-async-offload",
-    "--disable-pinned-memory",
-    "--reserve-vram",
-    "2.5",
-]
-LLM_EXE   = os.path.join(LLM_DIR, "llama-server.exe")
-LLM_CMD   = [LLM_EXE,
-             "-m",       os.path.join(LLM_DIR, "models", "Qwen3-VL-4B-Q4_K_M.gguf"),
-             "--mmproj", os.path.join(LLM_DIR, "models", "mmproj-F16.gguf"),
-             "-ngl", "6", "--no-mmproj-offload", "--host", "127.0.0.1", "--port", str(LLM_PORT), "-np", "1", "-c", "8192"]
 UI_CMD    = [VENV_PYC, os.path.join(APP_DIR, "app_comfy.py")]
 
 # ── Design tokens (нейтральний сірий — без кольорового відтінку) ─────────────
@@ -990,9 +973,23 @@ def _build_llm_cmd(ldir: str) -> tuple[list[str] | None, str | None]:
     if not mmproj_path or not os.path.isfile(mmproj_path):
         return None, f"LLM mmproj file not found: {mmproj_path}"
 
-    ctx_tokens = "6144" if profile == "4gb" else "8192"
     llm_port = _get_service_port("llm", LLM_PORT)
     ui_port = _get_service_port("ui", UI_PORT)
+    try:
+        from fs.core import comfy as _comfy
+        cmd = _comfy.build_llm_server_cmd(
+            exe,
+            model_path,
+            mmproj_path,
+            ngl=ngl,
+            profile=profile,
+            llm_port=llm_port,
+            ui_port=ui_port,
+        )
+        return cmd, None
+    except Exception:
+        pass
+    ctx_tokens = "6144" if profile == "4gb" else "8192"
     cmd = [
         exe,
         "-m",
@@ -1728,6 +1725,7 @@ class FSTray:
         self._icon: "pystray.Icon | None" = None
         self._running  = True
         self._quitting = False
+        self._proc_poll_ticks = 0
         self._popup    = TrayPopup(root, self._svc_list, self._callbacks())
         self.root.after(50, self._drain_tk_queue)
 
@@ -1782,11 +1780,22 @@ class FSTray:
         if alive:
             return "on"
         # 2. СТАРТУЄ або ПІДВИСАЄ (порт таймаутить, але процес живий) — жовтий
-        if now - last_start < _WAIT_SECS or _service_procs(key):
+        if now - last_start < _WAIT_SECS:
+            return "wait"
+        popup_visible = False
+        try:
+            win = getattr(self._popup, "win", None)
+            if win is not None and win.winfo_viewable():
+                popup_visible = True
+        except Exception:
+            popup_visible = False
+        ticks = getattr(self, "_proc_poll_ticks", 0)
+        if (popup_visible or (ticks % 5 == 0)) and _service_procs(key):
             return "wait"
         return "off"
 
     def _poll_states(self) -> bool:
+        self._proc_poll_ticks = getattr(self, "_proc_poll_ticks", 0) + 1
         new = [self._state(key, port, path) for key, _, port, path, _ in SERVICES]
         with self._state_lock:
             changed = new != self.states
@@ -2121,24 +2130,6 @@ class FSTray:
                     open_browser = bool(body.get("open_browser", True))
                     tray._enqueue_tk(tray._activate_from_external, open_browser)
                     self._send(200, {"ok": True, "action": "activated"})
-                    return
-
-                if self.path == "/browse-dir":
-                    initial = _resolve_existing_dir(str(body.get("initial_dir") or ""), APP_DIR)
-                    py_exe = VENV_PYC if os.path.isfile(VENV_PYC) else sys.executable
-                    try:
-                        out = subprocess.check_output(
-                            [py_exe, "-X", "utf8", "-m", "fs.core.folder_dialog", initial],
-                            cwd=APP_DIR,
-                            timeout=120,
-                            creationflags=NO_WINDOW,
-                            text=True,
-                            encoding="utf-8",
-                        )
-                        self._send(200, {"ok": True, "path": out.strip()})
-                    except Exception as exc:
-                        print(f"[FS] browse-dir error: {exc}", flush=True)
-                        self._send(500, {"ok": False, "path": "", "error": str(exc)})
                     return
 
                 parts = [p for p in self.path.split("/") if p]

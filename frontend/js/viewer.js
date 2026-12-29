@@ -2,7 +2,7 @@
  * NoFrame Studio — Unified Fullscreen Lightbox & Split Compare Slider
  * with synchronized Zoom/Pan and Ref ↔ Pre-upscale compare source toggle.
  */
-import { lockPageScroll, unlockPageScroll } from './dom.js';
+import { lockPageScroll, trapModalTabKey, unlockPageScroll } from './dom.js';
 
 let isOpen = false;
 let viewerMode = 'view'; // 'view' | 'compare'
@@ -360,6 +360,10 @@ export function handleViewerKey(ev) {
     return true;
   }
   const { modal } = getEls();
+  if (ev.key === 'Tab' && modal) {
+    trapModalTabKey(ev, modal);
+    return true;
+  }
   if (ev.key === 'Enter' && modal && !modal.contains(document.activeElement)) {
     ev.preventDefault();
     return true;

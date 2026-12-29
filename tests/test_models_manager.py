@@ -3911,4 +3911,15 @@ class TestModelsManager(unittest.TestCase):
         comp = models_manager.resolve_family_components("qwen-image-2.1-UC-int8_convrot.safetensors")
         self.assertEqual(comp["clip"], "qwen3vl_8b_int8_convrot.safetensors")
 
+    def test_model_catalog_items_have_valid_sha256_hashes(self) -> None:
+        import json as _json
+        import re as _re
+
+        raw = _json.loads(models_manager.CATALOG_PATH.read_text(encoding="utf-8"))
+        items = raw.get("items") or []
+        self.assertGreaterEqual(len(items), 15)
+        for it in items:
+            sha = str(it.get("sha256") or "")
+            self.assertRegex(sha, r"^[0-9a-f]{64}$", msg=f"Invalid sha256 for {it.get('id')}")
+
 

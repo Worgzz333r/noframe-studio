@@ -190,13 +190,44 @@ function ensureConfirmModalBound() {
   modal.addEventListener('click', (ev) => {
     if (ev.target === modal) resolveConfirmModal(false);
   });
-  document.getElementById('fs-confirm-close')?.addEventListener('click', () => resolveConfirmModal(false));
   document.getElementById('fs-confirm-cancel')?.addEventListener('click', () => resolveConfirmModal(false));
   document.getElementById('fs-confirm-ok')?.addEventListener('click', () => resolveConfirmModal(true));
 }
 
 export function isConfirmModalOpen() {
   return Boolean(document.getElementById('fs-confirm-modal')?.classList.contains('is-open'));
+}
+
+export function trapModalTabKey(ev, container) {
+  if (ev.key !== 'Tab' || !container) return false;
+  const focusables = Array.from(
+    container.querySelectorAll(
+      'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+    )
+  ).filter((el) => el.offsetParent !== null);
+  if (!focusables.length) {
+    ev.preventDefault();
+    return true;
+  }
+  const first = focusables[0];
+  const last = focusables[focusables.length - 1];
+  const active = document.activeElement;
+  if (!container.contains(active)) {
+    ev.preventDefault();
+    (ev.shiftKey ? last : first).focus();
+    return true;
+  }
+  if (ev.shiftKey && active === first) {
+    ev.preventDefault();
+    last.focus();
+    return true;
+  }
+  if (!ev.shiftKey && active === last) {
+    ev.preventDefault();
+    first.focus();
+    return true;
+  }
+  return true;
 }
 
 export function handleConfirmModalKey(ev) {
@@ -208,7 +239,7 @@ export function handleConfirmModalKey(ev) {
   }
   if (ev.key === 'Enter') {
     const ae = document.activeElement;
-    if (ae && (ae.id === 'fs-confirm-cancel' || ae.id === 'fs-confirm-close')) {
+    if (ae && ae.id === 'fs-confirm-cancel') {
       ev.preventDefault();
       resolveConfirmModal(false);
       return true;
@@ -258,8 +289,6 @@ export function showConfirmModal({
   const descEl = document.getElementById('fs-confirm-desc');
   const okBtn = document.getElementById('fs-confirm-ok');
   const cancelBtn = document.getElementById('fs-confirm-cancel');
-  const kickerEl = document.getElementById('fs-confirm-kicker');
-  const dotEl = document.getElementById('fs-confirm-dot');
 
   if (titleEl) titleEl.textContent = title;
   if (descEl) descEl.textContent = message;
@@ -270,13 +299,6 @@ export function showConfirmModal({
       : 'btn btn-sm btn-primary w-full text-xs font-semibold';
   }
   if (cancelBtn) cancelBtn.textContent = cancelLabel;
-  if (kickerEl) {
-    kickerEl.textContent = kicker;
-    kickerEl.style.color = danger ? 'var(--fs-danger)' : 'var(--fs-acc)';
-  }
-  if (dotEl) {
-    dotEl.style.background = danger ? 'var(--fs-danger)' : 'var(--fs-acc)';
-  }
 
   // Native Browser Fullscreen renders only descendants of fullscreenElement in the Top Layer.
   // Reparent the confirm modal inside it while open so it never hides underneath fullscreen canvas.

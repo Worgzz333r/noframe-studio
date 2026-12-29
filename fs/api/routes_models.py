@@ -54,27 +54,30 @@ async def get_models_downloads():
     return {"downloads": downloads}
 
 
+def _enqueue_model_download_sync(body: ModelDownloadBody) -> dict:
+    cat_item = models_manager.get_catalog_item(body.catalog_id) or {}
+    slot = cat_item.get("slot") or body.slot
+    grp = models_manager.MODEL_SLOTS.get(slot, {}).get("group")
+    inst = env_installer.get_installer()
+    allow_weights = (
+        (grp == "comfy" and inst.comfy_download_target())
+        or (grp == "llm" and inst.is_installing("llm"))
+    )
+    return models_manager.get_downloader().enqueue(
+        catalog_id=body.catalog_id,
+        custom_url=body.custom_url,
+        slot=body.slot,
+        filename=body.filename,
+        expected_sha256=body.sha256,
+        activate=body.activate,
+        require_engine=not allow_weights,
+    )
+
+
 @router.post("/models/download")
 async def post_models_download(body: ModelDownloadBody):
     try:
-        cat_item = models_manager.get_catalog_item(body.catalog_id) or {}
-        slot = cat_item.get("slot") or body.slot
-        grp = models_manager.MODEL_SLOTS.get(slot, {}).get("group")
-        inst = env_installer.get_installer()
-        allow_weights = (
-            (grp == "comfy" and inst.comfy_download_target())
-            or (grp == "llm" and inst.is_installing("llm"))
-        )
-        dl = await asyncio.to_thread(
-            models_manager.get_downloader().enqueue,
-            catalog_id=body.catalog_id,
-            custom_url=body.custom_url,
-            slot=body.slot,
-            filename=body.filename,
-            expected_sha256=body.sha256,
-            activate=body.activate,
-            require_engine=not allow_weights,
-        )
+        dl = await asyncio.to_thread(_enqueue_model_download_sync, body)
         return {"ok": True, "download": dl}
     except models_manager.EngineNotInstalledError as exc:
         return JSONResponse({"ok": False, "error": "missing_engine", "message": str(exc)}, status_code=409)
@@ -110,20 +113,23 @@ async def post_models_import(body: ModelImportBody):
         return JSONResponse({"ok": False, "error": "file_in_use", "message": str(exc)}, status_code=409)
 
 
+def _enqueue_model_pack_sync(pack: str) -> dict:
+    inst = env_installer.get_installer()
+    comfy_packs = {"required", "flux2_klein_nvfp4", "flux2_klein_fp8", "z_image_turbo"}
+    allow_pack = (
+        (pack in comfy_packs and inst.comfy_download_target())
+        or (pack == "llm" and inst.is_installing("llm"))
+    )
+    return models_manager.get_downloader().enqueue_pack(
+        pack=pack,
+        require_engine=not allow_pack,
+    )
+
+
 @router.post("/models/download-pack")
 async def post_models_download_pack(body: ModelPackBody):
     try:
-        inst = env_installer.get_installer()
-        comfy_packs = {"required", "flux2_klein_nvfp4", "flux2_klein_fp8", "z_image_turbo"}
-        allow_pack = (
-            (body.pack in comfy_packs and inst.comfy_download_target())
-            or (body.pack == "llm" and inst.is_installing("llm"))
-        )
-        res = await asyncio.to_thread(
-            models_manager.get_downloader().enqueue_pack,
-            pack=body.pack,
-            require_engine=not allow_pack,
-        )
+        res = await asyncio.to_thread(_enqueue_model_pack_sync, body.pack)
         return res
     except models_manager.EngineNotInstalledError as exc:
         return JSONResponse({"ok": False, "error": "missing_engine", "message": str(exc)}, status_code=409)

@@ -86,6 +86,47 @@ def llm_auth_headers(url: str | None = None) -> dict[str, str]:
     return {"Authorization": f"Bearer {key}"}
 
 
+def build_llm_server_cmd(
+    exe: str,
+    model_path: str,
+    mmproj_path: str,
+    *,
+    ngl: int,
+    profile: str,
+    llm_port: int | str,
+    ui_port: int | str,
+) -> list[str]:
+    """Build hardened llama-server.exe command line shared by fs_tray and enhancer."""
+    ctx_tokens = "6144" if profile == "4gb" else "8192"
+    cmd = [
+        exe,
+        "-m",
+        model_path,
+        "--mmproj",
+        mmproj_path,
+        "-ngl",
+        str(ngl),
+    ]
+    if ngl <= 6 or profile in ("4gb", "8gb"):
+        cmd.append("--no-mmproj-offload")
+    cmd.extend([
+        "--host",
+        "127.0.0.1",
+        "--port",
+        str(llm_port),
+        "--no-webui",
+        "--no-slots",
+        "--no-cors-credentials",
+        "--cors-origins",
+        f"http://127.0.0.1:{ui_port}",
+        "-np",
+        "1",
+        "-c",
+        ctx_tokens,
+    ])
+    return cmd
+
+
 def api(
     url: str,
     data: dict[str, Any] | None = None,

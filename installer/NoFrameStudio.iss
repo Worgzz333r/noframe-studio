@@ -294,6 +294,14 @@ begin
             FileExists(ExpandConstant('{app}\.venv\.setup_ok'));
 end;
 
+function GetCustomSetupExitCode: Integer;
+begin
+  if not HasVenvReady then
+    Result := 1
+  else
+    Result := 0;
+end;
+
 function GetInstalledVersion(): String;
 var
   Ver: String;

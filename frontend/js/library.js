@@ -1240,7 +1240,7 @@ export function handleLibraryKey(ev) {
   if (
     ev.key === ' ' &&
     activeDetail &&
-    (!ev.target?.closest?.('button, a, [role="button"], input, select') || ev.target?.closest?.('#lib-hero-stage'))
+    !ev.target?.closest?.('button, a, [role="button"], input, select')
   ) {
     ev.preventDefault();
     openLightbox(activeDetail, activeStage, 'view', navigateDelta);

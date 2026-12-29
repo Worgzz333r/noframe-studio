@@ -910,3 +910,23 @@ class TestEnvInstaller(unittest.TestCase):
                 )
             self.assertIn("404", str(cm.exception))
             self.assertEqual(m_open.call_count, 1)
+
+    def test_run_comfy_install_rolls_back_dir_on_failure(self) -> None:
+        inst = env_installer.EnvInstaller()
+        old_dir = self._tmp / "old_comfy"
+        old_dir.mkdir(parents=True, exist_ok=True)
+        new_dir = self._tmp / "new_comfy"
+        config.save_app_config({"comfy_dir": str(old_dir), "comfy_python": ""})
+        config.save_app_config({"comfy_dir": str(new_dir), "comfy_python": ""})
+
+        with mock.patch.object(env_installer, "_download_file_resumable", side_effect=RuntimeError("boom")):
+            inst._run_comfy_install(
+                "uv.exe",
+                new_dir,
+                "cu128",
+                threading.Event(),
+                job_gen=0,
+                prev_comfy_dir=str(old_dir),
+                prev_comfy_python="",
+            )
+        self.assertEqual(Path(config.comfy_dir()), old_dir)

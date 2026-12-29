@@ -9,6 +9,7 @@ import {
   showToast,
   isConfirmModalOpen,
   handleConfirmModalKey,
+  trapModalTabKey,
   initTooltips,
   lockPageScroll,
   unlockPageScroll,
@@ -563,6 +564,10 @@ function bindDelegatedActions() {
         return;
       }
       const gModal = document.getElementById('guide-modal');
+      if (ev.key === 'Tab' && gModal) {
+        trapModalTabKey(ev, gModal);
+        return;
+      }
       if ((ev.key === 'Enter' || ev.key === ' ') && gModal && !gModal.contains(document.activeElement)) {
         ev.preventDefault();
       }

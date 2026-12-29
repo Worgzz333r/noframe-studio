@@ -623,6 +623,27 @@ class TestRefTokenExpansionAndEnhancerIndexing(unittest.TestCase):
             self.assertEqual(comfy.llm_auth_headers("http://localhost:8081/v1/models"), {"Authorization": "Bearer secret123"})
             self.assertEqual(comfy.llm_auth_headers("https://remote.example.com/v1/models"), {})
 
+    def test_build_llm_server_cmd_shared_profiles(self) -> None:
+        from fs.core import comfy
+
+        c4 = comfy.build_llm_server_cmd("llama.exe", "m.gguf", "mm.gguf", ngl=0, profile="4gb", llm_port=8081, ui_port=7870)
+        self.assertIn("--no-mmproj-offload", c4)
+        self.assertEqual(c4[-2:], ["-c", "6144"])
+
+        c8 = comfy.build_llm_server_cmd("llama.exe", "m.gguf", "mm.gguf", ngl=6, profile="8gb", llm_port=8081, ui_port=7870)
+        self.assertIn("--no-mmproj-offload", c8)
+        self.assertEqual(c8[-2:], ["-c", "8192"])
+
+        c16 = comfy.build_llm_server_cmd("llama.exe", "m.gguf", "mm.gguf", ngl=99, profile="16gb+", llm_port=8081, ui_port=7870)
+        self.assertNotIn("--no-mmproj-offload", c16)
+        self.assertEqual(c16[-2:], ["-c", "8192"])
+
+        cc = comfy.build_llm_server_cmd("llama.exe", "m.gguf", "mm.gguf", ngl=6, profile="custom", llm_port=8081, ui_port=7870)
+        self.assertIn("--no-mmproj-offload", cc)
+        self.assertIn("--no-webui", cc)
+        self.assertIn("--no-slots", cc)
+        self.assertIn("--no-cors-credentials", cc)
+
     def test_encode_image_unloads_on_error_when_pending_and_short_timer_on_success(self) -> None:
         sam_wand.reset_sessions()
         small_png = io.BytesIO()

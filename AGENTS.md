@@ -9,24 +9,27 @@
 
 | Шлях | Призначення |
 |---|---|
-| `app_comfy.py` | Entrypoint Uvicorn на `127.0.0.1:7870` (`FS_PORT`), UTF-8 stdout/stderr, перевірка зайнятості порту, tray mutex/Windows Job guard (`FS_ALLOW_NO_TRAY=1` для dev/тестів) |
-| `fs_tray.py` | Системний трей (власник Windows Job `NoFrameStudioJob` + локальний IPC `FS_TRAY_PORT`/`FS_TRAY_TOKEN` для керування сервісами й діалогу Browse) |
-| `fs/core/config.py` | `ROOT_DIR`, `app_config.json` (`reload_config` + атомарний запис, `sam_variant`), `ui_settings_v2.json` |
-| `fs/core/comfy.py` | ComfyUI HTTP/WS клієнт (`submit_prompt`, `get_history`, `get_comfy_queue`, `comfy_ws_url`, `NODE_PHASES`), VRAM без `torch`, `free_vram()`, `list_loras()`, `fit_dimensions()` (за площею, кратність 32), `build_qwen_workflow()` (`TextEncodeQwenImage21` + `QwenImage21Cache`) |
-| `fs/core/enhancer.py` | Qwen3-VL 4B sidecar клієнт (`-c 8192`), `build_enhancer_system_prompt`, `enhancer_mode` (`strict`/`balanced`/`rich`), `enhance_prompt`, `complete_pill`, `complete_slider`, `apply_pills`, `apply_sliders`, `slider_uc` |
-| `fs/core/models_manager.py` | Сканер локальних моделей, каталог HF із докачкою (`.part`), перевіркою `X-Linked-Etag` SHA256, `HF_TOKEN`, видаленням моделей та завантаженням SAM 2.1 |
+| `app_comfy.py` | Entrypoint Uvicorn на `127.0.0.1:7870` (`FS_PORT`), UTF-8 stdout/stderr, перевірка зайнятості порту, `_HealthAccessFilter`, `register_uvicorn_server()`, tray mutex/Windows Job guard (`FS_ALLOW_NO_TRAY=1` для dev/тестів) |
+| `fs_tray.py` | Системний трей (власник Windows Job `NoFrameStudioJob` + локальний IPC `FS_TRAY_PORT`/`FS_TRAY_TOKEN` у `%LOCALAPPDATA%\NoFrameStudio\tray_ipc.json`, graceful UI shutdown перед `TerminateProcess`) |
+| `NoFrameStudio.exe` / `launcher/` | Нативний Win32 лаунчер (`NoFrameStudio.c`, `longPathAware` маніфест) |
+| `fs/core/config.py` | `ROOT_DIR`, `app_config.json` (`reload_config` + атомарний запис, `sam_variant`, `sanitized_subprocess_env()`, блоклист префіксів `comfy_extra_args`), `ui_settings_v2.json` |
+| `fs/core/comfy.py` | ComfyUI HTTP/WS клієнт (`submit_prompt`, `get_history`, `get_comfy_queue`, `comfy_ws_url`, `NODE_PHASES`), `llm_auth_headers()`, `build_llm_server_cmd()`, VRAM без `torch`, `free_vram()`, `list_loras()`, `fit_dimensions()` (за площею, кратність 32), `build_qwen_workflow()`, `build_flux2_klein_workflow()`, `build_z_image_workflow()` |
+| `fs/core/enhancer.py` | Qwen3-VL 4B sidecar клієнт (`-c 6144` на 4gb / `-c 8192` на 8gb+, `LLAMA_API_KEY`, `--no-webui --no-slots --no-cors-credentials`), `build_enhancer_system_prompt`, `enhancer_mode`, `enhance_prompt`, `complete_pill`, `complete_slider`, `apply_pills`, `apply_sliders`, `slider_uc` |
+| `fs/core/env_installer.py` | Інспектор та інсталятор/апдейтер середовищ ComfyUI і `llama.cpp` (з `curl.exe` + 3xx валідацією + rollback папки при збої) |
+| `fs/core/models_manager.py` | Сканер локальних моделей, каталог HF/ModelScope із докачкою (`.part`), перевіркою `X-Linked-Etag`/каталожного SHA256, `HF_TOKEN`, видаленням моделей та завантаженням SAM 2.1 |
+| `fs/data/model_catalog.json` | Каталог сімейств `qwen21` / `flux2_klein` / `z_image_turbo` / `qwen3vl_enhancer` / `tools` із перевіреними SHA256-хешами |
 | `fs/core/sam_wand.py` | CPU ONNX SAM 2.1 (`Base+` / `Tiny`) для Smart Magic Wand (`encode_image` + `segment_point`/`segment_prompt`, 0 МБ GPU VRAM) |
 | `fs/core/pipeline.py` | `validate_mask_dimensions`, `mask_to_binary`, `resolve_inputs`, `prepare_masked_qwen_crop`, `apply_crop_stitch` (OpenCV alignment + LAB + Laplacian blend), `enhance_edit_prompt`, `prepare_and_submit`, `check_and_finish`, `build_regenerate_spec` |
-| `fs/core/queue.py` | Двошарова персистентна черга `JobQueue` (`fs_jobs.json`, depth=1 у ComfyUI, WS-прогрес + HTTP fallback, чесна пауза, `stop_all` скидає `paused`, crash recovery) |
+| `fs/core/queue.py` | Двошарова персистентна черга `JobQueue` (`fs_jobs.json`, depth=1 у ComfyUI, WS-прогрес + HTTP fallback, чесна пауза, `stop_all` скидає `paused`, crash recovery з requeue) |
 | `fs/core/history.py` | `history.jsonl` (міграція `id`/`bookmarked`/`source_gen_id`), `Keep last N` із захистом закладок і спільних файлів, ліниві WebP-мініатюри, `scan_orphans`/`import_orphans`, `cleanup_temp_and_logs` |
 | `fs/core/pills.py` | CRUD `pills.json` (без ліміту кількості, `RLock` + атомарний запис) |
 | `fs/core/sliders.py` | CRUD `sliders.json` (словникова адресація `{id: val}`, `RLock` + атомарний запис) |
 | `fs/prompts/*.txt` | Системні промпти Qwen3-VL 4B (`qwen_pill_prompt.txt`, `qwen_pill_complete_prompt.txt`, `qwen_slider_complete_prompt.txt`) |
-| `fs/api/app.py` | FastAPI app, Host/Origin CSRF middleware, thread-safe `broadcast_event()` (`call_soon_threadsafe`), SSE `/api/events`, легкий `lifespan` (<50 мс) |
-| `fs/api/routes_*.py` | `routes_edit.py`, `routes_library.py`, `routes_models.py`, `routes_studio.py`, `routes_system.py` |
+| `fs/api/app.py` | FastAPI app, Host/Origin CSRF middleware, `POST /api/internal/shutdown`, thread-safe `broadcast_event()` (`call_soon_threadsafe`), SSE `/api/events`, легкий `lifespan` (<50 мс) |
+| `fs/api/routes_*.py` | `routes_edit.py`, `routes_env.py`, `routes_library.py`, `routes_models.py`, `routes_studio.py`, `routes_system.py` |
 | `frontend/index.html` | Чиста розмітка 4 вкладок + модалки + Queue Pill/Drawer (0 inline `onclick`, 0 зовнішніх CDN) |
 | `frontend/css/*.css` | `tokens.css`, `components.css`, `canvas.css`, `pages.css`, `fonts.css`, `tailwind.min.css` |
-| `frontend/js/*.js` | Нативні ES-модулі: `main.js`, `state.js`, `api.js`, `dom.js`, `i18n.js`, `canvas.js`, `wand_algo.js`, `wand_worker.js`, `edit.js`, `queue.js`, `library.js`, `viewer.js`, `studio.js`, `settings.js` |
+| `frontend/js/*.js` | Нативні ES-модулі: `main.js`, `state.js`, `api.js`, `dom.js`, `i18n.js`, `prompt.js`, `setup.js`, `canvas.js`, `wand_algo.js`, `wand_worker.js`, `edit.js`, `queue.js`, `library.js`, `viewer.js`, `studio.js`, `settings.js` |
 
 ---
 

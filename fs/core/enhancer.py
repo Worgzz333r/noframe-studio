@@ -172,38 +172,20 @@ def ensure_sidecar(auto_start: bool = False) -> None:
             else 0
         )
         profile = config.vram_profile()
-        ctx_tokens = "6144" if profile == "4gb" else "8192"
         ui_port = int((os.environ.get("FS_PORT") or "7870").strip() or "7870")
         key = (os.environ.get("FS_LLM_API_KEY") or os.environ.get("LLAMA_API_KEY") or "").strip()
         if not key:
             key = secrets.token_urlsafe(24)
             os.environ["FS_LLM_API_KEY"] = key
-        cmd = [
+        cmd = comfy.build_llm_server_cmd(
             exe,
-            "-m",
             model,
-            "--mmproj",
             mmproj,
-            "-ngl",
-            str(ngl),
-        ]
-        if ngl <= 6 or profile in ("4gb", "8gb"):
-            cmd.append("--no-mmproj-offload")
-        cmd.extend([
-            "--host",
-            "127.0.0.1",
-            "--port",
-            port,
-            "--no-webui",
-            "--no-slots",
-            "--no-cors-credentials",
-            "--cors-origins",
-            f"http://127.0.0.1:{ui_port}",
-            "-np",
-            "1",
-            "-c",
-            ctx_tokens,
-        ])
+            ngl=ngl,
+            profile=profile,
+            llm_port=port,
+            ui_port=ui_port,
+        )
         with open(logs_dir / "llm_log.txt", "a", encoding="utf-8") as log_f:
             proc = subprocess.Popen(
                 cmd,

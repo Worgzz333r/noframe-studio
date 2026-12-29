@@ -1315,9 +1315,13 @@ class EnvInstaller:
             prev_t = self._threads.get("comfy")
             if (cur and cur.get("status") == "running") or (prev_t is not None and prev_t.is_alive()):
                 raise InstallConflictError("ComfyUI installation is already running")
+            prev_comfy_dir = ""
+            prev_comfy_python = ""
             if Path(resolved_dir) != Path(config.comfy_dir()):
                 if is_group_busy("comfy"):
                     raise InstallConflictError("Finish or pause downloads before changing the ComfyUI folder.")
+                prev_comfy_dir = config.comfy_dir()
+                prev_comfy_python = config.comfy_python()
                 config.save_app_config({"comfy_dir": resolved_dir, "comfy_python": ""})
             cancel_ev = threading.Event()
             self._cancels["comfy"] = cancel_ev
@@ -1343,6 +1347,7 @@ class EnvInstaller:
         t = threading.Thread(
             target=self._run_comfy_install,
             args=(uv_path, Path(resolved_dir), tag, cancel_ev, gen, resolved_comfy_tag),
+            kwargs={"prev_comfy_dir": prev_comfy_dir, "prev_comfy_python": prev_comfy_python},
             daemon=True,
             name="fs-install-comfy",
         )
@@ -1363,6 +1368,9 @@ class EnvInstaller:
         cancel_ev: threading.Event,
         job_gen: int = 0,
         comfy_tag: str | None = None,
+        *,
+        prev_comfy_dir: str = "",
+        prev_comfy_python: str = "",
     ) -> None:
         _set_current_thread_below_normal()
         cache_dir = dest / "_install_cache"
@@ -1538,8 +1546,18 @@ class EnvInstaller:
             shutil.rmtree(cache_dir, ignore_errors=True)
             self._update_job("comfy", force_emit=True, job_gen=job_gen, status="done", phase="ComfyUI installed", pct=100.0, detail=str(dest))
         except InterruptedError:
+            if prev_comfy_dir and not (dest / "main.py").is_file() and Path(config.comfy_dir()) == dest:
+                try:
+                    config.save_app_config({"comfy_dir": prev_comfy_dir, "comfy_python": prev_comfy_python})
+                except Exception:
+                    pass
             self._update_job("comfy", force_emit=True, job_gen=job_gen, status="cancelled", phase="Cancelled", detail="Installation cancelled")
         except Exception as exc:
+            if prev_comfy_dir and not (dest / "main.py").is_file() and Path(config.comfy_dir()) == dest:
+                try:
+                    config.save_app_config({"comfy_dir": prev_comfy_dir, "comfy_python": prev_comfy_python})
+                except Exception:
+                    pass
             self._update_job("comfy", force_emit=True, job_gen=job_gen, status="error", phase="Failed", error=str(exc), detail=str(exc))
         finally:
             if slot_acquired:
@@ -1581,9 +1599,11 @@ class EnvInstaller:
             prev_t = self._threads.get("llm")
             if (cur and cur.get("status") == "running") or (prev_t is not None and prev_t.is_alive()):
                 raise InstallConflictError("llama.cpp installation is already running")
+            prev_llm_dir = ""
             if Path(resolved_dir) != Path(config.llm_dir()):
                 if is_group_busy("llm"):
                     raise InstallConflictError("Finish or pause downloads before changing the llama.cpp folder.")
+                prev_llm_dir = config.llm_dir()
                 config.save_app_config({"llm_dir": resolved_dir})
             cancel_ev = threading.Event()
             self._cancels["llm"] = cancel_ev
@@ -1609,6 +1629,7 @@ class EnvInstaller:
         t = threading.Thread(
             target=self._run_llm_install,
             args=(Path(resolved_dir), be, cancel_ev, gen, with_models),
+            kwargs={"prev_llm_dir": prev_llm_dir},
             daemon=True,
             name="fs-install-llm",
         )
@@ -1628,6 +1649,8 @@ class EnvInstaller:
         cancel_ev: threading.Event,
         job_gen: int = 0,
         with_models: bool = False,
+        *,
+        prev_llm_dir: str = "",
     ) -> None:
         _set_current_thread_below_normal()
         cache_dir = dest / "_install_cache"
@@ -1718,8 +1741,18 @@ class EnvInstaller:
                 get_downloader().enqueue_pack("llm", require_engine=True)
             self._update_job("llm", force_emit=True, job_gen=job_gen, status="done", phase="llama.cpp installed", pct=100.0, detail=str(dest))
         except InterruptedError:
+            if prev_llm_dir and not (dest / "llama-server.exe").is_file() and Path(config.llm_dir()) == dest:
+                try:
+                    config.save_app_config({"llm_dir": prev_llm_dir})
+                except Exception:
+                    pass
             self._update_job("llm", force_emit=True, job_gen=job_gen, status="cancelled", phase="Cancelled", detail="Installation cancelled")
         except Exception as exc:
+            if prev_llm_dir and not (dest / "llama-server.exe").is_file() and Path(config.llm_dir()) == dest:
+                try:
+                    config.save_app_config({"llm_dir": prev_llm_dir})
+                except Exception:
+                    pass
             self._update_job("llm", force_emit=True, job_gen=job_gen, status="error", phase="Failed", error=str(exc), detail=str(exc))
         finally:
             if slot_acquired:
