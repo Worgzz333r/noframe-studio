@@ -141,15 +141,10 @@
         <a href="#faq" data-uk="Питання">FAQ</a>
       </nav>
       <div class="tools">
-        <label class="language">
-          <svg><use href="#globe"/></svg>
-          <span id="locale">EN</span>
-          <svg viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>
-          <select aria-label="Language" data-label="Мова" id="language">
-            <option value="en" lang="en">English</option>
-            <option value="uk" lang="uk">Українська</option>
-          </select>
-        </label>
+        <div class="lang-switch" role="group" aria-label="Language" data-label="Мова">
+          <a href="./" lang="en" data-lang="en" aria-current="page">EN</a>
+          <a href="uk/" lang="uk" data-lang="uk">UA</a>
+        </div>
         <a href="https://github.com/Worgzz333r/noframe-studio/releases" class="btn small"><svg><use href="#down"/></svg><span data-uk="Завантажити">Download</span></a>
         <button class="menu" aria-controls="nav" aria-expanded="false" aria-label="Menu" data-label="Меню"><svg viewBox="0 0 24 24"><path d="M2 7h20M2 17h20"/></svg></button>
       </div>

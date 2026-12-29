@@ -1,5 +1,4 @@
-const language = document.querySelector('#language');
-const locale = document.querySelector('#locale');
+const langSwitch = document.querySelector('.lang-switch');
 const comparison = document.querySelector('.comparison');
 const before = document.querySelector('#before');
 const after = document.querySelector('#after');
@@ -14,6 +13,7 @@ const preview = document.querySelector('#screenshot');
 
 const assetBase = document.documentElement.dataset.assetBase || '';
 const defaultLang = document.documentElement.dataset.defaultLang || 'en';
+let currentLang = defaultLang === 'uk' ? 'uk' : 'en';
 const descriptions = {
   portrait: {
     en: 'The face and landscape turn black and white while the flowing fabric stays red.',
@@ -31,7 +31,7 @@ const descriptions = {
 
 function updateDescription() {
   const selected = examples.querySelector('[aria-pressed="true"]');
-  scene.textContent = descriptions[selected.dataset.scene][language.value];
+  scene.textContent = descriptions[selected.dataset.scene][currentLang];
 }
 
 const translations = [...document.querySelectorAll('[data-uk]')].map(element => ({
@@ -45,9 +45,14 @@ const metaDescription = document.querySelector('meta[name="description"]');
 const englishDescription = metaDescription.dataset.en || metaDescription.content;
 
 function changeLanguage(lang) {
+  currentLang = lang;
   document.documentElement.lang = lang;
-  language.value = lang;
-  locale.textContent = lang === 'uk' ? 'UA' : 'EN';
+  if (langSwitch) {
+    for (const link of langSwitch.querySelectorAll('a[data-lang]')) {
+      if (link.dataset.lang === lang) link.setAttribute('aria-current', 'page');
+      else link.removeAttribute('aria-current');
+    }
+  }
   document.title = lang === 'uk' ? 'NoFrame Studio — Генерація та редагування зображень на ПК' : englishTitle;
   for (const item of translations) item.element.textContent = item[lang];
   for (const item of labels) item.element.setAttribute('aria-label', item[lang]);
@@ -57,20 +62,27 @@ function changeLanguage(lang) {
   updateDescription();
 }
 
-language.addEventListener('change', () => {
-  const isHttp = location.protocol === 'http:' || location.protocol === 'https:';
-  if (isHttp) {
-    if (language.value === 'uk' && defaultLang !== 'uk') {
-      location.href = assetBase + 'uk/' + location.hash;
+if (langSwitch) {
+  langSwitch.addEventListener('click', event => {
+    const link = event.target.closest('a[data-lang]');
+    if (!link) return;
+    const targetLang = link.dataset.lang;
+    if (targetLang === currentLang) {
+      event.preventDefault();
       return;
     }
-    if (language.value === 'en' && defaultLang === 'uk') {
-      location.href = (assetBase || './') + location.hash;
+    const isHttp = location.protocol === 'http:' || location.protocol === 'https:';
+    if (isHttp) {
+      if (location.hash) {
+        event.preventDefault();
+        location.href = link.getAttribute('href') + location.hash;
+      }
       return;
     }
-  }
-  changeLanguage(language.value);
-});
+    event.preventDefault();
+    changeLanguage(targetLang);
+  });
+}
 
 function updateSplit() {
   comparison.style.setProperty('--split', range.value + '%');
@@ -95,7 +107,7 @@ examples.addEventListener('click', async event => {
     await Promise.all([original.decode(), edited.decode()]);
   } catch {
     if (requestedScene !== name) return;
-    scene.textContent = language.value === 'uk' ? 'Не вдалося відкрити приклад.' : 'Could not load this example.';
+    scene.textContent = currentLang === 'uk' ? 'Не вдалося відкрити приклад.' : 'Could not load this example.';
     return;
   }
   if (requestedScene !== name) return;
@@ -237,7 +249,7 @@ let visibleArt = [];
 let current = 0;
 
 function local(en, uk) {
-  return language.value === 'uk' ? uk : en;
+  return currentLang === 'uk' ? uk : en;
 }
 
 function selectOption(group, index) {
@@ -247,7 +259,7 @@ function selectOption(group, index) {
 function showProfile() {
   const index = [...gpu.children].findIndex(button => button.getAttribute('aria-pressed') === 'true');
   document.querySelector('#profile').textContent = profiles[index].name;
-  document.querySelector('#advice').textContent = profiles[index][language.value];
+  document.querySelector('#advice').textContent = profiles[index][currentLang];
 }
 
 function renderGallery() {
@@ -261,7 +273,7 @@ function renderGallery() {
     image.src = assetBase + 'assets/' + item.image + '.webp';
     image.alt = '';
     const title = document.createElement('span');
-    title.textContent = item[language.value];
+    title.textContent = item[currentLang];
     button.append(image, title);
     button.addEventListener('click', () => {
       showArt(index);
@@ -275,13 +287,13 @@ function setVersion(index) {
   const item = visibleArt[current];
   selectOption(versions, index);
   artImage.src = assetBase + 'assets/' + (index ? item.image : item.source) + '.webp';
-  artImage.alt = item[language.value] + (item.source ? ' · ' + versions.children[index].textContent : '');
+  artImage.alt = item[currentLang] + (item.source ? ' · ' + versions.children[index].textContent : '');
 }
 
 function showArt(index) {
   current = (index + visibleArt.length) % visibleArt.length;
   const item = visibleArt[current];
-  document.querySelector('#art-title').textContent = item[language.value];
+  document.querySelector('#art-title').textContent = item[currentLang];
   document.querySelector('#position').textContent = (current + 1) + ' / ' + visibleArt.length;
   versions.hidden = !item.source;
   setVersion(1);
@@ -332,7 +344,7 @@ document.querySelector('#copy-prompt').addEventListener('click', async () => {
 const film = document.querySelector('#film');
 const player = film.querySelector('video');
 document.querySelector('.watch').addEventListener('click', () => {
-  player.src = assetBase + 'assets/demo-' + language.value + '.mp4?v=15';
+  player.src = assetBase + 'assets/demo-' + currentLang + '.mp4?v=15';
   film.showModal();
   player.play().catch(() => { /* Native controls remain available. */ });
 });
@@ -343,5 +355,4 @@ for (const dialog of document.querySelectorAll('dialog')) {
   });
 }
 
-const initialLang = defaultLang === 'uk' ? 'uk' : 'en';
-changeLanguage(initialLang);
+changeLanguage(currentLang);
