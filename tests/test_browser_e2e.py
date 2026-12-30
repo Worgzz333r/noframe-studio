@@ -1996,10 +1996,21 @@ class TestBrowserE2E(unittest.TestCase):
                   document.getElementById('set-nav-appearance').click();
                   await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
 
-                  // Check default mono on dark surface
+                  // Check dark obsidian button contrast across key accents
                   document.querySelector('[data-action="theme-surface"][data-surface="obsidian"]').click();
-                  document.querySelector('[data-action="theme-accent"][data-accent="mono"]').click();
-                  results.monoDark = getComputedStyle(document.documentElement).getPropertyValue('--fs-acc').trim();
+                  results.obsidianBtns = {};
+                  for (const acc of ['olive', 'sky', 'mono']) {
+                    document.querySelector(`[data-action="theme-accent"][data-accent="${acc}"]`).click();
+                    await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+                    const btn = document.querySelector('#set-sec-appearance .fs-theme-preview .btn-primary');
+                    const fg = parseRgb(getComputedStyle(btn).color);
+                    const bg = parseRgb(getComputedStyle(btn).backgroundColor);
+                    results.obsidianBtns[acc] = {
+                      accHex: getComputedStyle(document.documentElement).getPropertyValue('--fs-acc').trim(),
+                      ratio: Number(contrast(fg, bg).toFixed(2)),
+                    };
+                  }
+                  results.monoDark = results.obsidianBtns.mono.accHex;
 
                   // Check daylight and paper surfaces + contrast across key accents
                   for (const surf of ['daylight', 'paper']) {
@@ -2078,6 +2089,8 @@ class TestBrowserE2E(unittest.TestCase):
                 """
             )
             self.assertEqual(res["monoDark"], "#d4d6dc")
+            for acc, ck in res["obsidianBtns"].items():
+                self.assertGreaterEqual(ck["ratio"], 4.5, f"obsidian/{acc} primary btn contrast < 4.5: {ck}")
             for surf in ("daylight", "paper"):
                 info = res[surf]
                 self.assertEqual(info["surface"], surf)

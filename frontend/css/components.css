@@ -31,26 +31,21 @@
     .btn-compact { padding-left: 12px !important; padding-right: 12px !important; }
 
     .btn-primary {
-      background:
-        radial-gradient(120% 95% at 50% 0%, var(--fs-acc-bg-lg) 0%, var(--fs-acc-bg-sm) 60%, rgba(18, 20, 12, 0.55) 100%);
-      color: var(--fs-acc-hi);
-      border-color: var(--fs-acc-line-strong);
+      background: var(--fs-acc);
+      color: var(--fs-acc-ink);
+      border-color: color-mix(in srgb, var(--fs-acc) 78%, black);
       font-weight: 600;
       box-shadow:
-        inset 0 1px 0 color-mix(in srgb, var(--fs-acc-hi) 38%, transparent),
-        inset 0 -1px 0 rgba(0, 0, 0, 0.45),
-        0 2px 12px rgba(0, 0, 0, 0.45),
-        0 0 16px -6px var(--fs-acc-line-soft);
+        inset 0 1px 0 rgba(255, 255, 255, 0.24),
+        0 1px 3px rgba(0, 0, 0, 0.24);
     }
     .btn-primary:hover:not(:disabled) {
-      background:
-        radial-gradient(120% 95% at 50% 0%, color-mix(in srgb, var(--fs-acc) 38%, transparent) 0%, var(--fs-acc-bg) 60%, rgba(20, 22, 13, 0.55) 100%);
-      color: #ffffff;
-      border-color: var(--fs-acc);
+      background: var(--fs-acc-hover);
+      color: var(--fs-acc-ink);
+      border-color: color-mix(in srgb, var(--fs-acc) 70%, black);
       box-shadow:
-        inset 0 1px 0 color-mix(in srgb, var(--fs-acc-hi) 46%, transparent),
-        inset 0 -1px 0 rgba(0, 0, 0, 0.4),
-        0 4px 16px -4px var(--fs-acc-line-soft);
+        inset 0 1px 0 rgba(255, 255, 255, 0.30),
+        0 3px 10px rgba(0, 0, 0, 0.28);
     }
     .btn-primary:hover:not(:disabled) svg {
       transform: translateX(2.5px);
@@ -60,25 +55,23 @@
       background-color: var(--btn-sec-bg);
       color: var(--fs-text);
       border-color: var(--btn-sec-border);
-      box-shadow: 0 1px 3px rgba(0,0,0,0.5);
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
     }
     .btn-secondary:hover:not(:disabled) {
-      background-color: rgba(255, 255, 255, 0.05);
+      background-color: var(--btn-sec-hover-bg);
       border-color: var(--fs-acc);
       color: var(--fs-text-hi);
       transform: translateY(-1px);
-      box-shadow: 0 4px 14px -3px var(--fs-acc-bg-md);
+      box-shadow: 0 3px 10px rgba(0, 0, 0, 0.24);
     }
     .btn-secondary:hover:not(:disabled) svg {
       transform: scale(1.12);
-      filter: drop-shadow(0 0 4px var(--fs-acc-line));
     }
     .btn-tocanvas:hover:not(:disabled) svg {
       transform: translateX(-2.5px) rotate(-8deg) !important;
     }
     .btn-cmp:hover:not(:disabled) svg {
       transform: scale(1.18) !important;
-      filter: drop-shadow(0 0 4px var(--fs-acc-line)) !important;
     }
 
     /* Counter-clockwise continuous spin for active Library Regenerate (never freezes on hover) */
@@ -1852,18 +1845,12 @@
 
 /* === Light Theme Component Adaptations === */
 html[data-theme="light"] .btn-primary {
-  background: var(--fs-acc);
-  color: var(--fs-acc-ink);
-  border-color: color-mix(in srgb, var(--fs-acc) 78%, black);
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.26),
     0 1px 3px rgba(15, 23, 42, 0.14),
     0 4px 12px -4px var(--fs-acc-line-soft);
 }
 html[data-theme="light"] .btn-primary:hover:not(:disabled) {
-  background: var(--fs-acc-hover);
-  color: var(--fs-acc-ink);
-  border-color: color-mix(in srgb, var(--fs-acc) 70%, black);
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.3),
     0 3px 10px rgba(15, 23, 42, 0.18),
@@ -1873,9 +1860,6 @@ html[data-theme="light"] .btn-secondary {
   box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06);
 }
 html[data-theme="light"] .btn-secondary:hover:not(:disabled) {
-  background-color: var(--btn-sec-hover-bg);
-  border-color: var(--fs-acc);
-  color: var(--fs-text-hi);
   box-shadow: 0 3px 10px -2px var(--fs-acc-bg-md);
 }
 html[data-theme="light"] .btn-danger {
