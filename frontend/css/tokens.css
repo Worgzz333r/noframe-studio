@@ -118,11 +118,11 @@ html[data-surface="obsidian"] {
       --fs-btn-ghost: rgba(15, 23, 42, 0.045);
       --fs-well: #e6e8ec;
       --fs-border-card: var(--fs-line);
-      --fs-border-subtle: rgba(15, 23, 42, 0.075);
+      --fs-border-subtle: rgba(15, 23, 42, 0.12);
       --fs-border-input: rgba(15, 23, 42, 0.13);
       --fs-border-input-hover: rgba(15, 23, 42, 0.24);
-      --fs-surface-soft: rgba(15, 23, 42, 0.035);
-      --fs-surface-soft-hover: rgba(15, 23, 42, 0.068);
+      --fs-surface-soft: rgba(15, 23, 42, 0.05);
+      --fs-surface-soft-hover: rgba(15, 23, 42, 0.085);
       --fs-shadow-card: 0 1px 3px rgba(15, 23, 42, 0.05), 0 8px 24px rgba(15, 23, 42, 0.05);
       --fs-shadow-float: 0 14px 36px rgba(15, 23, 42, 0.14), 0 0 0 1px rgba(15, 23, 42, 0.07);
     }
@@ -149,11 +149,11 @@ html[data-surface="obsidian"] {
       --fs-btn-ghost: rgba(28, 25, 23, 0.045);
       --fs-well: #e6e1d6;
       --fs-border-card: var(--fs-line);
-      --fs-border-subtle: rgba(28, 25, 23, 0.08);
+      --fs-border-subtle: rgba(28, 25, 23, 0.13);
       --fs-border-input: rgba(28, 25, 23, 0.14);
       --fs-border-input-hover: rgba(28, 25, 23, 0.26);
-      --fs-surface-soft: rgba(28, 25, 23, 0.038);
-      --fs-surface-soft-hover: rgba(28, 25, 23, 0.072);
+      --fs-surface-soft: rgba(28, 25, 23, 0.055);
+      --fs-surface-soft-hover: rgba(28, 25, 23, 0.09);
       --fs-shadow-card: 0 1px 3px rgba(28, 25, 23, 0.05), 0 8px 24px rgba(28, 25, 23, 0.055);
       --fs-shadow-float: 0 14px 36px rgba(28, 25, 23, 0.15), 0 0 0 1px rgba(28, 25, 23, 0.08);
     }

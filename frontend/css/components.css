@@ -2047,6 +2047,25 @@ html[data-theme="light"] #fs-tooltip,
 html[data-theme="light"] .fs-tip-arrow {
   border-color: var(--fs-line-2);
 }
+html[data-theme="light"] .fs-toggle-bar {
+  background: var(--fs-field);
+  border-color: var(--fs-line);
+}
+html[data-theme="light"] .fs-toggle-bar:hover {
+  background: var(--fs-hover);
+  border-color: var(--fs-line-2);
+}
+html[data-theme="light"] .fs-toggle-bar.open {
+  background: var(--fs-acc-bg-sm);
+  border-color: var(--fs-acc-line-soft);
+}
+html[data-theme="light"] .fs-toggle-bar.fs-toggle-bar-card {
+  background: var(--fs-card);
+  border-color: var(--fs-line);
+}
+html[data-theme="light"] .fs-expand-content {
+  border-color: var(--fs-line);
+}
 html[data-theme="light"] .fs-toggle-bar.open .fs-chevron,
 html[data-theme="light"] .fs-toggle-bar.open .fs-toggle-title svg.fs-toggle-ico,
 html[data-theme="light"] .fs-toggle-bar:hover .fs-toggle-title svg.fs-toggle-ico {

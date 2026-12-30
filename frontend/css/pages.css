@@ -4763,6 +4763,20 @@ html[data-theme="light"] .fs-dl-skeleton {
   background: linear-gradient(90deg, rgba(15, 23, 42, 0.05), rgba(15, 23, 42, 0.10), rgba(15, 23, 42, 0.05));
 }
 
+/* Nested accordion bars inside Prompt card */
+html[data-theme="light"] #edit-prompt-card .fs-toggle-bar {
+  background: var(--fs-field);
+  border-color: var(--fs-line);
+}
+html[data-theme="light"] #edit-prompt-card .fs-toggle-bar:hover {
+  background: var(--fs-hover);
+  border-color: var(--fs-line-2);
+}
+html[data-theme="light"] #edit-prompt-card .fs-toggle-bar.open {
+  background: var(--fs-acc-bg-sm);
+  border-color: var(--fs-acc-line-soft);
+}
+
 /* Seed bar */
 html[data-theme="light"] .fs-seed-field {
   background: var(--fs-field);
