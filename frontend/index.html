@@ -59,6 +59,43 @@
           <span id="hdr-llm-pill" class="fs-status-seg" title="LLM :8081"><span id="hdr-llm-dot" class="w-1.5 h-1.5 rounded-full bg-emerald-500 transition-colors"></span><span id="hdr-llm-label">LLM :8081</span></span>
           <span id="hdr-vram-pill" class="fs-status-seg is-vram" title="GPU VRAM usage"><span id="hdr-vram-dot" class="w-1.5 h-1.5 rounded-full bg-emerald-500 transition-colors"></span><span id="hdr-vram-text">— VRAM</span></span>
         </div>
+        <div class="fs-status-anchor">
+          <button type="button" id="hdr-status-btn" data-action="status-toggle" class="fs-status-btn" aria-expanded="false" aria-controls="status-popover" aria-label="System status &amp; VRAM" title="System status &amp; VRAM">
+            <span id="hdr-status-dot" class="fs-status-dot bg-emerald-500"></span>
+            <span id="hdr-status-label" class="fs-status-label">Ready</span>
+            <span class="fs-status-vsep" aria-hidden="true"></span>
+            <span id="hdr-status-vram" class="fs-status-vram">—</span>
+            <svg class="fs-status-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+          </button>
+          <div id="status-popover" class="fs-status-popover hidden" role="region" aria-label="System status">
+            <div class="fs-status-pop-head">
+              <span class="fs-status-pop-title">System Status</span>
+              <span id="pop-gpu-name" class="fs-status-pop-gpu">GPU</span>
+            </div>
+            <div class="fs-status-pop-list">
+              <div class="fs-status-pop-row">
+                <span class="fs-status-pop-name"><span id="pop-comfy-dot" class="fs-status-dot bg-[var(--fs-line-3)]"></span><span id="pop-comfy-label">ComfyUI :8188</span></span>
+                <span id="pop-comfy-state" class="fs-status-pop-state">—</span>
+              </div>
+              <div class="fs-status-pop-row">
+                <span class="fs-status-pop-name"><span id="pop-llm-dot" class="fs-status-dot bg-[var(--fs-line-3)]"></span><span id="pop-llm-label">LLM :8081</span></span>
+                <span id="pop-llm-state" class="fs-status-pop-state">—</span>
+              </div>
+            </div>
+            <div class="fs-status-pop-vram">
+              <div class="fs-status-pop-row">
+                <span class="fs-status-pop-name"><span id="pop-vram-dot" class="fs-status-dot bg-[var(--fs-line-3)]"></span><span>VRAM</span></span>
+                <span id="pop-vram-detail" class="fs-status-pop-state font-mono">—</span>
+              </div>
+              <div class="fs-status-pop-track"><div id="pop-vram-bar" class="fs-status-pop-fill" style="width: 0%;"></div></div>
+            </div>
+            <div class="fs-status-pop-foot">
+              <button type="button" id="pop-btn-free-vram" class="btn btn-sm btn-secondary text-[11px]" data-action="free-vram">Free VRAM</button>
+              <button type="button" class="btn btn-sm btn-ghost text-[11px]" data-action="settings-jump" data-section="services">Engines</button>
+              <button type="button" class="btn btn-sm btn-ghost text-[11px]" data-action="settings-jump" data-section="performance">Performance</button>
+            </div>
+          </div>
+        </div>
         <span class="fs-hdr-vdiv" aria-hidden="true"></span>
         <div class="fs-hdr-icons">
           <button type="button" id="hdr-queue-btn" data-action="queue-toggle" class="fs-hdr-queue-btn" aria-expanded="false" aria-controls="qv3-stack-wrapper" aria-label="Generation Queue" title="Queue Idle">

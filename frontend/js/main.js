@@ -32,6 +32,8 @@ import {
   onEnvInstallEvent,
   isTransferPopoverOpen,
   closeTransferPopover,
+  isStatusPopoverOpen,
+  closeStatusPopover,
   onSseReconnected as onSettingsSseReconnected,
 } from './settings.js';
 import { initTheme, handleThemeAction } from './theme.js';
@@ -116,6 +118,7 @@ export function switchTab(tabKey, { animate = true, skipSettingsReload = false }
   }
   document.getElementById('edit-model-bar')?.classList.toggle('hidden', tabKey !== 'qwen');
   closeTransferPopover();
+  closeStatusPopover();
   setState({ activeTab: tabKey });
   try {
     const curHash = (location.hash || '').replace(/^#/, '');
@@ -325,6 +328,7 @@ function bindDelegatedActions() {
       // Queue Pill & Drawer
       case 'queue-toggle':
         closeTransferPopover();
+        closeStatusPopover();
         runSafeAction(handleQueueAction(action, actionEl, ev));
         break;
       case 'queue-expand':
@@ -421,6 +425,7 @@ function bindDelegatedActions() {
       case 'env-browse-llm':
       case 'setup-install-llm-bundle':
       case 'setup-base':
+      case 'status-toggle':
       case 'transfer-toggle':
       case 'models-view':
       case 'model-add-toggle':
@@ -621,6 +626,10 @@ function bindDelegatedActions() {
 
     if (ev.key === 'Escape') {
       closeAllDropdowns();
+      if (isStatusPopoverOpen()) {
+        closeStatusPopover();
+        return;
+      }
       if (isTransferPopoverOpen()) {
         closeTransferPopover();
         return;

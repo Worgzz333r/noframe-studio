@@ -264,6 +264,7 @@ export function renderHeaderBusyDots() {
   };
   applyDot('hdr-comfy-dot', isComfyBusy(), state.system?.comfy_online);
   applyDot('hdr-llm-dot', isLlmBusy(), state.system?.llm_online);
+  renderCompactStatusTrigger();
 }
 
 function updateServiceToggleBtn(btnId, online, { ready = true, missing = '', busy = false, svc = 'llm' } = {}) {
@@ -554,6 +555,7 @@ export function renderSystemStats(stats) {
     if (setVramLabel) setVramLabel.textContent = 'VRAM unavailable';
     if (setVramBar) setVramBar.style.width = '0%';
   }
+  renderCompactStatusTrigger(stats);
 
   // Settings tab service rows
   setDotColor(document.getElementById('svc-comfy-dot'), stats.comfy_online);
@@ -2822,6 +2824,116 @@ async function setupBase() {
   }
 }
 
+function shortenLlmLabel(llmName) {
+  const cleaned = String(llmName || 'LLM')
+    .replace(/^huihui[-_\s]+/i, '')
+    .replace(/[-_\s]+(instruct|abliterated|uncensored|gguf)\b/gi, '')
+    .replace(/[-_\s]+Q\d+_[A-Z0-9_]+$/i, '')
+    .replace(/([a-z0-9])[-_](\d+B)\b/gi, '$1 $2')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return cleaned.length > 18 ? `${cleaned.slice(0, 17).trimEnd()}…` : (cleaned || 'LLM');
+}
+
+function renderCompactStatusTrigger(statsArg = null) {
+  const sys = state.system || {};
+  const stats = statsArg || sys;
+  const comfyOnline = stats.comfy_online ?? sys.comfy_online;
+  const llmOnline = stats.llm_online ?? sys.llm_online;
+  const comfyBusy = isComfyBusy();
+  const llmBusy = isLlmBusy();
+  const comfyPort = extractPortLabel(stats.comfy_url || currentConfig?.comfy_url, '8188');
+  const llmPort = extractPortLabel(stats.llm_url || currentConfig?.llm_url, '8081');
+  const llmName = getLlmDisplayName();
+  const shortLlm = shortenLlmLabel(llmName);
+  const usedRaw = stats.vram_used_gb !== undefined ? stats.vram_used_gb : sys.vram_used_gb;
+  const totalRaw = stats.vram_total_gb !== undefined ? stats.vram_total_gb : sys.vram_total_gb;
+  const hasVram = usedRaw != null && totalRaw != null;
+  const used = hasVram ? Number(usedRaw).toFixed(1) : null;
+  const total = hasVram ? Number(totalRaw).toFixed(1) : null;
+  const pct = hasVram
+    ? Math.min(100, Math.max(0, Number(stats.vram_pct ?? (Number(totalRaw) > 0 ? (Number(usedRaw) / Number(totalRaw)) * 100 : 0))))
+    : 0;
+
+  const setDot = (el, cls) => {
+    if (!el) return;
+    el.classList.remove('bg-emerald-500', 'bg-rose-500', 'bg-amber-400', 'bg-[var(--fs-line-3)]');
+    el.classList.add(cls);
+  };
+
+  let overallLabel = 'Checking';
+  let overallDot = 'bg-[var(--fs-line-3)]';
+  if (comfyBusy || llmBusy) {
+    overallLabel = 'Busy';
+    overallDot = 'bg-amber-400';
+  } else if (comfyOnline === true && llmOnline === true) {
+    overallLabel = 'Ready';
+    overallDot = 'bg-emerald-500';
+  } else if (comfyOnline === true && llmOnline === false) {
+    overallLabel = 'Comfy only';
+    overallDot = 'bg-amber-400';
+  } else if (comfyOnline === false && llmOnline === true) {
+    overallLabel = 'Comfy off';
+    overallDot = 'bg-rose-500';
+  } else if (comfyOnline === false && llmOnline === false) {
+    overallLabel = 'Offline';
+    overallDot = 'bg-rose-500';
+  }
+
+  setDot(byId('hdr-status-dot'), overallDot);
+  const stLbl = byId('hdr-status-label');
+  if (stLbl) stLbl.textContent = overallLabel;
+  const stVram = byId('hdr-status-vram');
+  if (stVram) stVram.textContent = hasVram ? `${used}/${total} GB` : '—';
+  const stBtn = byId('hdr-status-btn');
+  if (stBtn) {
+    stBtn.title = `${overallLabel} · ComfyUI ${comfyPort} · ${shortLlm} ${llmPort}${hasVram ? ` · ${used}/${total} GB VRAM` : ''}`;
+  }
+
+  const gpuEl = byId('pop-gpu-name');
+  if (gpuEl) gpuEl.textContent = stats.gpu_name || sys.gpu_name || 'GPU';
+
+  const comfyState = comfyBusy ? 'Busy' : comfyOnline === true ? 'Online' : comfyOnline === false ? 'Offline' : '—';
+  const llmState = llmBusy ? 'Busy' : llmOnline === true ? 'Online' : llmOnline === false ? 'Offline' : '—';
+  setDot(byId('pop-comfy-dot'), comfyBusy ? 'bg-amber-400' : comfyOnline === true ? 'bg-emerald-500' : comfyOnline === false ? 'bg-rose-500' : 'bg-[var(--fs-line-3)]');
+  setDot(byId('pop-llm-dot'), llmBusy ? 'bg-amber-400' : llmOnline === true ? 'bg-emerald-500' : llmOnline === false ? 'bg-rose-500' : 'bg-[var(--fs-line-3)]');
+  const pcLbl = byId('pop-comfy-label');
+  if (pcLbl) pcLbl.textContent = `ComfyUI ${comfyPort}`;
+  const pcSt = byId('pop-comfy-state');
+  if (pcSt) pcSt.textContent = comfyState;
+  const plLbl = byId('pop-llm-label');
+  if (plLbl) {
+    plLbl.textContent = `${shortLlm} ${llmPort}`;
+    plLbl.title = `${llmName} ${llmPort}`;
+  }
+  const plSt = byId('pop-llm-state');
+  if (plSt) plSt.textContent = llmState;
+
+  setDot(byId('pop-vram-dot'), !hasVram ? 'bg-[var(--fs-line-3)]' : pct >= 90 ? 'bg-rose-500' : pct >= 75 ? 'bg-amber-400' : 'bg-emerald-500');
+  const pvDetail = byId('pop-vram-detail');
+  if (pvDetail) pvDetail.textContent = hasVram ? `${used} / ${total} GB (${Math.round(pct)}%)` : 'Unavailable';
+  const pvBar = byId('pop-vram-bar');
+  if (pvBar) pvBar.style.width = `${pct}%`;
+  const freeBtn = byId('pop-btn-free-vram');
+  if (freeBtn) freeBtn.disabled = comfyOnline !== true;
+}
+
+export function isStatusPopoverOpen() {
+  const pop = byId('status-popover');
+  return Boolean(pop && !pop.classList.contains('hidden'));
+}
+
+export function closeStatusPopover() {
+  statusOpen(false);
+}
+
+function statusOpen(open) {
+  if (open) transferOpen(false);
+  byId('status-popover')?.classList.toggle('hidden', !open);
+  byId('hdr-status-btn')?.setAttribute('aria-expanded', String(open));
+  if (open) renderCompactStatusTrigger();
+}
+
 export function isTransferPopoverOpen() {
   const pop = byId('transfer-popover');
   return Boolean(pop && !pop.classList.contains('hidden'));
@@ -2832,6 +2944,10 @@ export function closeTransferPopover() {
 }
 
 function transferOpen(open) {
+  if (open) {
+    byId('status-popover')?.classList.add('hidden');
+    byId('hdr-status-btn')?.setAttribute('aria-expanded', 'false');
+  }
   byId('transfer-popover')?.classList.toggle('hidden', !open);
   byId('transfer-button')?.setAttribute('aria-expanded',String(open));
   if (open) renderQuickSetupCard();
@@ -3776,6 +3892,7 @@ export async function handleSettingsAction(action, el, ev) {
       }
       return;
     }
+    case 'status-toggle': return statusOpen(byId('status-popover')?.classList.contains('hidden'));
     case 'transfer-toggle': return transferOpen(byId('transfer-popover').classList.contains('hidden'));
     case 'settings-nav':
       switchSettingsSection(el?.dataset?.section || 'services');
@@ -3785,6 +3902,7 @@ export async function handleSettingsAction(action, el, ev) {
       const sec = el?.dataset?.section || 'models';
       const expandDl = el?.dataset?.expandDownloads === '1' || sec === 'downloads';
       transferOpen(false);
+      statusOpen(false);
       if (state.activeTab !== 'settings') settingsNavCb?.(sec === 'downloads' ? 'models' : sec);
       else switchSettingsSection(sec);
       if (sec === 'models' && el?.dataset?.modelFilter) {
@@ -4585,6 +4703,7 @@ export function initSettings() {
   syncModelAddActivateVisibility();
   document.addEventListener('click', e => {
     if (!e.target.closest('.fs-transfer-anchor')) transferOpen(false);
+    if (!e.target.closest('.fs-status-anchor')) statusOpen(false);
   },true);
   const autoComfy = document.getElementById('cfg-auto-comfy');
   const autoLlm = document.getElementById('cfg-auto-llm');

@@ -4054,71 +4054,327 @@ img[src=""] {
   border-bottom: 1px solid var(--fs-line);
 }
 
-/* Narrow windows: hide brand title before Row 1 wraps */
+.fs-status-anchor {
+  display: none;
+}
+
+/* Narrow windows (Standard 2-row header): hide brand title before Row 1 wraps */
 @media (max-width: 820px) {
-  .fs-hdr-title {
+  html:not([data-header="compact"]) .fs-hdr-title {
     display: none;
   }
-  .fs-tab-bar {
+  html:not([data-header="compact"]) .fs-tab-bar {
     gap: 14px;
   }
-  .fs-tab-model-select {
+  html:not([data-header="compact"]) .fs-tab-model-select {
     min-width: 135px;
     max-width: 195px;
   }
-  .fs-tab-lora-select {
+  html:not([data-header="compact"]) .fs-tab-lora-select {
     min-width: 105px;
     max-width: 150px;
   }
 }
 
-/* Pure-CSS Compact Header Density */
+/* Compact Header: True Single-Row Layout with Status/VRAM Popover */
 html[data-header="compact"] body {
   padding-top: 8px;
 }
 html[data-header="compact"] .fs-header-stack {
-  gap: 2px;
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 12px;
+  min-height: 50px;
+  padding: 0;
+  border-bottom: 1px solid var(--fs-line);
+  position: relative;
+  z-index: 40;
 }
-html[data-header="compact"] .fs-hdr-top {
-  padding-bottom: 5px;
+html[data-header="compact"] .fs-hdr-top,
+html[data-header="compact"] .fs-hdr-nav {
+  display: contents;
+}
+html[data-header="compact"] .fs-hdr-brand {
+  order: 1;
+  padding-right: 14px;
+  border-right: 1px solid var(--fs-line);
+  flex: none;
+  gap: 9px;
 }
 html[data-header="compact"] .fs-hdr-logo {
-  height: 20px;
+  height: 24px;
 }
 html[data-header="compact"] .fs-hdr-title {
-  font-size: 15px;
+  font-size: 16px;
 }
-html[data-header="compact"] .fs-status-seg {
-  height: 22px;
-  padding: 0 8px;
-  font-size: 10.5px;
+html[data-header="compact"] .fs-tab-bar {
+  order: 2;
+  margin-right: auto;
+  gap: 16px;
+  flex: none;
 }
-html[data-header="compact"] .fs-status-seg.is-vram {
-  font-size: 10.5px;
+html[data-header="compact"] .main-tab {
+  height: 50px;
+  font-size: 13px;
+  gap: 6px;
+  padding: 0 2px;
+}
+html[data-header="compact"] #edit-model-bar {
+  order: 3;
+  padding-bottom: 0;
+  flex-wrap: nowrap;
+  min-width: 0;
+  flex: 0 1 auto;
+  gap: 6px;
+  padding-right: 10px;
+  border-right: 1px solid var(--fs-line);
+}
+html[data-header="compact"] .fs-tab-model-select {
+  flex: 0 1 170px;
+  min-width: 105px;
+  max-width: 195px;
+}
+html[data-header="compact"] .fs-tab-lora-select {
+  flex: 0 1 125px;
+  min-width: 85px;
+  max-width: 145px;
+}
+html[data-header="compact"] .fs-model-mode-pill {
+  font-size: 10px;
+  padding: 1px 7px;
+  flex: none;
+}
+html[data-header="compact"] .fs-hdr-right {
+  order: 4;
+  flex: none;
+  flex-wrap: nowrap;
+  gap: 6px;
+}
+html[data-header="compact"] .fs-status-strip,
+html[data-header="compact"] .fs-hdr-vdiv {
+  display: none;
+}
+html[data-header="compact"] .fs-status-anchor {
+  display: block;
+  position: relative;
+}
+html[data-header="compact"] .fs-hdr-icons {
+  gap: 6px;
 }
 html[data-header="compact"] .fs-hdr-queue-btn,
 html[data-header="compact"] .fs-transfer-btn,
 html[data-header="compact"] .fs-hdr-icons .fs-icon-btn {
-  height: 24px;
-  min-width: 24px;
+  height: 30px;
+  min-width: 30px;
+  border-radius: 9px;
+  border: 1px solid var(--fs-border-input);
+  background: var(--fs-surface-soft);
+}
+html[data-header="compact"] .fs-hdr-queue-btn:hover,
+html[data-header="compact"] .fs-transfer-btn:hover,
+html[data-header="compact"] .fs-hdr-icons .fs-icon-btn:hover:not(:disabled) {
+  border-color: var(--fs-line-3);
+  background: var(--fs-surface-soft-hover);
+  color: var(--fs-text-hi);
 }
 html[data-header="compact"] .fs-transfer-btn:not(.is-active):not(.is-paused):not(.is-error),
 html[data-header="compact"] .fs-hdr-icons .fs-icon-btn {
-  width: 24px;
-}
-html[data-header="compact"] .main-tab {
-  height: 30px;
-  font-size: 12.5px;
-  gap: 6px;
-}
-html[data-header="compact"] .fs-tab-model-bar {
-  padding-bottom: 4px;
+  width: 30px;
 }
 html[data-header="compact"] #qv3-stack-wrapper.is-idle.expanded {
-  top: 44px;
+  top: 62px;
 }
 html[data-header="compact"] #fs-toast-stack {
-  top: 48px;
+  top: 64px;
+}
+
+.fs-status-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 30px;
+  padding: 0 11px;
+  border-radius: 9999px;
+  border: 1px solid var(--fs-border-input);
+  background: var(--fs-surface-soft);
+  color: var(--fs-text-hi);
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+.fs-status-btn:hover,
+.fs-status-btn[aria-expanded="true"] {
+  border-color: var(--fs-line-3);
+  background: var(--fs-surface-soft-hover);
+}
+.fs-status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 9999px;
+  flex: none;
+  transition: background-color 0.18s ease;
+}
+.fs-status-label {
+  color: var(--fs-text-hi);
+  font-weight: 600;
+}
+.fs-status-vsep {
+  width: 1px;
+  height: 11px;
+  background: var(--fs-line-2);
+  flex: none;
+}
+.fs-status-vram {
+  color: var(--fs-acc-text);
+  font-family: var(--fs-mono);
+  font-size: 11px;
+}
+.fs-status-chev {
+  width: 12px;
+  height: 12px;
+  color: var(--fs-mut);
+  flex: none;
+  transition: transform 0.15s ease;
+}
+.fs-status-btn[aria-expanded="true"] .fs-status-chev {
+  transform: rotate(180deg);
+}
+
+.fs-status-popover {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 60;
+  width: 280px;
+  padding: 12px;
+  border-radius: 12px;
+  background: var(--fs-elevated);
+  border: 1px solid var(--fs-line-2);
+  box-shadow: var(--fs-shadow-float);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.fs-status-popover.hidden {
+  display: none;
+}
+.fs-status-pop-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--fs-line-0);
+}
+.fs-status-pop-title {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--fs-text-hi);
+  letter-spacing: 0.02em;
+}
+.fs-status-pop-gpu {
+  font-size: 10.5px;
+  color: var(--fs-mut);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 160px;
+}
+.fs-status-pop-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.fs-status-pop-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+}
+.fs-status-pop-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  color: var(--fs-mid);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.fs-status-pop-state {
+  font-size: 11px;
+  color: var(--fs-text-hi);
+  white-space: nowrap;
+  flex: none;
+}
+.fs-status-pop-vram {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--fs-line-0);
+}
+.fs-status-pop-track {
+  height: 5px;
+  border-radius: 9999px;
+  background: var(--fs-surface-soft);
+  overflow: hidden;
+}
+.fs-status-pop-fill {
+  height: 100%;
+  border-radius: 9999px;
+  background: var(--fs-acc);
+  transition: width 0.25s ease;
+}
+.fs-status-pop-foot {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding-top: 6px;
+  border-top: 1px solid var(--fs-line-0);
+}
+
+/* Responsive Compact Header breakpoints */
+@media (max-width: 1420px) {
+  html[data-header="compact"] .fs-header-stack {
+    gap: 8px;
+  }
+  html[data-header="compact"] .fs-hdr-brand {
+    padding-right: 10px;
+  }
+  html[data-header="compact"] .fs-tab-bar {
+    gap: 12px;
+  }
+  html[data-header="compact"] .fs-tab-model-select {
+    flex: 0 1 145px;
+    min-width: 95px;
+  }
+  html[data-header="compact"] .fs-tab-lora-select {
+    flex: 0 1 105px;
+    min-width: 78px;
+  }
+}
+@media (max-width: 1240px) {
+  html[data-header="compact"] .fs-hdr-title {
+    display: none;
+  }
+}
+@media (max-width: 1040px) {
+  html[data-header="compact"] .fs-header-stack {
+    flex-wrap: wrap;
+    padding: 6px 0;
+  }
+  html[data-header="compact"] #edit-model-bar {
+    border-right: none;
+    padding-right: 0;
+  }
+  html[data-header="compact"] .main-tab {
+    height: 36px;
+  }
 }
 
 /* === Header Queue Trigger === */

@@ -1821,6 +1821,8 @@ class TestBrowserE2E(unittest.TestCase):
                   settingsMod.renderSystemStats({ comfy_online: true, llm_online: true, vram_used_gb: 2.0, vram_total_gb: 12.0, vram_pct: 17 });
                   const vramTxt = document.getElementById('hdr-vram-text')?.textContent?.trim() || '';
                   const inStatusStrip = Boolean(document.querySelector('.fs-status-strip #hdr-vram-text'));
+                  const stdStripDisp = getComputedStyle(document.querySelector('.fs-status-strip')).display;
+                  const stdAnchorDisp = getComputedStyle(document.querySelector('.fs-status-anchor')).display;
                   const stackH = Math.round(document.querySelector('.fs-header-stack').getBoundingClientRect().height);
 
                   // Appearance section: switch surface, accent & compact header
@@ -1835,27 +1837,54 @@ class TestBrowserE2E(unittest.TestCase):
                   document.querySelector('[data-action="theme-accent"][data-accent="sky"]').click();
                   document.querySelector('[data-action="theme-header"][data-header="compact"]').click();
                   await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+                  settingsMod.renderSystemStats({ comfy_online: true, llm_online: true, vram_used_gb: 2.0, vram_total_gb: 12.0, vram_pct: 17 });
                   const compactHeader = document.documentElement.dataset.header;
                   const compactH = Math.round(document.querySelector('.fs-header-stack').getBoundingClientRect().height);
+                  const compactStripDisp = getComputedStyle(document.querySelector('.fs-status-strip')).display;
+                  const statusBtn = document.getElementById('hdr-status-btn');
+                  const statusBtnVisible = Boolean(statusBtn && getComputedStyle(statusBtn).display !== 'none' && statusBtn.getBoundingClientRect().width > 0);
+                  const statusLabel = document.getElementById('hdr-status-label')?.textContent?.trim() || '';
+                  const statusVram = document.getElementById('hdr-status-vram')?.textContent?.trim() || '';
+
+                  // Toggle status popover
+                  statusBtn.click();
+                  await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+                  const pop = document.getElementById('status-popover');
+                  const popOpenText = pop && !pop.classList.contains('hidden') ? pop.textContent : '';
+                  statusBtn.click();
+                  await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+                  const popClosed = Boolean(pop && pop.classList.contains('hidden'));
+
+                  // Switch to Edit tab at 1366x768 in Compact mode — must stay single-row without overflow
+                  document.getElementById('tab-btn-qwen').click();
+                  await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+                  const editCompactH = Math.round(document.querySelector('.fs-header-stack').getBoundingClientRect().height);
+                  const modelBarRight = Math.round(document.getElementById('edit-model-bar').getBoundingClientRect().right);
+
                   const skyAcc = getComputedStyle(document.documentElement).getPropertyValue('--fs-acc').trim();
                   const lsSurf = localStorage.getItem('fs_ui_surface_v2');
                   const lsAcc = localStorage.getItem('fs_ui_accent');
                   const lsHdr = localStorage.getItem('fs_ui_header');
 
                   return {
-                    comfyLbl, llmLbl, vramTxt, inStatusStrip, stackH,
+                    comfyLbl, llmLbl, vramTxt, inStatusStrip, stdStripDisp, stdAnchorDisp, stackH,
                     initSurface, initHeader, stdH, graphSurface, compactHeader, compactH,
+                    compactStripDisp, statusBtnVisible, statusLabel, statusVram,
+                    popOpenText, popClosed, editCompactH, modelBarRight,
                     skyAcc, lsSurf, lsAcc, lsHdr,
                   };
                 })()
                 """
             )
+            # Check Standard mode narrow viewport hides title below 820px
+            cdp.eval_js("document.documentElement.dataset.header = 'standard';")
             cdp.call("Emulation.setDeviceMetricsOverride", {"width": 760, "height": 768, "deviceScaleFactor": 1, "mobile": False})
             narrow = cdp.eval_js(
                 """
                 (() => {
                   const titleDisp = getComputedStyle(document.querySelector('.fs-hdr-title')).display;
                   const topH = Math.round(document.querySelector('.fs-hdr-top').getBoundingClientRect().height);
+                  document.documentElement.dataset.header = 'compact';
                   return { titleDisp, topH };
                 })()
                 """
@@ -1869,12 +1898,25 @@ class TestBrowserE2E(unittest.TestCase):
         self.assertIn(":8081", res["llmLbl"])
         self.assertEqual(res["vramTxt"], "2.0 / 12.0 GB VRAM")
         self.assertTrue(res["inStatusStrip"])
+        self.assertNotEqual(res["stdStripDisp"], "none")
+        self.assertEqual(res["stdAnchorDisp"], "none")
         self.assertLessEqual(res["stackH"], 104, f"Header stack too tall at 1366x768: {res}")
         self.assertEqual(res["initSurface"], "obsidian")
         self.assertEqual(res["initHeader"], "standard")
         self.assertEqual(res["graphSurface"], "graphite")
         self.assertEqual(res["compactHeader"], "compact")
         self.assertLess(res["compactH"], res["stdH"], f"Compact header did not shrink: {res}")
+        self.assertLessEqual(res["compactH"], 64, f"Compact header not single-row: {res}")
+        self.assertEqual(res["compactStripDisp"], "none")
+        self.assertTrue(res["statusBtnVisible"])
+        self.assertEqual(res["statusLabel"], "Ready")
+        self.assertEqual(res["statusVram"], "2.0/12.0 GB")
+        self.assertIn("ComfyUI :8188", res["popOpenText"])
+        self.assertIn(":8081", res["popOpenText"])
+        self.assertIn("Free VRAM", res["popOpenText"])
+        self.assertTrue(res["popClosed"])
+        self.assertLessEqual(res["editCompactH"], 64, f"Compact Edit header not single-row at 1366x768: {res}")
+        self.assertLessEqual(res["modelBarRight"], 1367, f"Compact #edit-model-bar overflowed at 1366x768: {res}")
         self.assertEqual(res["skyAcc"], "#56b4e9")
         self.assertEqual(res["lsSurf"], "graphite")
         self.assertEqual(res["lsAcc"], "sky")
