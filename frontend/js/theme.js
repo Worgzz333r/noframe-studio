@@ -1,0 +1,225 @@
+/**
+ * NoFrame Studio — Surface & Accent theme controller.
+ *
+ * Manages Graphite/Obsidian surfaces and dynamic --fs-acc color tokens with
+ * instant localStorage boot (zero flicker) and backend persistence via /api/ui-settings.
+ */
+import { apiFetch } from './api.js';
+
+const STORAGE_SURFACE_KEY = 'fs_ui_surface_v2';
+const STORAGE_ACCENT_KEY = 'fs_ui_accent';
+const STORAGE_HEADER_KEY = 'fs_ui_header';
+
+export const SURFACE_PRESETS = ['obsidian', 'graphite'];
+export const HEADER_PRESETS = ['standard', 'compact'];
+
+export const ACCENT_PRESETS = {
+  olive: '#a3b350',
+  sky: '#56b4e9',
+  amber: '#e5a94c',
+  lavender: '#a78bfa',
+  coral: '#eb7a6c',
+  mono: '#d4d6dc',
+};
+
+const HEX_RX = /^#[0-9a-f]{6}$/;
+
+let currentSurface = 'obsidian';
+let currentAccent = 'olive';
+let currentHeader = 'standard';
+let persistTimer = null;
+
+function normalizeSurface(raw) {
+  return String(raw || '').trim().toLowerCase() === 'graphite' ? 'graphite' : 'obsidian';
+}
+
+function normalizeHeader(raw) {
+  return String(raw || '').trim().toLowerCase() === 'compact' ? 'compact' : 'standard';
+}
+
+function normalizeAccent(raw) {
+  const s = String(raw || '').trim().toLowerCase();
+  if (s in ACCENT_PRESETS || HEX_RX.test(s)) return s;
+  return 'olive';
+}
+
+function resolveAccentHex(accent) {
+  return ACCENT_PRESETS[accent] || (HEX_RX.test(accent) ? accent : ACCENT_PRESETS.olive);
+}
+
+function computeAccentInk(hex) {
+  const r = parseInt(hex.slice(1, 3), 16) / 255;
+  const g = parseInt(hex.slice(3, 5), 16) / 255;
+  const b = parseInt(hex.slice(5, 7), 16) / 255;
+  const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  return lum > 0.42 ? '#111215' : '#f6f7f9';
+}
+
+function syncThemeControls() {
+  const isPreset = currentAccent in ACCENT_PRESETS;
+  const hex = resolveAccentHex(currentAccent);
+
+  document.querySelectorAll('[data-action="theme-surface"]').forEach((btn) => {
+    const active = btn.dataset.surface === currentSurface;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+  });
+
+  document.querySelectorAll('[data-action="theme-accent"]').forEach((btn) => {
+    const active = btn.dataset.accent === currentAccent;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+  });
+
+  document.querySelectorAll('[data-action="theme-header"]').forEach((btn) => {
+    const active = btn.dataset.header === currentHeader;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+  });
+
+  const customWrap = document.getElementById('set-accent-custom-wrap');
+  if (customWrap) customWrap.classList.toggle('active', !isPreset);
+
+  const colorInp = document.getElementById('set-accent-color-input');
+  if (colorInp && colorInp.value.toLowerCase() !== hex.toLowerCase()) {
+    colorInp.value = hex;
+  }
+
+  const hexLbl = document.getElementById('set-accent-hex-label');
+  if (hexLbl) hexLbl.textContent = hex;
+}
+
+function saveThemeToBackend(delayMs = 0) {
+  clearTimeout(persistTimer);
+  const run = () => {
+    apiFetch('/api/ui-settings', {
+      method: 'PUT',
+      json: { ui_surface: currentSurface, ui_accent: currentAccent, ui_header: currentHeader },
+    }).catch((err) => console.warn('[theme save]', err));
+  };
+  if (delayMs > 0) {
+    persistTimer = setTimeout(run, delayMs);
+  } else {
+    run();
+  }
+}
+
+export function applyTheme(
+  { surface, accent, header } = {},
+  { persist = true, syncBackend = true, delayMs = 0 } = {},
+) {
+  if (surface !== undefined) currentSurface = normalizeSurface(surface);
+  if (accent !== undefined) currentAccent = normalizeAccent(accent);
+  if (header !== undefined) currentHeader = normalizeHeader(header);
+
+  const hex = resolveAccentHex(currentAccent);
+  const root = document.documentElement;
+  root.dataset.surface = currentSurface;
+  root.dataset.header = currentHeader;
+  root.style.setProperty('--fs-acc', hex);
+  root.style.setProperty('--fs-acc-ink', computeAccentInk(hex));
+
+  if (persist) {
+    try {
+      localStorage.setItem(STORAGE_SURFACE_KEY, currentSurface);
+      localStorage.setItem(STORAGE_ACCENT_KEY, currentAccent);
+      localStorage.setItem(STORAGE_HEADER_KEY, currentHeader);
+    } catch (_) {}
+  }
+
+  syncThemeControls();
+
+  if (header !== undefined) {
+    requestAnimationFrame(() => window.dispatchEvent(new Event('resize')));
+  }
+
+  if (syncBackend) {
+    saveThemeToBackend(delayMs);
+  }
+}
+
+export function hydrateThemeFromSettings(settings) {
+  if (!settings || typeof settings !== 'object') return;
+  const nextSurface = settings.ui_surface !== undefined ? settings.ui_surface : currentSurface;
+  const nextAccent = settings.ui_accent !== undefined ? settings.ui_accent : currentAccent;
+  const nextHeader = settings.ui_header !== undefined ? settings.ui_header : currentHeader;
+  applyTheme(
+    { surface: nextSurface, accent: nextAccent, header: nextHeader },
+    { persist: true, syncBackend: false },
+  );
+}
+
+export function handleThemeAction(action, el) {
+  switch (action) {
+    case 'theme-surface':
+      applyTheme({ surface: el?.dataset?.surface || 'obsidian' });
+      return;
+    case 'theme-accent':
+      applyTheme({ accent: el?.dataset?.accent || 'olive' });
+      return;
+    case 'theme-header':
+      applyTheme({ header: el?.dataset?.header || 'standard' });
+      return;
+    case 'theme-reset':
+      applyTheme({ surface: 'obsidian', accent: 'olive', header: 'standard' });
+      return;
+    default:
+      return;
+  }
+}
+
+export function initTheme() {
+  let hasStoredSurface = false;
+  let hasStoredAccent = false;
+  let hasStoredHeader = false;
+  let storedSurface = 'obsidian';
+  let storedAccent = 'olive';
+  let storedHeader = 'standard';
+  try {
+    const s = localStorage.getItem(STORAGE_SURFACE_KEY);
+    const a = localStorage.getItem(STORAGE_ACCENT_KEY);
+    const h = localStorage.getItem(STORAGE_HEADER_KEY);
+    if (s) {
+      hasStoredSurface = true;
+      storedSurface = s;
+    }
+    if (a) {
+      hasStoredAccent = true;
+      storedAccent = a;
+    }
+    if (h) {
+      hasStoredHeader = true;
+      storedHeader = h;
+    }
+  } catch (_) {}
+
+  applyTheme(
+    { surface: storedSurface, accent: storedAccent, header: storedHeader },
+    { persist: false, syncBackend: false },
+  );
+
+  const colorInp = document.getElementById('set-accent-color-input');
+  if (colorInp) {
+    colorInp.addEventListener('input', () => {
+      applyTheme({ accent: colorInp.value }, { persist: true, syncBackend: true, delayMs: 250 });
+    });
+    colorInp.addEventListener('change', () => {
+      applyTheme({ accent: colorInp.value }, { persist: true, syncBackend: true, delayMs: 0 });
+    });
+  }
+
+  if (!hasStoredSurface || !hasStoredAccent || !hasStoredHeader) {
+    apiFetch('/api/ui-settings')
+      .then((settings) => {
+        if (!settings) return;
+        const patch = {};
+        if (!hasStoredSurface && settings.ui_surface) patch.surface = settings.ui_surface;
+        if (!hasStoredAccent && settings.ui_accent) patch.accent = settings.ui_accent;
+        if (!hasStoredHeader && settings.ui_header) patch.header = settings.ui_header;
+        if (Object.keys(patch).length) {
+          applyTheme(patch, { persist: true, syncBackend: false });
+        }
+      })
+      .catch(() => {});
+  }
+}

@@ -1294,8 +1294,23 @@ class TestBrowserE2E(unittest.TestCase):
 
                   const queueWrap = document.getElementById('qv3-stack-wrapper');
                   const queuePill = queueWrap.querySelector('.queue-pill-btn');
+                  const queueIdleHidden = getComputedStyle(queueWrap).display === 'none';
+                  const hdrQueueBtn = document.getElementById('hdr-queue-btn');
+                  const hdrQueueVisible = Boolean(hdrQueueBtn && hdrQueueBtn.getBoundingClientRect().width > 0);
+                  hdrQueueBtn.click();
+                  await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+                  const queueOpenFromHeader = queueWrap.classList.contains('expanded') && getComputedStyle(queueWrap).display !== 'none';
+                  hdrQueueBtn.click();
+                  await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+                  const queueClosedFromHeader = !queueWrap.classList.contains('expanded') && getComputedStyle(queueWrap).display === 'none';
+                  const queueMod = await import('/js/queue.js');
+                  queueMod.renderQueue({ running: true, paused: false, progress_pct: 42, phase: 'Sampling', current_job: { job_id: 'j1', prompt_preview: 'test' }, items: [] });
+                  await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
                   const queueRect = queueWrap.getBoundingClientRect();
                   const pillRect = queuePill.getBoundingClientRect();
+                  const queueActiveVisible = getComputedStyle(queueWrap).display !== 'none';
+                  queueMod.renderQueue({ running: false, paused: false, progress_pct: 0, phase: '', current_job: null, items: [] });
+                  const queueIdleRestored = getComputedStyle(queueWrap).display === 'none';
 
                   // Library metadata & columns check
                   document.getElementById('tab-btn-library').click();
@@ -1320,6 +1335,12 @@ class TestBrowserE2E(unittest.TestCase):
                     savedHiddenInit,
                     savedVisibleAfterDone,
                     savedHiddenAfterClear,
+                    queueIdleHidden,
+                    hdrQueueVisible,
+                    queueOpenFromHeader,
+                    queueClosedFromHeader,
+                    queueActiveVisible,
+                    queueIdleRestored,
                     queueWidth: queueRect.width,
                     pillHeight: pillRect.height,
                     colsLabel,
@@ -1348,7 +1369,7 @@ class TestBrowserE2E(unittest.TestCase):
                       await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
                       const regen = document.getElementById('btn-lib-regen').getBoundingClientRect();
                       const queue = document.getElementById('qv3-stack-wrapper').getBoundingClientRect();
-                      const intersects = !(
+                      const intersects = queue.width > 0 && queue.height > 0 && !(
                         regen.right <= queue.left ||
                         regen.left >= queue.right ||
                         regen.bottom <= queue.top ||
@@ -1374,8 +1395,14 @@ class TestBrowserE2E(unittest.TestCase):
         self.assertTrue(res["savedHiddenInit"])
         self.assertTrue(res["savedVisibleAfterDone"])
         self.assertTrue(res["savedHiddenAfterClear"])
-        self.assertLessEqual(res["queueWidth"], 150)
-        self.assertLessEqual(res["pillHeight"], 34)
+        self.assertTrue(res["queueIdleHidden"])
+        self.assertTrue(res["hdrQueueVisible"])
+        self.assertTrue(res["queueOpenFromHeader"])
+        self.assertTrue(res["queueClosedFromHeader"])
+        self.assertTrue(res["queueActiveVisible"])
+        self.assertTrue(res["queueIdleRestored"])
+        self.assertLessEqual(res["queueWidth"], 260)
+        self.assertLessEqual(res["pillHeight"], 42)
         self.assertEqual(res["colsLabel"], "Columns")
         self.assertEqual(res["colBtns"], ["8", "6", "4"])
         self.assertTrue(res["recTexts"])
@@ -1478,7 +1505,7 @@ class TestBrowserE2E(unittest.TestCase):
                     chk = cdp.eval_js(
                         """
                         (async () => {
-                          const intersects = (a, b) => !(a.right <= b.left || a.left >= b.right || a.bottom <= b.top || a.top >= b.bottom);
+                          const intersects = (a, b) => a.width > 0 && a.height > 0 && b.width > 0 && b.height > 0 && !(a.right <= b.left || a.left >= b.right || a.bottom <= b.top || a.top >= b.bottom);
                           window.scrollTo(0, 0);
                           await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
                           const modelBar = document.getElementById('edit-model-bar').getBoundingClientRect();
@@ -1772,6 +1799,108 @@ class TestBrowserE2E(unittest.TestCase):
         self.assertNotIn("SHOULD_NOT_LOAD", res["toastTxt"])
         self.assertIn("is-miss", res["loraTagOnZImage"])
         self.assertIn("is-match", res["loraTagOnQwen"])
+
+    def test_stage1_header_pills_and_appearance_theme(self) -> None:
+        cdp = self._connect_cdp()
+        cdp.call("Emulation.setDeviceMetricsOverride", {"width": 1366, "height": 768, "deviceScaleFactor": 1, "mobile": False})
+        try:
+            cdp.call("Page.navigate", {"url": f"http://127.0.0.1:{self._app_port}/"})
+            res = cdp.eval_js(
+                """
+                (async () => {
+                  if (document.readyState !== 'complete') {
+                    await new Promise(resolve => window.addEventListener('load', resolve, { once: true }));
+                  }
+                  const welcomeClose = document.querySelector('[data-action="welcome-close"]');
+                  if (welcomeClose && document.getElementById('setup-dialog')?.open) welcomeClose.click();
+                  await new Promise(r => setTimeout(r, 200));
+
+                  const comfyLbl = document.getElementById('hdr-comfy-label')?.textContent?.trim() || '';
+                  const llmLbl = document.getElementById('hdr-llm-label')?.textContent?.trim() || '';
+                  const settingsMod = await import('/js/settings.js');
+                  settingsMod.renderSystemStats({ comfy_online: true, llm_online: true, vram_used_gb: 2.0, vram_total_gb: 12.0, vram_pct: 17 });
+                  const vramTxt = document.getElementById('hdr-vram-text')?.textContent?.trim() || '';
+                  const inStatusStrip = Boolean(document.querySelector('.fs-status-strip #hdr-vram-text'));
+                  const stackH = Math.round(document.querySelector('.fs-header-stack').getBoundingClientRect().height);
+
+                  // Appearance section: switch surface, accent & compact header
+                  document.getElementById('tab-btn-settings').click();
+                  document.getElementById('set-nav-appearance').click();
+                  await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+                  const initSurface = document.documentElement.dataset.surface;
+                  const initHeader = document.documentElement.dataset.header;
+                  const stdH = Math.round(document.querySelector('.fs-header-stack').getBoundingClientRect().height);
+                  document.querySelector('[data-action="theme-surface"][data-surface="graphite"]').click();
+                  const graphSurface = document.documentElement.dataset.surface;
+                  document.querySelector('[data-action="theme-accent"][data-accent="sky"]').click();
+                  document.querySelector('[data-action="theme-header"][data-header="compact"]').click();
+                  await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+                  const compactHeader = document.documentElement.dataset.header;
+                  const compactH = Math.round(document.querySelector('.fs-header-stack').getBoundingClientRect().height);
+                  const skyAcc = getComputedStyle(document.documentElement).getPropertyValue('--fs-acc').trim();
+                  const lsSurf = localStorage.getItem('fs_ui_surface_v2');
+                  const lsAcc = localStorage.getItem('fs_ui_accent');
+                  const lsHdr = localStorage.getItem('fs_ui_header');
+
+                  return {
+                    comfyLbl, llmLbl, vramTxt, inStatusStrip, stackH,
+                    initSurface, initHeader, stdH, graphSurface, compactHeader, compactH,
+                    skyAcc, lsSurf, lsAcc, lsHdr,
+                  };
+                })()
+                """
+            )
+            cdp.call("Emulation.setDeviceMetricsOverride", {"width": 760, "height": 768, "deviceScaleFactor": 1, "mobile": False})
+            narrow = cdp.eval_js(
+                """
+                (() => {
+                  const titleDisp = getComputedStyle(document.querySelector('.fs-hdr-title')).display;
+                  const topH = Math.round(document.querySelector('.fs-hdr-top').getBoundingClientRect().height);
+                  return { titleDisp, topH };
+                })()
+                """
+            )
+        finally:
+            try:
+                cdp.call("Emulation.clearDeviceMetricsOverride")
+            except Exception:
+                pass
+        self.assertIn("ComfyUI :8188", res["comfyLbl"])
+        self.assertIn(":8081", res["llmLbl"])
+        self.assertEqual(res["vramTxt"], "2.0 / 12.0 GB VRAM")
+        self.assertTrue(res["inStatusStrip"])
+        self.assertLessEqual(res["stackH"], 104, f"Header stack too tall at 1366x768: {res}")
+        self.assertEqual(res["initSurface"], "obsidian")
+        self.assertEqual(res["initHeader"], "standard")
+        self.assertEqual(res["graphSurface"], "graphite")
+        self.assertEqual(res["compactHeader"], "compact")
+        self.assertLess(res["compactH"], res["stdH"], f"Compact header did not shrink: {res}")
+        self.assertEqual(res["skyAcc"], "#56b4e9")
+        self.assertEqual(res["lsSurf"], "graphite")
+        self.assertEqual(res["lsAcc"], "sky")
+        self.assertEqual(res["lsHdr"], "compact")
+        self.assertEqual(narrow["titleDisp"], "none")
+        self.assertLessEqual(narrow["topH"], 46, f"Row 1 wrapped at 760px: {narrow}")
+
+        # Verify backend persistence survived reload
+        cdp.call("Page.reload")
+        reloaded = cdp.eval_js(
+            """
+            (async () => {
+              if (document.readyState !== 'complete') {
+                await new Promise(resolve => window.addEventListener('load', resolve, { once: true }));
+              }
+              return {
+                surface: document.documentElement.dataset.surface,
+                header: document.documentElement.dataset.header,
+                acc: getComputedStyle(document.documentElement).getPropertyValue('--fs-acc').trim(),
+              };
+            })()
+            """
+        )
+        self.assertEqual(reloaded["surface"], "graphite")
+        self.assertEqual(reloaded["header"], "compact")
+        self.assertEqual(reloaded["acc"], "#56b4e9")
 
 
 if __name__ == "__main__":

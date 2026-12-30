@@ -181,8 +181,9 @@ function syncAddonsInFinalPrompt() {
 }
 
 function buildSettingsPayload() {
+  const { ui_surface: _s, ui_accent: _a, ui_header: _h, ...editOnly } = currentSettings;
   return {
-    ...currentSettings,
+    ...editOnly,
     pills: Array.from(activePillIds),
     sliders: { ...sliderValues },
   };

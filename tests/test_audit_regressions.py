@@ -151,6 +151,48 @@ class TestAuditRegressions(unittest.TestCase):
         self.assertEqual(body["sliders"], {})
         self.assertEqual(body["upscale_method"], "ultrasharp")
 
+    def test_ui_settings_theme_sanitization_and_reset_preserves_theme(self) -> None:
+        r = self.client.put(
+            "/api/ui-settings",
+            headers=HEADERS,
+            json={"ui_surface": "GRAPHITE", "ui_accent": "SKY"},
+        )
+        self.assertEqual(r.status_code, 200)
+        body = r.json()
+        self.assertEqual(body["ui_surface"], "graphite")
+        self.assertEqual(body["ui_accent"], "sky")
+
+        r_hex = self.client.put(
+            "/api/ui-settings",
+            headers=HEADERS,
+            json={"ui_surface": "invalid_surface", "ui_accent": "#33aa77", "ui_header": "invalid_hdr"},
+        )
+        self.assertEqual(r_hex.status_code, 200)
+        self.assertEqual(r_hex.json()["ui_surface"], "obsidian")
+        self.assertEqual(r_hex.json()["ui_accent"], "#33aa77")
+        self.assertEqual(r_hex.json()["ui_header"], "standard")
+
+        r_bad = self.client.put(
+            "/api/ui-settings",
+            headers=HEADERS,
+            json={"ui_accent": "javascript:alert(1)"},
+        )
+        self.assertEqual(r_bad.status_code, 200)
+        self.assertEqual(r_bad.json()["ui_accent"], "olive")
+
+        self.client.put(
+            "/api/ui-settings",
+            headers=HEADERS,
+            json={"ui_surface": "graphite", "ui_accent": "lavender", "ui_header": "compact", "steps": 40},
+        )
+        r_reset = self.client.post("/api/ui-settings/reset", headers=HEADERS)
+        self.assertEqual(r_reset.status_code, 200)
+        settings = r_reset.json()["settings"]
+        self.assertEqual(settings["steps"], 25)
+        self.assertEqual(settings["ui_surface"], "graphite")
+        self.assertEqual(settings["ui_accent"], "lavender")
+        self.assertEqual(settings["ui_header"], "compact")
+
     def test_enhancer_mask_preview_does_not_leak_temp_file(self) -> None:
         img_p = self._tmp / "base.png"
         msk_p = self._tmp / "mask.png"

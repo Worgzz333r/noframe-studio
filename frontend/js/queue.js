@@ -59,9 +59,15 @@ function resetArmedButtons() {
 export function setQueueExpanded(expanded) {
   const wrap = document.getElementById('qv3-stack-wrapper');
   if (!wrap) return;
-  wrap.classList.toggle('expanded', Boolean(expanded));
-  setState({ queueExpanded: Boolean(expanded) });
-  if (!expanded) resetArmedButtons();
+  const open = Boolean(expanded);
+  wrap.classList.toggle('expanded', open);
+  const hdrBtn = document.getElementById('hdr-queue-btn');
+  if (hdrBtn) {
+    hdrBtn.classList.toggle('is-open', open);
+    hdrBtn.setAttribute('aria-expanded', String(open));
+  }
+  setState({ queueExpanded: open });
+  if (!open) resetArmedButtons();
 }
 
 export function renderQueue(q) {
@@ -79,6 +85,16 @@ export function renderQueue(q) {
 
   wrap.classList.toggle('is-idle', !active);
   wrap.classList.toggle('is-paused', paused && active);
+  const hdrQueueBtn = document.getElementById('hdr-queue-btn');
+  const hdrQueueCount = document.getElementById('hdr-queue-count');
+  if (hdrQueueBtn) {
+    hdrQueueBtn.classList.toggle('is-active', active && !paused);
+    hdrQueueBtn.classList.toggle('is-paused', active && paused);
+    hdrQueueBtn.title = active
+      ? (paused ? `Queue paused (${totalCount})` : `Queue · ${totalCount} in queue`)
+      : 'Queue Idle';
+  }
+  if (hdrQueueCount) hdrQueueCount.textContent = String(totalCount);
   const pillBtn = wrap.querySelector('.queue-pill-btn');
   if (pillBtn) pillBtn.classList.toggle('is-paused', paused && active);
   const pillProgFill = document.getElementById('qv3-pill-progress-fill');
@@ -345,6 +361,9 @@ async function cancelWaitingJob(jobId) {
 
 export async function handleQueueAction(action, el, ev) {
   switch (action) {
+    case 'queue-toggle':
+      setQueueExpanded(!state.queueExpanded);
+      return;
     case 'queue-expand':
       setQueueExpanded(true);
       return;

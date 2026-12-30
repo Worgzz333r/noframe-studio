@@ -34,6 +34,7 @@ import {
   closeTransferPopover,
   onSseReconnected as onSettingsSseReconnected,
 } from './settings.js';
+import { initTheme, handleThemeAction } from './theme.js';
 import { initStudio, loadStudioData, handleStudioAction, switchStudioSubtab, syncStudioSubtabSlider, flushStudioDrafts } from './studio.js';
 import { initLibrary, loadLibraryData, handleLibraryAction, handleLibraryKey, isDeleteModalOpen, onLeaveLibraryTab } from './library.js';
 import { initViewer, handleViewerAction, handleViewerKey, isViewerOpen } from './viewer.js';
@@ -114,6 +115,7 @@ export function switchTab(tabKey, { animate = true, skipSettingsReload = false }
     }
   }
   document.getElementById('edit-model-bar')?.classList.toggle('hidden', tabKey !== 'qwen');
+  closeTransferPopover();
   setState({ activeTab: tabKey });
   try {
     const curHash = (location.hash || '').replace(/^#/, '');
@@ -217,7 +219,12 @@ function bindDelegatedActions() {
   document.addEventListener(
     'click',
     (ev) => {
-      if (state.queueExpanded && !ev.target.closest('#qv3-stack-wrapper') && !ev.target.closest('#fs-confirm-modal')) {
+      if (
+        state.queueExpanded &&
+        !ev.target.closest('#qv3-stack-wrapper') &&
+        !ev.target.closest('#hdr-queue-btn') &&
+        !ev.target.closest('#fs-confirm-modal')
+      ) {
         setQueueExpanded(false);
       }
     },
@@ -316,6 +323,10 @@ function bindDelegatedActions() {
         break;
 
       // Queue Pill & Drawer
+      case 'queue-toggle':
+        closeTransferPopover();
+        runSafeAction(handleQueueAction(action, actionEl, ev));
+        break;
       case 'queue-expand':
       case 'queue-collapse':
       case 'queue-pause':
@@ -531,6 +542,13 @@ function bindDelegatedActions() {
         runSafeAction(handleCanvasAction(action, actionEl, ev));
         break;
 
+      case 'theme-surface':
+      case 'theme-accent':
+      case 'theme-header':
+      case 'theme-reset':
+        handleThemeAction(action, actionEl, ev);
+        break;
+
       default:
         break;
     }
@@ -702,6 +720,7 @@ function init() {
       switchSettingsSection(sec || 'services');
     },
   });
+  initTheme();
   initTooltips();
   bindDelegatedActions();
   initSettings();

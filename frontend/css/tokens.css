@@ -1,9 +1,11 @@
 /* NoFrame Studio — Design Tokens & Base Styles */
 
-:root {
+:root,
+html[data-surface="obsidian"] {
       --fs-bg: #09090a;
       --fs-card: #141417;
       --fs-card-2: #0e0e11;
+      --fs-elevated: #17171c;
       --fs-line-0: #1e1e23;
       --fs-line: #28282f;
       --fs-line-2: #34343d;
@@ -14,10 +16,23 @@
       --fs-text-hi: #f4f4f6;
       --fs-mid: #c2c2ca;
       --fs-mut: #9c9ca6;
+
       --fs-acc: #a3b350;
-      --fs-acc-hover: #b5c759;
       --fs-acc-ink: #12130a;
-      --fs-acc-line: rgba(163,179,80,.45);
+      --fs-acc-hover: color-mix(in srgb, var(--fs-acc) 86%, white);
+      --fs-acc-text: color-mix(in srgb, var(--fs-acc) 76%, white);
+      --fs-acc-hi: color-mix(in srgb, var(--fs-acc) 26%, white);
+      --fs-acc-brand: color-mix(in srgb, var(--fs-acc) 22%, white);
+      --fs-acc-line: color-mix(in srgb, var(--fs-acc) 45%, transparent);
+      --fs-acc-line-soft: color-mix(in srgb, var(--fs-acc) 28%, transparent);
+      --fs-acc-line-strong: color-mix(in srgb, var(--fs-acc) 60%, transparent);
+      --fs-acc-bg-xs: color-mix(in srgb, var(--fs-acc) 5%, transparent);
+      --fs-acc-bg-sm: color-mix(in srgb, var(--fs-acc) 9%, transparent);
+      --fs-acc-bg: color-mix(in srgb, var(--fs-acc) 14%, transparent);
+      --fs-acc-bg-md: color-mix(in srgb, var(--fs-acc) 20%, transparent);
+      --fs-acc-bg-lg: color-mix(in srgb, var(--fs-acc) 30%, transparent);
+      --fs-acc-ring: color-mix(in srgb, var(--fs-acc) 14%, transparent);
+
       --fs-danger: #e05252;
       --fs-danger-line: rgba(224,82,82,.55);
       --fs-danger-bg: rgba(224,82,82,.10);
@@ -25,19 +40,22 @@
       --btn-sec-bg: #101012;
       --btn-sec-border: #2c2c34;
       --btn-sec-hover-bg: #1a1a20;
-      --btn-sec-hover-border: #a3b350;
+      --btn-sec-hover-border: var(--fs-acc);
       --fs-btn-ghost: rgba(255, 255, 255, 0.04);
       --fs-well: #070709;
-      --fs-active-bg: rgba(163, 179, 80, 0.13);
-      --fs-active-border: rgba(163, 179, 80, 0.44);
-      --fs-active-text: #eef4d2;
-      --fs-active-shadow: inset 0 1px 0 rgba(235, 246, 176, 0.12), 0 2px 8px rgba(0, 0, 0, 0.36);
+      --fs-active-bg: color-mix(in srgb, var(--fs-acc) 13%, transparent);
+      --fs-active-border: color-mix(in srgb, var(--fs-acc) 44%, transparent);
+      --fs-active-text: color-mix(in srgb, var(--fs-acc) 24%, white);
+      --fs-active-shadow: inset 0 1px 0 color-mix(in srgb, var(--fs-acc) 18%, rgba(255, 255, 255, 0.12)), 0 2px 8px rgba(0, 0, 0, 0.36);
+      --fs-shadow-card: inset 0 1px 0 rgba(255, 255, 255, 0.05), 0 14px 36px rgba(0, 0, 0, 0.46);
+      --fs-shadow-float: 0 18px 48px rgba(0, 0, 0, 0.72), 0 0 0 1px rgba(255, 255, 255, 0.04);
       --fs-r-card: 16px;
       --fs-r-inner: 12px;
       --fs-r-ctrl: 8px;
       --fs-r-badge: 6px;
       --fs-r-input: 10px;
       --fs-r-stage: 14px;
+      --fs-border-card: var(--fs-line);
       --fs-border-subtle: rgba(255, 255, 255, 0.06);
       --fs-border-input: rgba(255, 255, 255, 0.09);
       --fs-border-input-hover: rgba(255, 255, 255, 0.17);
@@ -47,6 +65,35 @@
       --fs-mono: var(--fs-font);
     }
 
+    html[data-surface="graphite"] {
+      --fs-bg: #0f1014;
+      --fs-card: #17181e;
+      --fs-card-2: #111216;
+      --fs-elevated: #1d1f27;
+      --fs-line-0: #21222a;
+      --fs-line: #2c2d36;
+      --fs-line-2: #383a46;
+      --fs-line-3: #4a4d5c;
+      --fs-field: #121318;
+      --fs-hover: #21232b;
+      --fs-text: #e8e9ec;
+      --fs-text-hi: #f3f4f6;
+      --fs-mid: #bec1cc;
+      --fs-mut: #9498a6;
+      --btn-sec-bg: #13141a;
+      --btn-sec-border: #2f313c;
+      --btn-sec-hover-bg: #1e2028;
+      --fs-well: #08080a;
+      --fs-border-card: var(--fs-line);
+      --fs-border-subtle: rgba(255, 255, 255, 0.065);
+      --fs-border-input: rgba(255, 255, 255, 0.10);
+      --fs-border-input-hover: rgba(255, 255, 255, 0.19);
+      --fs-surface-soft: rgba(255, 255, 255, 0.03);
+      --fs-surface-soft-hover: rgba(255, 255, 255, 0.06);
+      --fs-shadow-card: inset 0 1px 0 rgba(255, 255, 255, 0.045), 0 10px 28px rgba(0, 0, 0, 0.36);
+      --fs-shadow-float: 0 16px 42px rgba(0, 0, 0, 0.58), 0 0 0 1px rgba(255, 255, 255, 0.04);
+    }
+
     html {
       overflow-y: scroll;
       scrollbar-gutter: stable;
@@ -54,13 +101,13 @@
 
     body {
       background-color: var(--fs-bg);
-      background-image: radial-gradient(75% 42% at 50% -14%, rgba(163, 179, 80, 0.05) 0%, transparent 100%);
+      background-image: radial-gradient(75% 42% at 50% -14%, var(--fs-acc-bg-xs) 0%, transparent 100%);
       background-repeat: no-repeat;
       background-attachment: fixed;
       color: var(--fs-text);
       font-family: 'Inter', -apple-system, sans-serif;
       margin: 0;
-      padding: 16px;
+      padding: 12px 16px 16px;
       -webkit-font-smoothing: antialiased;
     }
 
@@ -124,7 +171,7 @@
       background-clip: padding-box;
     }
     ::-webkit-scrollbar-thumb:active {
-      background: var(--fs-acc, #a3b350);
+      background: var(--fs-acc);
       background-clip: padding-box;
     }
 
@@ -191,7 +238,7 @@
     #exp-json-preview::-webkit-scrollbar-thumb:active,
     #qv3-reel-queued-list::-webkit-scrollbar-thumb:active,
     #page-library .fs-card::-webkit-scrollbar-thumb:active {
-      background: var(--fs-acc, #a3b350);
+      background: var(--fs-acc);
       background-clip: padding-box;
     }
 

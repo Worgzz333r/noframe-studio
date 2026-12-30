@@ -17,96 +17,123 @@
       if (t === 'studio' || t === 'library' || t === 'settings') {
         document.documentElement.dataset.initTab = t;
       }
+      var accMap = {
+        olive: '#a3b350',
+        sky: '#56b4e9',
+        amber: '#e5a94c',
+        lavender: '#a78bfa',
+        coral: '#eb7a6c',
+        mono: '#d4d6dc'
+      };
+      try {
+        var surf = (localStorage.getItem('fs_ui_surface_v2') || 'obsidian').toLowerCase();
+        document.documentElement.dataset.surface = surf === 'graphite' ? 'graphite' : 'obsidian';
+        var hdr = (localStorage.getItem('fs_ui_header') || 'standard').toLowerCase();
+        document.documentElement.dataset.header = hdr === 'compact' ? 'compact' : 'standard';
+        var rawAcc = (localStorage.getItem('fs_ui_accent') || 'olive').toLowerCase();
+        var hex = accMap[rawAcc] || (/^#[0-9a-f]{6}$/.test(rawAcc) ? rawAcc : accMap.olive);
+        document.documentElement.style.setProperty('--fs-acc', hex);
+        var r = parseInt(hex.slice(1, 3), 16) / 255;
+        var g = parseInt(hex.slice(3, 5), 16) / 255;
+        var b = parseInt(hex.slice(5, 7), 16) / 255;
+        var lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        document.documentElement.style.setProperty('--fs-acc-ink', lum > 0.42 ? '#111215' : '#f6f7f9');
+      } catch (_) {}
     })();
   </script>
 </head>
 <body class="max-w-[1440px] mx-auto space-y-4">
 <dialog id="setup-dialog" aria-labelledby="setup-title" class="fs-card"></dialog>
-<!-- APP HEADER -->
-  <header class="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-[var(--fs-line)]">
-    <div class="flex items-center gap-4 min-w-0">
-      <img src="/assets/logo_header.png" alt="NoFrame Studio" style="height: 30px; width: auto;" class="object-contain flex-none fs-header-logo-shadow">
-      <div class="min-w-0">
-        <h1 class="text-xl font-bold font-brand tracking-tight text-[var(--fs-text-hi)] m-0">
-          <span class="text-[#eaf0d4]">NoFrame</span> Studio
-        </h1>
-        <p class="text-xs text-[var(--fs-mut)] m-0 truncate">
-          Local image generation &amp; editing · <span id="hdr-model-subtitle">Loading…</span>
-        </p>
+<!-- APP HEADER (Refined compact 2-row layout) -->
+  <div class="fs-header-stack">
+    <header class="fs-hdr-top">
+      <div class="fs-hdr-brand" title="NoFrame Studio">
+        <img src="/assets/logo_header.png" alt="NoFrame Studio" class="fs-hdr-logo fs-header-logo-shadow">
+        <h1 class="fs-hdr-title"><span class="fs-brand-hi">NoFrame</span> Studio</h1>
       </div>
-    </div>
 
-    <!-- Status Badges (non-clickable indicators) + Global Help Button -->
-    <div class="flex flex-wrap items-center gap-2">
-      <div class="fs-transfer-anchor">
-        <button type="button" id="transfer-button" data-action="transfer-toggle" class="fs-transfer-btn" aria-expanded="false" aria-controls="transfer-popover" aria-label="Downloads" title="Downloads">
-          <span class="fs-transfer-dot" aria-hidden="true"></span>
-          <svg class="fs-transfer-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 17v3h16v-3"/></svg>
-          <span id="transfer-btn-label" class="fs-transfer-label"></span>
+      <!-- Quiet Status Items + Borderless Utility Icons -->
+      <div class="fs-hdr-right">
+        <div class="fs-status-strip">
+          <span id="hdr-comfy-pill" class="fs-status-seg" title="ComfyUI :8188"><span id="hdr-comfy-dot" class="w-1.5 h-1.5 rounded-full bg-emerald-500 transition-colors"></span><span id="hdr-comfy-label">ComfyUI :8188</span></span>
+          <span id="hdr-llm-pill" class="fs-status-seg" title="LLM :8081"><span id="hdr-llm-dot" class="w-1.5 h-1.5 rounded-full bg-emerald-500 transition-colors"></span><span id="hdr-llm-label">LLM :8081</span></span>
+          <span id="hdr-vram-pill" class="fs-status-seg is-vram" title="GPU VRAM usage"><span id="hdr-vram-dot" class="w-1.5 h-1.5 rounded-full bg-emerald-500 transition-colors"></span><span id="hdr-vram-text">— VRAM</span></span>
+        </div>
+        <span class="fs-hdr-vdiv" aria-hidden="true"></span>
+        <div class="fs-hdr-icons">
+          <button type="button" id="hdr-queue-btn" data-action="queue-toggle" class="fs-hdr-queue-btn" aria-expanded="false" aria-controls="qv3-stack-wrapper" aria-label="Generation Queue" title="Queue Idle">
+            <span class="fs-hdr-queue-dot" aria-hidden="true"></span>
+            <svg class="w-3.5 h-3.5 flex-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h12"/></svg>
+            <span id="hdr-queue-count" class="fs-hdr-queue-count">0</span>
+          </button>
+          <div class="fs-transfer-anchor">
+            <button type="button" id="transfer-button" data-action="transfer-toggle" class="fs-transfer-btn" aria-expanded="false" aria-controls="transfer-popover" aria-label="Downloads" title="Downloads">
+              <span class="fs-transfer-dot" aria-hidden="true"></span>
+              <svg class="fs-transfer-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 17v3h16v-3"/></svg>
+              <span id="transfer-btn-label" class="fs-transfer-label"></span>
+            </button>
+            <div id="transfer-popover" class="fs-card hidden">
+              <div class="fs-sec">Downloads</div>
+              <div id="transfer-summary"></div>
+              <div id="transfer-footer" class="fs-transfer-footer">
+                <button type="button" class="btn btn-sm btn-secondary" data-action="settings-jump" data-section="models" data-expand-downloads="1">Manage in Models →</button>
+              </div>
+            </div>
+          </div>
+          <button type="button" id="btn-global-help" data-action="open-guide" class="fs-icon-btn" title="Guide &amp; Shortcuts (?)" aria-label="Guide and Shortcuts">
+            <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <!-- TAB NAVIGATION -->
+    <div class="fs-hdr-nav">
+      <div class="fs-tab-bar" role="tablist" aria-label="Main sections">
+        <button id="tab-btn-qwen" type="button" role="tab" aria-selected="true" data-action="switch-tab" data-tab="qwen" class="main-tab active">
+          <svg class="w-4 h-4 flex-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 21l15 -15l-3 -3l-15 15l3 3"/><path d="M15 6l3 3"/><path d="M9 3a2 2 0 0 0 2 2a2 2 0 0 0 -2 2a2 2 0 0 0 -2 -2a2 2 0 0 0 2 -2"/><path d="M19 13a2 2 0 0 0 2 2a2 2 0 0 0 -2 2a2 2 0 0 0 -2 -2a2 2 0 0 0 2 -2"/></svg>
+          <span>Edit</span>
         </button>
-        <div id="transfer-popover" class="fs-card hidden">
-          <div class="fs-sec">Downloads</div>
-          <div id="transfer-summary"></div>
-          <div id="transfer-footer" class="fs-transfer-footer">
-            <button type="button" class="btn btn-sm btn-secondary" data-action="settings-jump" data-section="models" data-expand-downloads="1">Manage in Models →</button>
+        <button id="tab-btn-library" type="button" role="tab" aria-selected="false" data-action="switch-tab" data-tab="library" class="main-tab">
+          <svg class="w-4 h-4 flex-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M15 8h.01"/><path d="M3 6a3 3 0 0 1 3 -3h12a3 3 0 0 1 3 3v12a3 3 0 0 1 -3 3h-12a3 3 0 0 1 -3 -3v-12z"/><path d="M3 16l5 -5c.928 -.893 2.072 -.893 3 0l5 5"/><path d="M14 14l1 -1c.928 -.893 2.072 -.893 3 0l3 3"/></svg>
+          <span>Library</span>
+        </button>
+        <button id="tab-btn-studio" type="button" role="tab" aria-selected="false" data-action="switch-tab" data-tab="studio" class="main-tab">
+          <svg class="w-4 h-4 flex-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2l8 4l-8 4l-8 -4l8 -4"/><path d="M4 10l8 4l8 -4"/><path d="M4 14l8 4l8 -4"/></svg>
+          <span>Studio</span>
+        </button>
+        <button id="tab-btn-settings" type="button" role="tab" aria-selected="false" data-action="switch-tab" data-tab="settings" class="main-tab">
+          <svg class="w-4 h-4 flex-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+          <span>Settings</span>
+        </button>
+        <div id="fs-tab-slider" class="fs-tab-slider" style="left: 0px; width: 112px;"></div>
+      </div>
+
+      <!-- Inline Model & LoRA selector (Edit tab only) -->
+      <div id="edit-model-bar" class="fs-tab-model-bar">
+        <span id="edit-model-mode-pill" class="fs-model-mode-pill">Edit + T2I</span>
+        <div class="custom-select fs-tab-model-select" title="Diffusion Model">
+          <div class="select-btn py-1 px-2 text-xs" data-action="toggle-dropdown" data-menu="select-model-menu">
+            <span id="selected-model-text" class="truncate">Loading…</span>
+            <svg class="w-3 h-3 text-[var(--fs-mut)] shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M19 9l-7 7-7-7"/></svg>
+          </div>
+          <div class="select-menu fs-tab-select-menu" id="select-model-menu">
+            <div class="select-opt selected" data-action="edit-select-opt" data-field="model" data-value="">Loading…</div>
           </div>
         </div>
+        <div class="custom-select fs-tab-lora-select" title="LoRA Adapter">
+          <div class="select-btn py-1 px-2 text-xs" data-action="toggle-dropdown" data-menu="select-lora-menu">
+            <span id="selected-lora-text" class="truncate">(No LoRA)</span>
+            <svg class="w-3 h-3 text-[var(--fs-mut)] shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M19 9l-7 7-7-7"/></svg>
+          </div>
+          <div class="select-menu fs-tab-select-menu" id="select-lora-menu">
+            <div class="select-opt selected" data-action="edit-select-opt" data-field="lora" data-value="">(No LoRA)</div>
+          </div>
+        </div>
+        <button type="button" id="edit-model-missing-banner" data-action="settings-jump" data-section="models" class="fs-model-missing-banner fs-model-missing-pill hidden" title="Missing required model component">
+          <span id="edit-model-missing-text">Missing deps →</span>
+        </button>
       </div>
-      <span class="status-pill"><span id="hdr-comfy-dot" class="w-1.5 h-1.5 rounded-full bg-emerald-500 transition-colors"></span> <span id="hdr-comfy-label">ComfyUI :8188</span></span>
-      <span class="status-pill"><span id="hdr-llm-dot" class="w-1.5 h-1.5 rounded-full bg-emerald-500 transition-colors"></span> <span id="hdr-llm-label">LLM :8081</span></span>
-      <span id="hdr-vram-pill" class="status-pill text-[var(--fs-acc)]" title="GPU VRAM usage"><span id="hdr-vram-dot" class="w-1.5 h-1.5 rounded-full bg-emerald-500 transition-colors"></span> <span id="hdr-vram-text">— VRAM</span></span>
-      <button type="button" id="btn-global-help" data-action="open-guide" class="fs-icon-btn ml-1" title="Guide &amp; Shortcuts (?)" aria-label="Guide and Shortcuts">
-        <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
-      </button>
-    </div>
-  </header>
-
-  <!-- TAB NAVIGATION -->
-  <div class="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--fs-line)] mb-4">
-    <div class="fs-tab-bar" role="tablist" aria-label="Main sections">
-      <button id="tab-btn-qwen" type="button" role="tab" aria-selected="true" data-action="switch-tab" data-tab="qwen" class="main-tab active">
-        <svg class="w-4 h-4 flex-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 21l15 -15l-3 -3l-15 15l3 3"/><path d="M15 6l3 3"/><path d="M9 3a2 2 0 0 0 2 2a2 2 0 0 0 -2 2a2 2 0 0 0 -2 -2a2 2 0 0 0 2 -2"/><path d="M19 13a2 2 0 0 0 2 2a2 2 0 0 0 -2 2a2 2 0 0 0 -2 -2a2 2 0 0 0 2 -2"/></svg>
-        <span>Edit</span>
-      </button>
-      <button id="tab-btn-library" type="button" role="tab" aria-selected="false" data-action="switch-tab" data-tab="library" class="main-tab">
-        <svg class="w-4 h-4 flex-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M15 8h.01"/><path d="M3 6a3 3 0 0 1 3 -3h12a3 3 0 0 1 3 3v12a3 3 0 0 1 -3 3h-12a3 3 0 0 1 -3 -3v-12z"/><path d="M3 16l5 -5c.928 -.893 2.072 -.893 3 0l5 5"/><path d="M14 14l1 -1c.928 -.893 2.072 -.893 3 0l3 3"/></svg>
-        <span>Library</span>
-      </button>
-      <button id="tab-btn-studio" type="button" role="tab" aria-selected="false" data-action="switch-tab" data-tab="studio" class="main-tab">
-        <svg class="w-4 h-4 flex-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2l8 4l-8 4l-8 -4l8 -4"/><path d="M4 10l8 4l8 -4"/><path d="M4 14l8 4l8 -4"/></svg>
-        <span>Studio</span>
-      </button>
-      <button id="tab-btn-settings" type="button" role="tab" aria-selected="false" data-action="switch-tab" data-tab="settings" class="main-tab">
-        <svg class="w-4 h-4 flex-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
-        <span>Settings</span>
-      </button>
-      <div id="fs-tab-slider" class="fs-tab-slider" style="left: 0px; width: 112px;"></div>
-    </div>
-
-    <!-- Inline Model & LoRA selector (Edit tab only) -->
-    <div id="edit-model-bar" class="fs-tab-model-bar">
-      <span id="edit-model-mode-pill" class="fs-model-mode-pill">Edit + T2I</span>
-      <div class="custom-select fs-tab-model-select" title="Diffusion Model">
-        <div class="select-btn py-1 px-2 text-xs" data-action="toggle-dropdown" data-menu="select-model-menu">
-          <span id="selected-model-text" class="truncate">Loading…</span>
-          <svg class="w-3 h-3 text-[var(--fs-mut)] shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M19 9l-7 7-7-7"/></svg>
-        </div>
-        <div class="select-menu fs-tab-select-menu" id="select-model-menu">
-          <div class="select-opt selected" data-action="edit-select-opt" data-field="model" data-value="">Loading…</div>
-        </div>
-      </div>
-      <div class="custom-select fs-tab-lora-select" title="LoRA Adapter">
-        <div class="select-btn py-1 px-2 text-xs" data-action="toggle-dropdown" data-menu="select-lora-menu">
-          <span id="selected-lora-text" class="truncate">(No LoRA)</span>
-          <svg class="w-3 h-3 text-[var(--fs-mut)] shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M19 9l-7 7-7-7"/></svg>
-        </div>
-        <div class="select-menu fs-tab-select-menu" id="select-lora-menu">
-          <div class="select-opt selected" data-action="edit-select-opt" data-field="lora" data-value="">(No LoRA)</div>
-        </div>
-      </div>
-      <button type="button" id="edit-model-missing-banner" data-action="settings-jump" data-section="models" class="fs-model-missing-banner fs-model-missing-pill hidden" title="Missing required model component">
-        <span id="edit-model-missing-text">Missing deps →</span>
-      </button>
     </div>
   </div>
 
@@ -934,7 +961,7 @@
         </button>
       </div>
       <div class="flex items-center gap-2">
-        <span id="studio-save-status" class="text-[11px] font-mono text-[var(--fs-acc)] px-2.5 py-1 rounded-lg bg-[rgba(163,179,80,0.08)] border border-[rgba(163,179,80,0.3)] opacity-0 translate-y-0.5 pointer-events-none transition-all duration-200"></span>
+        <span id="studio-save-status" class="text-[11px] font-mono px-2.5 py-1 rounded-lg fs-acc-toast-pill opacity-0 translate-y-0.5 pointer-events-none transition-all duration-200"></span>
       </div>
     </div>
 
@@ -948,7 +975,7 @@
             <p class="fs-sec !m-0">Prompt Pills</p>
             <p class="text-[11px] text-[var(--fs-mut)] m-0 mt-0.5">Reusable prompt snippets for Edit</p>
           </div>
-          <span id="studio-pills-count" class="text-[11px] font-mono text-[var(--fs-acc)] bg-[rgba(163,179,80,0.12)] px-2.5 py-0.5 rounded-full border border-[rgba(163,179,80,0.25)]">0 prompt pills</span>
+          <span id="studio-pills-count" class="text-[11px] font-mono px-2.5 py-0.5 rounded-full fs-acc-pill">0 prompt pills</span>
         </div>
 
         <!-- Search & Sort -->
@@ -969,7 +996,7 @@
         </div>
 
         <!-- Pill Presets Table -->
-        <div class="border border-[var(--fs-line)] rounded-xl overflow-hidden bg-[var(--fs-field)]">
+        <div class="fs-table-shell">
           <div class="fs-pill-th">
             <label class="inline-flex items-center justify-center cursor-pointer" title="Select all visible">
               <input type="checkbox" id="pill-pick-all" class="fs-check">
@@ -983,7 +1010,7 @@
 
         <!-- Action Row -->
         <div class="flex items-center gap-2 pt-0.5">
-          <button type="button" data-action="pill-new" class="btn btn-sm btn-secondary flex-1 flex items-center justify-center gap-1.5 !border-[rgba(163,179,80,0.45)] !text-[var(--fs-acc)] hover:!border-[var(--fs-acc)]">
+          <button type="button" data-action="pill-new" class="btn btn-sm btn-secondary flex-1 flex items-center justify-center gap-1.5 fs-acc-outline-btn">
             <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M12 5v14M5 12h14"/></svg>
             <span>New Pill</span>
           </button>
@@ -1111,7 +1138,7 @@
             <p class="fs-sec !m-0">Sliders Registry</p>
             <p class="text-[11px] text-[var(--fs-mut)] m-0 mt-0.5">Discrete scale prompt modifiers</p>
           </div>
-          <span id="studio-sliders-count" class="text-[11px] font-mono text-[var(--fs-acc)] bg-[rgba(163,179,80,0.12)] px-2.5 py-0.5 rounded-full border border-[rgba(163,179,80,0.25)]">0 sliders</span>
+          <span id="studio-sliders-count" class="text-[11px] font-mono px-2.5 py-0.5 rounded-full fs-acc-pill">0 sliders</span>
         </div>
 
         <div class="flex items-center gap-2">
@@ -1125,7 +1152,7 @@
           </button>
         </div>
 
-        <div class="border border-[var(--fs-line)] rounded-xl overflow-hidden bg-[var(--fs-field)]">
+        <div class="fs-table-shell">
           <div class="fs-pill-th fs-sl-grid">
             <label class="inline-flex items-center justify-center cursor-pointer" title="Select all visible">
               <input type="checkbox" id="slider-pick-all" class="fs-check">
@@ -1139,7 +1166,7 @@
         </div>
 
         <div class="flex items-center gap-2 pt-0.5">
-          <button type="button" data-action="slider-new" class="btn btn-sm btn-secondary flex-1 flex items-center justify-center gap-1.5 !border-[rgba(163,179,80,0.45)] !text-[var(--fs-acc)] hover:!border-[var(--fs-acc)]">
+          <button type="button" data-action="slider-new" class="btn btn-sm btn-secondary flex-1 flex items-center justify-center gap-1.5 fs-acc-outline-btn">
             <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M12 5v14M5 12h14"/></svg>
             <span>New Slider</span>
           </button>
@@ -1303,7 +1330,7 @@
             <p class="fs-sec !m-0">Export Preset Pack</p>
             <p class="text-[11px] text-[var(--fs-mut)] m-0 mt-0.5">Bundle pills &amp; sliders into a shareable JSON file</p>
           </div>
-          <span id="exp-size-badge" class="text-[11px] font-mono text-[var(--fs-acc)] bg-[rgba(163,179,80,0.12)] px-2.5 py-0.5 rounded-full border border-[rgba(163,179,80,0.25)]">0 KB</span>
+          <span id="exp-size-badge" class="text-[11px] font-mono px-2.5 py-0.5 rounded-full fs-acc-pill">0 KB</span>
         </div>
 
         <div class="space-y-3">
@@ -1699,6 +1726,13 @@
           <span class="fs-set-nav-left">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
             <span>Storage</span>
+          </span>
+        </button>
+
+        <button type="button" id="set-nav-appearance" data-action="settings-nav" data-section="appearance" class="fs-set-nav-item">
+          <span class="fs-set-nav-left">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="13.5" cy="6.5" r=".5" fill="currentColor"/><circle cx="17.5" cy="10.5" r=".5" fill="currentColor"/><circle cx="8.5" cy="7.5" r=".5" fill="currentColor"/><circle cx="6.5" cy="12.5" r=".5" fill="currentColor"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.926 0 1.648-.746 1.648-1.688 0-.437-.18-.835-.437-1.125-.29-.289-.438-.652-.438-1.125a1.64 1.64 0 0 1 1.668-1.668h1.996c3.051 0 5.555-2.503 5.555-5.554C21.965 6.012 17.461 2 12 2z"/></svg>
+            <span>Appearance</span>
           </span>
         </button>
 
@@ -2247,6 +2281,80 @@
           </div>
         </section>
 
+        <!-- SECTION: APPEARANCE -->
+        <section id="set-sec-appearance" class="fs-set-panel">
+          <div class="fs-card space-y-5">
+            <div class="flex items-center justify-between pb-2.5 border-b border-[var(--fs-line-0)] gap-3 flex-wrap">
+              <div>
+                <p class="fs-sec !m-0">Appearance</p>
+                <p class="text-[11px] text-[var(--fs-mut)] m-0 mt-0.5">Surface tone and accent color across the workspace</p>
+              </div>
+              <button type="button" data-action="theme-reset" class="btn btn-sm btn-ghost text-xs !h-7 btn-compact">Reset</button>
+            </div>
+
+            <div class="space-y-2.5">
+              <label class="fs-field-lbl block">Surface</label>
+              <div class="fs-surface-grid">
+                <button type="button" class="fs-surface-card active" data-action="theme-surface" data-surface="obsidian">
+                  <span class="fs-surface-swatch is-obsidian" aria-hidden="true"><span class="fs-sw-card"><span class="fs-sw-well"></span></span></span>
+                  <span class="fs-surface-meta">
+                    <span class="fs-surface-name">Obsidian</span>
+                    <span class="fs-surface-desc">Deep near-black · original contrast</span>
+                  </span>
+                </button>
+                <button type="button" class="fs-surface-card" data-action="theme-surface" data-surface="graphite">
+                  <span class="fs-surface-swatch is-graphite" aria-hidden="true"><span class="fs-sw-card"><span class="fs-sw-well"></span></span></span>
+                  <span class="fs-surface-meta">
+                    <span class="fs-surface-name">Graphite</span>
+                    <span class="fs-surface-desc">Soft dark charcoal · crisp borders</span>
+                  </span>
+                </button>
+              </div>
+            </div>
+
+            <div class="fs-pref-row">
+              <div>
+                <label class="fs-field-lbl block">Header Density</label>
+                <span class="text-[11px] text-[var(--fs-mut)]">Compact shrinks header height for smaller displays</span>
+              </div>
+              <div class="fs-seg" id="set-header-density-seg">
+                <button type="button" class="fs-seg-btn active" data-action="theme-header" data-header="standard">Standard</button>
+                <button type="button" class="fs-seg-btn" data-action="theme-header" data-header="compact">Compact</button>
+              </div>
+            </div>
+
+            <div class="space-y-2.5">
+              <label class="fs-field-lbl block">Accent Color</label>
+              <div class="fs-accent-row">
+                <button type="button" class="fs-accent-btn active" data-action="theme-accent" data-accent="olive"><span class="fs-accent-dot is-olive"></span><span>Olive</span></button>
+                <button type="button" class="fs-accent-btn" data-action="theme-accent" data-accent="sky"><span class="fs-accent-dot is-sky"></span><span>Sky</span></button>
+                <button type="button" class="fs-accent-btn" data-action="theme-accent" data-accent="amber"><span class="fs-accent-dot is-amber"></span><span>Amber</span></button>
+                <button type="button" class="fs-accent-btn" data-action="theme-accent" data-accent="lavender"><span class="fs-accent-dot is-lavender"></span><span>Lavender</span></button>
+                <button type="button" class="fs-accent-btn" data-action="theme-accent" data-accent="coral"><span class="fs-accent-dot is-coral"></span><span>Coral</span></button>
+                <button type="button" class="fs-accent-btn" data-action="theme-accent" data-accent="mono"><span class="fs-accent-dot is-mono"></span><span>Mono</span></button>
+                <label class="fs-accent-custom" id="set-accent-custom-wrap" title="Pick a custom accent color">
+                  <input type="color" id="set-accent-color-input" value="#a3b350" class="fs-accent-color-input" aria-label="Custom accent color">
+                  <span>Custom</span>
+                  <span id="set-accent-hex-label" class="font-mono text-[11px] text-[var(--fs-mut)]">#a3b350</span>
+                </label>
+              </div>
+            </div>
+
+            <div class="space-y-2">
+              <label class="fs-field-lbl block">Preview</label>
+              <div class="fs-theme-preview">
+                <span class="btn btn-sm btn-primary pointer-events-none">Primary Action</span>
+                <span class="fs-seg fs-seg-sm pointer-events-none">
+                  <span class="fs-seg-btn active">Active</span>
+                  <span class="fs-seg-btn">Idle</span>
+                </span>
+                <span class="chip active pointer-events-none">Selected Pill</span>
+                <span class="text-[11px] font-mono px-2.5 py-0.5 rounded-full fs-acc-pill">Ready</span>
+              </div>
+            </div>
+          </div>
+        </section>
+
         <!-- SECTION: ADVANCED -->
         <section id="set-sec-paths" class="fs-set-panel">
           <!-- Unified Environment & Diagnostics Card -->
@@ -2501,7 +2609,7 @@
     <div class="fs-guide-card transform scale-95 transition-transform duration-200" id="guide-modal-card">
       <div class="flex items-center justify-between border-b border-[var(--fs-line)] pb-3">
         <div class="flex items-center gap-2.5">
-          <div class="w-8 h-8 rounded-lg bg-[rgba(163,179,80,0.12)] border border-[rgba(163,179,80,0.3)] flex items-center justify-center text-[var(--fs-acc)] flex-none">
+          <div class="w-8 h-8 rounded-lg fs-acc-icon-box flex items-center justify-center flex-none">
             <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
           </div>
           <div>

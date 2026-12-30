@@ -77,6 +77,9 @@ DEFAULT_UI_SETTINGS: dict[str, Any] = {
     "pills": [],
     "sliders": {},
     "locale": "en",
+    "ui_surface": "obsidian",
+    "ui_accent": "olive",
+    "ui_header": "standard",
 }
 
 
@@ -729,6 +732,15 @@ def _sanitize_ui_setting(key: str, val: Any, fallback: Any) -> Any:
             return str(fallback)
     if key in ("model", "lora", "locale"):
         return str(val or "").strip() if val is not None else str(fallback)
+    if key == "ui_surface":
+        return "graphite" if str(val or "").strip().lower() == "graphite" else "obsidian"
+    if key == "ui_header":
+        return "compact" if str(val or "").strip().lower() == "compact" else "standard"
+    if key == "ui_accent":
+        s = str(val or "").strip().lower()
+        if s in ("olive", "sky", "amber", "lavender", "coral", "mono") or re.fullmatch(r"#[0-9a-f]{6}", s):
+            return s
+        return "olive"
     if key == "seed":
         if isinstance(val, bool):
             return int(fallback)
@@ -813,6 +825,12 @@ def save_ui_settings(patch: dict[str, Any]) -> dict[str, Any]:
 def reset_ui_settings() -> dict[str, Any]:
     with _LOCK:
         cur = dict(DEFAULT_UI_SETTINGS)
+        if UI_SETTINGS_V2_PATH.is_file():
+            raw, ok = _read_json_checked(UI_SETTINGS_V2_PATH)
+            if ok:
+                for k in ("ui_surface", "ui_accent", "ui_header"):
+                    if k in raw:
+                        cur[k] = _sanitize_ui_setting(k, raw[k], DEFAULT_UI_SETTINGS[k])
         _atomic_write_json(UI_SETTINGS_V2_PATH, cur)
         return cur
 

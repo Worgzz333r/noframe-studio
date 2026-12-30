@@ -110,7 +110,7 @@ function syncPendingPerfRestart(cfg = currentConfig) {
   renderRestartBanner();
 }
 
-export const SETTINGS_SECTIONS = ['services','performance','models','storage','paths'];
+export const SETTINGS_SECTIONS = ['services','performance','models','storage','appearance','paths'];
 
 const RETENTION_LABELS = {
   0: 'Unlimited',
@@ -466,13 +466,27 @@ export function renderSystemStats(stats) {
   const llmName = getLlmDisplayName();
   const activeUnet = (stats.comfy_unet || currentConfig?.comfy_unet || 'qwen-image-2.1-UC-Q6_K-int8.safetensors').trim();
 
-  // Header status pills
+  // Header status indicators (calm dot + text; full LLM name stays in tooltip)
+  const shortLlmName = (() => {
+    const cleaned = String(llmName || 'LLM')
+      .replace(/^huihui[-_\s]+/i, '')
+      .replace(/[-_\s]+(instruct|abliterated|uncensored|gguf)\b/gi, '')
+      .replace(/[-_\s]+Q\d+_[A-Z0-9_]+$/i, '')
+      .replace(/([a-z0-9])[-_](\d+B)\b/gi, '$1 $2')
+      .replace(/\s+/g, ' ')
+      .trim();
+    return cleaned.length > 18 ? `${cleaned.slice(0, 17).trimEnd()}…` : (cleaned || 'LLM');
+  })();
   setDotColor(document.getElementById('hdr-comfy-dot'), stats.comfy_online);
   setDotColor(document.getElementById('hdr-llm-dot'), stats.llm_online);
   const hdrComfyLbl = document.getElementById('hdr-comfy-label');
   const hdrLlmLbl = document.getElementById('hdr-llm-label');
+  const hdrComfyPill = document.getElementById('hdr-comfy-pill');
+  const hdrLlmPill = document.getElementById('hdr-llm-pill');
   if (hdrComfyLbl) hdrComfyLbl.textContent = `ComfyUI ${comfyPort}`;
-  if (hdrLlmLbl) hdrLlmLbl.textContent = `${llmName} ${llmPort}`;
+  if (hdrLlmLbl) hdrLlmLbl.textContent = `${shortLlmName} ${llmPort}`;
+  if (hdrComfyPill) hdrComfyPill.title = `ComfyUI ${comfyPort} · ${stats.comfy_online ? 'Online' : 'Offline'}`;
+  if (hdrLlmPill) hdrLlmPill.title = `${llmName} ${llmPort} · ${stats.llm_online ? 'Online' : 'Offline'}`;
 
   // Sync active LLM model name across overlays, Studio tooltips, and Settings row
   const fpLbl = document.getElementById('final-prompt-loader-label');
@@ -528,11 +542,11 @@ export function renderSystemStats(stats) {
     const total = Number(stats.vram_total_gb).toFixed(1);
     const pct = Math.min(100, Math.max(0, Number(stats.vram_pct || 0)));
     if (hdrVramText) hdrVramText.textContent = `${used} / ${total} GB VRAM`;
-    if (hdrVramPill) hdrVramPill.title = `${stats.gpu_name || 'GPU'}: ${used} / ${total} GB (${pct}%)`;
+    if (hdrVramPill) hdrVramPill.title = `${stats.gpu_name || 'GPU'}: ${used} / ${total} GB VRAM (${pct}%)`;
     if (setVramLabel) setVramLabel.textContent = `${used} / ${total} GB VRAM (${pct}%)`;
     if (setVramBar) setVramBar.style.width = `${pct}%`;
     if (hdrVramDot) {
-      hdrVramDot.classList.remove('bg-emerald-500', 'bg-amber-400', 'bg-rose-500');
+      hdrVramDot.classList.remove('bg-emerald-500', 'bg-amber-400', 'bg-rose-500', 'bg-[var(--fs-line-3)]');
       hdrVramDot.classList.add(pct >= 90 ? 'bg-rose-500' : pct >= 75 ? 'bg-amber-400' : 'bg-emerald-500');
     }
   } else {
