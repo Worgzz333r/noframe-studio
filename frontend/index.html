@@ -407,7 +407,10 @@
             <button type="button" id="btn-clear-prompt" data-action="edit-clear-prompt" class="text-[10.5px] text-[var(--fs-acc)] hover:underline transition-opacity" style="display: none;">Clear</button>
           </div>
           <textarea id="prompt-input" rows="2" autocomplete="off" class="fs-prompt-resizable w-full bg-[var(--fs-field)] border border-[rgba(255,255,255,0.08)] rounded-xl p-3 text-xs text-[var(--fs-text)] outline-none focus:border-[var(--fs-acc)] transition-colors leading-relaxed" placeholder="Describe a scene in your own words…"></textarea>
-          <button type="button" id="prompt-example" class="fs-model-cat-toggle" data-action="prompt-example">Try an example</button>
+          <div id="prompt-lang-warn" class="fs-prompt-lang-warn hidden" role="status">
+            <span class="fs-prompt-lang-warn-text">Auto-enhance is off — non-English text will be sent directly to the model (lower edit quality).</span>
+            <button type="button" id="btn-prompt-enable-auto" data-action="edit-enable-auto-enhance" class="fs-prompt-lang-warn-act">Turn on Auto-enhance</button>
+          </div>
           <div id="prompt-ref-chips" class="fs-ref-chip-bar hidden">
             <span class="fs-ref-chip-lbl">Ref tags:</span>
             <button type="button" id="btn-insert-ref1" class="fs-ref-chip hidden" data-action="edit-insert-ref" data-ref-token="#base" title="Insert #base (Base Canvas image → Image 1)">#base</button>
@@ -508,7 +511,7 @@
         <!-- Final Prompt Area -->
         <div class="pt-0.5">
           <div class="flex justify-between items-center mb-0.5">
-            <label for="final-prompt" class="text-[11.5px] text-[var(--fs-text)] font-medium">Final Prompt <span class="text-[10px] fs-font-normal text-[var(--fs-mut)]">(manual override when filled)</span></label>
+            <label for="final-prompt" class="text-[11.5px] text-[var(--fs-text)] font-medium">Final Prompt</label>
             <button type="button" id="btn-clear-final-prompt" data-action="edit-clear-final-prompt" class="text-[10.5px] text-[var(--fs-acc)] hover:underline transition-opacity" style="display: none;">Clear</button>
           </div>
           <div id="final-prompt-wrap" class="fs-final-prompt-wrap relative">
@@ -520,9 +523,16 @@
               </div>
             </div>
           </div>
-          <div id="enhance-observed-row" class="hidden mt-1 text-[10.5px] text-[var(--fs-mut)] truncate" title="">
-            <span class="text-[var(--fs-acc)] font-medium">Scene:</span> <span id="enhance-observed-text"></span>
+          <p id="final-prompt-hint" class="fs-final-prompt-hint">Sent directly to the model (overrides top prompt) · English works best for edits.</p>
+          <div id="final-prompt-lang-warn" class="fs-prompt-lang-warn hidden" role="status">
+            <span class="fs-prompt-lang-warn-text">Non-English text in Final Prompt goes straight to the model and may weaken edits.</span>
+            <button type="button" id="btn-final-enhance-en" data-action="edit-enhance-final-en" class="fs-prompt-lang-warn-act">Enhance to English</button>
           </div>
+          <button type="button" id="enhance-observed-row" data-action="edit-toggle-observed" class="fs-observed-row hidden" aria-expanded="false">
+            <span class="fs-observed-lbl">Scene:</span>
+            <span id="enhance-observed-text" class="fs-observed-text"></span>
+            <span id="enhance-observed-more" class="fs-observed-more" aria-hidden="true">...</span>
+          </button>
         </div>
       </div>
 
@@ -1038,7 +1048,7 @@
                 <span id="btn-pill-complete-label">AI Auto-fill</span>
               </button>
             </div>
-            <textarea id="pill-edit-snippet" rows="3" placeholder="Comma-separated visual tokens injected into prompt..." class="w-full bg-[var(--fs-field)] border border-[var(--fs-line-2)] rounded-lg p-2.5 text-xs text-[var(--fs-text)] font-mono leading-relaxed focus:border-[var(--fs-acc)] transition-colors outline-none"></textarea>
+            <textarea id="pill-edit-snippet" rows="3" placeholder="Comma-separated visual tokens injected into prompt..." class="fs-prompt-resizable w-full bg-[var(--fs-field)] border border-[var(--fs-line-2)] rounded-lg p-2.5 text-xs text-[var(--fs-text)] font-mono leading-relaxed focus:border-[var(--fs-acc)] transition-colors outline-none"></textarea>
           </div>
 
           <!-- Tooltip / Notes -->
@@ -1380,7 +1390,7 @@
           <!-- Or paste raw JSON -->
           <div>
             <label class="text-[11px] font-medium text-[var(--fs-mut)] uppercase tracking-wider block mb-1">Or Paste JSON Directly</label>
-            <textarea id="imp-json-input" rows="5" placeholder='{"pills": [...], "sliders": [...]}' class="w-full bg-[var(--fs-field)] border border-[var(--fs-line-2)] rounded-xl p-2.5 text-[11px] font-mono text-[var(--fs-text)] leading-relaxed focus:border-[var(--fs-acc)] transition-colors outline-none"></textarea>
+            <textarea id="imp-json-input" rows="5" placeholder='{"pills": [...], "sliders": [...]}' class="fs-prompt-resizable w-full bg-[var(--fs-field)] border border-[var(--fs-line-2)] rounded-xl p-2.5 text-[11px] font-mono text-[var(--fs-text)] leading-relaxed focus:border-[var(--fs-acc)] transition-colors outline-none"></textarea>
           </div>
 
           <!-- Import Mode Selector -->

@@ -395,6 +395,7 @@
     /* Adaptive desktop gallery grid & sleek scrollbar (stable gutter prevents horizontal jump) */
     #lib-gallery-grid {
       height: 480px;
+      padding-right: 4px;
       align-content: start;
       grid-auto-rows: max-content;
       scrollbar-gutter: stable;

@@ -7,6 +7,7 @@ import io
 import logging
 import os
 import threading
+import time
 from collections import OrderedDict
 from pathlib import Path
 from typing import Any
@@ -32,6 +33,8 @@ _MAX_CACHED_IMAGES = 3
 IDLE_UNLOAD_SECONDS = 180.0
 
 _session_lock = threading.RLock()
+_load_cond = threading.Condition(_session_lock)
+_loading: bool = False
 _encoder_sess: Any = None
 _decoder_sess: Any = None
 _active_model_name: str | None = None
@@ -39,6 +42,7 @@ _session_gen: int = 0
 _active_ops: int = 0
 _pending_unload: bool = False
 _idle_timer: threading.Timer | None = None
+_last_used_at: float = 0.0
 
 _cache_lock = threading.Lock()
 _emb_cache: OrderedDict[str, tuple[int, int, int, tuple[np.ndarray, np.ndarray, np.ndarray]]] = OrderedDict()
@@ -117,12 +121,13 @@ def _schedule_idle_unload_locked(delay: float | None = None) -> None:
 
 
 def _reset_sessions_locked() -> None:
-    global _encoder_sess, _decoder_sess, _active_model_name, _session_gen, _pending_unload
+    global _encoder_sess, _decoder_sess, _active_model_name, _session_gen, _pending_unload, _last_used_at
     _cancel_idle_timer_locked()
     _encoder_sess = None
     _decoder_sess = None
     _active_model_name = None
     _pending_unload = False
+    _last_used_at = 0.0
     _session_gen += 1
     with _cache_lock:
         _emb_cache.clear()
@@ -135,17 +140,23 @@ def reset_sessions() -> None:
     gc.collect()
 
 
-def unload_if_unused() -> bool:
+def unload_if_unused(min_idle_s: float = 0.0) -> bool:
     """Unload SAM 2.1 ONNX sessions immediately if idle, or defer until active ops finish."""
     global _pending_unload
     with _session_lock:
-        _cancel_idle_timer_locked()
-        if _encoder_sess is None and _decoder_sess is None:
+        if _encoder_sess is None and _decoder_sess is None and not _loading:
+            _cancel_idle_timer_locked()
             _pending_unload = False
             return False
-        if _active_ops > 0:
+        if _active_ops > 0 or _loading:
+            _cancel_idle_timer_locked()
             _pending_unload = True
             return False
+        if min_idle_s > 0.0 and _last_used_at > 0.0:
+            idle_for = time.monotonic() - _last_used_at
+            if idle_for < min_idle_s:
+                _schedule_idle_unload_locked(max(1.0, min_idle_s - idle_for))
+                return False
         _reset_sessions_locked()
     gc.collect()
     return True
@@ -172,15 +183,24 @@ def is_sam_loaded() -> bool:
 
 
 def _ensure_sessions() -> tuple[Any, Any, int]:
-    global _encoder_sess, _decoder_sess, _active_model_name
-    with _session_lock:
-        if _encoder_sess is not None and _decoder_sess is not None:
-            return _encoder_sess, _decoder_sess, _session_gen
-        resolved = _resolve_model_dir()
-        if resolved is None:
-            raise RuntimeError("SAM 2.1 ONNX model files are not available")
-        name, model_dir = resolved
-        onnx_dir = model_dir / "onnx"
+    global _encoder_sess, _decoder_sess, _active_model_name, _loading
+    while True:
+        with _load_cond:
+            if _encoder_sess is not None and _decoder_sess is not None:
+                return _encoder_sess, _decoder_sess, _session_gen
+            if _loading:
+                _load_cond.wait()
+                continue
+            resolved = _resolve_model_dir()
+            if resolved is None:
+                raise RuntimeError("SAM 2.1 ONNX model files are not available")
+            name, model_dir = resolved
+            start_gen = _session_gen
+            _loading = True
+            break
+
+    onnx_dir = model_dir / "onnx"
+    try:
         import onnxruntime as ort
 
         opts = ort.SessionOptions()
@@ -188,10 +208,21 @@ def _ensure_sessions() -> tuple[Any, Any, int]:
         providers = ["CPUExecutionProvider"]
         enc = ort.InferenceSession(str(onnx_dir / "vision_encoder.onnx"), sess_options=opts, providers=providers)
         dec = ort.InferenceSession(str(onnx_dir / "prompt_encoder_mask_decoder.onnx"), sess_options=opts, providers=providers)
-        _encoder_sess = enc
-        _decoder_sess = dec
-        _active_model_name = name
-        return enc, dec, _session_gen
+        with _load_cond:
+            _loading = False
+            _load_cond.notify_all()
+            if _session_gen != start_gen:
+                raise RuntimeError("SAM model changed during loading — please retry")
+            _encoder_sess = enc
+            _decoder_sess = dec
+            _active_model_name = name
+            return enc, dec, _session_gen
+    except BaseException:
+        with _load_cond:
+            if _loading:
+                _loading = False
+                _load_cond.notify_all()
+        raise
 
 
 def preload_async() -> None:
@@ -200,11 +231,15 @@ def preload_async() -> None:
         return
 
     def _bg() -> None:
+        global _pending_unload
         try:
             _ensure_sessions()
             if config.sam_auto_unload():
                 unload_if_unused()
                 return
+            with _session_lock:
+                if _active_ops == 0:
+                    _pending_unload = False
             log.info("SAM (%s) ONNX sessions preloaded on CPU", _active_model_name or "unknown")
         except Exception as exc:
             log.warning("SAM 2.1 preload failed: %s", exc)
@@ -220,15 +255,22 @@ def encode_image(image_bytes: bytes, image_key: str, orig_w: int = 0, orig_h: in
     if orig_w < 0 or orig_h < 0 or orig_w > 8192 or orig_h > 8192:
         raise ValueError("orig_w and orig_h must be within 0..8192")
 
+    global _active_ops, _pending_unload, _last_used_at
     with _session_lock:
         cur_gen = _session_gen
+    cached_dims: tuple[int, int] | None = None
     with _cache_lock:
         if image_key in _emb_cache:
             w, h, emb_gen, _ = _emb_cache[image_key]
             if emb_gen == cur_gen:
                 _emb_cache.move_to_end(image_key)
-                return {"ok": True, "image_key": image_key, "w": w, "h": h, "cached": True}
-            _emb_cache.pop(image_key, None)
+                cached_dims = (w, h)
+            else:
+                _emb_cache.pop(image_key, None)
+    if cached_dims is not None:
+        with _session_lock:
+            _last_used_at = time.monotonic()
+        return {"ok": True, "image_key": image_key, "w": cached_dims[0], "h": cached_dims[1], "cached": True}
 
     with Image.open(io.BytesIO(image_bytes)) as im:
         raw_w, raw_h = im.size
@@ -250,11 +292,11 @@ def encode_image(image_bytes: bytes, image_key: str, orig_w: int = 0, orig_h: in
     nchw = np.transpose(arr, (2, 0, 1))[None, ...]
     pixel_values = np.ascontiguousarray((nchw - _MEAN) / _STD, dtype=np.float32)
 
-    global _active_ops, _pending_unload
     encode_ok = False
     with _session_lock:
         _cancel_idle_timer_locked()
         _active_ops += 1
+        _last_used_at = time.monotonic()
     try:
         enc, _, gen = _ensure_sessions()
         embs = enc.run(None, {"pixel_values": pixel_values})
@@ -272,6 +314,7 @@ def encode_image(image_bytes: bytes, image_key: str, orig_w: int = 0, orig_h: in
     finally:
         did_unload = False
         with _session_lock:
+            _last_used_at = time.monotonic()
             _active_ops = max(0, _active_ops - 1)
             if _active_ops == 0:
                 was_pending = _pending_unload
@@ -413,11 +456,11 @@ def segment_prompt(
     else:
         boxes = np.zeros((1, 0, 4), dtype=np.float32)
 
-    global _active_ops
+    global _active_ops, _pending_unload, _last_used_at
     with _session_lock:
         _cancel_idle_timer_locked()
         _active_ops += 1
-    should_unload = False
+        _last_used_at = time.monotonic()
     try:
         _, dec, cur_gen = _ensure_sessions()
         if emb_gen != cur_gen:
@@ -440,9 +483,12 @@ def segment_prompt(
     finally:
         did_unload = False
         with _session_lock:
+            _last_used_at = time.monotonic()
             _active_ops = max(0, _active_ops - 1)
             if _active_ops == 0:
-                if _pending_unload and config.sam_auto_unload():
+                was_pending = _pending_unload
+                _pending_unload = False
+                if was_pending and config.sam_auto_unload():
                     _reset_sessions_locked()
                     did_unload = True
                 elif _encoder_sess is not None or _decoder_sess is not None:

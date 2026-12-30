@@ -188,7 +188,38 @@ def _sanitize_job_params(raw_params: dict[str, Any] | None) -> dict[str, Any]:
         else:
             out.pop("_batch_id", None)
 
+    for bkey in ("upscale", "auto_enhance", "mask_crop", "preserve_final"):
+        if bkey in out and out[bkey] is not None:
+            if not isinstance(out[bkey], bool):
+                raise ValueError(f"{bkey} must be a boolean")
+
     return out
+
+
+_MAX_QUEUED_HISTORY_TIMEOUTS = 20
+
+
+def _freeze_recovered_prompt(job: dict[str, Any]) -> None:
+    """Persist the already-resolved prompt onto a requeued recovered job to avoid re-running auto_enhance."""
+    ctx = job.get("ctx")
+    if not isinstance(ctx, dict):
+        return
+    params = job.get("params")
+    if not isinstance(params, dict):
+        params = {}
+        job["params"] = params
+    if str(params.get("final_prompt") or "").strip():
+        return
+    resolved_prompt = str(ctx.get("prompt") or "").strip()
+    if not resolved_prompt:
+        return
+    params["final_prompt"] = resolved_prompt
+    log_data = ctx.get("log")
+    if isinstance(log_data, dict) and isinstance(log_data.get("base_prompt"), str):
+        params["base_prompt"] = log_data["base_prompt"]
+    else:
+        params["base_prompt"] = resolved_prompt
+    params["preserve_final"] = True
 
 
 class JobQueue:
@@ -291,8 +322,18 @@ class JobQueue:
         if not job:
             return
         sdir = job.get("staging_dir")
-        if sdir and os.path.isdir(sdir):
-            shutil.rmtree(sdir, ignore_errors=True)
+        if not sdir:
+            return
+        try:
+            root = self._staging_root.resolve()
+            target = Path(sdir).resolve()
+        except OSError:
+            return
+        if target == root or not target.is_relative_to(root):
+            print(f"[QUEUE] Refusing to remove staging path outside root: {sdir}", flush=True)
+            return
+        if target.is_dir():
+            shutil.rmtree(target, ignore_errors=True)
 
     def _cleanup_orphan_staging_unlocked(self) -> None:
         if not self._staging_root.is_dir():
@@ -506,6 +547,7 @@ class JobQueue:
                         self._stop_requested = False
                         dropped += 1
                     elif outcome == "requeued":
+                        _freeze_recovered_prompt(cur)
                         cur["status"] = "queued"
                         cur["started_at"] = None
                         cur["ctx"] = None
@@ -884,7 +926,7 @@ class JobQueue:
                 ws = self._open_ws()
                 job_params = job.get("params") or {}
                 batch_id = str(job_params.get("_batch_id") or "").strip()
-                batch_auto = bool(job_params.get("auto_enhance", True))
+                batch_auto = pipeline._safe_bool(job_params.get("auto_enhance"), True)
                 has_manual_final = bool(str(job_params.get("final_prompt") or "").strip())
                 has_raw_prompt = bool(str(job_params.get("prompt") or "").strip())
                 cached_batch_prompt = ""
@@ -908,7 +950,7 @@ class JobQueue:
                         comfy.free_vram_if_low_headroom()
                 if config.sam_auto_unload():
                     try:
-                        sam_wand.unload_if_unused()
+                        sam_wand.unload_if_unused(min_idle_s=30.0)
                     except Exception:
                         pass
                 ctx = pipeline.prepare_and_submit(
@@ -971,6 +1013,7 @@ class JobQueue:
             requeued_ok = False
             with self._lock:
                 if not self._stop_requested:
+                    _freeze_recovered_prompt(job)
                     job["status"] = "queued"
                     job["started_at"] = None
                     job["ctx"] = None
@@ -996,6 +1039,10 @@ class JobQueue:
             self._emit("queue_state", self.snapshot())
         except Exception as exc:
             interrupted = isinstance(exc, pipeline.JobInterruptedError)
+            if not interrupted and not self._stop_event.is_set():
+                failed_pid = str((job.get("ctx") or {}).get("prompt_id") or "")
+                if failed_pid:
+                    self._cancel_comfy_prompt(failed_pid)
             error_payload = {
                 "job_id": job["job_id"],
                 "interrupted": interrupted,
@@ -1057,6 +1104,7 @@ class JobQueue:
         missing_after_stop = 0
         missing_in_comfy = 0
         consecutive_finish_errors = 0
+        queued_timeout_count = 0
 
         while not self._stop_event.is_set():
             should_poll_now = False
@@ -1144,6 +1192,7 @@ class JobQueue:
                 try:
                     res = pipeline.check_and_finish(ctx, timeout=8.0)
                     consecutive_finish_errors = 0
+                    queued_timeout_count = 0
                     if res is not None:
                         return res
                 except pipeline.JobInterruptedError:
@@ -1151,26 +1200,49 @@ class JobQueue:
                 except RuntimeError:
                     raise
                 except Exception as exc:
+                    reason = getattr(exc, "reason", None)
+                    is_timeout = (
+                        isinstance(exc, TimeoutError)
+                        or isinstance(reason, TimeoutError)
+                        or "timed out" in str(exc).lower()
+                    )
                     # Distinguish offline/connection-refused ComfyUI on recovered jobs vs repeated errors
                     is_conn_err = (
-                        isinstance(exc, (urllib.error.URLError, ConnectionRefusedError, ConnectionResetError))
+                        not is_timeout
+                        and isinstance(exc, (urllib.error.URLError, ConnectionRefusedError, ConnectionResetError))
                         and not isinstance(exc, urllib.error.HTTPError)
-                        and not isinstance(exc, TimeoutError)
-                        and "timed out" not in str(exc).lower()
                     )
                     if is_conn_err and was_recovered:
                         if not self._stop_requested:
                             self._set_progress(phase="Waiting for ComfyUI")
+                    elif is_timeout:
+                        in_queue = False
+                        try:
+                            cq_timeout = comfy.get_comfy_queue(timeout=3.0)
+                            in_queue = isinstance(cq_timeout, dict) and _is_prompt_in_comfy_queue(cq_timeout, prompt_id)
+                        except Exception:
+                            in_queue = False
+                        if in_queue:
+                            consecutive_finish_errors = 0
+                            queued_timeout_count += 1
+                            if not self._stop_requested:
+                                self._set_progress(phase="Waiting for ComfyUI")
+                            if queued_timeout_count >= _MAX_QUEUED_HISTORY_TIMEOUTS:
+                                raise RuntimeError(
+                                    "ComfyUI stopped responding (CUDA/VRAM freeze) — restart ComfyUI from tray"
+                                )
+                        else:
+                            consecutive_finish_errors += 1
+                            print(f"[QUEUE] check_and_finish attempt {consecutive_finish_errors} failed: {exc}", flush=True)
+                            if consecutive_finish_errors >= 4:
+                                raise RuntimeError(
+                                    "ComfyUI stopped responding (CUDA/VRAM freeze) — restart ComfyUI from tray"
+                                )
                     else:
                         consecutive_finish_errors += 1
                         print(f"[QUEUE] check_and_finish attempt {consecutive_finish_errors} failed: {exc}", flush=True)
                         if consecutive_finish_errors >= 4:
-                            msg = str(exc)
-                            if "timed out" in msg.lower():
-                                raise RuntimeError(
-                                    "ComfyUI stopped responding (CUDA/VRAM freeze) — restart ComfyUI from tray"
-                                )
-                            raise RuntimeError(f"Failed to finish generation: {exc}")
+                            raise RuntimeError(pipeline.format_comfy_error(exc))
 
                 if self._stop_requested:
                     try:
@@ -1233,7 +1305,7 @@ class JobQueue:
                         consecutive_finish_errors += 1
                         print(f"[QUEUE] final check_and_finish HTTP error ({consecutive_finish_errors}): {exc}", flush=True)
                         if consecutive_finish_errors >= 4:
-                            raise RuntimeError(f"Failed to finish generation: {exc}")
+                            raise RuntimeError(pipeline.format_comfy_error(exc))
                     except Exception:
                         # ComfyUI offline or unreachable — keep waiting
                         pass

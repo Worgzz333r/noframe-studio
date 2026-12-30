@@ -9,7 +9,7 @@ let fromWelcome = false;
 const steps = [
   ['transfer-button', 'Downloads', 'Check progress and pause or resume files here. You can keep exploring while Studio downloads.'],
   ['btn-svc-comfy-toggle', 'Start ComfyUI', 'Once the engine and required models are ready, start ComfyUI here or from the editor. Use the Auto-start switch to launch it automatically.'],
-  ['prompt-input', 'Describe your image', 'Write in everyday language. Include the subject, light and setting. Try an example to fill the prompt without generating.'],
+  ['prompt-input', 'Describe your image', 'Write in everyday language. Include the subject, light and setting.'],
   ['mc-stage', 'Create or edit', 'Leave the canvas empty to create an image. Drop a photo onto the canvas to describe what should change.'],
   ['auto-enhance-wrap', 'Optional AI Enhancer', 'Enhance expands your prompt locally. Auto-enhance starts off. You can install the enhancer later in Models.'],
   ['btn-generate', 'Generate', 'This button shows what you need next. When ready, click Generate or use Ctrl + Enter.'],
@@ -149,9 +149,7 @@ function positionTour() {
 function tour(i) {
   step = i;
   navigate(i === 1 ? 'services' : 'qwen');
-  const desc = i === 2 && byId('prompt-example')?.classList.contains('hidden')
-    ? 'Write in everyday language. Include the subject, light and setting.'
-    : steps[i][2];
+  const desc = steps[i][2];
   display('tour', steps[i][1], '<p>'+desc+'</p>', button('welcome-close','Skip tour') +
     (i ? button('tour-back','← Back') : '') + button('tour-next',i === steps.length-1 ? 'Finish' : 'Next →',true));
   positionTour();

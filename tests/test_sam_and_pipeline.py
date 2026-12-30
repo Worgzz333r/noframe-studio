@@ -312,6 +312,45 @@ class TestOpenCVPipelineCompositing(unittest.TestCase):
         tw, th = pipeline._preserve_orig_aspect_size((2528, 1696), (1248, 832))
         self.assertLess(abs((tw / th) - (2528 / 1696)), 1e-4)
 
+    def test_fullframe_align_recovers_relight_shift_and_micro_scale(self) -> None:
+        rng = np.random.default_rng(123)
+        orig = np.full((384, 384, 3), 235, dtype=np.uint8)
+        relit = np.full((384, 384, 3), 18, dtype=np.uint8)
+        orig[64:320, 64:320] = (140, 125, 115)
+        relit[64:320, 64:320] = (95, 85, 78)
+        for _ in range(60):
+            cx, cy = int(rng.integers(80, 304)), int(rng.integers(80, 304))
+            r = int(rng.integers(6, 20))
+            c1 = tuple(int(v) for v in rng.integers(25, 235, size=3))
+            c2 = tuple(max(10, min(245, int(v * 0.68))) for v in c1)
+            if rng.random() < 0.5:
+                cv2.circle(orig, (cx, cy), r, c1, -1)
+                cv2.circle(relit, (cx, cy), r, c2, -1)
+            else:
+                cv2.rectangle(orig, (cx - r, cy - r), (cx + r, cy + r), c1, -1)
+                cv2.rectangle(relit, (cx - r, cy - r), (cx + r, cy + r), c2, -1)
+
+        m = np.array([[0.975, 0.0, 4.8], [0.0, 0.975, 2.0]], dtype=np.float32)
+        warped_in = cv2.warpAffine(relit, m, (384, 384), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)
+        before_mae = float(np.mean(np.abs(relit[72:312, 72:312].astype(np.float32) - warped_in[72:312, 72:312].astype(np.float32))))
+        out, ok = pipeline._align_fullframe_sift_fallback(orig, warped_in)
+        self.assertTrue(ok)
+        after_mae = float(np.mean(np.abs(relit[72:312, 72:312].astype(np.float32) - out[72:312, 72:312].astype(np.float32))))
+        self.assertLess(after_mae, before_mae * 0.35)
+
+    def test_fullframe_align_sift_rejects_large_intentional_zoom(self) -> None:
+        orig_rgb = self._make_textured_rgb((384, 384))
+        m = np.array([[0.85, 0.0, 28.0], [0.0, 0.85, 28.0]], dtype=np.float32)
+        zoomed_out = cv2.warpAffine(orig_rgb, m, (384, 384), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE)
+        with tempfile.TemporaryDirectory() as tmp:
+            orig_p = os.path.join(tmp, "orig.png")
+            rend_p = os.path.join(tmp, "rend.png")
+            Image.fromarray(orig_rgb, "RGB").save(orig_p)
+            Image.fromarray(zoomed_out, "RGB").save(rend_p)
+
+            out_p = pipeline.apply_fullframe_align(rend_p, orig_p, preserve_aspect=True, out_dir=tmp)
+            self.assertEqual(out_p, rend_p)
+
 
 class TestRefTokenExpansionAndEnhancerIndexing(unittest.TestCase):
     def _write_png(self, path: str, color: tuple[int, int, int] = (100, 120, 140), mode: str = "RGB") -> str:

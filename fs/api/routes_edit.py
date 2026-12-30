@@ -443,6 +443,7 @@ async def post_generate(
         for idx in range(batch_count):
             job_p = dict(p)
             job_p.pop("batch_count", None)
+            job_p.pop("_batch_id", None)
             job_p["seed"] = (base_seed + idx) if base_seed >= 0 else -1
             if batch_id:
                 job_p["_batch_id"] = batch_id

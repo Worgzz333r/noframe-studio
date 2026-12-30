@@ -130,3 +130,14 @@ export function composePrompt(base, pills, activeIds, sliders, values) {
   append(phrases);
   return { base: base.trim(), rendered, additions };
 }
+
+const QUOTED_INSCRIPTION_RE = /«[^»]+»|„[^“”]+[“”]|“[^”]+”|"[^"]+"|(?<!\p{L})'(?:[^'\n]|(?<=\p{L})'(?=\p{L}))+'(?!\p{L})|‘[^’\n]+’/gu;
+const NON_LATIN_LETTER_RE = /(?!\p{Script=Latin})\p{L}/u;
+const NON_LATIN_OR_HAN_LETTER_RE = /(?!\p{Script=Latin})(?!\p{Script=Han})\p{L}/u;
+
+export function hasNonNativePromptScript(text, { allowCjk = true } = {}) {
+  const raw = String(text || '').trim();
+  if (!raw) return false;
+  const prose = raw.replace(QUOTED_INSCRIPTION_RE, ' ');
+  return allowCjk ? NON_LATIN_OR_HAN_LETTER_RE.test(prose) : NON_LATIN_LETTER_RE.test(prose);
+}

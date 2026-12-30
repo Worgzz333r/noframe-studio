@@ -298,7 +298,10 @@ def complete_pill(
     if l_in:
         given.append(f"Label: {l_in}")
     if t_in:
-        given.append(f"Snippet draft to enrich: {t_in}")
+        if regenerate:
+            given.append(f"Snippet draft to enrich: {t_in}")
+        else:
+            given.append(f"Snippet (locked, keep exact meaning as reference): {t_in}")
     if tip_in:
         given.append(f"Tooltip / description: {tip_in}")
     if prev_in and prev_in != t_in:
@@ -323,7 +326,7 @@ def complete_pill(
         "stream": False,
     }
     refused = False
-    new_snippet = ""
+    best_result: dict[str, str] | None = None
     for attempt in range(2):
         body["seed"] = random.randint(1, 2**31 - 1)
         llm_ep = f"{config.llm_url()}/v1/chat/completions"
@@ -332,32 +335,40 @@ def complete_pill(
         raw = _extract_choice_content(out)
         if is_llm_refusal(raw):
             refused = True
-            new_snippet = ""
             continue
         filled = _parse_complete_pill(raw)
         gen_snippet = filled.get("snippet", "")
         # If t_in was empty OR caller asked to regenerate/enrich a draft snippet, use the LLM-enriched snippet
         if regenerate or not t_in:
-            new_snippet = gen_snippet or t_in
+            cand_snippet = gen_snippet or t_in
         else:
-            new_snippet = t_in
-        if is_llm_refusal(new_snippet):
+            cand_snippet = t_in
+        if is_llm_refusal(cand_snippet):
             refused = True
-            new_snippet = ""
             continue
-        if new_snippet and len(new_snippet) <= 300 and not re.search(r"[\u4e00-\u9fff]", new_snippet):
-            missing_meta = (not l_in and not filled.get("label")) or (not tip_in and not filled.get("tooltip"))
+        if cand_snippet and len(cand_snippet) <= 300 and not re.search(r"[\u4e00-\u9fff]", cand_snippet):
+            cand_label = l_in or filled.get("label", "")
+            cand_tip = tip_in or filled.get("tooltip", "")
+            if best_result is None:
+                best_result = {
+                    "label": cand_label,
+                    "text": cand_snippet,
+                    "tip": cand_tip,
+                }
+            else:
+                best_result = {
+                    "label": cand_label or best_result["label"],
+                    "text": cand_snippet,
+                    "tip": cand_tip or best_result["tip"],
+                }
+            missing_meta = (not l_in and not best_result["label"]) or (not tip_in and not best_result["tip"])
             if not missing_meta or attempt == 1:
                 break
-    if refused and not new_snippet:
+    if best_result is not None:
+        return best_result
+    if refused:
         raise RuntimeError("LLM refused this request — edit manually or switch to an uncensored GGUF.")
-    if not new_snippet or len(new_snippet) > 300 or re.search(r"[\u4e00-\u9fff]", new_snippet):
-        raise RuntimeError("LLM returned an invalid snippet — try rephrasing")
-    return {
-        "label": l_in or filled.get("label", ""),
-        "text": new_snippet,
-        "tip": tip_in or filled.get("tooltip", ""),
-    }
+    raise RuntimeError("LLM returned an invalid snippet — try rephrasing")
 
 
 def complete_slider(

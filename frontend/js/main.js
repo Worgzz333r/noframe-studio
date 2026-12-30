@@ -256,15 +256,6 @@ function bindDelegatedActions() {
       case 'onboarding-dismiss':
         dismissOnboardingBanner();
         break;
-      case 'prompt-example': {
-        const input = document.getElementById('prompt-input');
-        if (!input.value.trim()) {
-          input.value = 'A red poppy in a wide green meadow at sunrise, soft morning mist and a pale blue sky.';
-          input.dispatchEvent(new Event('input', { bubbles: true }));
-        }
-        input.focus();
-        return;
-      }
       case 'welcome-open':
       case 'tour-open':
         closeGuideModal();
@@ -339,6 +330,9 @@ function bindDelegatedActions() {
       // Qwen Edit tab
       case 'edit-clear-prompt':
       case 'edit-clear-final-prompt':
+      case 'edit-enable-auto-enhance':
+      case 'edit-enhance-final-en':
+      case 'edit-toggle-observed':
       case 'edit-clear-workspace':
       case 'edit-toggle-canvas':
       case 'edit-insert-ref':

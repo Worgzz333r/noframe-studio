@@ -7,7 +7,7 @@
  * Result Preview / Compare / Result -> Canvas, and Load from Library / Queue.
  */
 import { state, setState, subscribe, getLlmDisplayName } from './state.js';
-import { composePrompt, editComposition, promptBase, restoreComposition, sliderKey } from './prompt.js';
+import { composePrompt, editComposition, hasNonNativePromptScript, promptBase, restoreComposition, sliderKey } from './prompt.js';
 import { apiFetch } from './api.js';
 import { esc, showToast, showConfirmModal, closeAllDropdowns, formatDuration, copyImageUrlToClipboard } from './dom.js';
 import { generationSetup, renderHeaderBusyDots, ensureLlmSidecarOrPrompt, ensureComfyBackendOrPrompt, getComfyReadinessMessage } from './settings.js';
@@ -164,10 +164,12 @@ function updateAdvSliderFill(inputEl) {
 }
 
 let finalComposition = null;
+let finalPromptVerbatim = false;
 
 function renderFinalPrompt(input, base) {
   finalComposition = composePrompt(base, pillDefs, activePillIds, sliderDefs, sliderValues);
   input.value = finalComposition.rendered;
+  finalPromptVerbatim = Boolean(finalComposition.rendered.trim());
 }
 
 function syncAddonsInFinalPrompt() {
@@ -235,6 +237,7 @@ function buildPromptPersistRecord() {
     prompt,
     finalPrompt,
     finalBase: promptBase(finalPrompt, finalComposition),
+    finalPromptVerbatim: Boolean(finalPromptVerbatim && finalPrompt.trim()),
     finalPromptManuallyEdited: Boolean(finalPromptManuallyEdited && finalPrompt.trim()),
     updatedAt: Date.now(),
   };
@@ -318,6 +321,12 @@ async function restoreEditSessionFromIDB() {
       finalComposition = typeof promptRec.finalBase === 'string'
         ? restoreComposition(promptRec.finalBase, fIn?.value.trim() || '', pillDefs, activePillIds, sliderDefs, sliderValues)
         : null;
+      finalPromptVerbatim = Boolean(
+        (promptRec.finalPromptVerbatim !== undefined
+          ? promptRec.finalPromptVerbatim
+          : Boolean(finalComposition && finalComposition.base !== finalComposition.rendered))
+        && (fIn?.value || '').trim()
+      );
       finalPromptManuallyEdited = Boolean(
         promptRec.finalPromptManuallyEdited && (fIn?.value || '').trim()
       );
@@ -652,6 +661,33 @@ function syncLlmControlsAvailability() {
     modeBtn.style.cursor = blocked ? 'not-allowed' : '';
     modeBtn.title = blocked ? reason : '';
   }
+  syncPromptLanguageWarnings();
+}
+
+function syncPromptLanguageWarnings() {
+  const fam = getActiveModelDef()?.family || 'qwen21';
+  const allowCjk = fam === 'qwen21' || fam === 'z_image_turbo';
+  const pText = document.getElementById('prompt-input')?.value || '';
+  const fText = document.getElementById('final-prompt')?.value || '';
+  const llmBlocked = isLlmBlocked();
+  const autoOn = !llmBlocked && Boolean(currentSettings.auto_enhance);
+  const showFinalWarn = Boolean(fText.trim()) && hasNonNativePromptScript(fText, { allowCjk });
+  const showPromptWarn = !fText.trim() && !autoOn && Boolean(pText.trim()) && hasNonNativePromptScript(pText, { allowCjk });
+
+  const finalWarn = document.getElementById('final-prompt-lang-warn');
+  const finalHint = document.getElementById('final-prompt-hint');
+  const finalEnhBtn = document.getElementById('btn-final-enhance-en');
+  if (finalWarn) finalWarn.classList.toggle('hidden', !showFinalWarn);
+  if (finalHint) finalHint.classList.toggle('hidden', showFinalWarn);
+  if (finalEnhBtn) {
+    finalEnhBtn.classList.toggle('hidden', llmBlocked);
+    finalEnhBtn.disabled = enhancing || enhancePreparing;
+  }
+
+  const promptWarn = document.getElementById('prompt-lang-warn');
+  const promptAutoBtn = document.getElementById('btn-prompt-enable-auto');
+  if (promptWarn) promptWarn.classList.toggle('hidden', !showPromptWarn);
+  if (promptAutoBtn) promptAutoBtn.classList.toggle('hidden', llmBlocked);
 }
 
 function syncEnhanceButtonState() {
@@ -690,6 +726,7 @@ function syncEnhanceButtonState() {
   if (sparkIco) sparkIco.classList.remove('hidden');
   if (cancelIco) cancelIco.classList.add('hidden');
   if (lbl) lbl.textContent = 'Enhance Prompt';
+  syncPromptLanguageWarnings();
 }
 
 function syncGenerateButtonState(q = state.queue) {
@@ -732,16 +769,12 @@ function syncGenerateButtonState(q = state.queue) {
   updateAccordionSummaries();
 }
 
-let generated = false;
-try { generated = Boolean(localStorage.getItem('nf_generated')); } catch {}
-
 function syncPromptHint() {
   const isT2iOnly = !activeModelSupportsEdit();
   const image = !isT2iOnly && getCanvasState().hasImage;
   const input = document.getElementById('prompt-input');
   document.querySelector('label[for="prompt-input"]').textContent = image ? 'What should change?' : 'Describe the image';
   input.placeholder = image ? 'Change the sky to a warm sunset…' : 'Describe a scene in your own words…';
-  document.getElementById('prompt-example').classList.toggle('hidden', Boolean(image || input.value.trim() || generated));
 }
 
 function syncClearButtons() {
@@ -757,6 +790,7 @@ function syncClearButtons() {
   if (fIn && fBtn) fBtn.style.display = fHasText ? 'inline-block' : 'none';
 
   syncEnhanceButtonState();
+  syncPromptLanguageWarnings();
 
   setState({
     editDirty: Boolean(pHasText || fHasText || refs.ref2.blob || refs.ref3.blob),
@@ -1292,6 +1326,7 @@ function syncSettingsToDOM() {
   updateResolutionPreview();
   syncLlmControlsAvailability();
   syncEnhanceButtonState();
+  syncPromptLanguageWarnings();
 }
 
 /* ---------------- Ref 2 / Ref 3 Slots ---------------- */
@@ -1567,6 +1602,7 @@ async function clearWorkspace() {
   if (pIn) pIn.value = '';
   if (fIn) fIn.value = '';
   finalComposition = null;
+  finalPromptVerbatim = false;
   setEnhanceObserved('');
   finalPromptManuallyEdited = false;
   promptUserTouched = true;
@@ -1819,8 +1855,6 @@ export function onEditQueueState(q) {
 }
 
 export function onEditJobDone(ev) {
-  generated = true;
-  try { localStorage.setItem('nf_generated','1'); } catch {}
   syncPromptHint();
   if (!ev || !ev.out_url) return;
   clearLivePreview();
@@ -1958,20 +1992,48 @@ function restoreIdleOrLastStatus() {
   }
 }
 
+function syncObservedOverflow() {
+  const row = document.getElementById('enhance-observed-row');
+  const txt = document.getElementById('enhance-observed-text');
+  if (!row || !txt || row.classList.contains('hidden') || row.classList.contains('is-expanded')) return;
+  const clipped = txt.scrollWidth > txt.clientWidth + 1;
+  row.classList.toggle('is-expandable', clipped);
+  row.tabIndex = clipped ? 0 : -1;
+  row.title = clipped ? 'Click to show full scene description' : '';
+}
+
+function toggleEnhanceObserved() {
+  const row = document.getElementById('enhance-observed-row');
+  const more = document.getElementById('enhance-observed-more');
+  if (!row || (!row.classList.contains('is-expandable') && !row.classList.contains('is-expanded'))) return;
+  const expanded = row.classList.toggle('is-expanded');
+  row.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+  if (more) more.textContent = expanded ? 'less' : '...';
+  row.title = expanded ? 'Click to collapse' : 'Click to show full scene description';
+  if (!expanded) {
+    requestAnimationFrame(syncObservedOverflow);
+  }
+}
+
 function setEnhanceObserved(text) {
   const row = document.getElementById('enhance-observed-row');
   const txt = document.getElementById('enhance-observed-text');
+  const more = document.getElementById('enhance-observed-more');
   if (!row || !txt) return;
   const clean = String(text || '').trim();
+  row.classList.remove('is-expanded', 'is-expandable');
+  row.setAttribute('aria-expanded', 'false');
+  row.tabIndex = -1;
+  row.title = '';
+  if (more) more.textContent = '...';
   if (!clean) {
     txt.textContent = '';
-    row.title = '';
     row.classList.add('hidden');
     return;
   }
   txt.textContent = clean;
-  row.title = `VLM observed: ${clean}`;
   row.classList.remove('hidden');
+  requestAnimationFrame(syncObservedOverflow);
 }
 
 function applyEnhancedPromptResponse(res) {
@@ -2169,6 +2231,7 @@ export async function triggerGenerate() {
     prompt: promptText,
     final_prompt: finalText,
     base_prompt: promptBase(finalText, finalComposition),
+    preserve_final: Boolean(finalPromptVerbatim && finalText.trim()),
     auto_enhance: effectiveAutoEnhance,
     enhancer_mode: currentSettings.enhancer_mode || 'balanced',
     mask_crop: isT2iOnly ? false : Boolean(currentSettings.mask_crop),
@@ -2410,6 +2473,7 @@ function applyParamsToEditor(params, { promptRaw = '', finalPrompt = '', preserv
   finalComposition = preserveFinal && trimmedFinal && typeof p?.base_prompt === 'string'
     ? restoreComposition(p.base_prompt, trimmedFinal, pillDefs, activePillIds, sliderDefs, sliderValues)
     : null;
+  finalPromptVerbatim = Boolean(preserveFinal && trimmedFinal);
   schedulePromptPersist();
 
   renderPills();
@@ -2515,6 +2579,7 @@ export async function handleEditAction(action, el, ev) {
     }
     case 'edit-clear-final-prompt': {
       finalComposition = null;
+      finalPromptVerbatim = false;
       const inp = document.getElementById('final-prompt');
       if (inp) {
         inp.value = '';
@@ -2527,6 +2592,26 @@ export async function handleEditAction(action, el, ev) {
       schedulePromptPersist();
       return;
     }
+    case 'edit-enable-auto-enhance': {
+      if (isLlmBlocked()) return;
+      currentSettings.auto_enhance = true;
+      const chk = document.getElementById('q-auto-enhance');
+      if (chk) chk.checked = true;
+      syncPromptLanguageWarnings();
+      scheduleSettingsSave();
+      showToast('Auto-enhance enabled', 'ok', 2000);
+      return;
+    }
+    case 'edit-enhance-final-en': {
+      const fVal = document.getElementById('final-prompt')?.value || '';
+      if (!fVal.trim()) return;
+      finalPromptManuallyEdited = true;
+      await triggerEnhance();
+      return;
+    }
+    case 'edit-toggle-observed':
+      toggleEnhanceObserved();
+      return;
     case 'edit-clear-workspace':
       await clearWorkspace();
       return;
@@ -2783,6 +2868,7 @@ export async function handleEditAction(action, el, ev) {
         if (fIn) {
           finalComposition = null;
           fIn.value = lastUsedPrompt;
+          finalPromptVerbatim = Boolean(lastUsedPrompt.trim());
           finalPromptManuallyEdited = true;
           promptUserTouched = true;
           syncClearButtons();
@@ -2825,6 +2911,7 @@ function bindStaticInputs() {
       renderSliders();
       scheduleSettingsSave();
     }
+    if (!val.trim()) finalPromptVerbatim = false;
     finalPromptManuallyEdited = Boolean(val.trim());
     promptUserTouched = true;
     syncClearButtons();
@@ -2833,7 +2920,11 @@ function bindStaticInputs() {
 
   document.getElementById('q-auto-enhance')?.addEventListener('change', (e) => {
     currentSettings.auto_enhance = e.target.checked;
+    syncPromptLanguageWarnings();
     scheduleSettingsSave();
+  });
+  window.addEventListener('resize', () => {
+    syncObservedOverflow();
   });
   document.getElementById('q-upscale')?.addEventListener('change', (e) => {
     currentSettings.upscale = e.target.checked;

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { composePrompt, editComposition, promptBase, restoreComposition } from '../frontend/js/prompt.js';
+import { composePrompt, editComposition, hasNonNativePromptScript, promptBase, restoreComposition } from '../frontend/js/prompt.js';
 
 const pills = [{ id: 1, text: 'blue scarf' }, { id: 2, text: 'soft light' }];
 const sliders = [{ id: 'size', steps: { 1: 'large coat', 2: 'long coat' }, lock: 'keep pose' }];
@@ -102,4 +102,20 @@ test('restoreComposition preserves removed or edited catalog phrases on toggle',
   ids.add('p3');
   const next = composePrompt(promptBase(restored.rendered, restored), currentPills, ids, [], {});
   assert.equal(next.rendered, 'portrait of a woman, soft window light, 35mm film grain, kodak portra');
+});
+
+test('hasNonNativePromptScript ignores quoted inscriptions, contractions, and punctuation', () => {
+  assert.equal(hasNonNativePromptScript("Change the woman's jacket — don't alter lighting… 100× faster, 20°"), false);
+  assert.equal(hasNonNativePromptScript('Replace the sign text with "Кав\'ярня"'), false);
+  assert.equal(hasNonNativePromptScript('Write «Київ» on the banner'), false);
+  assert.equal(hasNonNativePromptScript("Add caption 'Кав'ярня' on the door"), false);
+  assert.equal(hasNonNativePromptScript('Paint „Привіт“ on the wall'), false);
+});
+
+test('hasNonNativePromptScript flags unquoted Cyrillic and respects allowCjk', () => {
+  assert.equal(hasNonNativePromptScript('Заміни куртку на червону'), true);
+  assert.equal(hasNonNativePromptScript('Change jacket колір to red'), true);
+  assert.equal(hasNonNativePromptScript('Зміни напис на "Кав\'ярня"'), true);
+  assert.equal(hasNonNativePromptScript('把外套改成红色', { allowCjk: true }), false);
+  assert.equal(hasNonNativePromptScript('把外套改成红色', { allowCjk: false }), true);
 });

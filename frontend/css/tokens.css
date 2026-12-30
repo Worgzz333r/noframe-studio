@@ -121,9 +121,77 @@
       background-clip: padding-box;
     }
 
+    /* Inner scrollable panels: always subtly visible 6px scrollbar so scrollability is clear at a glance */
+    #lib-gallery-grid::-webkit-scrollbar,
+    #hud-drawer::-webkit-scrollbar,
+    #last-prompt-text::-webkit-scrollbar,
+    #hist-prompt-text::-webkit-scrollbar,
+    #studio-pills-list::-webkit-scrollbar,
+    #studio-sliders-list::-webkit-scrollbar,
+    #exp-json-preview::-webkit-scrollbar,
+    #qv3-reel-queued-list::-webkit-scrollbar,
+    #page-library .fs-card::-webkit-scrollbar {
+      width: 6px;
+      height: 6px;
+    }
+    #lib-gallery-grid::-webkit-scrollbar-thumb,
+    #hud-drawer::-webkit-scrollbar-thumb,
+    #last-prompt-text::-webkit-scrollbar-thumb,
+    #hist-prompt-text::-webkit-scrollbar-thumb,
+    #studio-pills-list::-webkit-scrollbar-thumb,
+    #studio-sliders-list::-webkit-scrollbar-thumb,
+    #exp-json-preview::-webkit-scrollbar-thumb,
+    #qv3-reel-queued-list::-webkit-scrollbar-thumb,
+    #page-library .fs-card::-webkit-scrollbar-thumb {
+      background: rgba(255, 255, 255, 0.16);
+      border-radius: 9999px;
+      border: 1px solid transparent;
+      background-clip: padding-box;
+    }
+    #lib-gallery-grid::-webkit-scrollbar-thumb {
+      background: rgba(255, 255, 255, 0.18);
+    }
+    #lib-gallery-grid:hover::-webkit-scrollbar-thumb,
+    #hud-drawer:hover::-webkit-scrollbar-thumb,
+    #last-prompt-text:hover::-webkit-scrollbar-thumb,
+    #hist-prompt-text:hover::-webkit-scrollbar-thumb,
+    #studio-pills-list:hover::-webkit-scrollbar-thumb,
+    #studio-sliders-list:hover::-webkit-scrollbar-thumb,
+    #exp-json-preview:hover::-webkit-scrollbar-thumb,
+    #qv3-reel-queued-list:hover::-webkit-scrollbar-thumb,
+    #page-library .fs-card:hover::-webkit-scrollbar-thumb {
+      background: rgba(255, 255, 255, 0.34);
+      background-clip: padding-box;
+    }
+    #lib-gallery-grid::-webkit-scrollbar-thumb:hover,
+    #hud-drawer::-webkit-scrollbar-thumb:hover,
+    #last-prompt-text::-webkit-scrollbar-thumb:hover,
+    #hist-prompt-text::-webkit-scrollbar-thumb:hover,
+    #studio-pills-list::-webkit-scrollbar-thumb:hover,
+    #studio-sliders-list::-webkit-scrollbar-thumb:hover,
+    #exp-json-preview::-webkit-scrollbar-thumb:hover,
+    #qv3-reel-queued-list::-webkit-scrollbar-thumb:hover,
+    #page-library .fs-card::-webkit-scrollbar-thumb:hover {
+      background: rgba(255, 255, 255, 0.55);
+      background-clip: padding-box;
+    }
+    #lib-gallery-grid::-webkit-scrollbar-thumb:active,
+    #hud-drawer::-webkit-scrollbar-thumb:active,
+    #last-prompt-text::-webkit-scrollbar-thumb:active,
+    #hist-prompt-text::-webkit-scrollbar-thumb:active,
+    #studio-pills-list::-webkit-scrollbar-thumb:active,
+    #studio-sliders-list::-webkit-scrollbar-thumb:active,
+    #exp-json-preview::-webkit-scrollbar-thumb:active,
+    #qv3-reel-queued-list::-webkit-scrollbar-thumb:active,
+    #page-library .fs-card::-webkit-scrollbar-thumb:active {
+      background: var(--fs-acc, #a3b350);
+      background-clip: padding-box;
+    }
+
     /* Inset track margins so thumb stays strictly inside rounded borders */
     #hud-drawer::-webkit-scrollbar-track,
     textarea::-webkit-scrollbar-track,
+    #last-prompt-text::-webkit-scrollbar-track,
     #hist-prompt-text::-webkit-scrollbar-track,
     #lib-gallery-grid::-webkit-scrollbar-track,
     #studio-pills-list::-webkit-scrollbar-track,
@@ -138,6 +206,7 @@
       html,
       #hud-drawer,
       textarea,
+      #last-prompt-text,
       #hist-prompt-text,
       #lib-gallery-grid,
       #studio-pills-list,
