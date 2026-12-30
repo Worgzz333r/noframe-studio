@@ -36,6 +36,13 @@
       --fs-r-inner: 12px;
       --fs-r-ctrl: 8px;
       --fs-r-badge: 6px;
+      --fs-r-input: 10px;
+      --fs-r-stage: 14px;
+      --fs-border-subtle: rgba(255, 255, 255, 0.06);
+      --fs-border-input: rgba(255, 255, 255, 0.09);
+      --fs-border-input-hover: rgba(255, 255, 255, 0.17);
+      --fs-surface-soft: rgba(255, 255, 255, 0.025);
+      --fs-surface-soft-hover: rgba(255, 255, 255, 0.055);
       --fs-font: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', monospace;
       --fs-mono: var(--fs-font);
     }

@@ -187,6 +187,199 @@
       margin: 0 0 4px 0;
       line-height: 1.25;
     }
+    .fs-subsec {
+      font-family: 'Space Grotesk', 'Inter', sans-serif;
+      font-size: 12.5px;
+      font-weight: 600;
+      letter-spacing: -0.01em;
+      color: var(--fs-text-hi);
+      line-height: 1.3;
+      margin: 0;
+    }
+    .fs-field-lbl {
+      font-family: 'Inter', sans-serif;
+      font-size: 11.5px;
+      font-weight: 500;
+      color: var(--fs-mid);
+      letter-spacing: 0;
+      text-transform: none;
+      line-height: 1.35;
+    }
+    .fs-input {
+      background: var(--fs-field);
+      border: 1px solid var(--fs-border-input);
+      border-radius: var(--fs-r-input);
+      color: var(--fs-text);
+      font-size: 12px;
+      padding: 7px 11px;
+      outline: none;
+      transition: border-color 0.16s ease, background-color 0.16s ease, box-shadow 0.16s ease;
+    }
+    .fs-input::placeholder,
+    .fs-textarea::placeholder {
+      color: var(--fs-mut);
+      opacity: 0.8;
+    }
+    .fs-input:hover:not(:disabled):not(:focus),
+    .fs-textarea:hover:not(:disabled):not(:focus):not([readonly]) {
+      border-color: var(--fs-border-input-hover);
+    }
+    .fs-input:focus,
+    .fs-textarea:focus:not([readonly]) {
+      border-color: var(--fs-acc);
+      box-shadow: 0 0 0 2px rgba(163, 179, 80, 0.12);
+    }
+    .fs-textarea {
+      background: var(--fs-field);
+      border: 1px solid var(--fs-border-input);
+      border-radius: var(--fs-r-inner);
+      color: var(--fs-text);
+      font-size: 12px;
+      padding: 10px 12px;
+      line-height: 1.55;
+      outline: none;
+      transition: border-color 0.16s ease, background-color 0.16s ease, box-shadow 0.16s ease;
+    }
+    .fs-textarea[readonly] {
+      background: var(--fs-card-2);
+      border-color: var(--fs-border-subtle);
+      color: var(--fs-mid);
+      cursor: default;
+    }
+    .fs-textarea[readonly]:focus {
+      border-color: var(--fs-border-input);
+      box-shadow: none;
+    }
+    .fs-search-wrap {
+      position: relative;
+      display: flex;
+      align-items: center;
+      width: 100%;
+    }
+    .fs-search-icon {
+      position: absolute;
+      left: 10px;
+      width: 13.5px;
+      height: 13.5px;
+      color: var(--fs-mut);
+      pointer-events: none;
+      transition: color 0.15s ease;
+    }
+    .fs-search-input {
+      width: 100%;
+      height: 30px;
+      padding: 0 11px 0 30px;
+      border-radius: var(--fs-r-input);
+      background: var(--fs-field);
+      border: 1px solid var(--fs-border-input);
+      color: var(--fs-text);
+      font-size: 12px;
+      font-family: inherit;
+      outline: none;
+      transition: border-color 0.16s ease, background-color 0.16s ease, box-shadow 0.16s ease;
+      -webkit-appearance: none;
+      appearance: none;
+    }
+    .fs-search-input::placeholder {
+      color: var(--fs-mut);
+      opacity: 0.8;
+    }
+    .fs-search-input:hover {
+      border-color: var(--fs-border-input-hover);
+    }
+    .fs-search-input:focus {
+      border-color: var(--fs-acc);
+      background: var(--fs-card-2);
+      box-shadow: 0 0 0 2px rgba(163, 179, 80, 0.12);
+    }
+    .fs-search-wrap:focus-within .fs-search-icon {
+      color: var(--fs-acc);
+    }
+    .fs-search-input::-webkit-search-cancel-button {
+      -webkit-appearance: none;
+      appearance: none;
+    }
+    .fs-icon-btn {
+      width: 28px;
+      height: 28px;
+      border-radius: 8px;
+      border: 1px solid var(--fs-border-input);
+      background: var(--fs-field);
+      color: var(--fs-mut);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      transition: color 0.15s ease, border-color 0.15s ease, background-color 0.15s ease;
+    }
+    .fs-icon-btn:hover:not(:disabled) {
+      border-color: var(--fs-acc);
+      color: var(--fs-acc);
+      background: var(--fs-surface-soft-hover);
+    }
+    .fs-icon-btn.is-fav-active {
+      border-color: rgba(251, 191, 36, 0.5);
+      background: rgba(251, 191, 36, 0.10);
+      color: #fbbf24;
+    }
+    .fs-icon-btn.fs-icon-btn-fav:hover:not(:disabled) {
+      border-color: rgba(251, 191, 36, 0.65);
+      color: #fbbf24;
+    }
+    .fs-stage-frame {
+      background: var(--fs-well);
+      border: 1px solid var(--fs-line);
+      border-radius: var(--fs-r-stage);
+      box-shadow: inset 0 2px 12px rgba(0, 0, 0, 0.58);
+      transition: border-color 0.18s ease;
+    }
+    .fs-stage-frame:hover {
+      border-color: var(--fs-line-2);
+    }
+    .fs-seg {
+      display: inline-flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 3px;
+      padding: 3px;
+      border-radius: var(--fs-r-input);
+      background: var(--fs-card-2);
+      border: 1px solid var(--fs-border-input);
+    }
+    .fs-seg-btn {
+      padding: 5px 12px;
+      border-radius: 7px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--fs-mut);
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+    }
+    .fs-seg-btn:hover:not(.active) {
+      color: var(--fs-text);
+      background: var(--fs-surface-soft-hover);
+    }
+    .fs-seg-btn.active {
+      background: var(--fs-active-bg);
+      border-color: var(--fs-active-border);
+      box-shadow: var(--fs-active-shadow);
+      color: var(--fs-active-text);
+    }
+    .fs-seg.fs-seg-sm {
+      padding: 2px;
+      gap: 2px;
+      border-radius: 8px;
+      flex-wrap: nowrap;
+    }
+    .fs-seg.fs-seg-sm .fs-seg-btn {
+      padding: 2px 8px;
+      border-radius: 6px;
+      font-size: 10.5px;
+      line-height: 1.4;
+    }
     .fs-sec-row {
       display: inline-flex;
       align-items: baseline;
@@ -297,22 +490,35 @@
       justify-content: space-between;
       width: 100%;
       height: 38px;
-      background: #111115;
-      border: 1px solid rgba(255, 255, 255, 0.07);
-      border-radius: 10px;
+      background: var(--fs-surface-soft);
+      border: 1px solid var(--fs-border-subtle);
+      border-radius: var(--fs-r-input);
       padding: 0 13px;
       cursor: pointer;
       user-select: none;
-      box-shadow: 0 1px 2px rgba(0,0,0,0.25), inset 0 1px 0 rgba(255,255,255,0.02);
+      box-shadow: none;
       transition: border-color 0.15s ease, background 0.15s ease, box-shadow 0.15s ease;
     }
     .fs-toggle-bar:hover {
-      border-color: rgba(255, 255, 255, 0.16);
-      background: #15151b;
+      border-color: var(--fs-border-input-hover);
+      background: var(--fs-surface-soft-hover);
     }
     .fs-toggle-bar.open {
-      border-color: rgba(163, 179, 80, 0.32);
-      background: #131318;
+      border-color: rgba(163, 179, 80, 0.26);
+      background: rgba(163, 179, 80, 0.08);
+    }
+    .fs-toggle-bar.fs-toggle-bar-card {
+      background: var(--fs-card);
+      border-color: var(--fs-line);
+      border-radius: var(--fs-r-inner);
+    }
+    .fs-toggle-bar.fs-toggle-bar-card:hover {
+      background: #18181d;
+      border-color: var(--fs-line-2);
+    }
+    .fs-toggle-bar.fs-toggle-bar-card.open {
+      background: rgba(163, 179, 80, 0.08);
+      border-color: rgba(163, 179, 80, 0.30);
     }
     .fs-toggle-bar .fs-chevron {
       transition: transform 0.24s cubic-bezier(0.16, 1, 0.3, 1), color 0.15s ease;
@@ -456,9 +662,9 @@
       width: 100%;
       box-sizing: border-box;
       padding: 10px 12px;
-      background: #111114;
-      border: 1px solid rgba(255, 255, 255, 0.06);
-      border-radius: 12px;
+      background: var(--fs-card-2);
+      border: 1px solid var(--fs-border-subtle);
+      border-radius: var(--fs-r-inner);
     }
 
     /* Static Status Badges (non-clickable header indicators) */
@@ -1150,18 +1356,18 @@
     .custom-select { position: relative; }
     .select-btn {
       width: 100%; display: flex; align-items: center; justify-content: space-between;
-      background: var(--fs-field); border: 1px solid var(--fs-line-2); border-radius: 8px;
+      background: var(--fs-field); border: 1px solid var(--fs-border-input); border-radius: var(--fs-r-input);
       padding: 8px 12px; font-size: 12px; color: var(--fs-text); cursor: pointer;
       transition: border-color 0.18s ease, background 0.18s ease;
     }
-    .select-btn:hover { border-color: var(--fs-acc); }
+    .select-btn:hover { border-color: var(--fs-border-input-hover); }
     .select-btn svg {
       flex-shrink: 0;
       transition: transform 0.18s ease;
     }
     .select-menu {
       position: absolute; top: calc(100% + 4px); left: 0; right: 0; z-index: 120;
-      background: #131317; border: 1px solid var(--fs-line-2); border-radius: 8px;
+      background: #131317; border: 1px solid var(--fs-line-2); border-radius: var(--fs-r-inner);
       box-shadow: 0 10px 25px rgba(0,0,0,0.6); overflow: hidden;
       opacity: 0; transform: translateY(-4px); pointer-events: none; visibility: hidden;
       transition: opacity 0.16s ease, transform 0.16s ease, visibility 0.16s;
@@ -1295,9 +1501,9 @@
   align-items: center;
   gap: 4px;
   padding: 4px;
-  background: var(--fs-field);
-  border: 1px solid var(--fs-line-0);
-  border-radius: 10px;
+  background: var(--fs-card-2);
+  border: 1px solid var(--fs-border-input);
+  border-radius: var(--fs-r-input);
 }
 .fs-guide-tab {
   flex: 1 1 0%;
@@ -1319,10 +1525,10 @@
   color: var(--fs-text-hi);
 }
 .fs-guide-tab.active {
-  background: var(--fs-card-2);
-  color: var(--fs-acc);
-  border-color: rgba(163, 179, 80, 0.3);
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.25);
+  background: var(--fs-active-bg);
+  color: var(--fs-active-text);
+  border-color: var(--fs-active-border);
+  box-shadow: var(--fs-active-shadow);
 }
 #guide-scroll-body {
   position: relative;

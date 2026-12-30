@@ -244,8 +244,9 @@
 
     /* Hero Stage Switcher Thumbs */
     .hist-stage-thumb {
-      border: 1px solid var(--fs-line);
-      background: #0c0c10;
+      border: 1px solid var(--fs-border-input);
+      border-radius: 10px;
+      background: var(--fs-well);
       transition: border-color 0.15s ease, box-shadow 0.15s ease, opacity 0.15s ease;
       opacity: 0.72;
     }
@@ -396,6 +397,8 @@
     #lib-gallery-grid {
       height: 480px;
       padding-right: 4px;
+      background: var(--fs-card-2);
+      border-color: var(--fs-border-subtle);
       align-content: start;
       grid-auto-rows: max-content;
       scrollbar-gutter: stable;
@@ -424,8 +427,8 @@
       gap: 3px;
       padding: 3px;
       background: var(--fs-card-2);
-      border: 1px solid var(--fs-line);
-      border-radius: 10px;
+      border: 1px solid var(--fs-border-input);
+      border-radius: var(--fs-r-input);
     }
     .fs-subtab-slider {
       position: absolute;
@@ -433,10 +436,10 @@
       bottom: 3px;
       left: 3px;
       width: 0;
-      background: #1c1c24;
-      border: 1px solid rgba(163, 179, 80, 0.45);
+      background: var(--fs-active-bg);
+      border: 1px solid var(--fs-active-border);
       border-radius: 7px;
-      box-shadow: 0 2px 8px rgba(0,0,0,0.4), inset 0 1px 0 rgba(255,255,255,0.08);
+      box-shadow: var(--fs-active-shadow);
       transition: left 0.28s cubic-bezier(0.16, 1, 0.3, 1), width 0.28s cubic-bezier(0.16, 1, 0.3, 1);
       pointer-events: none;
       z-index: 0;
@@ -468,7 +471,7 @@
       background: rgba(255, 255, 255, 0.04);
     }
     .sub-tab.active {
-      color: #ffffff;
+      color: var(--fs-active-text);
     }
     .sub-tab.active svg {
       color: var(--fs-acc);
@@ -906,8 +909,8 @@
     /* Smooth HUD Drawer Accordion without page jumping */
     #hud-drawer {
       max-height: 320px;
-      border-top: 1px solid var(--fs-line-0, #20202a);
-      background: #09090d;
+      border-top: 1px solid var(--fs-border-subtle);
+      background: var(--fs-card-2);
       transition: max-height 0.22s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.18s ease, padding 0.22s ease;
       overflow-y: auto;
     }
@@ -992,7 +995,7 @@
       flex-shrink: 0;
       font-size: 12.5px;
       font-weight: 600;
-      color: #d4b455;
+      color: var(--fs-acc);
     }
     .fs-hist-meta-sep {
       flex-shrink: 0;
@@ -1006,14 +1009,113 @@
     /* Studio HUD Spec Strip */
     /* Studio HUD Unified Accordion Box (Zero Gap) */
     .hud-box {
-      background: var(--fs-field, #0e0e13);
-      border: 1px solid var(--fs-line, #262632);
-      border-radius: 10px;
+      background: var(--fs-surface-soft);
+      border: 1px solid var(--fs-border-subtle);
+      border-radius: var(--fs-r-inner);
       overflow: hidden;
-      transition: border-color 0.15s ease;
+      transition: border-color 0.15s ease, background-color 0.15s ease;
     }
     .hud-box:hover {
-      border-color: var(--fs-line-2, #3e3e4e);
+      border-color: var(--fs-border-input-hover);
+    }
+    .hud-box.open {
+      border-color: rgba(163, 179, 80, 0.26);
+    }
+    .hud-box.open .hud-strip {
+      background: rgba(163, 179, 80, 0.08);
+    }
+    .fs-hud-v { color: var(--fs-text-hi); text-align: right; }
+    .fs-hud-v-mut { color: var(--fs-mut); text-align: right; }
+    .fs-hud-v-acc { color: var(--fs-acc); text-align: right; }
+    .fs-hud-chip {
+      padding: 2px 8px;
+      border-radius: 6px;
+      background: var(--fs-surface-soft);
+      border: 1px solid var(--fs-border-input);
+      font-size: 10.5px;
+    }
+    /* Library Filter Pills */
+    .fs-filter-pill {
+      flex-shrink: 0;
+      height: 28px;
+      padding: 0 11px;
+      border-radius: 9999px;
+      font-size: 11.5px;
+      font-weight: 500;
+      background: var(--fs-field);
+      border: 1px solid var(--fs-border-input);
+      color: var(--fs-mut);
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      cursor: pointer;
+      transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+    }
+    .fs-filter-pill:hover {
+      color: var(--fs-text-hi);
+      border-color: var(--fs-border-input-hover);
+    }
+    .fs-filter-pill.is-active {
+      background: var(--fs-active-bg);
+      border-color: var(--fs-active-border);
+      color: var(--fs-active-text);
+      box-shadow: var(--fs-active-shadow);
+    }
+    .fs-filter-pill.is-fav-active {
+      background: rgba(251, 191, 36, 0.12);
+      border-color: rgba(251, 191, 36, 0.45);
+      color: #fcd34d;
+    }
+    /* Studio Drift Protection Accordion */
+    .fs-drift-box {
+      border: 1px solid var(--fs-border-subtle);
+      border-radius: var(--fs-r-inner);
+      background: var(--fs-card-2);
+      overflow: hidden;
+      transition: border-color 0.16s ease;
+    }
+    .fs-drift-box.open {
+      border-color: rgba(163, 179, 80, 0.26);
+    }
+    .fs-drift-toggle {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 9px 12px;
+      font-size: 12px;
+      color: var(--fs-text-hi);
+      background: var(--fs-surface-soft);
+      border: 0;
+      cursor: pointer;
+      transition: background-color 0.15s ease;
+    }
+    .fs-drift-toggle:hover {
+      background: var(--fs-surface-soft-hover);
+    }
+    .fs-drift-box.open .fs-drift-toggle {
+      background: rgba(163, 179, 80, 0.08);
+    }
+    /* Studio Import Conflict Strategy cards */
+    .fs-import-mode-card {
+      padding: 8px 12px;
+      border-radius: var(--fs-r-input);
+      text-align: left;
+      border: 1px solid var(--fs-border-input);
+      background: var(--fs-field);
+      cursor: pointer;
+      transition: border-color 0.15s ease, background-color 0.15s ease;
+    }
+    .fs-import-mode-card:hover {
+      border-color: var(--fs-border-input-hover);
+    }
+    .fs-import-mode-card.is-merge-active {
+      border-color: var(--fs-active-border);
+      background: var(--fs-active-bg);
+    }
+    .fs-import-mode-card.is-replace-active {
+      border-color: var(--fs-danger-line);
+      background: var(--fs-danger-bg);
     }
     .hud-strip {
       background: transparent;
@@ -1066,13 +1168,13 @@
 }
 .lib-search-input {
   width: 100%;
-  height: 28px;
+  height: 30px;
   padding: 0 12px 0 30px;
-  border-radius: 9999px;
+  border-radius: var(--fs-r-input);
   background: var(--fs-field);
-  border: 1px solid var(--fs-line);
+  border: 1px solid var(--fs-border-input);
   color: var(--fs-text);
-  font-size: 11.5px;
+  font-size: 12px;
   font-family: inherit;
   outline: none;
   transition: border-color 0.16s ease, background-color 0.16s ease, box-shadow 0.16s ease;
@@ -1084,7 +1186,7 @@
   opacity: 0.8;
 }
 .lib-search-input:hover {
-  border-color: var(--fs-line-2);
+  border-color: var(--fs-border-input-hover);
 }
 .lib-search-input:focus {
   border-color: var(--fs-acc);
@@ -1178,9 +1280,9 @@ img[src=""] {
 
 /* Settings: Environment Check (Preflight) */
 .fs-preflight-box {
-  border-radius: 12px;
-  border: 1px solid var(--fs-line-0);
-  background: var(--fs-field);
+  border-radius: var(--fs-r-inner);
+  border: 1px solid var(--fs-border-subtle);
+  background: var(--fs-card-2);
   overflow: hidden;
 }
 .fs-preflight-head {
@@ -1190,7 +1292,7 @@ img[src=""] {
   transition: background-color 0.15s ease;
 }
 .fs-preflight-head:hover {
-  background: rgba(255, 255, 255, 0.02);
+  background: var(--fs-surface-soft-hover);
 }
 .fs-preflight-toggle {
   flex: 1;
@@ -2106,38 +2208,7 @@ img[src=""] {
   padding: 0;
 }
 
-/* Native Settings Redesign Controls */
-.fs-seg {
-  display: inline-flex;
-  flex-wrap: wrap;
-  gap: 3px;
-  padding: 3px;
-  border-radius: 10px;
-  background: var(--fs-card-2);
-  border: 1px solid var(--fs-line);
-}
-.fs-seg-btn {
-  padding: 5px 12px;
-  border-radius: 7px;
-  border: 1px solid transparent;
-  background: transparent;
-  color: var(--fs-mut);
-  font-size: 12px;
-  font-weight: 500;
-  cursor: pointer;
-  white-space: nowrap;
-  transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
-}
-.fs-seg-btn:hover:not(.active) {
-  color: var(--fs-text);
-  background: rgba(255, 255, 255, 0.04);
-}
-.fs-seg-btn.active {
-  background: var(--fs-active-bg);
-  border-color: var(--fs-active-border);
-  box-shadow: var(--fs-active-shadow);
-  color: var(--fs-active-text);
-}
+/* Native Settings Redesign Controls (fs-seg defined in components.css) */
 
 .fs-vram-grid {
   display: grid;
@@ -2812,13 +2883,13 @@ img[src=""] {
 .fs-batch-seg.is-setup-muted { opacity: 0.45; }
 #page-settings .fs-set-panel.active { gap: 20px; }
 
-/* Batch variation selector (x1 / x2 / x4) next to Generate */
+/* Batch variation selector (x1 / x2 / x4) */
 .fs-batch-seg {
   display: inline-flex;
   align-items: stretch;
-  border-radius: 12px;
-  border: 1px solid var(--fs-line);
-  background: var(--fs-field);
+  border-radius: var(--fs-r-input);
+  border: 1px solid var(--fs-border-input);
+  background: var(--fs-card-2);
   padding: 2px;
   gap: 2px;
 }
@@ -2827,7 +2898,7 @@ img[src=""] {
   align-items: center;
   justify-content: center;
   padding: 0 7px;
-  border-radius: 9px;
+  border-radius: 7px;
   border: 1px solid transparent;
   background: transparent;
   color: var(--fs-mut);
@@ -2839,12 +2910,13 @@ img[src=""] {
 }
 .fs-batch-btn:hover {
   color: var(--fs-text-hi);
-  background: var(--fs-hover);
+  background: var(--fs-surface-soft-hover);
 }
 .fs-batch-btn.active {
-  color: var(--fs-acc-ink);
-  background: var(--fs-acc);
-  border-color: var(--fs-acc-line);
+  color: var(--fs-active-text);
+  background: var(--fs-active-bg);
+  border-color: var(--fs-active-border);
+  box-shadow: var(--fs-active-shadow);
 }
 
 /* Live latent sampling preview stage & frosted sweep */
@@ -2982,8 +3054,8 @@ img[src=""] {
 .fs-model-add-select,
 .fs-model-add-input {
   background: var(--fs-field);
-  border: 1px solid var(--fs-line-2);
-  border-radius: 8px;
+  border: 1px solid var(--fs-border-input);
+  border-radius: var(--fs-r-input);
   color: var(--fs-text-hi);
   font-size: 12px;
   padding: 6px 10px;

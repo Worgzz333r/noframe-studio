@@ -68,14 +68,10 @@ function updateFilterUI() {
   if (countFavEl) countFavEl.textContent = String(bookmarkedCount);
 
   if (allBtn) {
-    allBtn.className = !filterBookmarked
-      ? 'shrink-0 px-2.5 h-[28px] rounded-full text-xs font-medium bg-[var(--fs-card-2)] border border-[var(--fs-acc)] text-[var(--fs-acc)] shadow-sm transition-all flex items-center'
-      : 'shrink-0 px-2.5 h-[28px] rounded-full text-xs font-medium bg-[var(--fs-field)] border border-[var(--fs-line)] text-[var(--fs-mut)] hover:text-[var(--fs-text)] transition-all flex items-center';
+    allBtn.classList.toggle('is-active', !filterBookmarked);
   }
   if (favBtn) {
-    favBtn.className = filterBookmarked
-      ? 'shrink-0 px-2.5 h-[28px] rounded-full text-xs font-medium bg-amber-400/15 border border-amber-400/60 text-amber-300 shadow-sm transition-all flex items-center gap-1'
-      : 'shrink-0 px-2.5 h-[28px] rounded-full text-xs font-medium bg-[var(--fs-field)] border border-[var(--fs-line)] text-[var(--fs-mut)] hover:text-[var(--fs-text)] hover:border-[var(--fs-line-2)] transition-all flex items-center gap-1';
+    favBtn.classList.toggle('is-fav-active', filterBookmarked);
   }
   if (resetBtn) {
     resetBtn.classList.toggle('is-hidden', !isAnyFilterActive());
@@ -137,10 +133,7 @@ function setGridDensity(cols) {
   for (const c of [4, 6, 8]) {
     const btn = document.getElementById(`grid-btn-${c}`);
     if (!btn) continue;
-    btn.className =
-      c === gridCols
-        ? 'px-2 py-0.5 rounded bg-[var(--fs-card-2)] text-[var(--fs-acc)] font-bold transition-all shadow-sm'
-        : 'px-2 py-0.5 rounded text-[var(--fs-mut)] hover:text-white transition-all';
+    btn.classList.toggle('active', c === gridCols);
   }
   if (changed) maybeLoadMoreIfUnderfilled();
 }
@@ -374,9 +367,7 @@ function renderInspector(detail) {
 
   if (favBtn) {
     const bm = Boolean(detail.bookmarked);
-    favBtn.className = bm
-      ? 'w-7 h-7 rounded-md border border-amber-400/50 bg-amber-400/10 text-amber-400 hover:text-[#fbbf24] hover:border-[#fbbf24]/70 transition-all flex items-center justify-center cursor-pointer shadow-sm'
-      : 'w-7 h-7 rounded-md border border-[var(--fs-line)] bg-[var(--fs-field)] text-[var(--fs-mut)] hover:text-[#fbbf24] hover:border-[#fbbf24]/70 transition-all flex items-center justify-center cursor-pointer shadow-sm';
+    favBtn.classList.toggle('is-fav-active', bm);
     favBtn.querySelector('.ico-bm-outline')?.classList.toggle('hidden', bm);
     favBtn.querySelector('.ico-bm-filled')?.classList.toggle('hidden', !bm);
   }
@@ -478,7 +469,7 @@ function renderInspector(detail) {
             <span class="text-[10px] text-[var(--fs-mut)]">${pillsArr.length} active</span>
           </div>
           <div class="flex flex-wrap gap-1.5">
-            ${pillsArr.map((x) => `<span class="px-2 py-0.5 rounded-md bg-[var(--fs-btn-ghost)] text-[var(--fs-acc)] text-[10.5px] border border-[var(--fs-line-2)]">${esc(x)}</span>`).join('')}
+            ${pillsArr.map((x) => `<span class="fs-hud-chip text-[var(--fs-acc)]">${esc(x)}</span>`).join('')}
           </div>
         </div>`
       : '';
@@ -494,9 +485,9 @@ function renderInspector(detail) {
             ${sliderItems
               .map(
                 (sl) => `
-              <span class="px-2 py-0.5 rounded-md bg-[var(--fs-btn-ghost)] text-[10.5px] border border-[var(--fs-line-2)] flex items-center gap-1.5">
+              <span class="fs-hud-chip flex items-center gap-1.5">
                 <span class="text-[var(--fs-mut)]">${esc(sl.label)}:</span>
-                <span class="font-bold text-amber-300 font-mono">${esc(sl.value)}</span>
+                <span class="font-bold text-[var(--fs-acc)] font-mono">${esc(sl.value)}</span>
               </span>`
               )
               .join('')}
@@ -506,6 +497,7 @@ function renderInspector(detail) {
 
     const prevDrawer = hudBox.querySelector('#hud-drawer');
     const wasOpen = Boolean(prevDrawer && !prevDrawer.classList.contains('is-collapsed'));
+    hudBox.classList.toggle('open', wasOpen);
     hudBox.innerHTML = `
       <div class="hud-strip justify-between cursor-pointer" data-action="lib-toggle-hud">
         <button type="button" data-action="lib-copy-seed" data-seed="${esc(seed)}" class="hud-seed-btn flex items-center gap-1 cursor-pointer group shrink-0" title="Click to copy seed">
@@ -518,7 +510,7 @@ function renderInspector(detail) {
           <span class="text-[var(--fs-mut)] mx-0.5">·</span>
           <span class="font-bold">${esc(den)}</span><span class="text-[var(--fs-mut)] text-[9.5px]">den</span>
           <span class="text-[var(--fs-mut)] mx-0.5">·</span>
-          <span class="font-bold ${hasCustomCfg ? 'text-amber-300' : ''}">${esc(cfgStr)}</span><span class="text-[var(--fs-mut)] text-[9.5px]">cfg</span>
+          <span class="font-bold ${hasCustomCfg ? 'text-[var(--fs-acc)]' : ''}">${esc(cfgStr)}</span><span class="text-[var(--fs-mut)] text-[9.5px]">cfg</span>
         </div>
         ${hasGenTime ? `<span class="hud-sep"></span><span class="text-white font-medium shrink-0">${esc(formatDuration(genTimeNum))}</span>` : ''}
         <span class="hud-sep"></span>
@@ -526,13 +518,13 @@ function renderInspector(detail) {
       </div>
       <div id="hud-drawer" class="${wasOpen ? '' : 'is-collapsed'} overflow-y-auto p-3 pr-2 text-xs font-mono text-[var(--fs-mut)] space-y-2 select-text">
         <div class="space-y-1.5">
-          <div class="flex justify-between items-start gap-2"><span class="shrink-0">Output Size:</span> <span class="text-white text-right">${esc(resStr)}</span></div>
-          <div class="flex justify-between items-start gap-2"><span class="shrink-0">Target Preset:</span> <span class="text-white text-right">${esc(targetPresetStr)}</span></div>
-          <div class="flex justify-between items-start gap-2"><span class="shrink-0">Upscaler:</span> <span class="text-emerald-400 text-right">${esc(upsc)}</span></div>
-          <div class="flex justify-between items-start gap-2"><span class="shrink-0">LoRA:</span> <span class="text-rose-300 text-right break-all">${esc(loraStr)}</span></div>
-          <div class="flex justify-between items-start gap-2"><span class="shrink-0">Prompt Enhance:</span> <span class="text-white text-right">${esc(enhanceStr)}</span></div>
-          <div class="flex justify-between items-start gap-2"><span class="shrink-0">Inpaint Mask:</span> <span class="fs-hud-val text-right">${esc(maskStr)}</span></div>
-          <div class="flex justify-between items-start gap-2"><span class="shrink-0">Extra Refs:</span> <span class="text-cyan-400 text-right">${detail.refs_count || 0}</span></div>
+          <div class="flex justify-between items-start gap-2"><span class="shrink-0">Output Size:</span> <span class="${resStr === '—' ? 'fs-hud-v-mut' : 'fs-hud-v'}">${esc(resStr)}</span></div>
+          <div class="flex justify-between items-start gap-2"><span class="shrink-0">Target Preset:</span> <span class="${targetPresetStr === '—' ? 'fs-hud-v-mut' : 'fs-hud-v'}">${esc(targetPresetStr)}</span></div>
+          <div class="flex justify-between items-start gap-2"><span class="shrink-0">Upscaler:</span> <span class="${p.upscale ? 'fs-hud-v' : 'fs-hud-v-mut'}">${esc(upsc)}</span></div>
+          <div class="flex justify-between items-start gap-2"><span class="shrink-0">LoRA:</span> <span class="${p.lora ? 'fs-hud-v-acc break-all' : 'fs-hud-v-mut'}">${esc(loraStr)}</span></div>
+          <div class="flex justify-between items-start gap-2"><span class="shrink-0">Prompt Enhance:</span> <span class="${enhanceStr === '—' || enhanceStr === 'Off' ? 'fs-hud-v-mut' : 'fs-hud-v'}">${esc(enhanceStr)}</span></div>
+          <div class="flex justify-between items-start gap-2"><span class="shrink-0">Inpaint Mask:</span> <span class="${hasMask ? 'fs-hud-v' : 'fs-hud-v-mut'}">${esc(maskStr)}</span></div>
+          <div class="flex justify-between items-start gap-2"><span class="shrink-0">Extra Refs:</span> <span class="${detail.refs_count ? 'fs-hud-v' : 'fs-hud-v-mut'}">${detail.refs_count || 0}</span></div>
           ${regenHtml}
         </div>
         ${pillsHtml}
@@ -576,10 +568,8 @@ function renderPromptBox() {
   const txt = document.getElementById('hist-prompt-text');
   const btnFinal = document.getElementById('tab-prompt-final');
   const btnRaw = document.getElementById('tab-prompt-raw');
-  const activeCls = 'px-2 py-0.5 rounded-md bg-[var(--fs-card-2)] text-[var(--fs-acc)] font-semibold shadow-sm transition-all cursor-pointer';
-  const idleCls = 'px-2 py-0.5 rounded-md text-[var(--fs-mut)] hover:text-white transition-all cursor-pointer';
-  if (btnFinal) btnFinal.className = promptViewMode === 'final' ? activeCls : idleCls;
-  if (btnRaw) btnRaw.className = promptViewMode === 'raw' ? activeCls : idleCls;
+  if (btnFinal) btnFinal.classList.toggle('active', promptViewMode === 'final');
+  if (btnRaw) btnRaw.classList.toggle('active', promptViewMode === 'raw');
   if (txt) {
     txt.value = activeDetail
       ? promptViewMode === 'raw'
@@ -997,10 +987,12 @@ export async function handleLibraryAction(action, el, ev) {
 
     case 'lib-toggle-hud': {
       if (ev?.target?.closest('[data-action="lib-copy-seed"]')) return;
+      const box = document.getElementById('hist-params-detailed');
       const drawer = document.getElementById('hud-drawer');
       const chev = document.getElementById('hud-chevron');
       if (drawer) {
         const collapsed = drawer.classList.toggle('is-collapsed');
+        box?.classList.toggle('open', !collapsed);
         if (chev) chev.style.transform = collapsed ? '' : 'rotate(180deg)';
       }
       return;

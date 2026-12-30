@@ -1007,7 +1007,7 @@ function renderSliderStepsEditor(existingSteps = null) {
       return `
         <div class="flex items-center gap-2">
           <span class="w-10 text-center text-[11px] font-mono text-[var(--fs-mid)] bg-[var(--fs-card-2)] border border-[var(--fs-line)] rounded py-1 shrink-0">${esc(k)}</span>
-          <input type="text" data-step-key="${esc(k)}" value="${esc(curVal)}" placeholder="English prompt phrase for step ${esc(k)}..." class="flex-1 bg-[var(--fs-card-2)] border border-[var(--fs-line-2)] rounded-lg px-2.5 py-1.5 text-xs font-mono text-[var(--fs-text)] focus:border-[var(--fs-acc)] outline-none">
+          <input type="text" data-step-key="${esc(k)}" value="${esc(curVal)}" placeholder="English prompt phrase for step ${esc(k)}..." class="fs-input flex-1 font-mono">
         </div>
       `;
     })
@@ -1637,11 +1637,8 @@ function setImportMode(mode) {
   importMode = mode === 'replace' ? 'replace' : 'merge';
   const mBtn = document.getElementById('imp-mode-merge');
   const rBtn = document.getElementById('imp-mode-replace');
-  const activeMergeCls = 'px-3 py-2 rounded-lg text-left border border-[rgba(163,179,80,0.45)] bg-[rgba(163,179,80,0.08)] transition-colors';
-  const activeReplaceCls = 'px-3 py-2 rounded-lg text-left border fs-import-danger-active transition-colors';
-  const idleCls = 'px-3 py-2 rounded-lg text-left border border-[var(--fs-line)] bg-[var(--fs-field)] hover:border-[var(--fs-line-2)] transition-colors';
-  if (mBtn) mBtn.className = importMode === 'merge' ? activeMergeCls : idleCls;
-  if (rBtn) rBtn.className = importMode === 'replace' ? activeReplaceCls : idleCls;
+  if (mBtn) mBtn.classList.toggle('is-merge-active', importMode === 'merge');
+  if (rBtn) rBtn.classList.toggle('is-replace-active', importMode === 'replace');
 }
 
 // ── Public Loader & Action Router ────────────────────────────────────────────
@@ -1963,10 +1960,12 @@ export async function handleStudioAction(action, el, ev) {
     }
 
     case 'slider-toggle-drift': {
+      const box = document.getElementById('sl-drift-box');
       const body = document.getElementById('sl-drift-body');
       const chev = document.getElementById('sl-drift-chev');
       if (body) {
         const open = body.classList.toggle('open');
+        box?.classList.toggle('open', open);
         if (chev) chev.style.transform = open ? 'rotate(180deg)' : '';
       }
       return;
