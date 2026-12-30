@@ -525,3 +525,60 @@
   border-color: transparent;
   padding: 6px 2px 2px;
 }
+
+/* === Light Theme Canvas Adaptations === */
+html[data-theme="light"] .mc-t:hover {
+  background: var(--fs-surface-soft-hover);
+  color: var(--fs-text-hi);
+}
+html[data-theme="light"] .mc-t.on {
+  background: var(--fs-acc-bg);
+  border-color: var(--fs-acc-line);
+  color: var(--fs-acc-text);
+}
+html[data-theme="light"] .mc-sam-wrap {
+  background: color-mix(in srgb, var(--fs-elevated) 92%, transparent);
+  border-color: var(--fs-line-2);
+  box-shadow: var(--fs-shadow-float);
+}
+html[data-theme="light"] .mc-sam-seg {
+  background: var(--fs-surface-soft);
+  border-color: var(--fs-border-input);
+}
+html[data-theme="light"] .mc-sam-btn:hover {
+  background: var(--fs-surface-soft-hover);
+  color: var(--fs-text-hi);
+}
+html[data-theme="light"] .mc-sam-btn.is-pos {
+  background: rgba(14, 165, 233, 0.14);
+  border-color: rgba(2, 132, 199, 0.42);
+  color: #0369a1;
+}
+html[data-theme="light"] .mc-sam-btn.is-neg {
+  background: rgba(225, 29, 72, 0.12);
+  border-color: rgba(190, 18, 60, 0.38);
+  color: #be123c;
+}
+html[data-theme="light"] .mc-size::-webkit-slider-thumb,
+html[data-theme="light"] .mc-size::-moz-range-thumb {
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.28);
+}
+html[data-theme="light"] .mc-stage,
+html[data-theme="light"] .mc-stage-well,
+html[data-theme="light"] #page-qwen #result-box {
+  box-shadow: inset 0 1px 4px rgba(15, 23, 42, 0.07);
+}
+html[data-theme="light"] .mc-canvas-wrap {
+  box-shadow: 0 2px 16px rgba(15, 23, 42, 0.14);
+}
+html[data-theme="light"] .mc.is-fs,
+html[data-theme="light"] .mc:fullscreen {
+  background: var(--fs-bg) !important;
+}
+html[data-theme="light"] .mc.is-fs .mc-stage,
+html[data-theme="light"] .mc:fullscreen .mc-stage {
+  background: var(--fs-well) !important;
+}
+html[data-theme="light"] #mc-refs-section .fs-toggle-bar:hover {
+  background: var(--fs-surface-soft);
+}

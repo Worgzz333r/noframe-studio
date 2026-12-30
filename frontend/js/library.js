@@ -502,7 +502,7 @@ function renderInspector(detail) {
       <div class="hud-strip justify-between cursor-pointer" data-action="lib-toggle-hud">
         <button type="button" data-action="lib-copy-seed" data-seed="${esc(seed)}" class="hud-seed-btn flex items-center gap-1 cursor-pointer group shrink-0" title="Click to copy seed">
           <span class="text-[var(--fs-mut)] text-[9.5px] pointer-events-none select-none">SEED</span>
-          <span class="font-bold text-[var(--fs-acc)] group-hover:text-white group-hover:underline underline-offset-2 transition-colors">${esc(seed)}</span>
+          <span class="font-bold text-[var(--fs-acc)] fs-hud-seed-val group-hover:underline underline-offset-2 transition-colors">${esc(seed)}</span>
         </button>
         <span class="hud-sep"></span>
         <div class="flex items-center gap-0.5 text-[var(--fs-text-hi)] shrink-0">
@@ -512,7 +512,7 @@ function renderInspector(detail) {
           <span class="text-[var(--fs-mut)] mx-0.5">·</span>
           <span class="font-bold ${hasCustomCfg ? 'text-[var(--fs-acc)]' : ''}">${esc(cfgStr)}</span><span class="text-[var(--fs-mut)] text-[9.5px]">cfg</span>
         </div>
-        ${hasGenTime ? `<span class="hud-sep"></span><span class="text-white font-medium shrink-0">${esc(formatDuration(genTimeNum))}</span>` : ''}
+        ${hasGenTime ? `<span class="hud-sep"></span><span class="text-[var(--fs-text-hi)] font-medium shrink-0">${esc(formatDuration(genTimeNum))}</span>` : ''}
         <span class="hud-sep"></span>
         <svg id="hud-chevron" class="w-3.5 h-3.5 hud-chevron flex-none ml-auto text-[var(--fs-mut)] pointer-events-none transition-transform" style="${wasOpen ? 'transform:rotate(180deg)' : ''}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
       </div>

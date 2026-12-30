@@ -1,7 +1,7 @@
 /**
  * NoFrame Studio — Surface & Accent theme controller.
  *
- * Manages Graphite/Obsidian surfaces and dynamic --fs-acc color tokens with
+ * Manages Obsidian/Graphite/Daylight/Paper surfaces and dynamic --fs-acc color tokens with
  * instant localStorage boot (zero flicker) and backend persistence via /api/ui-settings.
  */
 import { apiFetch } from './api.js';
@@ -10,7 +10,8 @@ const STORAGE_SURFACE_KEY = 'fs_ui_surface_v2';
 const STORAGE_ACCENT_KEY = 'fs_ui_accent';
 const STORAGE_HEADER_KEY = 'fs_ui_header';
 
-export const SURFACE_PRESETS = ['obsidian', 'graphite'];
+export const SURFACE_PRESETS = ['obsidian', 'graphite', 'daylight', 'paper'];
+const LIGHT_SURFACES = new Set(['daylight', 'paper']);
 export const HEADER_PRESETS = ['standard', 'compact'];
 
 export const ACCENT_PRESETS = {
@@ -30,7 +31,8 @@ let currentHeader = 'standard';
 let persistTimer = null;
 
 function normalizeSurface(raw) {
-  return String(raw || '').trim().toLowerCase() === 'graphite' ? 'graphite' : 'obsidian';
+  const s = String(raw || '').trim().toLowerCase();
+  return SURFACE_PRESETS.includes(s) ? s : 'obsidian';
 }
 
 function normalizeHeader(raw) {
@@ -43,21 +45,24 @@ function normalizeAccent(raw) {
   return 'olive';
 }
 
-function resolveAccentHex(accent) {
+function resolveAccentHex(accent, isLight = false) {
+  if (accent === 'mono') return isLight ? '#272930' : ACCENT_PRESETS.mono;
   return ACCENT_PRESETS[accent] || (HEX_RX.test(accent) ? accent : ACCENT_PRESETS.olive);
 }
 
 function computeAccentInk(hex) {
-  const r = parseInt(hex.slice(1, 3), 16) / 255;
-  const g = parseInt(hex.slice(3, 5), 16) / 255;
-  const b = parseInt(hex.slice(5, 7), 16) / 255;
+  const toLin = (c) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+  const r = toLin(parseInt(hex.slice(1, 3), 16) / 255);
+  const g = toLin(parseInt(hex.slice(3, 5), 16) / 255);
+  const b = toLin(parseInt(hex.slice(5, 7), 16) / 255);
   const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-  return lum > 0.42 ? '#111215' : '#f6f7f9';
+  return lum > 0.179 ? '#111215' : '#f6f7f9';
 }
 
 function syncThemeControls() {
   const isPreset = currentAccent in ACCENT_PRESETS;
-  const hex = resolveAccentHex(currentAccent);
+  const isLight = LIGHT_SURFACES.has(currentSurface);
+  const hex = resolveAccentHex(currentAccent, isLight);
 
   document.querySelectorAll('[data-action="theme-surface"]').forEach((btn) => {
     const active = btn.dataset.surface === currentSurface;
@@ -112,9 +117,11 @@ export function applyTheme(
   if (accent !== undefined) currentAccent = normalizeAccent(accent);
   if (header !== undefined) currentHeader = normalizeHeader(header);
 
-  const hex = resolveAccentHex(currentAccent);
+  const isLight = LIGHT_SURFACES.has(currentSurface);
+  const hex = resolveAccentHex(currentAccent, isLight);
   const root = document.documentElement;
   root.dataset.surface = currentSurface;
+  root.dataset.theme = isLight ? 'light' : 'dark';
   root.dataset.header = currentHeader;
   root.style.setProperty('--fs-acc', hex);
   root.style.setProperty('--fs-acc-ink', computeAccentInk(hex));

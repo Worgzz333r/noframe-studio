@@ -733,7 +733,8 @@ def _sanitize_ui_setting(key: str, val: Any, fallback: Any) -> Any:
     if key in ("model", "lora", "locale"):
         return str(val or "").strip() if val is not None else str(fallback)
     if key == "ui_surface":
-        return "graphite" if str(val or "").strip().lower() == "graphite" else "obsidian"
+        s = str(val or "").strip().lower()
+        return s if s in ("obsidian", "graphite", "daylight", "paper") else "obsidian"
     if key == "ui_header":
         return "compact" if str(val or "").strip().lower() == "compact" else "standard"
     if key == "ui_accent":

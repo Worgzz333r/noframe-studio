@@ -4248,7 +4248,7 @@ html[data-header="compact"] #fs-toast-stack {
   top: calc(100% + 8px);
   right: 0;
   z-index: 60;
-  width: 280px;
+  width: 308px;
   padding: 12px;
   border-radius: 12px;
   background: var(--fs-elevated);
@@ -4333,9 +4333,13 @@ html[data-header="compact"] #fs-toast-stack {
 .fs-status-pop-foot {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: 4px;
   padding-top: 6px;
   border-top: 1px solid var(--fs-line-0);
+}
+.fs-status-pop-foot .btn-sm {
+  padding: 0 10px;
 }
 
 /* Responsive Compact Header breakpoints */
@@ -4495,6 +4499,18 @@ html[data-header="compact"] #fs-toast-stack {
 .fs-surface-swatch.is-obsidian { background: #09090a; }
 .fs-surface-swatch.is-obsidian .fs-sw-card { background: #141417; }
 .fs-surface-swatch.is-obsidian .fs-sw-well { background: #070709; }
+.fs-surface-swatch.is-daylight { background: #f3f4f6; }
+.fs-surface-swatch.is-daylight .fs-sw-card { background: #ffffff; border-color: rgba(15, 23, 42, 0.12); }
+.fs-surface-swatch.is-daylight .fs-sw-well { background: #e6e8ec; }
+.fs-surface-swatch.is-paper { background: #f4f1ea; }
+.fs-surface-swatch.is-paper .fs-sw-card { background: #fbf9f5; border-color: rgba(28, 25, 23, 0.12); }
+.fs-surface-swatch.is-paper .fs-sw-well { background: #e6e1d6; }
+.hud-seed-btn:hover .fs-hud-seed-val {
+  color: var(--fs-text-hi);
+}
+[data-action="lib-cancel-cmp2"]:hover {
+  color: var(--fs-text-hi);
+}
 .fs-sw-card {
   flex: 1;
   border-radius: 4px;
@@ -4613,4 +4629,201 @@ html[data-header="compact"] #fs-toast-stack {
   border-radius: var(--fs-r-inner);
   background: var(--fs-card-2);
   border: 1px solid var(--fs-border-subtle);
+}
+
+/* === Light Theme Page Adaptations === */
+html[data-theme="light"] .fs-surface-swatch {
+  border-color: rgba(15, 23, 42, 0.14);
+}
+html[data-theme="light"] .fs-sw-card {
+  border-color: rgba(15, 23, 42, 0.09);
+}
+html[data-theme="light"] .fs-accent-dot {
+  border-color: rgba(15, 23, 42, 0.2);
+}
+html[data-theme="light"] .fs-accent-dot.is-mono {
+  background: #272930;
+}
+html[data-theme="light"] .fs-accent-color-input::-webkit-color-swatch {
+  border-color: rgba(15, 23, 42, 0.22);
+}
+html[data-theme="light"] .fs-header-logo-shadow {
+  filter: brightness(0.86) saturate(1.1) drop-shadow(0 1px 3px rgba(15, 23, 42, 0.12));
+}
+html[data-theme="light"] #delete-confirm-modal {
+  background: rgba(15, 23, 42, 0.32);
+}
+html[data-theme="light"] #delete-confirm-card {
+  box-shadow: var(--fs-shadow-float);
+}
+html[data-theme="light"] .fs-pill-tr:hover {
+  background: var(--fs-surface-soft);
+}
+html[data-theme="light"] .hud-strip:hover {
+  background-color: var(--fs-surface-soft);
+}
+html[data-theme="light"] .fs-hud-v-acc {
+  color: var(--fs-acc-text);
+}
+html[data-theme="light"] .fs-hud-chip {
+  background: var(--fs-surface-soft);
+  border-color: var(--fs-border-input);
+}
+html[data-theme="light"] #qv3-stack-wrapper.is-idle .queue-pill-btn {
+  background: color-mix(in srgb, var(--fs-card) 92%, transparent);
+  box-shadow: var(--fs-shadow-card);
+}
+html[data-theme="light"] #qv3-stack-wrapper.is-idle .queue-pill-btn:hover,
+html[data-theme="light"] #qv3-stack-wrapper.is-idle .queue-pill-btn:focus-visible {
+  box-shadow: var(--fs-shadow-float);
+}
+html[data-theme="light"] .queue-pill-btn:hover {
+  box-shadow: var(--fs-shadow-float), 0 0 12px var(--fs-acc-bg-md);
+}
+html[data-theme="light"] .film-thumb {
+  background: var(--fs-well);
+}
+html[data-theme="light"] .film-reel-container {
+  box-shadow: var(--fs-shadow-float);
+}
+html[data-theme="light"] .fs-unsaved-bar {
+  background: color-mix(in srgb, var(--fs-elevated) 96%, transparent);
+  box-shadow: var(--fs-shadow-float);
+}
+html[data-theme="light"] .fs-dl-body {
+  background: var(--fs-card-2);
+}
+html[data-theme="light"] .fs-dl-cancel-btn {
+  color: #be123c;
+  border-color: rgba(190, 18, 60, 0.32);
+}
+html[data-theme="light"] .fs-dl-cancel-btn:hover:not(:disabled) {
+  color: #9f1239;
+  border-color: rgba(190, 18, 60, 0.55);
+  background: rgba(225, 29, 72, 0.10);
+}
+html[data-theme="light"] #setup-dialog::backdrop {
+  background: rgba(15, 23, 42, 0.36);
+}
+html[data-theme="light"] .fs-lora-compat-pill.is-ok,
+html[data-theme="light"] .fs-model-opt-tag.is-match {
+  color: #3f6212;
+  background: rgba(101, 163, 13, 0.12);
+  border-color: rgba(101, 163, 13, 0.32);
+}
+html[data-theme="light"] .fs-lora-compat-pill.is-warn,
+html[data-theme="light"] .fs-lora-compat-warn,
+html[data-theme="light"] #welcome-check.is-warn {
+  color: #b45309;
+}
+html[data-theme="light"] .fs-transfer-item-meta.is-error,
+html[data-theme="light"] #welcome-check.is-err {
+  color: #be123c;
+}
+html[data-theme="light"] .fs-lora-browse-link,
+html[data-theme="light"] .fs-family-lora-link,
+html[data-theme="light"] .fs-enhancer-link,
+html[data-theme="light"] .fs-hist-meta-gen {
+  color: var(--fs-acc-text);
+}
+html[data-theme="light"] .fs-live-preview-badge {
+  color: #f4f4f6;
+  border-color: rgba(255, 255, 255, 0.18);
+}
+html[data-theme="light"] .fs-set-nav {
+  box-shadow: var(--fs-shadow-card);
+}
+html[data-theme="light"] .fs-model-card {
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+}
+html[data-theme="light"] .fs-dl-progress-track {
+  background: var(--fs-surface-soft-hover);
+}
+html[data-theme="light"] .fs-status-pop-vram {
+  border-top-color: var(--fs-line);
+}
+html[data-theme="light"] .fs-status-pop-head {
+  border-bottom-color: var(--fs-line);
+}
+html[data-theme="light"] .fs-status-pop-foot {
+  border-top-color: var(--fs-line);
+}
+html[data-theme="light"] .fs-hdr-queue-btn.is-active {
+  color: var(--fs-acc-text);
+}
+html[data-theme="light"] .fs-status-seg.is-vram,
+html[data-theme="light"] .fs-status-vram {
+  color: var(--fs-acc-text);
+}
+html[data-theme="light"] .fs-acc-pill,
+html[data-theme="light"] .fs-acc-toast-pill {
+  color: var(--fs-acc-text);
+}
+html[data-theme="light"] .fs-dl-skeleton {
+  background: linear-gradient(90deg, rgba(15, 23, 42, 0.05), rgba(15, 23, 42, 0.10), rgba(15, 23, 42, 0.05));
+}
+
+/* Seed bar */
+html[data-theme="light"] .fs-seed-field {
+  background: var(--fs-field);
+  border-color: var(--fs-border-input);
+}
+html[data-theme="light"] .fs-seed-field.is-locked {
+  background: rgba(245, 158, 11, 0.10);
+  border-color: rgba(217, 119, 6, 0.45);
+}
+html[data-theme="light"] .fs-seed-field.is-locked .fs-seed-input,
+html[data-theme="light"] .fs-seed-tag,
+html[data-theme="light"] .fs-seed-btn.is-unlock {
+  color: #b45309;
+}
+html[data-theme="light"] .fs-seed-btn.is-unlock:hover {
+  color: #92400e;
+}
+
+/* Status badges, pills & warnings on light surfaces */
+html[data-theme="light"] .fs-transfer-btn.is-paused,
+html[data-theme="light"] .fs-set-nav-badge.is-warn,
+html[data-theme="light"] .fs-preflight-summary.is-warn,
+html[data-theme="light"] .fs-preflight-badge.is-warn,
+html[data-theme="light"] .fs-model-status.is-warn,
+html[data-theme="light"] .fs-model-mode-pill.is-warn,
+html[data-theme="light"] .fs-model-missing-banner,
+html[data-theme="light"] .fs-model-opt-tag.is-miss,
+html[data-theme="light"] .fs-family-comp-pill.is-miss,
+html[data-theme="light"] .fs-dep-card.is-miss .fs-dep-glyph,
+html[data-theme="light"] .fs-dep-card.is-miss .fs-dep-tag,
+html[data-theme="light"] .qv3-pill-pause:hover,
+html[data-theme="light"] .qv3-pill-pause.is-paused {
+  color: #b45309;
+}
+html[data-theme="light"] .fs-transfer-btn.is-paused {
+  background: rgba(245, 158, 11, 0.14);
+  border-color: rgba(217, 119, 6, 0.45);
+}
+html[data-theme="light"] .fs-transfer-btn.is-error,
+html[data-theme="light"] .fs-set-nav-badge.is-missing,
+html[data-theme="light"] .fs-preflight-summary.is-missing,
+html[data-theme="light"] .fs-preflight-badge.is-missing,
+html[data-theme="light"] .fs-model-status.is-missing {
+  color: #be123c;
+}
+html[data-theme="light"] .fs-model-mode-pill.is-t2i,
+html[data-theme="light"] .fs-model-opt-tag.is-t2i {
+  color: #0369a1;
+}
+html[data-theme="light"] .fs-family-comp-pill.is-ok,
+html[data-theme="light"] .fs-dep-card.is-ok .fs-dep-glyph {
+  color: #3f6212;
+}
+html[data-theme="light"] .fs-set-nav-badge.is-warn,
+html[data-theme="light"] .fs-model-mode-pill.is-warn,
+html[data-theme="light"] .fs-model-missing-banner {
+  background: rgba(245, 158, 11, 0.13);
+  border-color: rgba(217, 119, 6, 0.38);
+}
+html[data-theme="light"] .fs-model-status.is-warn,
+html[data-theme="light"] .fs-preflight-badge.is-warn {
+  background: rgba(245, 158, 11, 0.12);
+  border-color: rgba(217, 119, 6, 0.34);
 }

@@ -1944,6 +1944,195 @@ class TestBrowserE2E(unittest.TestCase):
         self.assertEqual(reloaded["header"], "compact")
         self.assertEqual(reloaded["acc"], "#56b4e9")
 
+    def test_light_themes_daylight_and_paper_contrast_and_persistence(self) -> None:
+        cdp = self._connect_cdp()
+        cdp.call("Emulation.setDeviceMetricsOverride", {"width": 1366, "height": 768, "deviceScaleFactor": 1, "mobile": False})
+        cdp.call("Emulation.setEmulatedMedia", {"features": [{"name": "prefers-reduced-motion", "value": "reduce"}]})
+        try:
+            cdp.call("Page.navigate", {"url": f"http://127.0.0.1:{self._app_port}/"})
+            res = cdp.eval_js(
+                """
+                (async () => {
+                  if (document.readyState !== 'complete') {
+                    await new Promise(resolve => window.addEventListener('load', resolve, { once: true }));
+                  }
+                  const welcomeClose = document.querySelector('[data-action="welcome-close"]');
+                  if (welcomeClose && document.getElementById('setup-dialog')?.open) welcomeClose.click();
+                  await new Promise(r => setTimeout(r, 150));
+
+                  const _colCanvas = document.createElement('canvas');
+                  _colCanvas.width = _colCanvas.height = 1;
+                  const _colCtx = _colCanvas.getContext('2d', { willReadFrequently: true });
+                  const parseRgb = (str) => {
+                    const s = String(str || '').trim();
+                    if (!s || s === 'transparent') return null;
+                    const m = s.match(/rgba?\\((\\d+),\\s*(\\d+),\\s*(\\d+)(?:,\\s*([\\d.]+))?\\)/);
+                    if (m) return { r: +m[1], g: +m[2], b: +m[3], a: m[4] === undefined ? 1 : +m[4] };
+                    const sm = s.match(/color\\(srgb\\s+([\\d.]+)\\s+([\\d.]+)\\s+([\\d.]+)(?:\\s*\\/\\s*([\\d.]+))?\\)/);
+                    if (sm) return { r: Math.round(+sm[1] * 255), g: Math.round(+sm[2] * 255), b: Math.round(+sm[3] * 255), a: sm[4] === undefined ? 1 : +sm[4] };
+                    try {
+                      _colCtx.clearRect(0, 0, 1, 1);
+                      _colCtx.fillStyle = s;
+                      _colCtx.fillRect(0, 0, 1, 1);
+                      const d = _colCtx.getImageData(0, 0, 1, 1).data;
+                      return { r: d[0], g: d[1], b: d[2], a: d[3] / 255 };
+                    } catch { return null; }
+                  };
+                  const relLum = ({ r, g, b }) => {
+                    const f = (v) => {
+                      const c = v / 255;
+                      return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+                    };
+                    return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b);
+                  };
+                  const contrast = (c1, c2) => {
+                    const l1 = relLum(c1), l2 = relLum(c2);
+                    return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+                  };
+
+                  const results = {};
+                  const settingsBtn = document.getElementById('tab-btn-settings');
+                  settingsBtn.click();
+                  document.getElementById('set-nav-appearance').click();
+                  await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+
+                  // Check default mono on dark surface
+                  document.querySelector('[data-action="theme-surface"][data-surface="obsidian"]').click();
+                  document.querySelector('[data-action="theme-accent"][data-accent="mono"]').click();
+                  results.monoDark = getComputedStyle(document.documentElement).getPropertyValue('--fs-acc').trim();
+
+                  // Check daylight and paper surfaces + contrast across key accents
+                  for (const surf of ['daylight', 'paper']) {
+                    document.querySelector(`[data-action="theme-surface"][data-surface="${surf}"]`).click();
+                    await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+                    const bodyBg = parseRgb(getComputedStyle(document.body).backgroundColor);
+                    const bodyFg = parseRgb(getComputedStyle(document.body).color);
+                    const accChecks = {};
+                    for (const acc of ['olive', 'sky', 'mono']) {
+                      document.querySelector(`[data-action="theme-accent"][data-accent="${acc}"]`).click();
+                      await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+                      const btn = document.querySelector('#set-sec-appearance .fs-theme-preview .btn-primary');
+                      const fg = parseRgb(getComputedStyle(btn).color);
+                      const bg = parseRgb(getComputedStyle(btn).backgroundColor);
+                      accChecks[acc] = {
+                        accHex: getComputedStyle(document.documentElement).getPropertyValue('--fs-acc').trim(),
+                        ratio: Number(contrast(fg, bg).toFixed(2)),
+                      };
+                    }
+                    // Visibility sweep across all 4 tabs (exclude hidden/modal/overlay/tiny)
+                    document.querySelector('[data-action="theme-accent"][data-accent="olive"]').click();
+                    const lowContrast = [];
+                    for (const tab of ['qwen', 'library', 'studio', 'settings']) {
+                      document.getElementById('tab-btn-' + tab).click();
+                      await new Promise(r => setTimeout(r, 80));
+                      const root = document.getElementById('page-' + tab);
+                      if (!root) continue;
+                      for (const el of root.querySelectorAll('h1,h2,h3,p,span,label,button,a')) {
+                        const rect = el.getBoundingClientRect();
+                        if (rect.width < 4 || rect.height < 4) continue;
+                        if (el.closest('#viewer-modal,#cmp-modal,.hidden,[aria-hidden="true"]')) continue;
+                        const text = (el.childNodes.length === 1 && el.childNodes[0].nodeType === 3) ? el.textContent.trim() : '';
+                        if (!text) continue;
+                        const st = getComputedStyle(el);
+                        if (st.visibility === 'hidden' || Number(st.opacity) < 0.25) continue;
+                        let hiddenAnc = false;
+                        for (let a = el.parentElement; a && a !== root; a = a.parentElement) {
+                          if (Number(getComputedStyle(a).opacity) < 0.25) { hiddenAnc = true; break; }
+                        }
+                        if (hiddenAnc) continue;
+                        if (el.disabled) continue;
+                        const fg = parseRgb(st.color);
+                        if (!fg || fg.a < 0.5) continue;
+                        let bg = null, p = el;
+                        while (p && p !== document.documentElement) {
+                          const c = parseRgb(getComputedStyle(p).backgroundColor);
+                          if (c && c.a >= 0.85) { bg = c; break; }
+                          p = p.parentElement;
+                        }
+                        if (!bg) bg = bodyBg;
+                        const cr = contrast(fg, bg);
+                        if (cr < 2.2) {
+                          lowContrast.push({ tab, tag: el.tagName, cls: String(el.className).slice(0, 60), text: text.slice(0, 30), cr: Number(cr.toFixed(2)) });
+                        }
+                      }
+                    }
+                    results[surf] = {
+                      surface: document.documentElement.dataset.surface,
+                      theme: document.documentElement.dataset.theme,
+                      bgLum: Number(relLum(bodyBg).toFixed(3)),
+                      fgLum: Number(relLum(bodyFg).toFixed(3)),
+                      accChecks,
+                      lowContrastCount: lowContrast.length,
+                      lowContrastSample: lowContrast.slice(0, 8),
+                    };
+                  }
+
+                  // Persist Paper + Olive and reload
+                  document.getElementById('tab-btn-settings').click();
+                  document.getElementById('set-nav-appearance').click();
+                  document.querySelector('[data-action="theme-surface"][data-surface="paper"]').click();
+                  document.querySelector('[data-action="theme-accent"][data-accent="olive"]').click();
+                  await new Promise(r => setTimeout(r, 150));
+                  return results;
+                })()
+                """
+            )
+            self.assertEqual(res["monoDark"], "#d4d6dc")
+            for surf in ("daylight", "paper"):
+                info = res[surf]
+                self.assertEqual(info["surface"], surf)
+                self.assertEqual(info["theme"], "light")
+                self.assertGreater(info["bgLum"], 0.8, f"{surf} body bg not light enough: {info}")
+                self.assertLess(info["fgLum"], 0.15, f"{surf} body text not dark enough: {info}")
+                self.assertEqual(info["accChecks"]["mono"]["accHex"], "#272930")
+                for acc, ck in info["accChecks"].items():
+                    self.assertGreaterEqual(ck["ratio"], 4.5, f"{surf}/{acc} primary btn contrast < 4.5: {ck}")
+                self.assertEqual(info["lowContrastCount"], 0, f"{surf} had low-contrast text: {info['lowContrastSample']}")
+
+            # Reload preserves Paper light theme
+            cdp.call("Page.reload")
+            reloaded = cdp.eval_js(
+                """
+                (async () => {
+                  if (document.readyState !== 'complete') {
+                    await new Promise(resolve => window.addEventListener('load', resolve, { once: true }));
+                  }
+                  const welcomeClose = document.querySelector('[data-action="welcome-close"]');
+                  if (welcomeClose && document.getElementById('setup-dialog')?.open) welcomeClose.click();
+                  return {
+                    surface: document.documentElement.dataset.surface,
+                    theme: document.documentElement.dataset.theme,
+                    header: document.documentElement.dataset.header,
+                  };
+                })()
+                """
+            )
+            self.assertEqual(reloaded, {"surface": "paper", "theme": "light", "header": "standard"})
+
+            # Reset restores Obsidian + Standard + Olive
+            reset_res = cdp.eval_js(
+                """
+                (async () => {
+                  document.getElementById('tab-btn-settings').click();
+                  document.getElementById('set-nav-appearance').click();
+                  document.querySelector('[data-action="theme-reset"]').click();
+                  await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+                  return {
+                    surface: document.documentElement.dataset.surface,
+                    theme: document.documentElement.dataset.theme,
+                    header: document.documentElement.dataset.header,
+                    acc: getComputedStyle(document.documentElement).getPropertyValue('--fs-acc').trim(),
+                  };
+                })()
+                """
+            )
+            self.assertEqual(reset_res, {"surface": "obsidian", "theme": "dark", "header": "standard", "acc": "#a3b350"})
+        finally:
+            try:
+                cdp.call("Emulation.clearDeviceMetricsOverride")
+            except Exception:
+                pass
+
 
 if __name__ == "__main__":
     unittest.main()

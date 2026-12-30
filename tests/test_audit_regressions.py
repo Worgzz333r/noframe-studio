@@ -162,6 +162,15 @@ class TestAuditRegressions(unittest.TestCase):
         self.assertEqual(body["ui_surface"], "graphite")
         self.assertEqual(body["ui_accent"], "sky")
 
+        for surf in ("DAYLIGHT", "PAPER"):
+            r_lt = self.client.put(
+                "/api/ui-settings",
+                headers=HEADERS,
+                json={"ui_surface": surf},
+            )
+            self.assertEqual(r_lt.status_code, 200)
+            self.assertEqual(r_lt.json()["ui_surface"], surf.lower())
+
         r_hex = self.client.put(
             "/api/ui-settings",
             headers=HEADERS,
@@ -183,13 +192,13 @@ class TestAuditRegressions(unittest.TestCase):
         self.client.put(
             "/api/ui-settings",
             headers=HEADERS,
-            json={"ui_surface": "graphite", "ui_accent": "lavender", "ui_header": "compact", "steps": 40},
+            json={"ui_surface": "paper", "ui_accent": "lavender", "ui_header": "compact", "steps": 40},
         )
         r_reset = self.client.post("/api/ui-settings/reset", headers=HEADERS)
         self.assertEqual(r_reset.status_code, 200)
         settings = r_reset.json()["settings"]
         self.assertEqual(settings["steps"], 25)
-        self.assertEqual(settings["ui_surface"], "graphite")
+        self.assertEqual(settings["ui_surface"], "paper")
         self.assertEqual(settings["ui_accent"], "lavender")
         self.assertEqual(settings["ui_header"], "compact")
 
