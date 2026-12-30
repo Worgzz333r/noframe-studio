@@ -125,7 +125,7 @@
   <div id="page-qwen" class="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start" style="display:grid;">
     
     <!-- Left Column: Input & Canvas (50% Equal Split) -->
-    <div class="space-y-3">
+    <div class="flex flex-col gap-3">
 
       <!-- Conditional LoRA Strength strip (0 px when No LoRA selected) -->
       <div id="lora-strength-wrap" class="fs-card fs-lora-strength-card space-y-0.5 hidden">
@@ -336,7 +336,7 @@
 
           <div id="wrap-refs" class="fs-expand-wrapper">
             <div class="fs-expand-inner">
-              <div class="fs-expand-content space-y-2.5">
+              <div class="fs-expand-content flex flex-col gap-2">
                 <div id="refs-promote-hint" class="hidden text-[11px] text-amber-300 border rounded-lg px-2.5 py-1.5">
                   Base canvas is empty — <strong>Ref 2</strong> will be used as the Base image (Image 1), and Ref 3 will shift to Image 2.
                 </div>
@@ -640,7 +640,7 @@
               </div>
 
               <!-- Advanced Sliders -->
-              <div class="space-y-2 pt-1 border-t border-[var(--fs-line-0)]">
+              <div class="flex flex-col gap-2 pt-1 border-t border-[var(--fs-line-0)]">
                 <!-- Denoise -->
                 <div id="denoise-slider-wrap" class="space-y-0.5">
                   <div class="flex justify-between items-center text-[11px]">
@@ -794,7 +794,7 @@
     </div>
 
     <!-- Right Column: Result & Actions (50% Equal Split, Sticky on Desktop) -->
-    <div id="qwen-right-col" class="space-y-3 lg:sticky lg:top-4">
+    <div id="qwen-right-col" class="flex flex-col gap-3 lg:sticky lg:top-4">
       <div class="fs-card space-y-4">
         <div class="flex items-center justify-between pb-0.5 gap-2 fs-preview-hdr">
           <div class="flex items-center gap-2 min-w-0">
