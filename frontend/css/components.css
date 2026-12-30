@@ -40,21 +40,20 @@
       position: relative;
       overflow: hidden;
       isolation: isolate;
-      background-color: var(--fs-acc);
+      background-color: color-mix(in srgb, var(--fs-acc) 16%, var(--fs-card));
       background-image: linear-gradient(
         180deg,
-        color-mix(in srgb, var(--fs-acc) 88%, white) 0%,
-        var(--fs-acc) 52%,
-        color-mix(in srgb, var(--fs-acc) 90%, black) 100%
+        rgba(255, 255, 255, 0.06) 0%,
+        transparent 55%,
+        rgba(0, 0, 0, 0.12) 100%
       );
-      color: var(--fs-acc-ink);
-      border-color: color-mix(in srgb, var(--fs-acc) 76%, black);
+      color: var(--fs-acc-hi);
+      border-color: color-mix(in srgb, var(--fs-acc) 60%, transparent);
       font-weight: 600;
       box-shadow:
-        inset 0 1px 0 rgba(255, 255, 255, 0.34),
-        inset 0 -1.5px 0 rgba(0, 0, 0, 0.24),
-        0 1px 2px rgba(0, 0, 0, 0.28),
-        0 4px 12px -4px color-mix(in srgb, var(--fs-acc) 36%, transparent);
+        inset 0 1px 0 color-mix(in srgb, var(--fs-acc-hi) 26%, transparent),
+        inset 0 -1px 0 rgba(0, 0, 0, 0.28),
+        0 1px 3px rgba(0, 0, 0, 0.26);
     }
     .btn-primary::after {
       content: "";
@@ -65,8 +64,8 @@
       background: linear-gradient(
         105deg,
         transparent 15%,
-        rgba(255, 255, 255, 0.32) 48%,
-        rgba(255, 255, 255, 0.08) 65%,
+        rgba(255, 255, 255, 0.22) 48%,
+        rgba(255, 255, 255, 0.06) 65%,
         transparent 85%
       );
       transform: translateX(0) skewX(-18deg);
@@ -78,21 +77,21 @@
       z-index: 1;
     }
     .btn-primary:hover:not(:disabled) {
-      background-color: var(--fs-acc-hover);
+      background-color: color-mix(in srgb, var(--fs-acc) 25%, var(--fs-card));
       background-image: linear-gradient(
         180deg,
-        color-mix(in srgb, var(--fs-acc) 82%, white) 0%,
-        var(--fs-acc) 58%,
-        color-mix(in srgb, var(--fs-acc) 94%, black) 100%
+        rgba(255, 255, 255, 0.10) 0%,
+        transparent 55%,
+        rgba(0, 0, 0, 0.10) 100%
       );
-      color: var(--fs-acc-ink);
-      border-color: color-mix(in srgb, var(--fs-acc) 68%, black);
+      color: var(--fs-text-hi);
+      border-color: var(--fs-acc);
       transform: translateY(-1px);
       box-shadow:
-        inset 0 1px 0 rgba(255, 255, 255, 0.42),
-        inset 0 -1.5px 0 rgba(0, 0, 0, 0.26),
+        inset 0 1px 0 color-mix(in srgb, var(--fs-acc-hi) 38%, transparent),
+        inset 0 -1px 0 rgba(0, 0, 0, 0.28),
         0 4px 14px -3px rgba(0, 0, 0, 0.36),
-        0 8px 20px -6px color-mix(in srgb, var(--fs-acc) 48%, transparent);
+        0 0 0 1px color-mix(in srgb, var(--fs-acc) 22%, transparent);
     }
     .btn-primary:hover:not(:disabled)::after {
       animation: fsBtnSheen 0.62s cubic-bezier(0.22, 1, 0.36, 1) forwards;
@@ -1917,18 +1916,28 @@
 
 /* === Light Theme Component Adaptations === */
 html[data-theme="light"] .btn-primary {
+  background-color: color-mix(in srgb, var(--fs-acc) 17%, var(--fs-card));
+  background-image: linear-gradient(
+    180deg,
+    rgba(255, 255, 255, 0.45) 0%,
+    transparent 60%,
+    rgba(15, 23, 42, 0.04) 100%
+  );
+  color: color-mix(in srgb, var(--fs-acc) 36%, #111215);
+  border-color: color-mix(in srgb, var(--fs-acc) 68%, transparent);
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.36),
-    inset 0 -1.5px 0 rgba(15, 23, 42, 0.20),
-    0 1px 2px rgba(15, 23, 42, 0.14),
-    0 4px 12px -4px color-mix(in srgb, var(--fs-acc) 32%, transparent);
+    inset 0 1px 0 rgba(255, 255, 255, 0.7),
+    inset 0 -1px 0 rgba(15, 23, 42, 0.08),
+    0 1px 2px rgba(15, 23, 42, 0.07);
 }
 html[data-theme="light"] .btn-primary:hover:not(:disabled) {
+  background-color: color-mix(in srgb, var(--fs-acc) 26%, var(--fs-card));
+  color: color-mix(in srgb, var(--fs-acc) 24%, #0f1115);
+  border-color: color-mix(in srgb, var(--fs-acc) 82%, #111215);
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.44),
-    inset 0 -1.5px 0 rgba(15, 23, 42, 0.22),
-    0 4px 12px -3px rgba(15, 23, 42, 0.20),
-    0 8px 18px -6px color-mix(in srgb, var(--fs-acc) 42%, transparent);
+    inset 0 1px 0 rgba(255, 255, 255, 0.8),
+    inset 0 -1px 0 rgba(15, 23, 42, 0.10),
+    0 4px 12px -3px rgba(15, 23, 42, 0.14);
 }
 html[data-theme="light"] .btn-secondary {
   box-shadow:
