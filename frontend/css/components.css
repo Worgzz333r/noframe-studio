@@ -30,39 +30,111 @@
     .btn-sm { height: 32px; padding: 0 14px; border-radius: var(--fs-r-ctrl); font-size: 12.5px; font-weight: 500; }
     .btn-compact { padding-left: 12px !important; padding-right: 12px !important; }
 
+    @keyframes fsBtnSheen {
+      0% { opacity: 0; transform: translateX(-10%) skewX(-18deg); }
+      20% { opacity: 1; }
+      100% { opacity: 0; transform: translateX(420%) skewX(-18deg); }
+    }
+
     .btn-primary {
-      background: var(--fs-acc);
+      position: relative;
+      overflow: hidden;
+      isolation: isolate;
+      background-color: var(--fs-acc);
+      background-image: linear-gradient(
+        180deg,
+        color-mix(in srgb, var(--fs-acc) 88%, white) 0%,
+        var(--fs-acc) 52%,
+        color-mix(in srgb, var(--fs-acc) 90%, black) 100%
+      );
       color: var(--fs-acc-ink);
-      border-color: color-mix(in srgb, var(--fs-acc) 78%, black);
+      border-color: color-mix(in srgb, var(--fs-acc) 76%, black);
       font-weight: 600;
       box-shadow:
-        inset 0 1px 0 rgba(255, 255, 255, 0.24),
-        0 1px 3px rgba(0, 0, 0, 0.24);
+        inset 0 1px 0 rgba(255, 255, 255, 0.34),
+        inset 0 -1.5px 0 rgba(0, 0, 0, 0.24),
+        0 1px 2px rgba(0, 0, 0, 0.28),
+        0 4px 12px -4px color-mix(in srgb, var(--fs-acc) 36%, transparent);
+    }
+    .btn-primary::after {
+      content: "";
+      position: absolute;
+      inset: -40% auto -40% -70%;
+      width: 52%;
+      pointer-events: none;
+      background: linear-gradient(
+        105deg,
+        transparent 15%,
+        rgba(255, 255, 255, 0.32) 48%,
+        rgba(255, 255, 255, 0.08) 65%,
+        transparent 85%
+      );
+      transform: translateX(0) skewX(-18deg);
+      opacity: 0;
+      z-index: 0;
+    }
+    .btn-primary > * {
+      position: relative;
+      z-index: 1;
     }
     .btn-primary:hover:not(:disabled) {
-      background: var(--fs-acc-hover);
+      background-color: var(--fs-acc-hover);
+      background-image: linear-gradient(
+        180deg,
+        color-mix(in srgb, var(--fs-acc) 82%, white) 0%,
+        var(--fs-acc) 58%,
+        color-mix(in srgb, var(--fs-acc) 94%, black) 100%
+      );
       color: var(--fs-acc-ink);
-      border-color: color-mix(in srgb, var(--fs-acc) 70%, black);
+      border-color: color-mix(in srgb, var(--fs-acc) 68%, black);
+      transform: translateY(-1px);
       box-shadow:
-        inset 0 1px 0 rgba(255, 255, 255, 0.30),
-        0 3px 10px rgba(0, 0, 0, 0.28);
+        inset 0 1px 0 rgba(255, 255, 255, 0.42),
+        inset 0 -1.5px 0 rgba(0, 0, 0, 0.26),
+        0 4px 14px -3px rgba(0, 0, 0, 0.36),
+        0 8px 20px -6px color-mix(in srgb, var(--fs-acc) 48%, transparent);
+    }
+    .btn-primary:hover:not(:disabled)::after {
+      animation: fsBtnSheen 0.62s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+    }
+    .btn-primary:active:not(:disabled) {
+      transform: translateY(0.5px) scale(0.99);
+      box-shadow:
+        inset 0 1.5px 3px rgba(0, 0, 0, 0.28),
+        inset 0 -0.5px 0 rgba(255, 255, 255, 0.16),
+        0 1px 2px rgba(0, 0, 0, 0.22);
     }
     .btn-primary:hover:not(:disabled) svg {
       transform: translateX(2.5px);
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .btn-primary:hover:not(:disabled)::after {
+        animation: none;
+      }
     }
 
     .btn-secondary {
       background-color: var(--btn-sec-bg);
       color: var(--fs-text);
       border-color: var(--btn-sec-border);
-      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
+      box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.07),
+        inset 0 -1px 0 rgba(0, 0, 0, 0.26),
+        0 1px 2px rgba(0, 0, 0, 0.24);
     }
     .btn-secondary:hover:not(:disabled) {
       background-color: var(--btn-sec-hover-bg);
       border-color: var(--fs-acc);
       color: var(--fs-text-hi);
       transform: translateY(-1px);
-      box-shadow: 0 3px 10px rgba(0, 0, 0, 0.24);
+      box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.11),
+        inset 0 -1px 0 rgba(0, 0, 0, 0.28),
+        0 4px 12px -2px rgba(0, 0, 0, 0.3);
+    }
+    .btn-secondary:active:not(:disabled) {
+      transform: translateY(0.5px) scale(0.99);
+      box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.24);
     }
     .btn-secondary:hover:not(:disabled) svg {
       transform: scale(1.12);
@@ -1846,21 +1918,29 @@
 /* === Light Theme Component Adaptations === */
 html[data-theme="light"] .btn-primary {
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.26),
-    0 1px 3px rgba(15, 23, 42, 0.14),
-    0 4px 12px -4px var(--fs-acc-line-soft);
+    inset 0 1px 0 rgba(255, 255, 255, 0.36),
+    inset 0 -1.5px 0 rgba(15, 23, 42, 0.20),
+    0 1px 2px rgba(15, 23, 42, 0.14),
+    0 4px 12px -4px color-mix(in srgb, var(--fs-acc) 32%, transparent);
 }
 html[data-theme="light"] .btn-primary:hover:not(:disabled) {
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.3),
-    0 3px 10px rgba(15, 23, 42, 0.18),
-    0 6px 16px -4px var(--fs-acc-line);
+    inset 0 1px 0 rgba(255, 255, 255, 0.44),
+    inset 0 -1.5px 0 rgba(15, 23, 42, 0.22),
+    0 4px 12px -3px rgba(15, 23, 42, 0.20),
+    0 8px 18px -6px color-mix(in srgb, var(--fs-acc) 42%, transparent);
 }
 html[data-theme="light"] .btn-secondary {
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.85),
+    inset 0 -1px 0 rgba(15, 23, 42, 0.08),
+    0 1px 2px rgba(15, 23, 42, 0.07);
 }
 html[data-theme="light"] .btn-secondary:hover:not(:disabled) {
-  box-shadow: 0 3px 10px -2px var(--fs-acc-bg-md);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.95),
+    inset 0 -1px 0 rgba(15, 23, 42, 0.10),
+    0 4px 10px -2px rgba(15, 23, 42, 0.12);
 }
 html[data-theme="light"] .btn-danger {
   color: #b91c1c;
