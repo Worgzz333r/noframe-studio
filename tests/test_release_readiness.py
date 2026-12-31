@@ -204,7 +204,7 @@ class TestReleaseReadiness(unittest.TestCase):
         self.assertEqual(unhandled, [], f"Emitted data-actions missing in main.js: {unhandled}")
 
         unrouted_cases: dict[str, list[str]] = {}
-        for mod_name in ("settings.js", "edit.js", "studio.js", "library.js", "viewer.js", "canvas.js", "queue.js"):
+        for mod_name in ("settings.js", "edit.js", "studio.js", "library.js", "viewer.js", "canvas.js", "queue.js", "theme.js"):
             mod_txt = (fe_dir / "js" / mod_name).read_text(encoding="utf-8")
             mod_cases = set(re.findall(r"case\s+'([^']+)'\s*:", mod_txt))
             missing = sorted(mod_cases - handled_in_main)

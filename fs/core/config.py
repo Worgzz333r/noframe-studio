@@ -68,6 +68,9 @@ DEFAULT_UI_SETTINGS: dict[str, Any] = {
     "lora": "",
     "lora_strength": 0.7,
     "resolution": "1024",
+    "aspect_ratio": "1:1",
+    "custom_width": 1024,
+    "custom_height": 1024,
     "seed": -1,
     "steps": 25,
     "cfg": 1.0,
@@ -730,6 +733,12 @@ def _sanitize_ui_setting(key: str, val: Any, fallback: Any) -> Any:
             return str(n)
         except (TypeError, ValueError, OverflowError):
             return str(fallback)
+    if key == "aspect_ratio":
+        from fs.core import aspect as aspect_mod
+        return aspect_mod.normalize_aspect_ratio(val)
+    if key in ("custom_width", "custom_height"):
+        from fs.core import aspect as aspect_mod
+        return aspect_mod.normalize_custom_side(val, int(fallback))
     if key in ("model", "lora", "locale"):
         return str(val or "").strip() if val is not None else str(fallback)
     if key == "ui_surface":

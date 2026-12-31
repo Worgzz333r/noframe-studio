@@ -13,6 +13,7 @@
 | `fs_tray.py` | Системний трей (власник Windows Job `NoFrameStudioJob` + локальний IPC `FS_TRAY_PORT`/`FS_TRAY_TOKEN` у `%LOCALAPPDATA%\NoFrameStudio\tray_ipc.json`, graceful UI shutdown перед `TerminateProcess`) |
 | `NoFrameStudio.exe` / `launcher/` | Нативний Win32 лаунчер (`NoFrameStudio.c`, `longPathAware` маніфест); `start_studio.bat` і `noframe_studio.vbs` залишаються як fallback-скрипти для запуску з вихідників (пакуються в `installer/NoFrameStudio.iss` і покриті тестами) |
 | `fs/core/config.py` | `ROOT_DIR`, `app_config.json` (`reload_config` + атомарний запис, `sam_variant`, `sanitized_subprocess_env()`, блоклист префіксів `comfy_extra_args`), `ui_settings_v2.json` |
+| `fs/core/aspect.py` | Пресети співвідношення сторін (`1:1`, `5:4`, `4:3`, `3:2`, `16:9`, `21:9`, `4:5`, `3:4`, `2:3`, `9:16`, `custom`) та area-preserving розрахунок розмірів T2I (кратність 32, clamp `256–2048`) |
 | `fs/core/comfy.py` | ComfyUI HTTP/WS клієнт (`submit_prompt`, `get_history`, `get_comfy_queue`, `comfy_ws_url`, `NODE_PHASES`), `llm_auth_headers()`, `build_llm_server_cmd()`, VRAM без `torch`, `free_vram()`, `list_loras()`, `fit_dimensions()` (за площею, кратність 32), `build_qwen_workflow()`, `build_flux2_klein_workflow()`, `build_z_image_workflow()` |
 | `fs/core/enhancer.py` | Qwen3-VL 4B sidecar клієнт (`-c 6144` на 4gb / `-c 8192` на 8gb+, `LLAMA_API_KEY`, `--no-webui --no-slots --no-cors-credentials`), `build_enhancer_system_prompt`, `ENHANCER_MODES`, `normalize_enhancer_mode`, `enhance_prompt`, `complete_pill`, `complete_slider`, `apply_pills`, `apply_sliders`, `slider_uc` |
 | `fs/core/env_installer.py` | Інспектор та інсталятор/апдейтер середовищ ComfyUI і `llama.cpp` (з `curl.exe` + 3xx валідацією + rollback папки при збої) |
@@ -30,7 +31,7 @@
 | `fs/api/routes_*.py` | `routes_edit.py`, `routes_env.py`, `routes_library.py`, `routes_models.py`, `routes_studio.py`, `routes_system.py` |
 | `frontend/index.html` | Чиста розмітка 4 вкладок + модалки + Queue Pill/Drawer (0 inline `onclick`, 0 зовнішніх CDN) |
 | `frontend/css/*.css` | `tokens.css`, `components.css`, `canvas.css`, `pages.css`, `fonts.css`, `tailwind.min.css` |
-| `frontend/js/*.js` | Нативні ES-модулі: `main.js`, `state.js`, `api.js`, `dom.js`, `i18n.js`, `prompt.js`, `setup.js`, `canvas.js`, `wand_algo.js`, `wand_worker.js`, `edit.js`, `queue.js`, `library.js`, `viewer.js`, `studio.js`, `settings.js` |
+| `frontend/js/*.js` | Нативні ES-модулі: `main.js`, `state.js`, `api.js`, `dom.js`, `i18n.js`, `theme.js`, `aspect.js`, `prompt.js`, `setup.js`, `canvas.js`, `wand_algo.js`, `wand_worker.js`, `edit.js`, `queue.js`, `library.js`, `viewer.js`, `studio.js`, `settings.js` |
 
 ---
 
@@ -109,8 +110,8 @@ $pyFiles = @("app_comfy.py", "fs_tray.py", "fs/__init__.py") + (Get-ChildItem fs
 # 3. Матриця сніпетів (160 комбінацій)
 .venv\Scripts\python.exe -X utf8 tests/snippet_matrix.py
 
-# 4. JS юніт-тести промпта
-node --test tests/prompt.test.mjs
+# 4. JS юніт-тести (промпт і aspect ratio)
+node --test tests/prompt.test.mjs tests/aspect.test.mjs
 
 # 5. Синтаксис та ES-модульний парсинг усіх JS-модулів
 Get-ChildItem frontend/js/*.js, frontend/js/locales/*.js | ForEach-Object { node --check $_.FullName; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE } }

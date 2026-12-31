@@ -2,7 +2,7 @@
 ; Build via: installer\build_installer.ps1
 
 #ifndef MyAppVersion
-  #define MyAppVersion "0.1.0-beta.3"
+  #define MyAppVersion "0.2.0-beta.1"
 #endif
 
 #ifndef UvExePath

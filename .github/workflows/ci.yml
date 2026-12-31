@@ -59,8 +59,8 @@ jobs:
       - name: Run snippet matrix
         run: python -X utf8 tests/snippet_matrix.py
 
-      - name: Run prompt JS unit tests
-        run: node --test tests/prompt.test.mjs
+      - name: Run JS unit tests
+        run: node --test tests/prompt.test.mjs tests/aspect.test.mjs
 
       - name: Check JS syntax
         shell: pwsh

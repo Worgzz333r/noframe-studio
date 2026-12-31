@@ -145,17 +145,6 @@ export function applyTheme(
   }
 }
 
-export function hydrateThemeFromSettings(settings) {
-  if (!settings || typeof settings !== 'object') return;
-  const nextSurface = settings.ui_surface !== undefined ? settings.ui_surface : currentSurface;
-  const nextAccent = settings.ui_accent !== undefined ? settings.ui_accent : currentAccent;
-  const nextHeader = settings.ui_header !== undefined ? settings.ui_header : currentHeader;
-  applyTheme(
-    { surface: nextSurface, accent: nextAccent, header: nextHeader },
-    { persist: true, syncBackend: false },
-  );
-}
-
 export function handleThemeAction(action, el) {
   switch (action) {
     case 'theme-surface':

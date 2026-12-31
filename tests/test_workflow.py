@@ -33,7 +33,7 @@ class TestWorkflowGolden(unittest.TestCase):
             seed=42,
             steps=20,
             width=1024,
-            height=768,
+            height=1024,
             denoise=0.75,
             negative_prompt="blurry",
         )
@@ -49,7 +49,53 @@ class TestWorkflowGolden(unittest.TestCase):
         self.assertEqual(wf["21"]["inputs"]["steps"], 20)
         self.assertEqual(wf["21"]["inputs"]["denoise"], 1.0)
         self.assertEqual(wf["21"]["inputs"]["latent_image"], ["20", 2])
+        self.assertNotIn("60", wf)
         self.assertEqual(wf["23"]["inputs"]["images"], ["22", 0])
+
+    def test_t2i_non_square_qwen_latent_upscale(self):
+        wf = build_qwen_workflow(
+            image_names=[],
+            prompt="wide cinematic landscape",
+            seed=123,
+            steps=20,
+            width=1184,
+            height=896,
+        )
+        self._assert_all_nodes_mapped(wf)
+        self.assertEqual(wf["20"]["inputs"]["resolution"], 1184)
+        self.assertIn("60", wf)
+        self.assertEqual(wf["60"]["class_type"], "LatentUpscale")
+        self.assertEqual(wf["60"]["inputs"]["samples"], ["20", 2])
+        self.assertEqual(wf["60"]["inputs"]["upscale_method"], "nearest-exact")
+        self.assertEqual(wf["60"]["inputs"]["width"], 592)
+        self.assertEqual(wf["60"]["inputs"]["height"], 448)
+        self.assertEqual(wf["60"]["inputs"]["crop"], "disabled")
+        self.assertEqual(wf["21"]["inputs"]["latent_image"], ["60", 0])
+
+    def test_non_square_flux2_and_zimage_t2i(self):
+        wf_flux = build_flux2_klein_workflow(
+            image_names=[],
+            prompt="wide coupe",
+            seed=1,
+            width=1376,
+            height=768,
+        )
+        self._assert_all_nodes_mapped(wf_flux)
+        self.assertEqual(wf_flux["60"]["inputs"]["width"], 1376)
+        self.assertEqual(wf_flux["60"]["inputs"]["height"], 768)
+        self.assertEqual(wf_flux["61"]["inputs"]["width"], 1376)
+        self.assertEqual(wf_flux["61"]["inputs"]["height"], 768)
+
+        wf_zi = build_zimage_turbo_workflow(
+            image_names=[],
+            prompt="poster",
+            seed=2,
+            width=896,
+            height=1152,
+        )
+        self._assert_all_nodes_mapped(wf_zi)
+        self.assertEqual(wf_zi["60"]["inputs"]["width"], 896)
+        self.assertEqual(wf_zi["60"]["inputs"]["height"], 1152)
 
     def test_edit_multiref_lora_mask_ultrasharp_golden(self):
         wf = build_qwen_workflow(

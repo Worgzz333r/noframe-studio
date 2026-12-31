@@ -2,6 +2,13 @@
 
 All notable changes to **NoFrame Studio** are documented in this file.
 
+## [0.2.0-beta.1]
+
+- **Appearance & Themes (`Settings → Appearance`):** added `Obsidian`, `Graphite`, `Daylight`, and `Paper` surfaces with 6 accent presets plus a custom color picker, unified tactile buttons and controls, and WCAG-verified light-theme contrast across tabs, Settings sections, empty Queue Drawer, and Library compare hint.
+- **Compact Single-Row Header & Queue Trigger:** added an optional Compact header mode with a live System Status & VRAM popover (`Free VRAM` and quick jumps to `Engines` / `Performance`) and moved the idle queue trigger into the header (the floating bottom-right Queue Pill now appears only while jobs are active or paused).
+- **Text-to-Image Aspect Ratio Controls:** added preset pills (`1:1`, `5:4`, `4:3`, `3:2`, `16:9`, `21:9`, `4:5`, `3:4`, `2:3`, `9:16`), `Custom` `W × H` (`256–2048`, multiple of 32), orientation `Swap`, and a live Result Preview aspect guide across Qwen Image 2.1, FLUX.2 Klein 4B, and Z-Image-Turbo.
+- **Pipeline, Queue, SAM 2.1 & Prompt UX Hardening:** added SIFT full-frame alignment fallback, large-image LAB LUT and crop-bounded seamless compositing, lightweight crop-paste fallback, recovered-job prompt freezing, staging directory containment checks, concurrent SAM session-load synchronization, non-native prompt script warnings, and expandable VLM observed scene descriptions.
+
 ## [0.1.0-beta.3]
 
 - First-run Welcome lets you choose a ComfyUI folder, then select models in Settings. Guide can reopen Welcome and the editor tour.

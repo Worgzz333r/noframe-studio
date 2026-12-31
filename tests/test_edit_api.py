@@ -51,6 +51,7 @@ class TestEditAndQueueAPI(unittest.TestCase):
             mock.patch.object(config, "history_limit", return_value=0),
             mock.patch.object(queue_mod, "get_queue", return_value=self._q),
             mock.patch.object(comfy, "check_comfy_online", return_value=False),
+            mock.patch.object(comfy, "get_object_info", return_value=None),
         ]
         for p in self._patches:
             p.start()

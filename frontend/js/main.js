@@ -55,6 +55,8 @@ import {
   flushEditSettingsIfNeeded,
   handleEditAction,
   handleEditKey,
+  closeOutputPopover,
+  isOutputPopoverOpen,
   onEditQueueState,
   onEditJobDone,
   onEditJobError,
@@ -240,12 +242,18 @@ function bindDelegatedActions() {
       if (!ev.target.closest('.custom-select')) {
         closeAllDropdowns();
       }
+      if (!ev.target.closest('#output-dock')) {
+        closeOutputPopover();
+      }
       return;
     }
 
     const action = actionEl.dataset.action;
     if (action !== 'toggle-dropdown' && !ev.target.closest('.custom-select')) {
       closeAllDropdowns();
+    }
+    if (!ev.target.closest('#output-dock')) {
+      closeOutputPopover();
     }
     switch (action) {
       case 'switch-tab':
@@ -363,6 +371,9 @@ function bindDelegatedActions() {
       case 'ref-paste':
       case 'edit-enhance':
       case 'edit-generate':
+      case 'edit-output-toggle':
+      case 'edit-aspect-ratio':
+      case 'edit-aspect-swap':
       case 'edit-batch-count':
       case 'edit-result-to-canvas':
       case 'edit-result-compare':
@@ -477,6 +488,9 @@ function bindDelegatedActions() {
       // Library tab
       case 'lib-refresh':
       case 'lib-density':
+      case 'lib-view-mode':
+      case 'lib-fit-mode':
+      case 'lib-toggle-hud':
       case 'lib-filter-all':
       case 'lib-filter-fav':
       case 'lib-filter-model':
@@ -485,6 +499,9 @@ function bindDelegatedActions() {
       case 'lib-card-fav':
       case 'lib-card-click':
       case 'lib-toggle-select':
+      case 'lib-select-all':
+      case 'lib-select-invert':
+      case 'lib-batch-bookmark':
       case 'lib-toggle-cmp2':
       case 'lib-cancel-cmp2':
       case 'lib-delete-open':
@@ -495,7 +512,6 @@ function bindDelegatedActions() {
       case 'lib-stage':
       case 'lib-open-viewer':
       case 'lib-open-compare':
-      case 'lib-toggle-hud':
       case 'lib-jump-gen':
       case 'lib-copy-seed':
       case 'lib-prompt-mode':
@@ -503,6 +519,9 @@ function bindDelegatedActions() {
       case 'lib-send-ref':
       case 'lib-send-out':
       case 'lib-send-mask':
+      case 'lib-send-prompt':
+      case 'lib-send-ref2':
+      case 'lib-download':
       case 'lib-load-editor':
       case 'lib-regenerate':
       case 'lib-copy-img':
@@ -516,6 +535,12 @@ function bindDelegatedActions() {
       case 'viewer-mode':
       case 'viewer-stage':
       case 'viewer-cmp-source':
+      case 'viewer-pair-swap':
+      case 'viewer-fav':
+      case 'viewer-copy-img':
+      case 'viewer-load-editor':
+      case 'viewer-delete':
+      case 'viewer-diff-toggle':
       case 'viewer-zoom-in':
       case 'viewer-zoom-out':
       case 'viewer-zoom-reset':
@@ -626,6 +651,10 @@ function bindDelegatedActions() {
 
     if (ev.key === 'Escape') {
       closeAllDropdowns();
+      if (isOutputPopoverOpen()) {
+        closeOutputPopover();
+        return;
+      }
       if (isStatusPopoverOpen()) {
         closeStatusPopover();
         return;

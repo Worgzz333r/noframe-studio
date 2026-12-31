@@ -355,6 +355,30 @@ def toggle_bookmark(gen_id: str) -> dict[str, Any] | None:
         return {"id": hit["id"], "bookmarked": bool(hit["bookmarked"])}
 
 
+def set_bookmarks(ids: list[str], bookmarked: bool) -> dict[str, Any]:
+    """Batch-set bookmark state for multiple records in a single rewrite."""
+    id_set = set(ids or [])
+    flag = bool(bookmarked)
+    if not id_set:
+        return {"updated": 0, "bookmarked": flag}
+    with _LOCK:
+        recs = ensure_migrated()
+        updated: list[dict[str, Any]] = []
+        changed = 0
+        for rec in recs:
+            if rec.get("id") in id_set:
+                new_rec = dict(rec)
+                if bool(new_rec.get("bookmarked")) != flag:
+                    changed += 1
+                new_rec["bookmarked"] = flag
+                updated.append(new_rec)
+            else:
+                updated.append(rec)
+        if changed > 0:
+            _rewrite_unlocked(updated)
+        return {"updated": changed, "bookmarked": flag}
+
+
 def _save_image_copy(src: str | None, folder: Path, base: str, suffix: str = "", fmt: str = "png") -> str | None:
     if not src or not os.path.isfile(src):
         return None
@@ -587,6 +611,7 @@ def list_records(
                 "out_url": f"/media/history/{r['id']}/out",
                 "has_raw": bool(r.get("raw") and os.path.isfile(str(r["raw"]))),
                 "has_ref": bool(r.get("ref") and os.path.isfile(str(r["ref"]))),
+                "has_mask": bool(r.get("mask_file") and os.path.isfile(str(r["mask_file"]))),
                 "queue_job_id": r.get("queue_job_id"),
             }
         )

@@ -468,16 +468,7 @@ export function renderSystemStats(stats) {
   const activeUnet = (stats.comfy_unet || currentConfig?.comfy_unet || 'qwen-image-2.1-UC-Q6_K-int8.safetensors').trim();
 
   // Header status indicators (calm dot + text; full LLM name stays in tooltip)
-  const shortLlmName = (() => {
-    const cleaned = String(llmName || 'LLM')
-      .replace(/^huihui[-_\s]+/i, '')
-      .replace(/[-_\s]+(instruct|abliterated|uncensored|gguf)\b/gi, '')
-      .replace(/[-_\s]+Q\d+_[A-Z0-9_]+$/i, '')
-      .replace(/([a-z0-9])[-_](\d+B)\b/gi, '$1 $2')
-      .replace(/\s+/g, ' ')
-      .trim();
-    return cleaned.length > 18 ? `${cleaned.slice(0, 17).trimEnd()}…` : (cleaned || 'LLM');
-  })();
+  const shortLlmName = shortenLlmLabel(llmName);
   setDotColor(document.getElementById('hdr-comfy-dot'), stats.comfy_online);
   setDotColor(document.getElementById('hdr-llm-dot'), stats.llm_online);
   const hdrComfyLbl = document.getElementById('hdr-comfy-label');

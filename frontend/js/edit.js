@@ -29,6 +29,16 @@ import {
   sessionIdbDeleteSync,
 } from './canvas.js';
 import { openLightbox, openPairCompare } from './viewer.js';
+import {
+  computeMiniBoxSize,
+  computeT2iDims,
+  getCustomSizeWarnings,
+  getVramBudgetBadge,
+  isSwappableAspect,
+  normalizeAspectRatio,
+  normalizeCustomSide,
+  swapAspectRatio,
+} from './aspect.js';
 
 const RES_LABELS = {
   '768': 'Fast (0.6 MP)',
@@ -87,6 +97,9 @@ let currentSettings = {
   lora: '',
   lora_strength: 0.7,
   resolution: '1024',
+  aspect_ratio: '1:1',
+  custom_width: 1024,
+  custom_height: 1024,
   seed: -1,
   steps: 25,
   cfg: 1.0,
@@ -408,7 +421,9 @@ function syncBaseImagePanelState() {
   const refsWrap = document.getElementById('wrap-refs');
   const refsSummary = document.getElementById('badge-refs-summary');
   const cv = getCanvasState();
+  const hasAnyImage = Boolean(cv.hasImage || refs.ref2.blob || refs.ref3.blob);
   const isT2iOnly = !activeModelSupportsEdit();
+  const hideEditOnly = isT2iOnly || !hasAnyImage;
   const mObj = getActiveModelDef();
   const famLabel = mObj?.family_name || 'This model';
 
@@ -420,22 +435,27 @@ function syncBaseImagePanelState() {
   if (card) {
     const wasCollapsed = card.classList.contains('is-collapsed');
     card.classList.toggle('is-locked', isT2iOnly);
-    const shouldCollapse = isT2iOnly || (!cv.hasImage && !userCanvasExpanded);
+    const shouldCollapse = isT2iOnly || !cv.hasImage || !userCanvasExpanded;
     card.classList.toggle('is-collapsed', shouldCollapse);
     if (collapsedBar) collapsedBar.classList.toggle('hidden', !shouldCollapse);
     if (toggleBtn) {
-      toggleBtn.classList.toggle('hidden', isT2iOnly);
+      toggleBtn.classList.toggle('hidden', isT2iOnly || !cv.hasImage);
       toggleBtn.setAttribute('aria-expanded', shouldCollapse ? 'false' : 'true');
+      toggleBtn.title = shouldCollapse ? 'Expand Base Image canvas' : 'Collapse Base Image canvas';
+      const lbl = document.getElementById('mc-toggle-label');
+      if (lbl) lbl.textContent = shouldCollapse ? 'Expand' : 'Collapse';
     }
-    if (collapsedActions) collapsedActions.classList.toggle('hidden', isT2iOnly);
+    if (collapsedActions) collapsedActions.classList.toggle('hidden', isT2iOnly || Boolean(cv.hasImage));
     if (lockedBadge) lockedBadge.classList.toggle('hidden', !isT2iOnly);
     if (collapsedTitle && collapsedSub) {
       if (isT2iOnly) {
-        const hasAnyImage = Boolean(cv.hasImage || refs.ref2.blob || refs.ref3.blob);
         collapsedTitle.textContent = 'Not available with this model';
         collapsedSub.textContent = hasAnyImage
           ? 'Your loaded images & mask are preserved, but unused in Text-to-Image mode.'
           : `${famLabel} generates from text prompts only.`;
+      } else if (cv.hasImage) {
+        collapsedTitle.textContent = `Base image loaded (${cv.w} × ${cv.h})`;
+        collapsedSub.textContent = 'Canvas collapsed — click Expand to edit image or mask.';
       } else {
         collapsedTitle.textContent = 'No image — Text-to-Image mode';
         collapsedSub.textContent = 'Drop an image here, paste (Ctrl+V), or upload to edit.';
@@ -456,11 +476,11 @@ function syncBaseImagePanelState() {
   }
   if (refsSummary && isT2iOnly) refsSummary.style.display = 'none';
 
-  // Hide/disable image-only controls cleanly
-  document.getElementById('upscale-toggle-wrap')?.classList.toggle('hidden', isT2iOnly);
-  document.getElementById('mask-crop-toggle-wrap')?.classList.toggle('hidden', isT2iOnly);
-  document.getElementById('feather-slider-wrap')?.classList.toggle('hidden', isT2iOnly);
-  document.getElementById('denoise-slider-wrap')?.classList.toggle('hidden', isT2iOnly || !activeFamilyUsesDenoise());
+  // Hide/disable image-only controls cleanly (T2I-only models or T2I mode without loaded images)
+  document.getElementById('upscale-toggle-wrap')?.classList.toggle('hidden', hideEditOnly);
+  document.getElementById('mask-crop-toggle-wrap')?.classList.toggle('hidden', hideEditOnly);
+  document.getElementById('feather-slider-wrap')?.classList.toggle('hidden', hideEditOnly);
+  document.getElementById('denoise-slider-wrap')?.classList.toggle('hidden', hideEditOnly || !activeFamilyUsesDenoise());
 
   // Mode pill & missing-components banner in top model bar
   const modePill = document.getElementById('edit-model-mode-pill');
@@ -521,16 +541,16 @@ function updateAccordionSummaries() {
 
   const advBadge = document.getElementById('badge-adv-summary');
   if (advBadge) {
+    const hasAnyImage = Boolean(cv.hasImage || refs.ref2.blob || refs.ref3.blob);
     const parts = [];
-    if (batchCount > 1) parts.push(`×${batchCount}`);
     parts.push(`${Math.round(Number(currentSettings.steps ?? 25))} st`);
     const cfgVal = Number(currentSettings.cfg ?? 1.0);
     if (cfgVal > 1.0 + 1e-6) parts.push(`CFG ${formatNum(cfgVal, 1)}`);
-    if (!isT2iOnly && activeFamilyUsesDenoise()) {
+    if (!isT2iOnly && hasAnyImage && activeFamilyUsesDenoise()) {
       parts.push(`${formatNum(currentSettings.denoise ?? 0.9, 2)} den`);
     }
     advBadge.textContent = parts.join(' · ');
-    advBadge.className = batchCount > 1 ? 'fs-acc-summary is-active' : 'fs-acc-summary';
+    advBadge.className = cfgVal > 1.0 + 1e-6 ? 'fs-acc-summary is-active' : 'fs-acc-summary';
   }
   syncBaseImagePanelState();
   syncResultToCanvasBtn();
@@ -877,9 +897,62 @@ function syncResolutionVramBadges(vramTotalGb) {
   });
 }
 
+const DOCK_MP_LABELS = {
+  '768': '0.6 MP',
+  '1024': '1.0 MP',
+  '1280': '1.6 MP',
+  '1536': '2.4 MP',
+  original: 'Orig',
+};
+
+export function isOutputPopoverOpen() {
+  return Boolean(document.getElementById('output-popover')?.classList.contains('open'));
+}
+
+export function setOutputPopoverOpen(open) {
+  const pop = document.getElementById('output-popover');
+  const btn = document.getElementById('btn-output-pop');
+  if (!pop || !btn) return;
+  const next = Boolean(open);
+  pop.classList.toggle('open', next);
+  btn.classList.toggle('open', next);
+  btn.setAttribute('aria-expanded', next ? 'true' : 'false');
+}
+
+export function closeOutputPopover() {
+  setOutputPopoverOpen(false);
+}
+
+function updateResultAspectGuide(rw, rh, isT2i) {
+  const guide = document.getElementById('result-aspect-guide');
+  const lbl = document.getElementById('result-aspect-guide-label');
+  const dimsEl = document.getElementById('result-aspect-guide-dims');
+  if (!guide || !lbl || !dimsEl) return;
+
+  const ar = normalizeAspectRatio(currentSettings.aspect_ratio);
+  const { w: gw, h: gh } = computeMiniBoxSize(rw, rh, 68, 24);
+  guide.style.width = `${gw}px`;
+  guide.style.height = `${gh}px`;
+  lbl.textContent = isT2i ? (ar === 'custom' ? 'W×H' : ar) : 'src';
+  dimsEl.textContent = rw > 0 && rh > 0 ? `${rw} × ${rh} px` : '';
+  dimsEl.classList.toggle('hidden', !(rw > 0 && rh > 0));
+}
+
 export function updateResolutionPreview() {
   const el = document.getElementById('res-preview-text');
-  if (!el) return;
+  const aspectDimsEl = document.getElementById('t2i-aspect-dims');
+  const dockIco = document.getElementById('output-dock-ico');
+  const dockRatio = document.getElementById('output-dock-ratio');
+  const dockMp = document.getElementById('output-dock-mp');
+  const dockDims = document.getElementById('output-dock-dims');
+  const swapBtn = document.getElementById('btn-aspect-swap');
+  const popSwapBtn = document.getElementById('btn-pop-swap');
+  const t2iSec = document.getElementById('output-pop-t2i-section');
+  const editSec = document.getElementById('output-pop-edit-section');
+  const editNote = document.getElementById('output-pop-edit-note');
+  const origMpBtn = document.getElementById('output-pop-mp-original');
+  const mpReadout = document.getElementById('output-pop-mp-readout');
+  const vramBadge = document.getElementById('output-pop-vram');
 
   const isT2iOnly = !activeModelSupportsEdit();
   const mObj = getActiveModelDef();
@@ -903,10 +976,80 @@ export function updateResolutionPreview() {
     }
   }
 
-  const { w: rw, h: rh } = computeRenderDims(sw, sh, currentSettings.resolution);
+  const isT2i = !sw || !sh;
+  const ar = normalizeAspectRatio(currentSettings.aspect_ratio);
+  const resNorm = normalizeResolutionPreset(currentSettings.resolution);
+  const { w: rw, h: rh } = isT2i
+    ? computeT2iDims(resNorm, ar, currentSettings.custom_width, currentSettings.custom_height)
+    : computeRenderDims(sw, sh, resNorm);
   const mp = ((rw * rh) / 1_000_000).toFixed(2);
-  if (!sw || !sh) {
-    el.textContent = `Source: — → ${famLabel} render: ${rw} × ${rh} px (${mp} MP, t2i)`;
+
+  if (dockIco) {
+    const { w: iw, h: ih } = computeMiniBoxSize(rw, rh, 13, 6);
+    dockIco.style.width = `${iw}px`;
+    dockIco.style.height = `${ih}px`;
+    dockIco.classList.toggle('is-custom', isT2i && ar === 'custom');
+  }
+  const heroBox = document.getElementById('output-pop-hero-box');
+  if (heroBox) {
+    const { w: hw, h: hh } = computeMiniBoxSize(rw, rh, 26, 11);
+    heroBox.style.width = `${hw}px`;
+    heroBox.style.height = `${hh}px`;
+    heroBox.classList.toggle('is-custom', isT2i && ar === 'custom');
+  }
+  const heroMeta = document.getElementById('output-pop-hero-meta');
+  if (heroMeta) {
+    const orient = rw === rh ? 'Square' : rw > rh ? 'Landscape' : 'Portrait';
+    const ratioLbl = isT2i ? (ar === 'custom' ? 'Custom' : ar) : 'Match Source';
+    heroMeta.textContent = `${ratioLbl} · ${mp} MP · ${orient}`;
+  }
+  if (dockRatio) {
+    dockRatio.textContent = isT2i ? (ar === 'custom' ? 'Custom' : ar) : 'Match';
+  }
+  if (dockMp) {
+    dockMp.textContent = isT2i && ar === 'custom' ? `${mp} MP` : (DOCK_MP_LABELS[resNorm] || `${mp} MP`);
+  }
+  if (dockDims) {
+    dockDims.textContent = `${rw} × ${rh}`;
+  }
+  if (aspectDimsEl) {
+    aspectDimsEl.textContent = `${rw} × ${rh} px`;
+  }
+  if (mpReadout) {
+    mpReadout.textContent = `${mp} MP`;
+  }
+  const canSwap = isT2i && isSwappableAspect(ar);
+  if (swapBtn) swapBtn.disabled = !canSwap;
+  if (popSwapBtn) popSwapBtn.disabled = !canSwap;
+  if (t2iSec) t2iSec.classList.toggle('hidden', !isT2i);
+  if (editSec) editSec.classList.toggle('hidden', isT2i);
+  if (origMpBtn) origMpBtn.classList.toggle('hidden', isT2i);
+  if (editNote && !isT2i) {
+    editNote.textContent = `Source${srcLabel} ${sw} × ${sh} → ${rw} × ${rh} px. Edit locks the source ratio so SAM 2.1 masks and Compare stay pixel-accurate.`;
+  }
+  if (vramBadge) {
+    const badge = getVramBudgetBadge(rw, rh, state.system?.vram_total_gb);
+    vramBadge.className = `fs-vram-pill is-${badge.tone}`;
+    vramBadge.textContent = badge.text;
+  }
+  const sizeWarnEl = document.getElementById('output-pop-size-warn');
+  if (sizeWarnEl) {
+    const warns = isT2i ? getCustomSizeWarnings(rw, rh) : [];
+    sizeWarnEl.classList.toggle('hidden', warns.length === 0);
+    sizeWarnEl.replaceChildren(
+      ...warns.map((msg) => {
+        const line = document.createElement('span');
+        line.textContent = `⚠ ${msg}`;
+        return line;
+      }),
+    );
+  }
+
+  updateResultAspectGuide(rw, rh, isT2i);
+
+  if (!el) return;
+  if (isT2i) {
+    el.textContent = `Source: — → ${famLabel} render: ${rw} × ${rh} px (${mp} MP, t2i · ${ar})`;
     return;
   }
 
@@ -1249,6 +1392,26 @@ function syncSettingsToDOM() {
   currentSettings.resolution = resVal;
   const rTxt = document.getElementById('selected-res-text');
   if (rTxt) rTxt.textContent = RES_LABELS[resVal] || `${resVal} px`;
+
+  // T2I Aspect Ratio & Output Popover controls
+  const arVal = normalizeAspectRatio(currentSettings.aspect_ratio);
+  currentSettings.aspect_ratio = arVal;
+  currentSettings.custom_width = normalizeCustomSide(currentSettings.custom_width, 1024);
+  currentSettings.custom_height = normalizeCustomSide(currentSettings.custom_height, 1024);
+  document.querySelectorAll('#output-pop-t2i-section [data-action="edit-aspect-ratio"]').forEach((btn) => {
+    const active = btn.dataset.ratio === arVal;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+  });
+  document.querySelectorAll('#output-pop-mp-grid [data-field="resolution"]').forEach((btn) => {
+    btn.classList.toggle('selected', (btn.dataset.value ?? '') === resVal);
+  });
+  const customRow = document.getElementById('t2i-custom-dims-row');
+  if (customRow) customRow.classList.toggle('hidden', arVal !== 'custom');
+  const cwEl = document.getElementById('input-custom-w');
+  if (cwEl && document.activeElement !== cwEl) cwEl.value = String(currentSettings.custom_width);
+  const chEl = document.getElementById('input-custom-h');
+  if (chEl && document.activeElement !== chEl) chEl.value = String(currentSettings.custom_height);
 
   // Upscale method label
   let uVal = String(currentSettings.upscale_method || 'lanczos').toLowerCase();
@@ -2212,6 +2375,24 @@ export async function triggerEnhance() {
   }
 }
 
+function commitCustomDimInputs({ save = false } = {}) {
+  if (normalizeAspectRatio(currentSettings.aspect_ratio) !== 'custom') return;
+  let changed = false;
+  for (const [elId, key] of [
+    ['input-custom-w', 'custom_width'],
+    ['input-custom-h', 'custom_height'],
+  ]) {
+    const inp = document.getElementById(elId);
+    if (!inp) continue;
+    const snapped = normalizeCustomSide(inp.value, currentSettings[key]);
+    if (snapped !== currentSettings[key]) changed = true;
+    currentSettings[key] = snapped;
+    inp.value = String(snapped);
+  }
+  updateResolutionPreview();
+  if (save && changed) scheduleSettingsSave();
+}
+
 export async function triggerGenerate() {
   if (submitting || generatePreparing) return;
   if (enhancing) {
@@ -2219,6 +2400,7 @@ export async function triggerGenerate() {
     return;
   }
   if (isComfyBlocked() || state.setupLabel) return generationSetup();
+  commitCustomDimInputs({ save: true });
 
   const promptText = document.getElementById('prompt-input')?.value || '';
   const finalText = document.getElementById('final-prompt')?.value || '';
@@ -2244,6 +2426,9 @@ export async function triggerGenerate() {
     lora: currentSettings.lora || null,
     lora_strength: Number(currentSettings.lora_strength ?? 0.7),
     resolution: normalizeResolutionPreset(currentSettings.resolution),
+    aspect_ratio: normalizeAspectRatio(currentSettings.aspect_ratio),
+    custom_width: normalizeCustomSide(currentSettings.custom_width, 1024),
+    custom_height: normalizeCustomSide(currentSettings.custom_height, 1024),
     seed: seedNum,
     steps: Math.round(Number(currentSettings.steps ?? 25)),
     cfg: Number(currentSettings.cfg ?? 1.0),
@@ -2417,7 +2602,53 @@ export async function sendMaskToCanvas(
   }
 }
 
-function applyParamsToEditor(params, { promptRaw = '', finalPrompt = '', preserveFinal = false } = {}) {
+export function sendPromptToEditor({ promptRaw = '', finalPrompt = '' } = {}) {
+  const trimmedRaw = String(promptRaw || '').trim();
+  const trimmedFinal = String(finalPrompt || '').trim();
+  if (!trimmedRaw && !trimmedFinal) {
+    showToast('No prompt text to send', 'warn', 2200);
+    return;
+  }
+  tabSwitchFn?.('qwen');
+  const pIn = document.getElementById('prompt-input');
+  const fIn = document.getElementById('final-prompt');
+  finalComposition = null;
+  if (pIn) pIn.value = trimmedRaw;
+  if (fIn) fIn.value = trimmedFinal;
+  setEnhanceObserved('');
+  finalPromptVerbatim = Boolean(trimmedFinal);
+  finalPromptManuallyEdited = Boolean(trimmedFinal && !trimmedRaw);
+  promptUserTouched = true;
+  syncClearButtons();
+  schedulePromptPersist();
+  (trimmedFinal && fIn ? fIn : pIn)?.focus?.();
+  showToast('Prompt sent to Editor', 'ok', 2000);
+}
+
+export async function sendRef2ToEditor(url) {
+  if (!activeModelSupportsEdit()) {
+    const famLabel = getActiveModelDef()?.family_name || 'This model';
+    showToast(`${famLabel} is Text-to-Image only — switch to Qwen or FLUX.2 to use reference images`, 'warn', 3200);
+    return;
+  }
+  if (!url) {
+    showToast('No image available to use as Ref 2', 'warn', 2200);
+    return;
+  }
+  tabSwitchFn?.('qwen');
+  await setRefFromUrl('ref2', url);
+  updateAccordionSummaries();
+  updateResolutionPreview();
+  const wrapRefs = document.getElementById('wrap-refs');
+  if (wrapRefs && !wrapRefs.classList.contains('open')) {
+    wrapRefs.classList.add('open', 'settled');
+    const toggleBtn = document.querySelector('[data-action="toggle-section"][data-target="wrap-refs"]');
+    toggleBtn?.setAttribute('aria-expanded', 'true');
+  }
+  showToast('Loaded as Ref 2', 'ok', 2000);
+}
+
+function applyParamsToEditor(params, { promptRaw = '', finalPrompt = '', preserveFinal = false, hasRef = undefined } = {}) {
   editorSettingsSeq += 1;
   const pIn = document.getElementById('prompt-input');
   const fIn = document.getElementById('final-prompt');
@@ -2448,6 +2679,15 @@ function applyParamsToEditor(params, { promptRaw = '', finalPrompt = '', preserv
   if (loraS !== null) currentSettings.lora_strength = loraS;
   if (p.resolution) currentSettings.resolution = normalizeResolutionPreset(p.resolution);
   else if (p.max_side) currentSettings.resolution = normalizeResolutionPreset(p.max_side);
+  if (p.aspect_ratio && String(p.aspect_ratio).toLowerCase() !== 'source') {
+    currentSettings.aspect_ratio = normalizeAspectRatio(p.aspect_ratio);
+  } else if (hasRef === false) {
+    currentSettings.aspect_ratio = '1:1';
+  }
+  const cwVal = finiteNum(p.custom_width);
+  if (cwVal !== null) currentSettings.custom_width = normalizeCustomSide(cwVal, 1024);
+  const chVal = finiteNum(p.custom_height);
+  if (chVal !== null) currentSettings.custom_height = normalizeCustomSide(chVal, 1024);
   const seedVal = finiteNum(p.seed);
   if (seedVal !== null) currentSettings.seed = Math.trunc(seedVal);
   const stepsVal = finiteNum(p.steps);
@@ -2495,6 +2735,7 @@ export async function loadRecordInEditor(detail) {
     promptRaw: detail.prompt_raw || '',
     finalPrompt: detail.prompt || '',
     preserveFinal: true,
+    hasRef: Boolean(urls.ref),
   });
 
   if (urls.ref) {
@@ -2726,8 +2967,32 @@ export async function handleEditAction(action, el, ev) {
       await triggerEnhance();
       return;
     case 'edit-generate':
+      closeOutputPopover();
       await triggerGenerate();
       return;
+    case 'edit-output-toggle':
+      setOutputPopoverOpen(!isOutputPopoverOpen());
+      return;
+    case 'edit-aspect-ratio': {
+      const ratio = normalizeAspectRatio(el?.dataset?.ratio || '1:1');
+      currentSettings.aspect_ratio = ratio;
+      syncSettingsToDOM();
+      scheduleSettingsSave();
+      return;
+    }
+    case 'edit-aspect-swap': {
+      const next = swapAspectRatio(
+        currentSettings.aspect_ratio,
+        currentSettings.custom_width,
+        currentSettings.custom_height,
+      );
+      currentSettings.aspect_ratio = next.aspect_ratio;
+      currentSettings.custom_width = next.custom_width;
+      currentSettings.custom_height = next.custom_height;
+      syncSettingsToDOM();
+      scheduleSettingsSave();
+      return;
+    }
     case 'edit-batch-count': {
       const n = Number(el?.dataset?.count || 1);
       batchCount = n === 2 || n === 4 ? n : 1;
@@ -2958,6 +3223,30 @@ function bindStaticInputs() {
     }
   });
 
+  // Custom T2I dimension inputs (multiple-of-32 snapped on change/blur)
+  for (const [elId, key] of [
+    ['input-custom-w', 'custom_width'],
+    ['input-custom-h', 'custom_height'],
+  ]) {
+    const inp = document.getElementById(elId);
+    if (!inp) continue;
+    inp.addEventListener('input', () => {
+      const fv = Number(inp.value);
+      if (Number.isFinite(fv) && fv >= 256 && fv <= 2048) {
+        currentSettings[key] = normalizeCustomSide(fv, currentSettings[key]);
+        updateResolutionPreview();
+      }
+    });
+    const commitCustom = () => {
+      currentSettings[key] = normalizeCustomSide(inp.value, currentSettings[key]);
+      inp.value = String(currentSettings[key]);
+      updateResolutionPreview();
+      scheduleSettingsSave();
+    };
+    inp.addEventListener('change', commitCustom);
+    inp.addEventListener('blur', commitCustom);
+  }
+
   // Advanced sliders
   const advBindings = [
     ['slider-denoise', 'denoise', 'val-denoise', (v) => formatNum(v, 2)],
@@ -3048,7 +3337,9 @@ function bindStaticInputs() {
 
   onCanvasChange(() => {
     const cv = getCanvasState();
-    if (cv.hasImage && !prevCanvasHasImage && activeModelSupportsEdit()) {
+    if (!cv.hasImage) {
+      userCanvasExpanded = false;
+    } else if (!prevCanvasHasImage && activeModelSupportsEdit()) {
       userCanvasExpanded = true;
     }
     prevCanvasHasImage = Boolean(cv.hasImage);

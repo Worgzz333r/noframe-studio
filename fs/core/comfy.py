@@ -602,7 +602,22 @@ def build_qwen_workflow(
                 "resolution": int(max(width, height)),
             },
         }
-        latent, positive, negative = ["20", 2], ["20", 0], ["20", 1]
+        positive, negative = ["20", 0], ["20", 1]
+        if width != height:
+            # LatentUpscale divides by 8, while Qwen 2.1's 64ch latent uses factor 16 -> pass half dimensions.
+            wf["60"] = {
+                "class_type": "LatentUpscale",
+                "inputs": {
+                    "samples": ["20", 2],
+                    "upscale_method": "nearest-exact",
+                    "width": width // 2,
+                    "height": height // 2,
+                    "crop": "disabled",
+                },
+            }
+            latent = ["60", 0]
+        else:
+            latent = ["20", 2]
 
     eff_denoise = 1.0 if not imgs else float(denoise)
     wf["21"] = {

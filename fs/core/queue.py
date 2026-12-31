@@ -188,6 +188,24 @@ def _sanitize_job_params(raw_params: dict[str, Any] | None) -> dict[str, Any]:
         else:
             out.pop("_batch_id", None)
 
+    if "aspect_ratio" in out:
+        from fs.core import aspect as aspect_mod
+        out["aspect_ratio"] = aspect_mod.normalize_aspect_ratio(out["aspect_ratio"])
+
+    for dim_key in ("custom_width", "custom_height"):
+        if dim_key in out and out[dim_key] is not None and out[dim_key] != "":
+            from fs.core import aspect as aspect_mod
+            raw_dim = out[dim_key]
+            if isinstance(raw_dim, bool):
+                raise ValueError(f"{dim_key} must be a positive finite number")
+            try:
+                fv = float(raw_dim)
+            except (TypeError, ValueError, OverflowError):
+                raise ValueError(f"{dim_key} must be a positive finite number")
+            if not math.isfinite(fv) or fv <= 0:
+                raise ValueError(f"{dim_key} must be a positive finite number")
+            out[dim_key] = aspect_mod.normalize_custom_side(fv)
+
     for bkey in ("upscale", "auto_enhance", "mask_crop", "preserve_final"):
         if bkey in out and out[bkey] is not None:
             if not isinstance(out[bkey], bool):

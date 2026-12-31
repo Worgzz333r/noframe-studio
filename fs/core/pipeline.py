@@ -18,7 +18,7 @@ import cv2
 import numpy as np
 from PIL import Image, ImageFile, ImageOps
 
-from fs.core import comfy, config, enhancer, history as history_core, models_manager, pills as pills_mod, sliders as sliders_mod
+from fs.core import aspect as aspect_mod, comfy, config, enhancer, history as history_core, models_manager, pills as pills_mod, sliders as sliders_mod
 
 ImageFile.LOAD_TRUNCATED_IMAGES = True
 
@@ -1330,6 +1330,9 @@ def prepare_and_submit(
     enhancer_mode = enhancer.normalize_enhancer_mode(params.get("enhancer_mode", "balanced"))
     use_mask_crop = False if is_t2i_only else _safe_bool(params.get("mask_crop"), False)
     res_preset = normalize_resolution(params.get("resolution", "1024"))
+    aspect_ratio = aspect_mod.normalize_aspect_ratio(params.get("aspect_ratio", "1:1"))
+    custom_width = aspect_mod.normalize_custom_side(params.get("custom_width"), 1024)
+    custom_height = aspect_mod.normalize_custom_side(params.get("custom_height"), 1024)
 
     # Local masked crop (stores work_image inside staging_dir for restart safety)
     crop_ctx: dict[str, Any] | None = None
@@ -1370,7 +1373,9 @@ def prepare_and_submit(
             if crop_ctx and up_size[0] <= width and up_size[1] <= height:
                 up_size = None
     else:
-        width, height = comfy.fit_dimensions(0, 0, res_preset)
+        width, height = aspect_mod.compute_t2i_dimensions(
+            res_preset, aspect_ratio, custom_width, custom_height
+        )
 
     # Fresh pills & sliders definitions (idempotent positive + reconstructed negative UC)
     p_defs = pills_mod.load()
@@ -1531,6 +1536,10 @@ def prepare_and_submit(
             "mask": bool(orig_mask_path),
             "mask_crop": bool(crop_ctx),
             "max_side": max(width, height),
+            "width": width,
+            "height": height,
+            "aspect_ratio": aspect_ratio if not work_paths else "source",
+            **({"custom_width": width, "custom_height": height} if (not work_paths and aspect_ratio == "custom") else {}),
             "resolution": res_preset,
             "feathering": feathering,
             "upscale": bool(up_size),
@@ -1771,6 +1780,9 @@ def build_regenerate_spec(gen_id: str) -> tuple[dict[str, Any], dict[str, str | 
         "lora": norm.get("lora"),
         "lora_strength": _safe_float(norm.get("lora_strength", 1.0), 1.0, 0.0, 2.0),
         "resolution": normalize_resolution(norm.get("resolution") or norm.get("max_side") or "1024"),
+        "aspect_ratio": aspect_mod.normalize_aspect_ratio(norm.get("aspect_ratio") or "1:1"),
+        "custom_width": aspect_mod.normalize_custom_side(norm.get("custom_width") or norm.get("width"), 1024),
+        "custom_height": aspect_mod.normalize_custom_side(norm.get("custom_height") or norm.get("height"), 1024),
         "seed": -1,  # always roll a new seed
         "steps": _safe_int(norm.get("steps", 25), 25, 1, 100),
         "cfg": _safe_float(norm.get("cfg", 1.0), 1.0, 1.0, 5.0),

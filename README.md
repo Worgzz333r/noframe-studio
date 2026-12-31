@@ -1,10 +1,10 @@
-# NoFrame Studio (`v0.1.0-beta.3`)
+# NoFrame Studio (`v0.2.0-beta.1`)
 
 Local Windows image generator & masked editor for **Qwen Image 2.1** — 100% offline UI, built-in **ComfyUI**, **SAM 2.1 Smart Magic Wand**, and optional **Qwen3-VL 4B** prompt enhancer.
 
 ## Download
 
-> **[Download NoFrameStudio-Setup-0.1.0-beta.3.exe (Windows 10/11 64-bit)](https://github.com/Worgzz333r/noframe-studio/releases)**
+> **[Download NoFrameStudio-Setup-0.2.0-beta.1.exe (Windows 10/11 64-bit)](https://github.com/Worgzz333r/noframe-studio/releases)**
 
 - Per-user Windows installer — no Python or administrator rights required.
 - Download **`NoFrameStudio-Setup-*.exe`** from **Assets** (not `Source code`).
@@ -17,7 +17,7 @@ Local Windows image generator & masked editor for **Qwen Image 2.1** — 100% of
 ## Quick Start
 
 1. Run the Windows installer. Leave the optional engine paths blank for a clean setup. Allow roughly 25–30 GB for ComfyUI and the base models.
-2. On Beta 3, launch NoFrame Studio and follow **Welcome** to install or connect ComfyUI. In **Settings → Models → Discover**, choose **Install base set**. The AI Enhancer is optional.
+2. Launch NoFrame Studio and follow **Welcome** to install or connect ComfyUI. In **Settings → Models → Catalog**, choose **Install base set**. The AI Enhancer is optional.
 3. After the required files are ready, start **ComfyUI**, open **Edit**, and generate.
 
 Initial setup needs an internet connection to download dependencies, engines, and models. Generation and editing run locally once these files are installed.
@@ -35,8 +35,8 @@ Initial setup needs an internet connection to download dependencies, engines, an
 
 | GPU VRAM | Profile | Recommended Resolution | Notes |
 |---|---|---|---|
-| **4–6 GB** | `4–6 GB · Max RAM Offload` (`4gb`) | `768` px or lower | `--disable-pinned-memory --reserve-vram 0.6` + CPU-only LLM (`-ngl 0 --no-mmproj-offload -np 1 -c 4096`), verified on a 4 GB VRAM laptop; LLM auto-start off on `<6.5 GB`. |
-| **8 GB** | `8 GB · Balanced Offload` (`8gb`) | `768` – `1024` px | Balanced low-VRAM offload (`--disable-pinned-memory --reserve-vram 2.5`) + hybrid LLM (`-ngl 6 --no-mmproj-offload -np 1 -c 4096`). |
+| **4–6 GB** | `4–6 GB · Max RAM Offload` (`4gb`) | `768` px or lower | `--disable-pinned-memory --reserve-vram 0.6` + CPU-only LLM (`-ngl 0 --no-mmproj-offload -np 1 -c 6144`), verified on a 4 GB VRAM laptop; LLM auto-start off on `<6.5 GB`. |
+| **8 GB** | `8 GB · Balanced Offload` (`8gb`) | `768` – `1024` px | Balanced low-VRAM offload (`--disable-pinned-memory --reserve-vram 2.5`) + hybrid LLM (`-ngl 6 --no-mmproj-offload -np 1 -c 8192`). |
 | **12 GB** | `12 GB · VRAM Cached` (`12gb`) | `1024` – `1280` px | Higher capacity (`--reserve-vram 1.5`). |
 | **16+ GB** | `16+ GB · Full GPU Speed` (`16gb+`) | `1280` – `1536` px / `Original` | No VRAM cap flags. |
 

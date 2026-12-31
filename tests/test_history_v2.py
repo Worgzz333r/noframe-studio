@@ -266,6 +266,80 @@ class TestHistoryV2(unittest.TestCase):
                 self.assertEqual(imported, 0)
                 self.assertEqual([r["id"] for r in history.read_all()], [r1["id"], r2["id"]])
 
+    def test_stage2_has_mask_batch_bookmarks_and_reveal_ref_kinds(self):
+        from fastapi.testclient import TestClient
+        from fs.api import app as app_mod
+
+        with tempfile.TemporaryDirectory() as tmp:
+            hdir = Path(tmp) / "history"
+            out_p = Path(tmp) / "out.png"
+            mask_p = Path(tmp) / "mask.png"
+            ref2_p = Path(tmp) / "ref2.png"
+            ref3_p = Path(tmp) / "ref3.png"
+            for p in (out_p, mask_p, ref2_p, ref3_p):
+                _make_png(p)
+
+            with (
+                mock.patch.object(config, "history_dir", return_value=str(hdir)),
+                mock.patch.object(config, "history_limit", return_value=0),
+                mock.patch.object(config, "save_format", return_value="png"),
+                mock.patch("fs.api.routes_library.subprocess.Popen"),
+            ):
+                r1 = history.log_generation(
+                    "qwen",
+                    "with mask and refs",
+                    {"seed": 11},
+                    out_path=str(out_p),
+                    mask_path=str(mask_p),
+                    ref_files=[str(ref2_p), str(ref3_p)],
+                )
+                r2 = history.log_generation("qwen", "plain", {"seed": 22}, out_path=str(out_p))
+
+                listed = history.list_records()
+                by_id = {it["id"]: it for it in listed["items"]}
+                self.assertTrue(by_id[r1["id"]]["has_mask"])
+                self.assertFalse(by_id[r2["id"]]["has_mask"])
+
+                client = TestClient(app_mod.app, base_url="http://127.0.0.1:7870")
+                headers = {"Host": "127.0.0.1:7870", "Origin": "http://127.0.0.1:7870"}
+
+                bm_on = client.post(
+                    "/api/library/bookmark",
+                    json={"ids": [r1["id"], r2["id"]], "bookmarked": True},
+                    headers=headers,
+                )
+                self.assertEqual(bm_on.status_code, 200)
+                self.assertEqual(bm_on.json()["updated"], 2)
+                self.assertTrue(bm_on.json()["bookmarked"])
+                self.assertEqual(history.list_records()["bookmarked_count"], 2)
+
+                bm_off = client.post(
+                    "/api/library/bookmark",
+                    json={"ids": [r1["id"]], "bookmarked": False},
+                    headers=headers,
+                )
+                self.assertEqual(bm_off.status_code, 200)
+                self.assertEqual(bm_off.json()["updated"], 1)
+                self.assertEqual(history.list_records()["bookmarked_count"], 1)
+
+                for kind in ("ref2", "ref3"):
+                    rv = client.post(f"/api/library/{r1['id']}/reveal?kind={kind}", headers=headers)
+                    self.assertEqual(rv.status_code, 200, f"reveal failed for {kind}: {rv.text}")
+                    self.assertTrue(rv.json()["ok"])
+
+                # Download uses real file extension (PNG)
+                dl_png = client.get(f"/media/history/{r1['id']}/out?download=1&seq=7", headers=headers)
+                self.assertEqual(dl_png.status_code, 200)
+                self.assertEqual(dl_png.headers.get("content-disposition"), 'attachment; filename="noframe_gen7_out.png"')
+
+                # Download uses real file extension (WebP)
+                with mock.patch.object(config, "save_format", return_value="webp"):
+                    r_webp = history.log_generation("qwen", "webp test", {"seed": 33}, out_path=str(out_p))
+                dl_webp = client.get(f"/media/history/{r_webp['id']}/out?download=1&seq=9", headers=headers)
+                self.assertEqual(dl_webp.status_code, 200)
+                self.assertEqual(dl_webp.headers.get("content-disposition"), 'attachment; filename="noframe_gen9_out.webp"')
+                self.assertEqual(dl_webp.headers.get("content-type"), "image/webp")
+
 
 if __name__ == "__main__":
     unittest.main()

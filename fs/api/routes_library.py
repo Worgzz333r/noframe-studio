@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import mimetypes
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -21,6 +22,11 @@ router = APIRouter(tags=["library"])
 
 class LibraryDeleteBody(BaseModel):
     ids: list[str]
+
+
+class LibraryBatchBookmarkBody(BaseModel):
+    ids: list[str]
+    bookmarked: bool
 
 
 @router.get("/api/library")
@@ -73,6 +79,12 @@ def post_library_bookmark(gen_id: str):
     return res
 
 
+@router.post("/api/library/bookmark")
+def post_library_batch_bookmark(body: LibraryBatchBookmarkBody):
+    res = history.set_bookmarks(body.ids, body.bookmarked)
+    return {"ok": True, **res}
+
+
 @router.post("/api/library/{gen_id}/regenerate")
 def post_library_regenerate(gen_id: str):
     try:
@@ -104,7 +116,7 @@ def post_library_regenerate(gen_id: str):
 
 @router.post("/api/library/{gen_id}/reveal")
 def post_library_reveal(gen_id: str, kind: str = Query("out")):
-    if kind not in ("out", "raw", "ref", "mask"):
+    if kind not in ("out", "raw", "ref", "mask", "ref2", "ref3"):
         return JSONResponse({"error": "invalid_kind"}, status_code=400)
     path = history.resolve_media_path(gen_id, kind)
     if not path:
@@ -122,7 +134,12 @@ def post_library_delete(body: LibraryDeleteBody):
 
 
 @router.get("/media/history/{gen_id}/{kind}")
-def get_history_media(gen_id: str, kind: str):
+def get_history_media(
+    gen_id: str,
+    kind: str,
+    download: int = Query(0),
+    seq: int = Query(0, ge=0),
+):
     if kind not in ("out", "raw", "ref", "mask", "ref2", "ref3", "thumb"):
         return JSONResponse({"error": "invalid_kind"}, status_code=400)
     path = history.resolve_media_path(gen_id, kind)
@@ -135,6 +152,13 @@ def get_history_media(gen_id: str, kind: str):
     else:
         media_type = "application/octet-stream"
         headers = {"Cache-Control": "public, max-age=3600", "Content-Disposition": "attachment"}
+    if download:
+        ext = Path(path).suffix.lower()
+        if ext not in (".png", ".webp", ".jpg", ".jpeg"):
+            ext = ".webp" if raw_mime == "image/webp" else ".jpg" if raw_mime == "image/jpeg" else ".png"
+        base_name = f"noframe_gen{seq}_{kind}{ext}" if seq > 0 else f"noframe_{Path(path).stem}{ext}"
+        dl_name = re.sub(r"[^A-Za-z0-9_.-]", "_", base_name)
+        headers["Content-Disposition"] = f'attachment; filename="{dl_name}"'
     try:
         raw = Path(path).read_bytes()
     except OSError:

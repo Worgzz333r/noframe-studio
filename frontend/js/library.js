@@ -1,12 +1,19 @@
 /**
- * NoFrame Studio — Library tab (Gallery, Filters, Infinite Scroll, HUD Inspector, Compare Pick-2, Delete Modal).
+ * NoFrame Studio — Library tab (Gallery with date groups & Crop/Fit, Tabbed Inspector,
+ * 6-stage switcher, single-row actions + More menu, Select range & batch actions, Compare Pick-2).
  */
 import { apiFetch } from './api.js';
 import { closeAllDropdowns, esc, showToast, formatDuration, copyImageUrlToClipboard, lockPageScroll, unlockPageScroll } from './dom.js';
 import { state } from './state.js';
-import { openLightbox, openPairCompare, isViewerOpen, getViewerMode } from './viewer.js';
-import { sendImageToCanvas, sendMaskToCanvas, loadRecordInEditor } from './edit.js';
+import { openLightbox, openPairCompare, closeViewer, updateViewerDetail, isViewerOpen, getViewerMode, getViewerStage } from './viewer.js';
+import { sendImageToCanvas, sendMaskToCanvas, sendPromptToEditor, sendRef2ToEditor, loadRecordInEditor } from './edit.js';
 import { ensureComfyBackendOrPrompt } from './settings.js';
+import { STAGE_META, formatLibraryModelLabel, groupDateBucket, extractDetailSpecs } from './library_helpers.js';
+
+const STORAGE_COLS_KEY = 'fs_lib_cols';
+const STORAGE_VIEW_KEY = 'fs_lib_view';
+const STORAGE_FIT_KEY = 'fs_lib_fit';
+const STORAGE_PARAMS_KEY = 'fs_lib_params_open';
 
 let items = [];
 let totalFiltered = 0;
@@ -24,14 +31,18 @@ let filterLora = 'all';
 let filterQuery = '';
 let searchDebounceTimer = null;
 let gridCols = 4;
+let viewMode = 'grid'; // 'grid' | 'date' | 'list'
+let fitMode = 'crop'; // 'crop' | 'fit'
 
 let activeId = null;
 let activeDetail = null;
 let activeStage = 'out';
+let paramsOpen = false;
 let promptViewMode = 'final'; // 'final' | 'raw'
 
 let selectMode = false;
 const selectedIds = new Set();
+let lastSelectedAnchorId = null;
 
 let cmpPickMode = false;
 let cmpPickedIds = [];
@@ -67,34 +78,23 @@ function updateFilterUI() {
   if (countAllEl) countAllEl.textContent = String(totalAll);
   if (countFavEl) countFavEl.textContent = String(bookmarkedCount);
 
-  if (allBtn) {
-    allBtn.classList.toggle('is-active', !filterBookmarked);
-  }
-  if (favBtn) {
-    favBtn.classList.toggle('is-fav-active', filterBookmarked);
-  }
-  if (resetBtn) {
-    resetBtn.classList.toggle('is-hidden', !isAnyFilterActive());
-  }
+  if (allBtn) allBtn.classList.toggle('is-active', !filterBookmarked);
+  if (favBtn) favBtn.classList.toggle('is-fav-active', filterBookmarked);
+  if (resetBtn) resetBtn.classList.toggle('is-hidden', !isAnyFilterActive());
 
-  // Model dropdown
   const mMenu = document.getElementById('select-lib-model-menu');
   const mTxt = document.getElementById('selected-lib-model-text');
   if (mTxt) mTxt.textContent = filterModel === 'all' ? 'All models' : filterModel;
   if (mMenu) {
-    const opts = [
-      { v: 'all', l: 'All models' },
-      ...modelsList.map((m) => ({ v: m, l: m })),
-    ];
+    const opts = [{ v: 'all', l: 'All models' }, ...modelsList.map((m) => ({ v: m, l: m }))];
     mMenu.innerHTML = opts
       .map(
         (o) =>
-          `<div class="select-opt ${filterModel === o.v ? 'selected' : ''}" data-action="lib-filter-model" data-value="${esc(o.v)}">${esc(o.l)}</div>`
+          `<div class="select-opt ${filterModel === o.v ? 'selected' : ''}" data-action="lib-filter-model" data-value="${esc(o.v)}">${esc(o.l)}</div>`,
       )
       .join('');
   }
 
-  // LoRA dropdown
   const lMenu = document.getElementById('select-lib-lora-menu');
   const lTxt = document.getElementById('selected-lib-lora-text');
   if (lTxt) {
@@ -110,13 +110,13 @@ function updateFilterUI() {
     lMenu.innerHTML = opts
       .map(
         (o) =>
-          `<div class="select-opt ${filterLora === o.v ? 'selected' : ''}" data-action="lib-filter-lora" data-value="${esc(o.v)}">${esc(o.l)}</div>`
+          `<div class="select-opt ${filterLora === o.v ? 'selected' : ''}" data-action="lib-filter-lora" data-value="${esc(o.v)}">${esc(o.l)}</div>`,
       )
       .join('');
   }
 }
 
-function setGridDensity(cols) {
+function setGridDensity(cols, { persist = true } = {}) {
   const nextCols = [4, 6, 8].includes(Number(cols)) ? Number(cols) : 4;
   const changed = nextCols !== gridCols;
   gridCols = nextCols;
@@ -131,11 +131,85 @@ function setGridDensity(cols) {
     }
   }
   for (const c of [4, 6, 8]) {
-    const btn = document.getElementById(`grid-btn-${c}`);
-    if (!btn) continue;
-    btn.classList.toggle('active', c === gridCols);
+    document.getElementById(`grid-btn-${c}`)?.classList.toggle('active', c === gridCols);
+  }
+  if (persist) {
+    try {
+      localStorage.setItem(STORAGE_COLS_KEY, String(gridCols));
+    } catch {
+      /* ignore */
+    }
   }
   if (changed) maybeLoadMoreIfUnderfilled();
+}
+
+function setViewMode(mode, { persist = true, rerender = true } = {}) {
+  const next = mode === 'date' || mode === 'list' ? mode : 'grid';
+  const changed = next !== viewMode;
+  viewMode = next;
+  const grid = document.getElementById('lib-gallery-grid');
+  if (grid) {
+    grid.classList.toggle('is-list-mode', viewMode === 'list');
+    if (changed && rerender) {
+      grid.classList.remove('lib-fade-in');
+      void grid.offsetWidth;
+      grid.classList.add('lib-fade-in');
+    }
+  }
+  for (const m of ['grid', 'date', 'list']) {
+    document.getElementById(`lib-view-${m}`)?.classList.toggle('active', m === viewMode);
+  }
+  const isList = viewMode === 'list';
+  document.getElementById('lib-density-bar')?.classList.toggle('is-disabled', isList);
+  document.querySelector('.fs-lib-cols-label')?.classList.toggle('is-disabled', isList);
+  for (const c of [4, 6, 8]) {
+    const btn = document.getElementById(`grid-btn-${c}`);
+    if (btn) btn.disabled = isList;
+  }
+  if (persist) {
+    try {
+      localStorage.setItem(STORAGE_VIEW_KEY, viewMode);
+    } catch {
+      /* ignore */
+    }
+  }
+  if (rerender && changed) {
+    renderGalleryGrid();
+  }
+}
+
+function setFitMode(mode, { persist = true } = {}) {
+  const next = mode === 'fit' ? 'fit' : 'crop';
+  fitMode = next;
+  const grid = document.getElementById('lib-gallery-grid');
+  if (grid) grid.classList.toggle('is-fit-mode', fitMode === 'fit');
+  document.getElementById('lib-fit-crop')?.classList.toggle('active', fitMode === 'crop');
+  document.getElementById('lib-fit-fit')?.classList.toggle('active', fitMode === 'fit');
+  if (persist) {
+    try {
+      localStorage.setItem(STORAGE_FIT_KEY, fitMode);
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
+function setParamsOpen(open, { persist = true } = {}) {
+  paramsOpen = Boolean(open);
+  const isOpen = paramsOpen && Boolean(activeDetail);
+  const box = document.getElementById('hist-params-detailed');
+  const drawer = document.getElementById('hud-drawer');
+  const chev = document.getElementById('hud-chevron');
+  if (drawer) drawer.classList.toggle('is-collapsed', !isOpen);
+  if (box) box.classList.toggle('open', isOpen);
+  if (chev) chev.style.transform = isOpen ? 'rotate(180deg)' : '';
+  if (persist) {
+    try {
+      localStorage.setItem(STORAGE_PARAMS_KEY, paramsOpen ? '1' : '0');
+    } catch {
+      /* ignore */
+    }
+  }
 }
 
 function maybeLoadMoreIfUnderfilled() {
@@ -148,6 +222,15 @@ function maybeLoadMoreIfUnderfilled() {
   });
 }
 
+function areAllSelectedBookmarked() {
+  if (!selectedIds.size) return false;
+  for (const id of selectedIds) {
+    const it = items.find((x) => x.id === id);
+    if (!it || !it.bookmarked) return false;
+  }
+  return true;
+}
+
 function updateModeButtons() {
   const grid = document.getElementById('lib-gallery-grid');
   if (grid) {
@@ -155,12 +238,42 @@ function updateModeButtons() {
     grid.classList.toggle('is-cmp-pick-mode', cmpPickMode);
   }
 
+  document.getElementById('lib-footer-normal')?.classList.toggle('hidden', selectMode);
+  document.getElementById('lib-footer-select')?.classList.toggle('hidden', !selectMode);
+
+  const count = selectedIds.size;
   const selTxt = document.getElementById('btn-lib-select-text');
-  if (selTxt) selTxt.textContent = selectMode ? `Done (${selectedIds.size})` : 'Select';
+  if (selTxt) selTxt.textContent = selectMode ? `Done (${count})` : 'Select';
 
   const delTxt = document.getElementById('btn-batch-delete-text');
-  if (delTxt) {
-    delTxt.textContent = selectMode && selectedIds.size > 0 ? `Delete (${selectedIds.size})` : 'Delete';
+  if (delTxt) delTxt.textContent = selectMode && count > 0 ? `Delete (${count})` : 'Delete';
+
+  const selBmBtn = document.getElementById('btn-lib-sel-bookmark');
+  if (selBmBtn) {
+    const allBm = areAllSelectedBookmarked();
+    selBmBtn.disabled = count === 0;
+    selBmBtn.textContent = allBm && count > 0 ? `Unbookmark (${count})` : `Bookmark (${count})`;
+  }
+  const selDelBtn = document.getElementById('btn-lib-sel-delete');
+  if (selDelBtn) {
+    selDelBtn.disabled = count === 0;
+    selDelBtn.textContent = `Delete (${count})`;
+  }
+  const selAllBtn = document.getElementById('btn-lib-sel-all');
+  if (selAllBtn) {
+    selAllBtn.title =
+      items.length < totalFiltered
+        ? `Select all loaded (${items.length} of ${totalFiltered})`
+        : `Select all (${items.length})`;
+  }
+
+  const cmpBtn = document.getElementById('btn-lib-cmp2');
+  const cmpTxt = document.getElementById('btn-lib-cmp2-text');
+  if (cmpBtn) cmpBtn.classList.toggle('is-active', cmpPickMode);
+  if (cmpTxt) {
+    if (!cmpPickMode) cmpTxt.textContent = 'Compare (Pick 2)';
+    else if (cmpPickedIds.length >= 2) cmpTxt.textContent = 'Opening…';
+    else cmpTxt.textContent = `Cancel Pick (${cmpPickedIds.length}/2)`;
   }
 
   const hintBar = document.getElementById('lib-cmp-hint-bar');
@@ -200,6 +313,9 @@ function renderCardHTML(it) {
     .filter(Boolean)
     .join(' ');
 
+  const tag = it.has_mask ? 'Mask' : !it.has_ref ? 'T2I' : '';
+  const tagHtml = tag ? `<span class="lib-card-tag">${esc(tag)}</span>` : '';
+
   return `
     <div class="${cls}" data-action="lib-card-click" data-id="${esc(it.id)}">
       <button type="button" data-action="lib-card-fav" data-id="${esc(it.id)}" class="lib-fav-btn" title="Toggle bookmark">
@@ -207,7 +323,58 @@ function renderCardHTML(it) {
         <svg class="ico-bm-filled w-3 h-3 pointer-events-none" viewBox="0 0 24 24" fill="currentColor"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path></svg>
       </button>
       <img src="${esc(it.thumb_url)}" loading="lazy" decoding="async" alt="GEN #${esc(it.seq)}" class="w-full h-full object-cover">
+      <div class="lib-card-meta" aria-hidden="true">
+        <span class="lib-card-seq">#${esc(it.seq)}</span>
+        ${tagHtml}
+      </div>
       <span class="lib-check" aria-hidden="true">${checkContent}</span>
+    </div>
+  `;
+}
+
+function formatShortTs(ts) {
+  const m = String(ts || '').trim().match(/^\d{4}-(\d{2}-\d{2})\s+(\d{2}:\d{2})/);
+  return m ? `${m[1]} ${m[2]}` : String(ts || '');
+}
+
+function renderListRowHTML(it) {
+  const isActive = it.id === activeId;
+  const isSelected = selectedIds.has(it.id);
+  const pickIdx = cmpPickedIds.indexOf(it.id);
+  const checkContent = pickIdx === 0 ? 'A' : pickIdx === 1 ? 'B' : CHECK_ICON_SVG;
+  const cls = [
+    'lib-card lib-list-row group cursor-pointer transition-all',
+    isActive ? 'active' : '',
+    it.bookmarked ? 'is-fav' : '',
+    isSelected ? 'is-selected' : '',
+    pickIdx === 0 ? 'cmp-pick-a' : pickIdx === 1 ? 'cmp-pick-b' : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+  const tag = it.has_mask ? 'Mask' : !it.has_ref ? 'T2I' : '';
+  const tagHtml = tag ? `<span class="lib-list-tag">${esc(tag)}</span>` : '';
+  const promptText = String(it.prompt_raw || '').trim() || '(No prompt)';
+  const modelLabel = formatLibraryModelLabel(it.model);
+
+  return `
+    <div class="${cls}" data-action="lib-card-click" data-id="${esc(it.id)}">
+      <div class="lib-list-thumb">
+        <img src="${esc(it.thumb_url)}" loading="lazy" decoding="async" alt="GEN #${esc(it.seq)}">
+        <span class="lib-check" aria-hidden="true">${checkContent}</span>
+      </div>
+      <div class="lib-list-body">
+        <div class="lib-list-top">
+          <span class="lib-list-seq">#${esc(it.seq)}</span>
+          <span class="lib-list-time">${esc(formatShortTs(it.ts))}</span>
+          <span class="lib-list-model" title="${esc(it.model || '')}">${esc(modelLabel)}</span>
+          ${tagHtml}
+        </div>
+        <div class="lib-list-prompt">${esc(promptText)}</div>
+      </div>
+      <button type="button" data-action="lib-card-fav" data-id="${esc(it.id)}" class="lib-fav-btn lib-list-fav" title="Toggle bookmark">
+        <svg class="ico-bm-outline w-3 h-3 pointer-events-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path></svg>
+        <svg class="ico-bm-filled w-3 h-3 pointer-events-none" viewBox="0 0 24 24" fill="currentColor"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path></svg>
+      </button>
     </div>
   `;
 }
@@ -220,8 +387,7 @@ function renderGalleryGrid() {
   const sentinel = document.getElementById('lib-scroll-sentinel');
   if (!grid) return;
 
-  // Remove old cards only (preserve empty state & sentinel)
-  grid.querySelectorAll('.lib-card').forEach((n) => n.remove());
+  grid.querySelectorAll('.lib-card, .lib-date-sep').forEach((n) => n.remove());
 
   if (items.length === 0) {
     if (emptyEl) {
@@ -247,7 +413,37 @@ function renderGalleryGrid() {
       emptyEl.classList.add('hidden');
       emptyEl.style.display = 'none';
     }
-    const frag = document.createRange().createContextualFragment(items.map(renderCardHTML).join(''));
+    let html = '';
+    if (viewMode === 'list') {
+      html = items.map(renderListRowHTML).join('');
+    } else if (viewMode === 'grid') {
+      html = items.map(renderCardHTML).join('');
+    } else {
+      const groups = [];
+      const now = new Date();
+      for (const it of items) {
+        const bucket = groupDateBucket(it.ts, now);
+        const last = groups[groups.length - 1];
+        if (!last || last.key !== bucket.key) {
+          groups.push({ key: bucket.key, label: bucket.label, cards: [it] });
+        } else {
+          last.cards.push(it);
+        }
+      }
+      const hasMore = items.length < totalFiltered;
+      html = groups
+        .map((g, idx) => {
+          const isPartialLast = hasMore && idx === groups.length - 1;
+          const countLabel = isPartialLast ? `${g.cards.length}+` : String(g.cards.length);
+          const countTitle = isPartialLast ? ' title="Showing loaded items — scroll down to load more"' : '';
+          return (
+            `<div class="lib-date-sep" data-date-key="${esc(g.key)}"><span class="lib-date-sep-label">${esc(g.label)}</span><span class="lib-date-sep-line"></span><span class="lib-date-sep-count"${countTitle}>${countLabel}</span></div>` +
+            g.cards.map(renderCardHTML).join('')
+          );
+        })
+        .join('');
+    }
+    const frag = document.createRange().createContextualFragment(html);
     grid.insertBefore(frag, emptyEl || sentinel);
 
     const allLoaded = items.length >= totalFiltered;
@@ -288,7 +484,10 @@ function syncCardSelectionStates() {
 function setInspectorButtonsDisabled(disabled, detail = null) {
   const urls = detail?.urls || {};
   const canCompare = Boolean(urls.ref || urls.raw);
-  document.querySelectorAll('#page-library .fs-hist-actions button').forEach((btn) => {
+  const hasPrompt = Boolean((detail?.prompt || detail?.prompt_raw || '').trim());
+  const activeUrl = urls[activeStage] || urls.out || null;
+
+  document.querySelectorAll('#page-library .fs-hist-actions button, #hist-download-btn').forEach((btn) => {
     const act = btn.dataset.action;
     if (disabled) {
       btn.disabled = true;
@@ -298,14 +497,14 @@ function setInspectorButtonsDisabled(disabled, detail = null) {
       btn.disabled = !canCompare;
     } else if (act === 'lib-send-mask') {
       btn.disabled = !urls.mask;
+    } else if (act === 'lib-send-prompt') {
+      btn.disabled = !hasPrompt;
+    } else if (act === 'lib-send-ref2' || act === 'lib-download') {
+      btn.disabled = !activeUrl;
     } else {
       btn.disabled = false;
     }
   });
-}
-
-function formatLibraryModelLabel(raw) {
-  return String(raw || 'uc_int8').replace(/\.(safetensors|gguf|ckpt)$/i, '');
 }
 
 function renderInspector(detail) {
@@ -316,7 +515,11 @@ function renderInspector(detail) {
   const genEl = document.getElementById('hist-meta-gen');
   const favBtn = document.getElementById('hist-fav-toggle-btn');
   const copyImgBtn = document.getElementById('hist-copy-img-btn');
+  const dlBtn = document.getElementById('hist-download-btn');
   const revealBtn = document.getElementById('hist-reveal-btn');
+  const stageWrap = document.getElementById('hist-side-container');
+  const stageCol = document.getElementById('hist-stage-col');
+  const hudBox = document.getElementById('hist-params-detailed');
 
   if (!detail) {
     activeId = null;
@@ -328,22 +531,24 @@ function renderInspector(detail) {
     if (genEl) genEl.textContent = '—';
     if (favBtn) favBtn.disabled = true;
     if (copyImgBtn) copyImgBtn.disabled = true;
+    if (dlBtn) {
+      dlBtn.disabled = true;
+      dlBtn.title = 'Download active stage file';
+    }
     if (revealBtn) revealBtn.disabled = true;
     const hero = document.getElementById('hist-hero-img');
     if (hero) hero.removeAttribute('src');
-    for (const [figId, imgId] of [
-      ['hist-fig-out', 'hist-thumb-out'],
-      ['hist-fig-raw', 'hist-thumb-raw'],
-      ['hist-fig-ref', 'hist-thumb-ref'],
-    ]) {
-      const fig = document.getElementById(figId);
-      const img = document.getElementById(imgId);
+    if (stageWrap) stageWrap.classList.remove('has-stages');
+    if (stageCol) stageCol.classList.add('hidden');
+    const stRef2 = document.getElementById('lib-send-ref2-stage');
+    if (stRef2) stRef2.textContent = 'Result';
+    for (const s of STAGE_META) {
+      const fig = document.getElementById(`hist-fig-${s.key}`);
       if (fig) fig.style.display = 'none';
-      if (img) img.removeAttribute('src');
     }
-    const hudBox = document.getElementById('hist-params-detailed');
     if (hudBox) {
-      hudBox.innerHTML = `<div class="hud-strip justify-between text-[var(--fs-mut)]"><span>No generation selected</span></div>`;
+      hudBox.classList.remove('open');
+      hudBox.innerHTML = `<div class="hud-strip justify-between text-[var(--fs-mut)]"><span>No generation selected</span></div><div id="hud-drawer" class="is-collapsed overflow-y-auto p-3 pr-2 text-xs font-mono text-[var(--fs-mut)] space-y-2 select-text"></div>`;
     }
     const promptTxt = document.getElementById('hist-prompt-text');
     if (promptTxt) promptTxt.value = '';
@@ -353,15 +558,14 @@ function renderInspector(detail) {
 
   if (favBtn) favBtn.disabled = false;
   if (copyImgBtn) copyImgBtn.disabled = false;
+  if (dlBtn) dlBtn.disabled = false;
   if (revealBtn) revealBtn.disabled = false;
-  setInspectorButtonsDisabled(false, detail);
 
-  const p = detail.params || {};
+  const specs = extractDetailSpecs(detail);
   if (timeEl) timeEl.textContent = detail.ts || '—';
   if (modelEl) {
-    const rawModel = p.model || 'uc_int8';
-    modelEl.textContent = formatLibraryModelLabel(rawModel);
-    modelEl.title = rawModel;
+    modelEl.textContent = formatLibraryModelLabel(specs.rawModel);
+    modelEl.title = specs.rawModel;
   }
   if (genEl) genEl.textContent = `GEN #${detail.seq || '—'}`;
 
@@ -372,165 +576,105 @@ function renderInspector(detail) {
     favBtn.querySelector('.ico-bm-filled')?.classList.toggle('hidden', !bm);
   }
 
-  // Stage thumbnails
+  // Full 6-stage floating pill (hide when only Result exists)
   const urls = detail.urls || {};
-  const setThumb = (figId, imgId, url) => {
-    const fig = document.getElementById(figId);
-    const img = document.getElementById(imgId);
-    if (fig) fig.style.display = url ? 'block' : 'none';
-    if (img) {
-      if (url) img.src = url;
-      else img.removeAttribute('src');
-    }
-  };
-  setThumb('hist-fig-out', 'hist-thumb-out', urls.out);
-  setThumb('hist-fig-raw', 'hist-thumb-raw', urls.raw);
-  setThumb('hist-fig-ref', 'hist-thumb-ref', urls.ref);
+  let availableCount = 0;
+  for (const s of STAGE_META) {
+    const url = urls[s.key];
+    if (url) availableCount += 1;
+    const fig = document.getElementById(`hist-fig-${s.key}`);
+    if (fig) fig.style.display = url ? '' : 'none';
+  }
+  const hasMultipleStages = availableCount > 1;
+  if (stageCol) stageCol.classList.toggle('hidden', !hasMultipleStages);
+  if (stageWrap) stageWrap.classList.toggle('has-stages', hasMultipleStages);
 
   if (!urls[activeStage]) activeStage = 'out';
   setActiveStage(activeStage);
+  setInspectorButtonsDisabled(false, detail);
 
-  // HUD Spec Strip & Drawer
-  const hudBox = document.getElementById('hist-params-detailed');
+  // HUD Spec Strip & Accordion Drawer
   if (hudBox) {
-    const seed = p.seed ?? '—';
-    const steps = p.steps ?? '—';
-    const cfgNum = p.cfg != null ? Number(p.cfg) : 1.0;
-    const cfgStr = Number.isFinite(cfgNum) ? cfgNum.toFixed(1) : '1.0';
-    const hasCustomCfg = Number.isFinite(cfgNum) && cfgNum > 1.0 + 1e-6;
-    const den = p.denoise != null ? Number(p.denoise).toFixed(2) : '—';
-    const genTimeNum = p.generation_time_s != null ? Number(p.generation_time_s) : null;
-    const hasGenTime = genTimeNum != null && Number.isFinite(genTimeNum) && genTimeNum > 0;
-    const loraShort = p.lora ? String(p.lora).replace(/\.safetensors$/i, '') : 'None';
-    const loraStr = p.lora && p.lora_strength != null ? `${loraShort} (${p.lora_strength})` : loraShort;
-    const upsc = p.upscale
-      ? p.upscale_method === 'ultrasharp'
-        ? '4x-UltraSharp'
-        : p.upscale_method === 'lanczos'
-          ? 'Lanczos'
-          : p.upscale_method || 'Lanczos'
-      : 'Off';
-    const resStr = detail.width && detail.height ? `${detail.width} × ${detail.height} px` : '—';
-
-    const RES_PRESET_LABELS = {
-      '768': 'Fast (0.6 MP)',
-      '1024': 'Balanced (1.0 MP)',
-      auto: 'Balanced (1.0 MP)',
-      '1280': 'High Detail (1.6 MP)',
-      '1536': 'Ultra Detail (2.4 MP)',
-      original: 'Original (≤2048)',
-    };
-    const resKey = p.resolution != null ? String(p.resolution).trim().toLowerCase() : '';
-    const resLabel = resKey ? (RES_PRESET_LABELS[resKey] || `${p.resolution}px`) : '';
-    const targetPresetParts = [];
-    if (resLabel) targetPresetParts.push(resLabel);
-    if (p.max_side != null && Number(p.max_side) > 0) targetPresetParts.push(`max ${p.max_side}px`);
-    const targetPresetStr = targetPresetParts.length ? targetPresetParts.join(' · ') : '—';
-
-    let enhanceStr = '—';
-    if (p.enhance === false) {
-      enhanceStr = 'Off';
-    } else if (p.enhance === true) {
-      const m = String(p.enhancer_mode || 'balanced').trim();
-      enhanceStr = m ? m.charAt(0).toUpperCase() + m.slice(1).toLowerCase() : 'Balanced';
-    }
-
-    const hasMask = Boolean(detail.has_mask || p.mask);
-    const maskStr = hasMask
-      ? `Yes · ${p.mask_crop ? 'Mask crop' : 'Full frame'}${
-          p.feathering != null ? ` · feather ${Number(p.feathering).toFixed(1).replace(/\.0$/, '')}%` : ''
-        }`
-      : 'None';
-
+    const p = detail.params || {};
     const regenHtml =
       detail.source_gen_id && detail.source_gen_seq
-        ? `<div class="flex justify-between items-start gap-2"><span class="shrink-0">Regenerated From:</span> <button type="button" data-action="lib-jump-gen" data-id="${esc(detail.source_gen_id)}" class="text-[var(--fs-acc)] hover:underline cursor-pointer text-right">GEN #${esc(detail.source_gen_seq)}</button></div>`
+        ? `<div class="flex justify-between items-start gap-2"><span class="shrink-0">Regenerated From:</span> <button type="button" data-action="lib-jump-gen" data-id="${esc(detail.source_gen_id)}" class="fs-hud-acc hover:underline cursor-pointer text-right">GEN #${esc(detail.source_gen_seq)}</button></div>`
         : '';
 
-    const pillsArr = Array.isArray(detail.pill_labels)
-      ? detail.pill_labels
-      : Array.isArray(p.pill_ids)
-        ? p.pill_ids
-        : Array.isArray(p.pills)
-          ? p.pills
-          : [];
-    const sliderItems = Array.isArray(detail.slider_items)
-      ? detail.slider_items
-      : Object.entries(p.sliders && typeof p.sliders === 'object' ? p.sliders : {}).map(([k, v]) => ({
-          label: k,
-          value: v,
-        }));
-
-    const pillsHtml = pillsArr.length
+    const pillsHtml = specs.pillsArr.length
       ? `
         <div class="pt-2 border-t border-[var(--fs-line-0)]">
           <div class="flex items-center justify-between text-[11px] font-semibold text-[var(--fs-text-hi)] mb-1.5">
             <span>Applied Prompt Pills</span>
-            <span class="text-[10px] text-[var(--fs-mut)]">${pillsArr.length} active</span>
+            <span class="text-[10px] text-[var(--fs-mut)]">${specs.pillsArr.length} active</span>
           </div>
           <div class="flex flex-wrap gap-1.5">
-            ${pillsArr.map((x) => `<span class="fs-hud-chip text-[var(--fs-acc)]">${esc(x)}</span>`).join('')}
+            ${specs.pillsArr.map((x) => `<span class="fs-hud-chip fs-hud-acc">${esc(x)}</span>`).join('')}
           </div>
         </div>`
       : '';
 
-    const slidersHtml = sliderItems.length
+    const slidersHtml = specs.sliderItems.length
       ? `
         <div class="pt-2 border-t border-[var(--fs-line-0)]">
           <div class="flex items-center justify-between text-[11px] font-semibold text-[var(--fs-text-hi)] mb-1.5">
             <span>Applied Sliders</span>
-            <span class="text-[10px] text-[var(--fs-mut)]">${sliderItems.length} tuned</span>
+            <span class="text-[10px] text-[var(--fs-mut)]">${specs.sliderItems.length} tuned</span>
           </div>
           <div class="flex flex-wrap gap-1.5">
-            ${sliderItems
+            ${specs.sliderItems
               .map(
                 (sl) => `
               <span class="fs-hud-chip flex items-center gap-1.5">
-                <span class="text-[var(--fs-mut)]">${esc(sl.label)}:</span>
-                <span class="font-bold text-[var(--fs-acc)] font-mono">${esc(sl.value)}</span>
-              </span>`
+                <span class="text-[var(--fs-text)]">${esc(sl.label)}:</span>
+                <span class="fs-hud-acc font-bold">${esc(sl.value)}</span>
+              </span>`,
               )
               .join('')}
           </div>
         </div>`
       : '';
 
-    const prevDrawer = hudBox.querySelector('#hud-drawer');
-    const wasOpen = Boolean(prevDrawer && !prevDrawer.classList.contains('is-collapsed'));
-    hudBox.classList.toggle('open', wasOpen);
+    const timePart =
+      specs.genTimeNum != null
+        ? `<span class="hud-sep"></span><span class="text-[var(--fs-text-hi)] font-medium shrink-0">${esc(formatDuration(specs.genTimeNum))}</span>`
+        : '';
+
     hudBox.innerHTML = `
       <div class="hud-strip justify-between cursor-pointer" data-action="lib-toggle-hud">
-        <button type="button" data-action="lib-copy-seed" data-seed="${esc(seed)}" class="hud-seed-btn flex items-center gap-1 cursor-pointer group shrink-0" title="Click to copy seed">
+        <button type="button" data-action="lib-copy-seed" data-seed="${esc(specs.seed)}" class="hud-seed-btn flex items-center gap-1 cursor-pointer group shrink-0" title="Click to copy seed">
           <span class="text-[var(--fs-mut)] text-[9.5px] pointer-events-none select-none">SEED</span>
-          <span class="font-bold text-[var(--fs-acc)] fs-hud-seed-val group-hover:underline underline-offset-2 transition-colors">${esc(seed)}</span>
+          <span class="font-bold fs-hud-seed-val group-hover:underline underline-offset-2 transition-colors">${esc(specs.seed)}</span>
         </button>
         <span class="hud-sep"></span>
         <div class="flex items-center gap-0.5 text-[var(--fs-text-hi)] shrink-0">
-          <span class="font-bold">${esc(steps)}</span><span class="text-[var(--fs-mut)] text-[9.5px]">st</span>
+          <span class="font-bold">${esc(specs.steps)}</span><span class="text-[var(--fs-mut)] text-[9.5px]">st</span>
           <span class="text-[var(--fs-mut)] mx-0.5">·</span>
-          <span class="font-bold">${esc(den)}</span><span class="text-[var(--fs-mut)] text-[9.5px]">den</span>
+          <span class="font-bold">${esc(specs.denoise)}</span><span class="text-[var(--fs-mut)] text-[9.5px]">den</span>
           <span class="text-[var(--fs-mut)] mx-0.5">·</span>
-          <span class="font-bold ${hasCustomCfg ? 'text-[var(--fs-acc)]' : ''}">${esc(cfgStr)}</span><span class="text-[var(--fs-mut)] text-[9.5px]">cfg</span>
+          <span class="font-bold ${specs.hasCustomCfg ? 'fs-hud-acc' : ''}">${esc(specs.cfg)}</span><span class="text-[var(--fs-mut)] text-[9.5px]">cfg</span>
         </div>
-        ${hasGenTime ? `<span class="hud-sep"></span><span class="text-[var(--fs-text-hi)] font-medium shrink-0">${esc(formatDuration(genTimeNum))}</span>` : ''}
+        ${timePart}
         <span class="hud-sep"></span>
-        <svg id="hud-chevron" class="w-3.5 h-3.5 hud-chevron flex-none ml-auto text-[var(--fs-mut)] pointer-events-none transition-transform" style="${wasOpen ? 'transform:rotate(180deg)' : ''}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
+        <svg id="hud-chevron" class="w-3.5 h-3.5 hud-chevron flex-none ml-auto text-[var(--fs-mut)] pointer-events-none transition-transform" style="${paramsOpen ? 'transform:rotate(180deg)' : ''}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
       </div>
-      <div id="hud-drawer" class="${wasOpen ? '' : 'is-collapsed'} overflow-y-auto p-3 pr-2 text-xs font-mono text-[var(--fs-mut)] space-y-2 select-text">
+      <div id="hud-drawer" class="${paramsOpen ? '' : 'is-collapsed'} overflow-y-auto p-3 pr-2 text-xs font-mono text-[var(--fs-mut)] space-y-2 select-text">
         <div class="space-y-1.5">
-          <div class="flex justify-between items-start gap-2"><span class="shrink-0">Output Size:</span> <span class="${resStr === '—' ? 'fs-hud-v-mut' : 'fs-hud-v'}">${esc(resStr)}</span></div>
-          <div class="flex justify-between items-start gap-2"><span class="shrink-0">Target Preset:</span> <span class="${targetPresetStr === '—' ? 'fs-hud-v-mut' : 'fs-hud-v'}">${esc(targetPresetStr)}</span></div>
-          <div class="flex justify-between items-start gap-2"><span class="shrink-0">Upscaler:</span> <span class="${p.upscale ? 'fs-hud-v' : 'fs-hud-v-mut'}">${esc(upsc)}</span></div>
-          <div class="flex justify-between items-start gap-2"><span class="shrink-0">LoRA:</span> <span class="${p.lora ? 'fs-hud-v-acc break-all' : 'fs-hud-v-mut'}">${esc(loraStr)}</span></div>
-          <div class="flex justify-between items-start gap-2"><span class="shrink-0">Prompt Enhance:</span> <span class="${enhanceStr === '—' || enhanceStr === 'Off' ? 'fs-hud-v-mut' : 'fs-hud-v'}">${esc(enhanceStr)}</span></div>
-          <div class="flex justify-between items-start gap-2"><span class="shrink-0">Inpaint Mask:</span> <span class="${hasMask ? 'fs-hud-v' : 'fs-hud-v-mut'}">${esc(maskStr)}</span></div>
-          <div class="flex justify-between items-start gap-2"><span class="shrink-0">Extra Refs:</span> <span class="${detail.refs_count ? 'fs-hud-v' : 'fs-hud-v-mut'}">${detail.refs_count || 0}</span></div>
+          <div class="flex justify-between items-start gap-2"><span class="shrink-0">Output Size:</span> <span class="${specs.outputSizeStr === '—' ? 'fs-hud-v-mut' : 'fs-hud-v'}">${esc(specs.outputSizeStr)}</span></div>
+          <div class="flex justify-between items-start gap-2"><span class="shrink-0">Target Preset:</span> <span class="${specs.targetPresetStr === '—' ? 'fs-hud-v-mut' : 'fs-hud-v'}">${esc(specs.targetPresetStr)}</span></div>
+          <div class="flex justify-between items-start gap-2"><span class="shrink-0">Upscaler:</span> <span class="${p.upscale ? 'fs-hud-v' : 'fs-hud-v-mut'}">${esc(specs.upscalerStr)}</span></div>
+          <div class="flex justify-between items-start gap-2"><span class="shrink-0">LoRA:</span> <span class="${p.lora ? 'fs-hud-v-acc break-all' : 'fs-hud-v-mut'}">${esc(specs.loraStr)}</span></div>
+          <div class="flex justify-between items-start gap-2"><span class="shrink-0">Prompt Enhance:</span> <span class="${specs.enhanceStr === '—' || specs.enhanceStr === 'Off' ? 'fs-hud-v-mut' : 'fs-hud-v'}">${esc(specs.enhanceStr)}</span></div>
+          <div class="flex justify-between items-start gap-2"><span class="shrink-0">Inpaint Mask:</span> <span class="${specs.hasMask ? 'fs-hud-v' : 'fs-hud-v-mut'}">${esc(specs.maskStr)}</span></div>
+          <div class="flex justify-between items-start gap-2"><span class="shrink-0">Extra Refs:</span> <span class="${specs.refsCount ? 'fs-hud-v' : 'fs-hud-v-mut'}">${specs.refsCount}</span></div>
           ${regenHtml}
         </div>
         ${pillsHtml}
         ${slidersHtml}
       </div>
     `;
+    hudBox.classList.toggle('open', paramsOpen);
+    setParamsOpen(paramsOpen, { persist: false });
     if (detail.id !== prevDetailId) {
       hudBox.classList.remove('studio-anim-in');
       void hudBox.offsetWidth;
@@ -540,11 +684,11 @@ function renderInspector(detail) {
 
   renderPromptBox();
   if (detail.id !== prevDetailId) {
-    const txt = document.getElementById('hist-prompt-text');
-    if (txt) {
-      txt.classList.remove('studio-anim-in');
-      void txt.offsetWidth;
-      txt.classList.add('studio-anim-in');
+    const body = document.getElementById('hist-inspector-box');
+    if (body) {
+      body.classList.remove('studio-anim-in');
+      void body.offsetWidth;
+      body.classList.add('studio-anim-in');
     }
   }
 }
@@ -559,9 +703,16 @@ function setActiveStage(stage) {
     void hero.offsetWidth;
     hero.classList.add('hero-swap-anim');
   }
-  for (const s of ['out', 'raw', 'ref']) {
-    document.getElementById(`hist-fig-${s}`)?.classList.toggle('active', s === stage);
+  for (const s of STAGE_META) {
+    document.getElementById(`hist-fig-${s.key}`)?.classList.toggle('active', s.key === stage);
   }
+  const meta = STAGE_META.find((s) => s.key === stage) || STAGE_META[0];
+  const stRef2 = document.getElementById('lib-send-ref2-stage');
+  if (stRef2) stRef2.textContent = meta.shortLabel;
+  const dlBtn = document.getElementById('hist-download-btn');
+  if (dlBtn) dlBtn.title = `Download ${meta.shortLabel} file`;
+  const copyBtn = document.getElementById('hist-copy-img-btn');
+  if (copyBtn) copyBtn.title = `Copy ${meta.shortLabel} image to clipboard`;
 }
 
 function renderPromptBox() {
@@ -579,9 +730,59 @@ function renderPromptBox() {
   }
 }
 
+function getViewerCallbacks() {
+  return {
+    onNav: navigateDelta,
+    onToggleFav: () => {
+      if (activeId) toggleBookmarkById(activeId);
+    },
+    onDelete: () => {
+      if (activeId) openDeleteModal([activeId]);
+    },
+    onLoadEditor: () => {
+      if (activeDetail) loadRecordInEditor(activeDetail);
+    },
+    onCopyImg: (stage) => copyStageImage(stage),
+  };
+}
+
+async function copyStageImage(stage = activeStage) {
+  const url = activeDetail?.urls?.[stage] || activeDetail?.urls?.out;
+  if (!url) {
+    showToast('No image available to copy', 'warn', 2000);
+    return;
+  }
+  try {
+    await copyImageUrlToClipboard(url);
+    showToast('Image copied to clipboard', 'ok', 1800);
+  } catch (err) {
+    showToast(`Copy failed: ${err.message}`, 'err', 2600);
+  }
+}
+
+async function openPairCompareWithDetails(itemA, itemB) {
+  if (!itemA || !itemB) return;
+  const fetchDetail = async (item) => {
+    if (activeDetail && activeDetail.id === item.id) return activeDetail;
+    try {
+      return await apiFetch(`/api/library/${encodeURIComponent(item.id)}`);
+    } catch {
+      return null;
+    }
+  };
+  const [detailA, detailB] = await Promise.all([fetchDetail(itemA), fetchDetail(itemB)]);
+  openPairCompare(
+    detailA?.urls?.out || itemA.out_url,
+    `GEN #${itemA.seq}`,
+    detailB?.urls?.out || itemB.out_url,
+    `GEN #${itemB.seq}`,
+    { detailA, detailB },
+  );
+}
+
 let selectSeq = 0;
 
-async function selectRecord(genId, { skipViewerSync = false } = {}) {
+async function selectRecord(genId, { skipViewerSync = false, scrollIntoView = false } = {}) {
   if (!genId) {
     selectSeq++;
     activeId = null;
@@ -590,9 +791,18 @@ async function selectRecord(genId, { skipViewerSync = false } = {}) {
   }
   const mySeq = ++selectSeq;
   activeId = genId;
+  if (!selectMode) {
+    lastSelectedAnchorId = genId;
+  }
+  let activeCardEl = null;
   document.querySelectorAll('#lib-gallery-grid .lib-card').forEach((card) => {
-    card.classList.toggle('active', card.dataset.id === genId);
+    const isMatch = card.dataset.id === genId;
+    card.classList.toggle('active', isMatch);
+    if (isMatch) activeCardEl = card;
   });
+  if (scrollIntoView && activeCardEl) {
+    activeCardEl.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }
   try {
     const detail = await apiFetch(`/api/library/${encodeURIComponent(genId)}`);
     if (mySeq === selectSeq && activeId === genId) {
@@ -600,7 +810,8 @@ async function selectRecord(genId, { skipViewerSync = false } = {}) {
       if (!skipViewerSync && isViewerOpen()) {
         const keepMode =
           getViewerMode() === 'compare' && (detail?.urls?.ref || detail?.urls?.raw) ? 'compare' : 'view';
-        openLightbox(detail, 'out', keepMode, navigateDelta);
+        const keepStage = getViewerStage() || 'out';
+        openLightbox(detail, keepStage, keepMode, getViewerCallbacks());
       }
     }
   } catch (err) {
@@ -615,25 +826,72 @@ async function selectRecord(genId, { skipViewerSync = false } = {}) {
   }
 }
 
-function navigateDelta(delta) {
+function navigateDelta(delta, { scrollIntoView = false } = {}) {
   if (!items.length) return;
   const idx = items.findIndex((x) => x.id === activeId);
   const nextIdx = idx < 0 ? 0 : Math.max(0, Math.min(items.length - 1, idx + delta));
   if (items[nextIdx] && items[nextIdx].id !== activeId) {
-    selectRecord(items[nextIdx].id);
+    selectRecord(items[nextIdx].id, { scrollIntoView });
+  }
+}
+
+function navigateRow(dir) {
+  if (!items.length) return;
+  const cards = Array.from(document.querySelectorAll('#lib-gallery-grid .lib-card'));
+  if (!cards.length) {
+    navigateDelta(dir * gridCols, { scrollIntoView: true });
+    return;
+  }
+  const curIdx = cards.findIndex((c) => c.dataset.id === activeId);
+  if (curIdx < 0) {
+    selectRecord(cards[0].dataset.id, { scrollIntoView: true });
+    return;
+  }
+  const curRect = cards[curIdx].getBoundingClientRect();
+  if (!curRect.width || !curRect.height) {
+    navigateDelta(dir * gridCols, { scrollIntoView: true });
+    return;
+  }
+  const curCX = curRect.left + curRect.width / 2;
+  const curCY = curRect.top + curRect.height / 2;
+  const rowTol = Math.max(12, curRect.height * 0.45);
+
+  const candidates = [];
+  for (let i = 0; i < cards.length; i++) {
+    const r = cards[i].getBoundingClientRect();
+    const cy = r.top + r.height / 2;
+    const dy = dir > 0 ? cy - curCY : curCY - cy;
+    if (dy > rowTol) {
+      candidates.push({ card: cards[i], dy, dx: Math.abs(r.left + r.width / 2 - curCX) });
+    }
+  }
+  if (!candidates.length) return;
+  const minDy = Math.min(...candidates.map((c) => c.dy));
+  const rowBand = candidates.filter((c) => c.dy <= minDy + rowTol);
+  rowBand.sort((a, b) => a.dx - b.dx);
+  const targetId = rowBand[0].card.dataset.id;
+  if (targetId && targetId !== activeId) {
+    selectRecord(targetId, { scrollIntoView: true });
   }
 }
 
 let fetchSeq = 0;
 
-async function fetchLibraryPage(reset = false, { background = false } = {}) {
+async function fetchLibraryPage(
+  reset = false,
+  { background = false, preferredActiveId = null, preserveLoadedCount = false } = {},
+) {
   if (!reset && loadingPage) return;
   if (!reset && items.length >= totalFiltered && totalFiltered > 0) return;
 
   if (reset && !background) {
     selectedIds.clear();
     cmpPickedIds = [];
+    lastSelectedAnchorId = null;
   }
+
+  const gridElForScroll = document.getElementById('lib-gallery-grid');
+  const prevScrollTop = reset && preserveLoadedCount ? gridElForScroll?.scrollTop ?? 0 : 0;
 
   const mySeq = ++fetchSeq;
   loadingPage = true;
@@ -643,21 +901,24 @@ async function fetchLibraryPage(reset = false, { background = false } = {}) {
     spinEl.classList.add('flex');
   }
 
-  const offset = reset ? 0 : items.length;
-  const pageLimit = reset && background ? Math.min(200, Math.max(PAGE_SIZE, items.length)) : PAGE_SIZE;
-  const qs = new URLSearchParams({
-    offset: String(offset),
-    limit: String(pageLimit),
-    bookmarked: filterBookmarked ? '1' : '0',
-    model: filterModel,
-    lora: filterLora,
-  });
-  if (filterQuery.trim()) {
-    qs.set('q', filterQuery.trim());
-  }
+  const targetLimit =
+    reset && (background || preserveLoadedCount) ? Math.max(PAGE_SIZE, items.length) : PAGE_SIZE;
+  const buildQs = (offset, limit) => {
+    const qs = new URLSearchParams({
+      offset: String(offset),
+      limit: String(limit),
+      bookmarked: filterBookmarked ? '1' : '0',
+      model: filterModel,
+      lora: filterLora,
+    });
+    if (filterQuery.trim()) qs.set('q', filterQuery.trim());
+    return qs;
+  };
 
   try {
-    const res = await apiFetch(`/api/library?${qs.toString()}`);
+    const firstLimit = Math.min(200, targetLimit);
+    const firstOffset = reset ? 0 : items.length;
+    const res = await apiFetch(`/api/library?${buildQs(firstOffset, firstLimit).toString()}`);
     if (mySeq !== fetchSeq) return;
     totalFiltered = res.total || 0;
     totalAll = res.total_all || 0;
@@ -666,7 +927,19 @@ async function fetchLibraryPage(reset = false, { background = false } = {}) {
     lorasList = res.loras || [];
 
     if (reset) {
-      items = res.items || [];
+      const fetched = [...(res.items || [])];
+      while (fetched.length < totalFiltered && fetched.length < targetLimit) {
+        const chunkLimit = Math.min(200, targetLimit - fetched.length);
+        const nextRes = await apiFetch(`/api/library?${buildQs(fetched.length, chunkLimit).toString()}`);
+        if (mySeq !== fetchSeq) return;
+        const batch = nextRes.items || [];
+        if (!batch.length) break;
+        const seen = new Set(fetched.map((x) => x.id));
+        for (const it of batch) {
+          if (!seen.has(it.id)) fetched.push(it);
+        }
+      }
+      items = fetched;
     } else {
       const existing = new Set(items.map((x) => x.id));
       for (const it of res.items || []) {
@@ -679,6 +952,9 @@ async function fetchLibraryPage(reset = false, { background = false } = {}) {
     if (reset) {
       const grid = document.getElementById('lib-gallery-grid');
       if (grid) {
+        if (preserveLoadedCount) {
+          grid.scrollTop = prevScrollTop;
+        }
         grid.classList.remove('lib-fade-in');
         void grid.offsetWidth;
         grid.classList.add('lib-fade-in');
@@ -686,16 +962,23 @@ async function fetchLibraryPage(reset = false, { background = false } = {}) {
     }
 
     if (reset) {
-      if (!activeId || !items.some((x) => x.id === activeId)) {
+      const targetId =
+        preferredActiveId && items.some((x) => x.id === preferredActiveId)
+          ? preferredActiveId
+          : activeId && items.some((x) => x.id === activeId)
+            ? activeId
+            : null;
+      if (!targetId) {
         if (background && activeId) {
           /* keep current Inspector selection */
         } else if (items[0]) {
-          selectRecord(items[0].id, { skipViewerSync: background });
+          await selectRecord(items[0].id, { skipViewerSync: background, scrollIntoView: false });
         } else {
           renderInspector(null);
+          if (isViewerOpen()) closeViewer();
         }
       } else {
-        selectRecord(activeId, { skipViewerSync: background });
+        await selectRecord(targetId, { skipViewerSync: background, scrollIntoView: false });
       }
     }
   } catch (err) {
@@ -728,11 +1011,16 @@ async function toggleBookmarkById(genId) {
     }
 
     if (filterBookmarked && !nextBookmarked) {
+      const idx = items.findIndex((x) => x.id === genId);
+      const neighbor = items[idx + 1] || items[idx - 1] || null;
       items = items.filter((x) => x.id !== genId);
       totalFiltered = Math.max(0, totalFiltered - 1);
       if (activeId === genId) {
-        if (items[0]) selectRecord(items[0].id);
-        else renderInspector(null);
+        if (neighbor) await selectRecord(neighbor.id);
+        else {
+          renderInspector(null);
+          if (isViewerOpen()) closeViewer();
+        }
       }
       updateFilterUI();
       renderGalleryGrid();
@@ -740,15 +1028,61 @@ async function toggleBookmarkById(genId) {
       if (activeDetail && activeDetail.id === genId) {
         activeDetail.bookmarked = nextBookmarked;
         renderInspector(activeDetail);
+        if (isViewerOpen()) updateViewerDetail(activeDetail);
       }
       const card = document.querySelector(`#lib-gallery-grid .lib-card[data-id="${CSS.escape(genId)}"]`);
       if (card) card.classList.toggle('is-fav', nextBookmarked);
       updateFilterUI();
+      updateModeButtons();
     }
   } catch (err) {
     showToast(`Bookmark failed: ${err.message}`, 'err', 3000);
   } finally {
     bookmarkInFlight.delete(genId);
+  }
+}
+
+async function batchBookmarkSelected() {
+  const ids = Array.from(selectedIds);
+  if (!ids.length) return;
+  const targetState = !areAllSelectedBookmarked();
+  try {
+    await apiFetch('/api/library/bookmark', {
+      method: 'POST',
+      json: { ids, bookmarked: targetState },
+    });
+    let delta = 0;
+    const idSet = new Set(ids);
+    for (const it of items) {
+      if (idSet.has(it.id) && Boolean(it.bookmarked) !== targetState) {
+        it.bookmarked = targetState;
+        delta += targetState ? 1 : -1;
+      }
+    }
+    bookmarkedCount = Math.max(0, bookmarkedCount + delta);
+    if (activeDetail && idSet.has(activeDetail.id)) {
+      activeDetail.bookmarked = targetState;
+      renderInspector(activeDetail);
+      if (isViewerOpen()) updateViewerDetail(activeDetail);
+    }
+    if (filterBookmarked && !targetState) {
+      items = items.filter((x) => !idSet.has(x.id));
+      totalFiltered = Math.max(0, totalFiltered - ids.length);
+      selectedIds.clear();
+      if (!items.some((x) => x.id === activeId)) {
+        if (items[0]) await selectRecord(items[0].id);
+        else renderInspector(null);
+      }
+    }
+    updateFilterUI();
+    renderGalleryGrid();
+    showToast(
+      targetState ? `Bookmarked ${ids.length} generation(s)` : `Removed bookmark from ${ids.length} generation(s)`,
+      'ok',
+      2200,
+    );
+  } catch (err) {
+    showToast(`Bookmark update failed: ${err.message}`, 'err', 3200);
   }
 }
 
@@ -791,15 +1125,61 @@ function closeDeleteModal() {
 async function confirmDelete() {
   if (!pendingDeleteIds.length) return;
   const ids = [...pendingDeleteIds];
+  const idSet = new Set(ids);
+  const viewerWasOpen = isViewerOpen();
+  let preferredNeighborId = null;
+
+  if (activeId && idSet.has(activeId)) {
+    const idx = items.findIndex((x) => x.id === activeId);
+    if (idx >= 0) {
+      for (let i = idx + 1; i < items.length; i++) {
+        if (!idSet.has(items[i].id)) {
+          preferredNeighborId = items[i].id;
+          break;
+        }
+      }
+      if (!preferredNeighborId) {
+        for (let i = idx - 1; i >= 0; i--) {
+          if (!idSet.has(items[i].id)) {
+            preferredNeighborId = items[i].id;
+            break;
+          }
+        }
+      }
+    }
+  }
+
   closeDeleteModal();
   try {
     const res = await apiFetch('/api/library/delete', { method: 'POST', json: { ids } });
     ids.forEach((id) => selectedIds.delete(id));
     if (selectMode && selectedIds.size === 0) selectMode = false;
     showToast(`Deleted ${res.deleted} record(s)`, 'ok', 2500);
-    await fetchLibraryPage(true);
+    await fetchLibraryPage(true, { preferredActiveId: preferredNeighborId, preserveLoadedCount: true });
+    if (viewerWasOpen && items.length === 0) {
+      closeViewer();
+    }
   } catch (err) {
     showToast(`Delete failed: ${err.message}`, 'err', 3500);
+  }
+}
+
+async function jumpToGeneration(targetId) {
+  if (!targetId) return;
+  let attempts = 0;
+  while (!items.some((x) => x.id === targetId) && items.length < totalFiltered && attempts < 15) {
+    attempts += 1;
+    const prevLen = items.length;
+    await fetchLibraryPage(false);
+    if (items.length <= prevLen) break;
+  }
+  if (items.some((x) => x.id === targetId)) {
+    await selectRecord(targetId, { scrollIntoView: true });
+    return;
+  }
+  await selectRecord(targetId);
+  if (isAnyFilterActive()) {
+    showToast('Opened in Inspector (hidden by active gallery filters)', 'info', 3000);
   }
 }
 
@@ -823,10 +1203,23 @@ export async function handleLibraryAction(action, el, ev) {
       setGridDensity(el.dataset.cols);
       return;
 
+    case 'lib-view-mode':
+      setViewMode(el.dataset.view);
+      return;
+
+    case 'lib-fit-mode':
+      setFitMode(el.dataset.fit);
+      return;
+
+    case 'lib-toggle-hud': {
+      if (ev?.target?.closest('[data-action="lib-copy-seed"]')) return;
+      if (!activeDetail) return;
+      setParamsOpen(!paramsOpen);
+      return;
+    }
+
     case 'lib-filter-all':
       filterBookmarked = false;
-      filterModel = 'all';
-      filterLora = 'all';
       return fetchLibraryPage(true);
 
     case 'lib-filter-fav':
@@ -864,14 +1257,10 @@ export async function handleLibraryAction(action, el, ev) {
 
       // Ctrl+Click instant compare against currently active card
       if (ev?.ctrlKey && activeDetail && activeDetail.id !== id) {
+        const curItem = items.find((x) => x.id === activeDetail.id) || { id: activeDetail.id, seq: activeDetail.seq, out_url: activeDetail.urls?.out };
         const other = items.find((x) => x.id === id);
         if (other) {
-          openPairCompare(
-            activeDetail.urls?.out,
-            `GEN #${activeDetail.seq}`,
-            other.out_url,
-            `GEN #${other.seq}`
-          );
+          await openPairCompareWithDetails(curItem, other);
           return;
         }
       }
@@ -898,34 +1287,78 @@ export async function handleLibraryAction(action, el, ev) {
             cmpPickedIds = [];
             syncCardSelectionStates();
             if (state.activeTab === 'library' && a && b) {
-              openPairCompare(a.out_url, `GEN #${a.seq}`, b.out_url, `GEN #${b.seq}`);
+              openPairCompareWithDetails(a, b);
             }
           }, 220);
         }
         return;
       }
 
-      if (selectMode || ev?.shiftKey) {
+      if (ev?.shiftKey) {
         if (!selectMode) selectMode = true;
-        if (selectedIds.has(id)) selectedIds.delete(id);
-        else selectedIds.add(id);
+        const anchorId = lastSelectedAnchorId || activeId || id;
+        const aIdx = items.findIndex((x) => x.id === anchorId);
+        const bIdx = items.findIndex((x) => x.id === id);
+        if (aIdx >= 0 && bIdx >= 0) {
+          const start = Math.min(aIdx, bIdx);
+          const end = Math.max(aIdx, bIdx);
+          for (let i = start; i <= end; i++) {
+            selectedIds.add(items[i].id);
+          }
+        } else {
+          selectedIds.add(id);
+        }
+        lastSelectedAnchorId = id;
         syncCardSelectionStates();
         return;
       }
 
+      if (selectMode) {
+        if (selectedIds.has(id)) selectedIds.delete(id);
+        else selectedIds.add(id);
+        lastSelectedAnchorId = id;
+        syncCardSelectionStates();
+        return;
+      }
+
+      lastSelectedAnchorId = id;
+      if (id === activeId && activeDetail?.id === id) return;
       return selectRecord(id);
     }
 
     case 'lib-toggle-select':
       selectMode = !selectMode;
-      if (!selectMode) selectedIds.clear();
-      if (selectMode) {
+      if (!selectMode) {
+        selectedIds.clear();
+        lastSelectedAnchorId = null;
+      } else {
         clearCmpPickTimer();
         cmpPickMode = false;
         cmpPickedIds = [];
       }
       syncCardSelectionStates();
       return;
+
+    case 'lib-select-all':
+      if (!selectMode) selectMode = true;
+      for (const it of items) selectedIds.add(it.id);
+      syncCardSelectionStates();
+      return;
+
+    case 'lib-select-invert': {
+      if (!selectMode) selectMode = true;
+      const next = new Set();
+      for (const it of items) {
+        if (!selectedIds.has(it.id)) next.add(it.id);
+      }
+      selectedIds.clear();
+      next.forEach((id) => selectedIds.add(id));
+      syncCardSelectionStates();
+      return;
+    }
+
+    case 'lib-batch-bookmark':
+      return batchBookmarkSelected();
 
     case 'lib-toggle-cmp2':
       clearCmpPickTimer();
@@ -934,6 +1367,7 @@ export async function handleLibraryAction(action, el, ev) {
       if (cmpPickMode) {
         selectMode = false;
         selectedIds.clear();
+        lastSelectedAnchorId = null;
       }
       syncCardSelectionStates();
       return;
@@ -975,32 +1409,20 @@ export async function handleLibraryAction(action, el, ev) {
 
     case 'lib-stage':
       setActiveStage(el.dataset.stage || 'out');
+      setInspectorButtonsDisabled(!activeDetail, activeDetail);
       return;
 
     case 'lib-open-viewer':
-      if (activeDetail) openLightbox(activeDetail, activeStage, 'view', navigateDelta);
+      if (activeDetail) openLightbox(activeDetail, activeStage, 'view', getViewerCallbacks());
       return;
 
     case 'lib-open-compare':
-      if (activeDetail) openLightbox(activeDetail, activeStage, 'compare', navigateDelta);
+      if (activeDetail) openLightbox(activeDetail, activeStage, 'compare', getViewerCallbacks());
       return;
-
-    case 'lib-toggle-hud': {
-      if (ev?.target?.closest('[data-action="lib-copy-seed"]')) return;
-      const box = document.getElementById('hist-params-detailed');
-      const drawer = document.getElementById('hud-drawer');
-      const chev = document.getElementById('hud-chevron');
-      if (drawer) {
-        const collapsed = drawer.classList.toggle('is-collapsed');
-        box?.classList.toggle('open', !collapsed);
-        if (chev) chev.style.transform = collapsed ? '' : 'rotate(180deg)';
-      }
-      return;
-    }
 
     case 'lib-jump-gen':
       if (el.dataset.id) {
-        await selectRecord(el.dataset.id);
+        await jumpToGeneration(el.dataset.id);
       }
       return;
 
@@ -1075,6 +1497,39 @@ export async function handleLibraryAction(action, el, ev) {
       });
       return;
 
+    case 'lib-send-prompt':
+      if (!activeDetail) return;
+      sendPromptToEditor({
+        promptRaw: activeDetail.prompt_raw || '',
+        finalPrompt: activeDetail.prompt || '',
+      });
+      return;
+
+    case 'lib-send-ref2': {
+      const url = activeDetail?.urls?.[activeStage] || activeDetail?.urls?.out || null;
+      if (!url) {
+        showToast('No image available to use as Ref 2', 'warn', 2200);
+        return;
+      }
+      await sendRef2ToEditor(url);
+      return;
+    }
+
+    case 'lib-download': {
+      const url = activeDetail?.urls?.[activeStage] || activeDetail?.urls?.out || null;
+      if (!url) {
+        showToast('No image available to download', 'warn', 2200);
+        return;
+      }
+      const sep = url.includes('?') ? '&' : '?';
+      const a = document.createElement('a');
+      a.href = `${url}${sep}download=1&seq=${encodeURIComponent(activeDetail?.seq || 0)}`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      return;
+    }
+
     case 'lib-load-editor':
       if (!activeDetail) return;
       await loadRecordInEditor(activeDetail);
@@ -1115,7 +1570,7 @@ export async function handleLibraryAction(action, el, ev) {
         showToast(
           pos > 1 ? `Regeneration queued (#${pos}, new seed)` : 'Regeneration started (new seed)',
           'ok',
-          2600
+          2600,
         );
       } catch (err) {
         if (err.status === 409) {
@@ -1132,20 +1587,8 @@ export async function handleLibraryAction(action, el, ev) {
       return;
     }
 
-    case 'lib-copy-img': {
-      const url = activeDetail?.urls?.[activeStage] || activeDetail?.urls?.out;
-      if (!url) {
-        showToast('No image available to copy', 'warn', 2000);
-        return;
-      }
-      try {
-        await copyImageUrlToClipboard(url);
-        showToast('Image copied to clipboard', 'ok', 1800);
-      } catch (err) {
-        showToast(`Copy failed: ${err.message}`, 'err', 2600);
-      }
-      return;
-    }
+    case 'lib-copy-img':
+      return copyStageImage(activeStage);
 
     case 'lib-reveal': {
       if (!activeDetail?.id) return;
@@ -1213,6 +1656,7 @@ export function handleLibraryKey(ev) {
     cmpPickedIds = [];
     selectMode = false;
     selectedIds.clear();
+    lastSelectedAnchorId = null;
     syncCardSelectionStates();
     return true;
   }
@@ -1221,26 +1665,48 @@ export function handleLibraryKey(ev) {
   }
   if (ev.key === 'ArrowLeft') {
     ev.preventDefault();
-    navigateDelta(-1);
+    navigateDelta(-1, { scrollIntoView: true });
     return true;
   }
   if (ev.key === 'ArrowRight') {
     ev.preventDefault();
-    navigateDelta(1);
+    navigateDelta(1, { scrollIntoView: true });
+    return true;
+  }
+  if (ev.key === 'ArrowUp') {
+    ev.preventDefault();
+    navigateRow(-1);
+    return true;
+  }
+  if (ev.key === 'ArrowDown') {
+    ev.preventDefault();
+    navigateRow(1);
     return true;
   }
   if (
-    ev.key === ' ' &&
+    (ev.key === ' ' || ev.key === 'Enter') &&
     activeDetail &&
-    !ev.target?.closest?.('button, a, [role="button"], input, select')
+    !selectMode &&
+    !cmpPickMode &&
+    !ev.target?.closest?.('button, a, [role="button"], input, select, textarea')
   ) {
     ev.preventDefault();
-    openLightbox(activeDetail, activeStage, 'view', navigateDelta);
+    openLightbox(activeDetail, activeStage, 'view', getViewerCallbacks());
     return true;
+  }
+  for (const s of STAGE_META) {
+    if (activeDetail && (ev.code === `Digit${s.hotkey}` || ev.key === s.hotkey)) {
+      if (s.key === 'out' || activeDetail.urls?.[s.key]) {
+        ev.preventDefault();
+        setActiveStage(s.key);
+        setInspectorButtonsDisabled(false, activeDetail);
+        return true;
+      }
+    }
   }
   if ((ev.code === 'KeyC' || ev.key === 'c' || ev.key === 'C') && activeDetail) {
     if (activeDetail.urls?.ref || activeDetail.urls?.raw) {
-      openLightbox(activeDetail, activeStage, 'compare', navigateDelta);
+      openLightbox(activeDetail, activeStage, 'compare', getViewerCallbacks());
     } else {
       showToast('This generation has no reference or pre-upscale image to compare', 'info', 2200);
     }
@@ -1259,6 +1725,24 @@ export function handleLibraryKey(ev) {
 }
 
 export function initLibrary() {
+  try {
+    const savedCols = Number(localStorage.getItem(STORAGE_COLS_KEY));
+    if ([4, 6, 8].includes(savedCols)) setGridDensity(savedCols, { persist: false });
+    const savedView = localStorage.getItem(STORAGE_VIEW_KEY);
+    if (savedView === 'grid' || savedView === 'date' || savedView === 'list') {
+      setViewMode(savedView, { persist: false, rerender: false });
+    } else {
+      setViewMode('grid', { persist: false, rerender: false });
+    }
+    const savedFit = localStorage.getItem(STORAGE_FIT_KEY);
+    if (savedFit === 'fit' || savedFit === 'crop') setFitMode(savedFit, { persist: false });
+    const savedParams = localStorage.getItem(STORAGE_PARAMS_KEY);
+    if (savedParams === '1') paramsOpen = true;
+  } catch {
+    /* ignore */
+  }
+  setParamsOpen(paramsOpen, { persist: false });
+
   const searchEl = document.getElementById('lib-search-input');
   if (searchEl) {
     searchEl.addEventListener('input', () => {
@@ -1285,6 +1769,21 @@ export function initLibrary() {
 
   const sentinel = document.getElementById('lib-scroll-sentinel');
   const grid = document.getElementById('lib-gallery-grid');
+  if (grid) {
+    grid.addEventListener('dblclick', async (ev) => {
+      if (selectMode || cmpPickMode || ev.shiftKey || ev.ctrlKey) return;
+      if (ev.target?.closest?.('.lib-fav-btn')) return;
+      const card = ev.target?.closest?.('.lib-card');
+      const id = card?.dataset?.id;
+      if (!id) return;
+      if (activeDetail?.id !== id) {
+        await selectRecord(id);
+      }
+      if (activeDetail?.id === id) {
+        openLightbox(activeDetail, activeStage, 'view', getViewerCallbacks());
+      }
+    });
+  }
   if (sentinel && grid && 'IntersectionObserver' in window) {
     sentinelObserver = new IntersectionObserver(
       (entries) => {
@@ -1292,7 +1791,7 @@ export function initLibrary() {
           fetchLibraryPage(false);
         }
       },
-      { root: grid, rootMargin: '120px' }
+      { root: grid, rootMargin: '120px' },
     );
     sentinelObserver.observe(sentinel);
   }

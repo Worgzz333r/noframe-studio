@@ -1174,8 +1174,10 @@ class TestBrowserE2E(unittest.TestCase):
                   const refsInsideMcCard = Boolean(refsSection && mcCard.contains(refsSection));
                   const refsVisibleQwen = refsSection ? getComputedStyle(refsSection).display !== 'none' : false;
                   const enhInPrompt = Boolean(document.getElementById('btn-enhance')?.closest('.fs-card')?.querySelector('#prompt-input'));
-                  const batchInAdv = Boolean(document.getElementById('edit-batch-seg')?.closest('#wrap-adv'));
+                  const batchInAdv = Boolean(document.getElementById('edit-batch-seg')?.closest('#output-dock'));
                   const initCollapsed = mcCard.classList.contains('is-collapsed');
+                  const mcToggleBtn = document.getElementById('btn-mc-toggle');
+                  const toggleHiddenInit = mcToggleBtn.classList.contains('hidden');
 
                   const modelBar = document.getElementById('edit-model-bar');
                   const modelBarVisibleOnEdit = modelBar ? getComputedStyle(modelBar).display !== 'none' : false;
@@ -1191,6 +1193,14 @@ class TestBrowserE2E(unittest.TestCase):
                   c.getContext('2d').fillRect(0, 0, 32, 32);
                   await canvas.loadCanvasImage(c.toDataURL('image/png'));
                   const expandedAfterLoad = !mcCard.classList.contains('is-collapsed');
+                  const toggleVisibleAfterLoad = !mcToggleBtn.classList.contains('hidden');
+                  const toggleLabelExpanded = document.getElementById('mc-toggle-label')?.textContent?.trim() || '';
+                  mcToggleBtn.click();
+                  const manualCollapsedOk = mcCard.classList.contains('is-collapsed');
+                  const manualCollapsedTitle = document.getElementById('mc-collapsed-title')?.textContent || '';
+                  const toggleLabelCollapsed = document.getElementById('mc-toggle-label')?.textContent?.trim() || '';
+                  mcToggleBtn.click();
+                  const manualReexpandedOk = !mcCard.classList.contains('is-collapsed');
                   const promptTopWithImage = document.getElementById('prompt-input').getBoundingClientRect().top;
 
                   // Select LoRA, then switch to Z-Image-Turbo (T2I-only)
@@ -1230,7 +1240,7 @@ class TestBrowserE2E(unittest.TestCase):
                     hasImage: canvas.getCanvasState().hasImage,
                   };
 
-                  return { modelBarVisibleOnEdit, modelBarHiddenOnSettings, loraHiddenInit, loraStrengthVisible, promptTopWithImage, refsInsideMcCard, refsVisibleQwen, enhInPrompt, batchInAdv, initCollapsed, expandedAfterLoad, loraBefore, lockedState, restoredState };
+                  return { modelBarVisibleOnEdit, modelBarHiddenOnSettings, loraHiddenInit, loraStrengthVisible, promptTopWithImage, refsInsideMcCard, refsVisibleQwen, enhInPrompt, batchInAdv, initCollapsed, toggleHiddenInit, expandedAfterLoad, toggleVisibleAfterLoad, toggleLabelExpanded, manualCollapsedOk, manualCollapsedTitle, toggleLabelCollapsed, manualReexpandedOk, loraBefore, lockedState, restoredState };
                 })()
                 """
             )
@@ -1244,7 +1254,14 @@ class TestBrowserE2E(unittest.TestCase):
         self.assertTrue(res["enhInPrompt"])
         self.assertTrue(res["batchInAdv"])
         self.assertTrue(res["initCollapsed"])
+        self.assertTrue(res["toggleHiddenInit"])
         self.assertTrue(res["expandedAfterLoad"])
+        self.assertTrue(res["toggleVisibleAfterLoad"])
+        self.assertEqual(res["toggleLabelExpanded"], "Collapse")
+        self.assertTrue(res["manualCollapsedOk"])
+        self.assertIn("Base image loaded", res["manualCollapsedTitle"])
+        self.assertEqual(res["toggleLabelCollapsed"], "Expand")
+        self.assertTrue(res["manualReexpandedOk"])
         self.assertEqual(res["loraBefore"], "test_lora.safetensors")
         self.assertTrue(res["lockedState"]["isLocked"])
         self.assertTrue(res["lockedState"]["isCollapsed"])
@@ -1876,6 +1893,30 @@ class TestBrowserE2E(unittest.TestCase):
                 })()
                 """
             )
+            # Check Compact mode at 1280x720 with active download + missing deps pill has no horizontal overflow
+            cdp.call("Emulation.setDeviceMetricsOverride", {"width": 1280, "height": 720, "deviceScaleFactor": 1, "mobile": False})
+            compact_1280 = cdp.eval_js(
+                """
+                (async () => {
+                  const dlBtn = document.getElementById('transfer-button');
+                  const dlLbl = document.getElementById('transfer-btn-label');
+                  const miss = document.getElementById('edit-model-missing-banner');
+                  const prevLbl = dlLbl ? dlLbl.textContent : '';
+                  const prevMissHidden = miss ? miss.classList.contains('hidden') : true;
+                  if (dlBtn) dlBtn.classList.add('is-active');
+                  if (dlLbl) dlLbl.textContent = 'Downloading 42% · 18 MB/s';
+                  if (miss) miss.classList.remove('hidden');
+                  await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+                  const overflow = document.documentElement.scrollWidth > window.innerWidth;
+                  const scrollW = document.documentElement.scrollWidth;
+                  const innerW = window.innerWidth;
+                  if (dlBtn) dlBtn.classList.remove('is-active');
+                  if (dlLbl) dlLbl.textContent = prevLbl;
+                  if (miss) miss.classList.toggle('hidden', prevMissHidden);
+                  return { overflow, scrollW, innerW };
+                })()
+                """
+            )
             # Check Standard mode narrow viewport hides title below 820px
             cdp.eval_js("document.documentElement.dataset.header = 'standard';")
             cdp.call("Emulation.setDeviceMetricsOverride", {"width": 760, "height": 768, "deviceScaleFactor": 1, "mobile": False})
@@ -1917,6 +1958,7 @@ class TestBrowserE2E(unittest.TestCase):
         self.assertTrue(res["popClosed"])
         self.assertLessEqual(res["editCompactH"], 64, f"Compact Edit header not single-row at 1366x768: {res}")
         self.assertLessEqual(res["modelBarRight"], 1367, f"Compact #edit-model-bar overflowed at 1366x768: {res}")
+        self.assertFalse(compact_1280["overflow"], f"Compact header overflowed at 1280x720 with active download + missing deps: {compact_1280}")
         self.assertEqual(res["skyAcc"], "#56b4e9")
         self.assertEqual(res["lsSurf"], "graphite")
         self.assertEqual(res["lsAcc"], "sky")
@@ -1990,6 +2032,32 @@ class TestBrowserE2E(unittest.TestCase):
                     return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
                   };
 
+                  const blendRgb = (fg, bg) => {
+                    const a = fg.a;
+                    return {
+                      r: Math.round(fg.r * a + bg.r * (1 - a)),
+                      g: Math.round(fg.g * a + bg.g * (1 - a)),
+                      b: Math.round(fg.b * a + bg.b * (1 - a)),
+                      a: 1,
+                    };
+                  };
+                  const effectiveBg = (el, fallbackBg) => {
+                    const layers = [];
+                    let p = el;
+                    while (p && p !== document.documentElement) {
+                      const c = parseRgb(getComputedStyle(p).backgroundColor);
+                      if (c && c.a > 0.01) {
+                        layers.push(c);
+                        if (c.a >= 0.99) break;
+                      }
+                      p = p.parentElement;
+                    }
+                    let acc = fallbackBg || { r: 255, g: 255, b: 255, a: 1 };
+                    for (let i = layers.length - 1; i >= 0; i--) {
+                      acc = blendRgb(layers[i], acc);
+                    }
+                    return acc;
+                  };
                   const results = {};
                   const settingsBtn = document.getElementById('tab-btn-settings');
                   settingsBtn.click();
@@ -2030,14 +2098,11 @@ class TestBrowserE2E(unittest.TestCase):
                         ratio: Number(contrast(fg, bg).toFixed(2)),
                       };
                     }
-                    // Visibility sweep across all 4 tabs (exclude hidden/modal/overlay/tiny)
+                    // Visibility sweep across all 4 tabs + all Settings sections (exclude hidden/modal/overlay/tiny)
                     document.querySelector('[data-action="theme-accent"][data-accent="olive"]').click();
                     const lowContrast = [];
-                    for (const tab of ['qwen', 'library', 'studio', 'settings']) {
-                      document.getElementById('tab-btn-' + tab).click();
-                      await new Promise(r => setTimeout(r, 80));
-                      const root = document.getElementById('page-' + tab);
-                      if (!root) continue;
+                    const sweepContainer = (root, scopeLabel) => {
+                      if (!root) return;
                       for (const el of root.querySelectorAll('h1,h2,h3,p,span,label,button,a')) {
                         const rect = el.getBoundingClientRect();
                         if (rect.width < 4 || rect.height < 4) continue;
@@ -2054,25 +2119,57 @@ class TestBrowserE2E(unittest.TestCase):
                         if (el.disabled) continue;
                         const fg = parseRgb(st.color);
                         if (!fg || fg.a < 0.5) continue;
-                        let bg = null, p = el;
-                        while (p && p !== document.documentElement) {
-                          const c = parseRgb(getComputedStyle(p).backgroundColor);
-                          if (c && c.a >= 0.85) { bg = c; break; }
-                          p = p.parentElement;
-                        }
-                        if (!bg) bg = bodyBg;
-                        const cr = contrast(fg, bg);
-                        if (cr < 2.2) {
-                          lowContrast.push({ tab, tag: el.tagName, cls: String(el.className).slice(0, 60), text: text.slice(0, 30), cr: Number(cr.toFixed(2)) });
+                        const bg = effectiveBg(el, bodyBg);
+                        const fgEff = fg.a < 0.99 ? blendRgb(fg, bg) : fg;
+                        const cr = contrast(fgEff, bg);
+                        if (cr < 3.0) {
+                          lowContrast.push({ tab: scopeLabel, tag: el.tagName, cls: String(el.className).slice(0, 60), text: text.slice(0, 30), cr: Number(cr.toFixed(2)) });
                         }
                       }
+                    };
+                    for (const tab of ['qwen', 'library', 'studio', 'settings']) {
+                      document.getElementById('tab-btn-' + tab).click();
+                      await new Promise(r => setTimeout(r, 80));
+                      if (tab === 'settings') {
+                        for (const sec of ['services', 'performance', 'models', 'storage', 'appearance', 'paths']) {
+                          document.getElementById('set-nav-' + sec)?.click();
+                          await new Promise(r => setTimeout(r, 40));
+                          sweepContainer(document.getElementById('page-settings'), 'settings:' + sec);
+                        }
+                      } else {
+                        sweepContainer(document.getElementById('page-' + tab), tab);
+                      }
                     }
+                    // Empty Queue Drawer contrast check
+                    document.getElementById('hdr-queue-btn')?.click();
+                    await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+                    const qEmptyHeading = document.querySelector('#qv3-reel-empty-state p.font-semibold');
+                    const qEmptyRatio = qEmptyHeading
+                      ? Number(contrast(parseRgb(getComputedStyle(qEmptyHeading).color), effectiveBg(qEmptyHeading, bodyBg)).toFixed(2))
+                      : 0;
+                    document.getElementById('hdr-queue-btn')?.click();
+                    await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+                    // Library Compare Pick 2 hint bar contrast check
+                    document.getElementById('tab-btn-library')?.click();
+                    await new Promise(r => setTimeout(r, 60));
+                    document.getElementById('btn-lib-cmp2')?.click();
+                    await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+                    const cmpHintTxt = document.getElementById('lib-cmp-hint-text');
+                    const cmpHintRatio = cmpHintTxt
+                      ? Number(contrast(parseRgb(getComputedStyle(cmpHintTxt).color), effectiveBg(cmpHintTxt, bodyBg)).toFixed(2))
+                      : 0;
+                    document.querySelector('[data-action="lib-cancel-cmp2"]')?.click();
+                    await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+                    document.getElementById('tab-btn-settings')?.click();
+                    document.getElementById('set-nav-appearance')?.click();
                     results[surf] = {
                       surface: document.documentElement.dataset.surface,
                       theme: document.documentElement.dataset.theme,
                       bgLum: Number(relLum(bodyBg).toFixed(3)),
                       fgLum: Number(relLum(bodyFg).toFixed(3)),
                       accChecks,
+                      qEmptyRatio,
+                      cmpHintRatio,
                       lowContrastCount: lowContrast.length,
                       lowContrastSample: lowContrast.slice(0, 8),
                     };
@@ -2100,6 +2197,8 @@ class TestBrowserE2E(unittest.TestCase):
                 self.assertEqual(info["accChecks"]["mono"]["accHex"], "#272930")
                 for acc, ck in info["accChecks"].items():
                     self.assertGreaterEqual(ck["ratio"], 4.5, f"{surf}/{acc} primary btn contrast < 4.5: {ck}")
+                self.assertGreaterEqual(info["qEmptyRatio"], 4.5, f"{surf} empty queue heading contrast < 4.5: {info}")
+                self.assertGreaterEqual(info["cmpHintRatio"], 4.5, f"{surf} library compare hint contrast < 4.5: {info}")
                 self.assertEqual(info["lowContrastCount"], 0, f"{surf} had low-contrast text: {info['lowContrastSample']}")
 
             # Reload preserves Paper light theme
@@ -2145,6 +2244,604 @@ class TestBrowserE2E(unittest.TestCase):
                 cdp.call("Emulation.clearDeviceMetricsOverride")
             except Exception:
                 pass
+
+    def test_output_dock_aspect_ratios_custom_warnings_and_edit_lock(self):
+        cdp = self._connect_cdp()
+        cdp.call("Page.navigate", {"url": f"http://127.0.0.1:{self._app_port}/"})
+        res = cdp.eval_js(
+            """
+            (async () => {
+              if (document.readyState !== 'complete') {
+                await new Promise(resolve => window.addEventListener('load', resolve, { once: true }));
+              }
+              await new Promise(r => setTimeout(r, 150));
+              const welcomeClose = document.querySelector('[data-action="welcome-close"]');
+              if (welcomeClose && document.getElementById('setup-dialog')?.open) welcomeClose.click();
+              document.getElementById('tab-btn-qwen').click();
+              const pop = document.getElementById('output-popover');
+              const btnPop = document.getElementById('btn-output-pop');
+              const swapBtn = document.getElementById('btn-aspect-swap');
+              const warnEl = document.getElementById('output-pop-size-warn');
+              const cw = document.getElementById('input-custom-w');
+              const ch = document.getElementById('input-custom-h');
+              const advBadge = document.getElementById('badge-adv-summary');
+              const editOnlyIds = ['upscale-toggle-wrap', 'mask-crop-toggle-wrap', 'feather-slider-wrap', 'denoise-slider-wrap'];
+              const t2iEditOnlyHidden = editOnlyIds.every(id => document.getElementById(id)?.classList.contains('hidden'));
+              const t2iAdvNoDen = !advBadge.textContent.includes('den');
+
+              // Batch ×4 must not leak into Advanced Settings badge
+              document.querySelector('#edit-batch-seg [data-count="4"]').click();
+              const batch4AdvText = advBadge.textContent;
+              const batch4AdvActive = advBadge.classList.contains('is-active');
+              document.querySelector('#edit-batch-seg [data-count="1"]').click();
+
+              btnPop.click();
+              const opened = pop.classList.contains('open');
+
+              // 16:9 -> 1376 x 768
+              document.querySelector('#output-pop-t2i-section [data-ratio="16:9"]').click();
+              const dims169 = document.getElementById('output-dock-dims').textContent.trim();
+              const hero169 = document.getElementById('t2i-aspect-dims').textContent.trim();
+              const swapEnabled169 = !swapBtn.disabled;
+
+              // Swap -> 9:16 (768 x 1376)
+              swapBtn.click();
+              const dims916 = document.getElementById('output-dock-dims').textContent.trim();
+              const active916 = document.querySelector('#output-pop-t2i-section [data-ratio="9:16"]').classList.contains('active');
+
+              // Custom warnings
+              document.querySelector('#output-pop-t2i-section [data-ratio="custom"]').click();
+              cw.value = '256'; ch.value = '1024';
+              cw.dispatchEvent(new Event('change', { bubbles: true }));
+              const warnSmall = warnEl.textContent;
+
+              cw.value = '2048'; ch.value = '2048';
+              cw.dispatchEvent(new Event('change', { bubbles: true }));
+              ch.dispatchEvent(new Event('change', { bubbles: true }));
+              const warnLarge = warnEl.textContent;
+              const vramLarge = document.getElementById('output-pop-vram').textContent;
+
+              cw.value = '1920'; ch.value = '512';
+              cw.dispatchEvent(new Event('change', { bubbles: true }));
+              ch.dispatchEvent(new Event('change', { bubbles: true }));
+              const warnWide = warnEl.textContent;
+
+              // Switching MP keeps popover open, Escape closes it
+              document.querySelector('#output-pop-t2i-section [data-ratio="4:3"]').click();
+              document.querySelector('#output-pop-mp-grid [data-value="1280"]').click();
+              const stillOpenAfterMp = pop.classList.contains('open');
+              const dims43High = document.getElementById('output-dock-dims').textContent.trim();
+              document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+              const closedOnEsc = !pop.classList.contains('open');
+
+              // Edit mode locks ratio to Match Source & reveals Original MP + edit-only controls
+              const canvas = await import('/js/canvas.js');
+              const c = document.createElement('canvas');
+              c.width = 64; c.height = 32;
+              c.getContext('2d').fillStyle = '#445566';
+              c.getContext('2d').fillRect(0, 0, 64, 32);
+              await canvas.loadCanvasImage(c.toDataURL('image/png'));
+              const editRatio = document.getElementById('output-dock-ratio').textContent.trim();
+              const editSwapDisabled = swapBtn.disabled;
+              const editSecVisible = !document.getElementById('output-pop-edit-section').classList.contains('hidden');
+              const origMpVisible = !document.getElementById('output-pop-mp-original').classList.contains('hidden');
+              const editOnlyVisibleInEdit = editOnlyIds.every(id => !document.getElementById(id)?.classList.contains('hidden'));
+              const editAdvHasDen = advBadge.textContent.includes('den');
+
+              // Restore clean T2I 1:1
+              canvas.clearCanvasAll();
+              document.querySelector('#output-pop-mp-grid [data-value="1024"]').click();
+              document.querySelector('#output-pop-t2i-section [data-ratio="1:1"]').click();
+              const editOnlyHiddenAfterClear = editOnlyIds.every(id => document.getElementById(id)?.classList.contains('hidden'));
+              const t2iAdvNoDenAfterClear = !advBadge.textContent.includes('den');
+
+              // Audit UI consistency checks
+              const pillSaveSticky = Boolean(document.getElementById('btn-pill-save')?.parentElement?.classList.contains('fs-sticky-save-bar'));
+              const manageModelsBtn = document.querySelector('[data-action="settings-jump"][data-section="models"][data-model-filter="qwen"]')?.textContent?.trim() || '';
+              const resetUiDesc = document.querySelector('[data-action="reset-ui-defaults"]')?.parentElement?.textContent || '';
+
+              return {
+                t2iEditOnlyHidden, t2iAdvNoDen, batch4AdvText, batch4AdvActive,
+                opened, dims169, hero169, swapEnabled169, dims916, active916,
+                warnSmall, warnLarge, vramLarge, warnWide,
+                stillOpenAfterMp, dims43High, closedOnEsc,
+                editRatio, editSwapDisabled, editSecVisible, origMpVisible,
+                editOnlyVisibleInEdit, editAdvHasDen, editOnlyHiddenAfterClear, t2iAdvNoDenAfterClear,
+                pillSaveSticky, manageModelsBtn, resetUiDesc,
+              };
+            })()
+            """
+        )
+        self.assertTrue(res["t2iEditOnlyHidden"])
+        self.assertTrue(res["t2iAdvNoDen"])
+        self.assertNotIn("×4", res["batch4AdvText"])
+        self.assertFalse(res["batch4AdvActive"])
+        self.assertTrue(res["opened"])
+        self.assertEqual(res["dims169"], "1376 × 768")
+        self.assertEqual(res["hero169"], "1376 × 768 px")
+        self.assertTrue(res["swapEnabled169"])
+        self.assertEqual(res["dims916"], "768 × 1376")
+        self.assertTrue(res["active916"])
+        self.assertIn("512 px", res["warnSmall"])
+        self.assertIn(">2.4 MP", res["warnLarge"])
+        self.assertTrue("Heavy" in res["vramLarge"] or "Slower" in res["vramLarge"], res["vramLarge"])
+        self.assertIn(">2.5:1", res["warnWide"])
+        self.assertTrue(res["stillOpenAfterMp"])
+        self.assertEqual(res["dims43High"], "1472 × 1120")
+        self.assertTrue(res["closedOnEsc"])
+        self.assertEqual(res["editRatio"], "Match")
+        self.assertTrue(res["editSwapDisabled"])
+        self.assertTrue(res["editSecVisible"])
+        self.assertTrue(res["origMpVisible"])
+        self.assertTrue(res["editOnlyVisibleInEdit"])
+        self.assertTrue(res["editAdvHasDen"])
+        self.assertTrue(res["editOnlyHiddenAfterClear"])
+        self.assertTrue(res["t2iAdvNoDenAfterClear"])
+        self.assertTrue(res["pillSaveSticky"])
+        self.assertEqual(res["manageModelsBtn"], "Manage Image Models →")
+        self.assertIn("aspect ratio", res["resetUiDesc"].lower())
+
+    def test_stage2_library_and_viewer_redesign(self) -> None:
+        from datetime import datetime, timedelta
+        from PIL import Image
+        from fs.core import history as history_mod
+
+        today_ts = datetime.now().strftime("%Y-%m-%d 12:00:00")
+        yest_ts = (datetime.now() - timedelta(days=1)).strftime("%Y-%m-%d 10:00:00")
+
+        img_dir = self._tmp / "stage2_imgs"
+        img_dir.mkdir(parents=True, exist_ok=True)
+        paths = {}
+        for name, col in (
+            ("out", (80, 120, 180)),
+            ("raw", (70, 110, 170)),
+            ("ref", (120, 90, 90)),
+            ("mask", (255, 255, 255)),
+            ("ref2", (90, 150, 90)),
+            ("ref3", (150, 130, 80)),
+        ):
+            p = img_dir / f"{name}.png"
+            Image.new("RGB", (64, 48), col).save(p, "PNG")
+            paths[name] = str(p)
+
+        hdir = self._tmp / "stage2_history"
+        with (
+            mock.patch.object(config, "history_dir", return_value=str(hdir)),
+            mock.patch.object(config, "history_limit", return_value=0),
+            mock.patch.object(config, "save_format", return_value="png"),
+        ):
+            # Log 6 records: 1 oldest with full 6 stages (yesterday), 5 newer today (one T2I)
+            r_full = history_mod.log_generation(
+                "qwen",
+                "full stage prompt",
+                {"seed": 111, "steps": 20, "cfg": 1.0, "denoise": 0.9, "model": "qwen.safetensors"},
+                ref_path=paths["ref"],
+                out_path=paths["out"],
+                raw_path=paths["raw"],
+                mask_path=paths["mask"],
+                ref_files=[paths["ref2"], paths["ref3"]],
+            )
+            r_t2i = history_mod.log_generation(
+                "qwen",
+                "t2i prompt only",
+                {"seed": 222, "steps": 28, "cfg": 1.5, "denoise": 1.0, "model": "qwen.safetensors"},
+                out_path=paths["out"],
+            )
+            extra_ids = []
+            for idx in range(4):
+                rec = history_mod.log_generation(
+                    "qwen",
+                    f"batch item {idx}",
+                    {"seed": 300 + idx, "steps": 20, "cfg": 1.0, "denoise": 0.9, "model": "qwen.safetensors"},
+                    ref_path=paths["ref"],
+                    out_path=paths["out"],
+                )
+                extra_ids.append(rec["id"])
+
+            # Patch timestamps to Yesterday / Today for date separator verification
+            with history_mod._LOCK:
+                recs = history_mod.ensure_migrated()
+                for rec in recs:
+                    rec["ts"] = yest_ts if rec["id"] == r_full["id"] else today_ts
+                history_mod._rewrite_unlocked(recs)
+
+            cdp = self._connect_cdp()
+            cdp.call("Emulation.setDeviceMetricsOverride", {"width": 1366, "height": 768, "deviceScaleFactor": 1, "mobile": False})
+            try:
+                cdp.call("Page.navigate", {"url": f"http://127.0.0.1:{self._app_port}/"})
+                res = cdp.eval_js(
+                    f"""
+                    (async () => {{
+                      if (document.readyState !== 'complete') {{
+                        await new Promise(resolve => window.addEventListener('load', resolve, {{ once: true }}));
+                      }}
+                      const welcomeDl = Date.now() + 3000;
+                      while (!document.getElementById('setup-dialog')?.open && Date.now() < welcomeDl) {{
+                        await new Promise(r => setTimeout(r, 50));
+                      }}
+                      const welcomeClose = document.querySelector('[data-action="welcome-close"]');
+                      if (welcomeClose && document.getElementById('setup-dialog')?.open) welcomeClose.click();
+
+                      document.getElementById('tab-btn-library').click();
+                      const waitFor = async (fn, ms = 6000) => {{
+                        const dl = Date.now() + ms;
+                        while (!fn() && Date.now() < dl) await new Promise(r => setTimeout(r, 40));
+                      }};
+                      await waitFor(() => document.querySelectorAll('#lib-gallery-grid .lib-card').length === 6);
+                      await waitFor(() => document.getElementById('hist-prompt-text')?.value?.length > 0);
+
+                      // Default view is Grid (no date dividers), switch to By Date -> List -> Grid
+                      const defaultViewGridActive = document.getElementById('lib-view-grid').classList.contains('active');
+                      const dateLabelsInGrid = document.querySelectorAll('.lib-date-sep').length;
+                      document.getElementById('lib-view-date').click();
+                      await waitFor(() => document.querySelectorAll('.lib-date-sep-label').length === 2);
+                      const dateLabels = Array.from(document.querySelectorAll('.lib-date-sep-label')).map(e => e.textContent.trim());
+                      document.getElementById('lib-view-list').click();
+                      await waitFor(() => document.getElementById('lib-gallery-grid').classList.contains('is-list-mode'));
+                      const listRows = document.querySelectorAll('#lib-gallery-grid .lib-list-row').length;
+                      const listHasPrompt = (document.querySelector('#lib-gallery-grid .lib-list-prompt')?.textContent || '').trim().length > 0;
+                      const colsDisabledInList = document.getElementById('grid-btn-4').disabled;
+                      document.getElementById('lib-view-grid').click();
+                      await waitFor(() => !document.getElementById('lib-gallery-grid').classList.contains('is-list-mode'));
+                      const colsEnabledInGrid = !document.getElementById('grid-btn-4').disabled;
+                      const t2iCard = document.querySelector('.lib-card[data-id="{r_t2i["id"]}"]');
+                      const t2iTag = t2iCard?.querySelector('.lib-card-tag')?.textContent?.trim() || '';
+                      const fullCard = document.querySelector('.lib-card[data-id="{r_full["id"]}"]');
+                      const maskTag = fullCard?.querySelector('.lib-card-tag')?.textContent?.trim() || '';
+
+                      // Crop / Fit toggle
+                      document.getElementById('lib-fit-fit').click();
+                      const fitActive = document.getElementById('lib-gallery-grid').classList.contains('is-fit-mode');
+                      document.getElementById('lib-fit-crop').click();
+
+                      // Stage pill hidden on T2I-only record
+                      t2iCard.click();
+                      await waitFor(() => document.getElementById('hist-meta-gen').textContent.includes('GEN #2'));
+                      const stageHiddenOnT2i = document.getElementById('hist-stage-col').classList.contains('hidden');
+                      const heroHasStagesOnT2i = document.getElementById('hist-side-container').classList.contains('has-stages');
+
+                      // Stage pill shows all 6 stages on full record
+                      fullCard.click();
+                      await waitFor(() => document.getElementById('hist-meta-gen').textContent.includes('GEN #1'));
+                      const stageVisibleOnFull = !document.getElementById('hist-stage-col').classList.contains('hidden');
+                      const heroHasStagesOnFull = document.getElementById('hist-side-container').classList.contains('has-stages');
+                      const visibleStages = ['out','raw','ref','mask','ref2','ref3'].filter(
+                        k => getComputedStyle(document.getElementById(`hist-fig-${{k}}`)).display !== 'none'
+                      );
+
+                      // Stage hotkey 4 selects Mask inside Library tab, 1 returns to Result
+                      document.dispatchEvent(new KeyboardEvent('keydown', {{ key: '4', code: 'Digit4', bubbles: true }}));
+                      const hotkeyMaskActive = document.getElementById('hist-fig-mask').classList.contains('active');
+                      const hotkeyRef2Mask = document.getElementById('lib-send-ref2-stage').textContent.trim();
+                      document.dispatchEvent(new KeyboardEvent('keydown', {{ key: '1', code: 'Digit1', bubbles: true }}));
+                      const hotkeyOutActive = document.getElementById('hist-fig-out').classList.contains('active');
+
+                      // Double-click active card & Enter key both open Viewer
+                      fullCard.dispatchEvent(new MouseEvent('dblclick', {{ bubbles: true }}));
+                      await waitFor(() => !document.getElementById('cmp-modal').classList.contains('hidden'));
+                      const dblClickOpenedViewer = !document.getElementById('cmp-modal').classList.contains('hidden');
+                      document.dispatchEvent(new KeyboardEvent('keydown', {{ key: 'Escape', bubbles: true }}));
+                      await waitFor(() => document.getElementById('cmp-modal').classList.contains('hidden'));
+                      document.dispatchEvent(new KeyboardEvent('keydown', {{ key: 'Enter', bubbles: true }}));
+                      await waitFor(() => !document.getElementById('cmp-modal').classList.contains('hidden'));
+                      const enterOpenedViewer = !document.getElementById('cmp-modal').classList.contains('hidden');
+                      document.querySelector('[data-action="viewer-close"]').click();
+                      await waitFor(() => document.getElementById('cmp-modal').classList.contains('hidden'));
+
+                      // Dynamic stage labels on Send Ref 2 & top-bar Download after switching to Mask stage
+                      document.getElementById('hist-fig-mask').click();
+                      const ref2StageMask = document.getElementById('lib-send-ref2-stage').textContent.trim();
+                      const dlTitleMask = document.getElementById('hist-download-btn').getAttribute('title') || '';
+                      document.getElementById('hist-fig-out').click();
+                      const ref2StageOut = document.getElementById('lib-send-ref2-stage').textContent.trim();
+
+                      // Compare (Pick 2) button active state & text
+                      document.getElementById('btn-lib-cmp2').click();
+                      const cmpActive = document.getElementById('btn-lib-cmp2').classList.contains('is-active');
+                      const cmpActiveText = document.getElementById('btn-lib-cmp2-text').textContent.trim();
+                      document.getElementById('btn-lib-cmp2').click();
+                      const cmpIdleText = document.getElementById('btn-lib-cmp2-text').textContent.trim();
+
+                      // Original HUD Parameters Accordion
+                      const hudBox = document.getElementById('hist-params-detailed');
+                      const hudStrip = hudBox.querySelector('[data-action="lib-toggle-hud"]');
+                      const hudDrawer = document.getElementById('hud-drawer');
+                      const paramsClosedInitially = hudDrawer.classList.contains('is-collapsed') && !hudBox.classList.contains('open');
+                      hudStrip.click();
+                      await new Promise(r => setTimeout(r, 260));
+                      const paramsVisible = !hudDrawer.classList.contains('is-collapsed') && hudBox.classList.contains('open');
+                      const chevTransformOpen = document.getElementById('hud-chevron').style.transform;
+                      const drawerText = hudDrawer.textContent || '';
+                      // Clicking copy-seed inside strip must keep drawer open
+                      hudStrip.querySelector('[data-action="lib-copy-seed"]').click();
+                      const stayedOpenAfterSeedClick = !hudDrawer.classList.contains('is-collapsed') && hudBox.classList.contains('open');
+                      hudStrip.click();
+                      const paramsClosedAgain = hudDrawer.classList.contains('is-collapsed') && !hudBox.classList.contains('open');
+
+                      // Variant 4: no More menu; all 5 Send: buttons directly visible
+                      const hasMoreMenu = Boolean(document.getElementById('lib-more-menu'));
+                      const sendActionsVisible = ['lib-send-out','lib-send-ref','lib-send-mask','lib-send-ref2','lib-send-prompt'].every(act => {{
+                        const btn = document.querySelector(`.fs-lib-send-group [data-action="${{act}}"]`);
+                        return Boolean(btn) && getComputedStyle(btn).display !== 'none' && btn.getBoundingClientRect().width > 0;
+                      }});
+
+                      // ArrowUp / ArrowDown row navigation across date divider
+                      const cards = Array.from(document.querySelectorAll('#lib-gallery-grid .lib-card'));
+                      cards[0].click();
+                      await waitFor(() => document.querySelector('#lib-gallery-grid .lib-card.active')?.dataset.id === cards[0].dataset.id);
+                      document.dispatchEvent(new KeyboardEvent('keydown', {{ key: 'ArrowDown', bubbles: true }}));
+                      await waitFor(() => document.querySelector('#lib-gallery-grid .lib-card.active')?.dataset.id !== cards[0].dataset.id, 1200);
+                      const afterDownId = document.querySelector('#lib-gallery-grid .lib-card.active')?.dataset.id;
+                      document.dispatchEvent(new KeyboardEvent('keydown', {{ key: 'ArrowUp', bubbles: true }}));
+                      await waitFor(() => document.querySelector('#lib-gallery-grid .lib-card.active')?.dataset.id === cards[0].dataset.id, 1200);
+                      const afterUpId = document.querySelector('#lib-gallery-grid .lib-card.active')?.dataset.id;
+
+                      // Shift+Click range select & contextual bar
+                      cards[0].click();
+                      cards[2].dispatchEvent(new MouseEvent('click', {{ bubbles: true, shiftKey: true }}));
+                      const selectBarVisible = !document.getElementById('lib-footer-select').classList.contains('hidden');
+                      const selBmText = document.getElementById('btn-lib-sel-bookmark').textContent.trim();
+                      document.getElementById('btn-lib-sel-all').click();
+                      const selAllText = document.getElementById('btn-lib-sel-delete').textContent.trim();
+                      document.getElementById('btn-lib-sel-invert').click();
+                      const selInvText = document.getElementById('btn-lib-sel-delete').textContent.trim();
+                      document.getElementById('btn-lib-sel-done').click();
+
+                      // Pair Compare (Ctrl+Click) diff strip (compact + expand toggle + Swap A <-> B)
+                      t2iCard.click();
+                      await waitFor(() => document.getElementById('hist-meta-gen').textContent.includes('GEN #2'));
+                      fullCard.dispatchEvent(new MouseEvent('click', {{ bubbles: true, ctrlKey: true }}));
+                      await waitFor(() => !document.getElementById('cmp-modal').classList.contains('hidden'));
+                      const diffVisible = !document.getElementById('viewer-compare-diff').classList.contains('hidden');
+                      const diffText = document.getElementById('viewer-compare-diff').textContent.trim();
+                      const swapBtn = document.getElementById('cmp-pair-swap-btn');
+                      const swapVisible = Boolean(swapBtn && !swapBtn.classList.contains('hidden'));
+                      const lblLeftBefore = document.getElementById('cmp-flt-lbl-left').textContent.trim();
+                      const lblRightBefore = document.getElementById('cmp-flt-lbl-right').textContent.trim();
+                      swapBtn?.click();
+                      const lblLeftAfter = document.getElementById('cmp-flt-lbl-left').textContent.trim();
+                      const lblRightAfter = document.getElementById('cmp-flt-lbl-right').textContent.trim();
+                      const diffToggleBtn = document.getElementById('viewer-diff-toggle');
+                      const hasDiffToggle = Boolean(diffToggleBtn);
+                      const diffToggleBefore = diffToggleBtn ? diffToggleBtn.textContent.trim() : '';
+                      let diffToggleAfter = '';
+                      let diffExpanded = false;
+                      if (diffToggleBtn) {{
+                        diffToggleBtn.click();
+                        diffExpanded = document.getElementById('viewer-compare-diff').classList.contains('is-expanded');
+                        diffToggleAfter = document.getElementById('viewer-diff-toggle')?.textContent?.trim() || '';
+                      }}
+                      document.querySelector('[data-action="viewer-close"]').click();
+
+                      // Viewer B bookmark hotkey
+                      fullCard.click();
+                      await waitFor(() => document.getElementById('hist-meta-gen').textContent.includes('GEN #1'));
+                      document.querySelector('[data-action="lib-open-viewer"]').click();
+                      await waitFor(() => !document.getElementById('cmp-modal').classList.contains('hidden'));
+                      document.dispatchEvent(new KeyboardEvent('keydown', {{ key: 'b', code: 'KeyB', bubbles: true }}));
+                      await waitFor(() => document.getElementById('viewer-act-fav').classList.contains('is-fav-active'));
+                      const viewerFavActive = document.getElementById('viewer-act-fav').classList.contains('is-fav-active');
+                      document.querySelector('[data-action="viewer-close"]').click();
+
+                      return {{
+                        defaultViewGridActive, dateLabelsInGrid, dateLabels, listRows, listHasPrompt, colsDisabledInList, colsEnabledInGrid,
+                        t2iTag, maskTag, fitActive,
+                        hotkeyMaskActive, hotkeyRef2Mask, hotkeyOutActive, dblClickOpenedViewer, enterOpenedViewer,
+                        swapVisible, lblLeftBefore, lblRightBefore, lblLeftAfter, lblRightAfter,
+                        stageHiddenOnT2i, heroHasStagesOnT2i, stageVisibleOnFull, heroHasStagesOnFull, visibleStages,
+                        ref2StageMask, dlTitleMask, ref2StageOut, cmpActive, cmpActiveText, cmpIdleText,
+                        paramsClosedInitially, paramsVisible, chevTransformOpen, drawerText, stayedOpenAfterSeedClick, paramsClosedAgain,
+                        hasMoreMenu, sendActionsVisible,
+                        movedDown: afterDownId !== cards[0].dataset.id,
+                        movedBackUp: afterUpId === cards[0].dataset.id,
+                        selectBarVisible, selBmText, selAllText, selInvText,
+                        diffVisible, diffText, hasDiffToggle, diffToggleBefore, diffToggleAfter, diffExpanded, viewerFavActive,
+                      }};
+                    }})()
+                    """
+                )
+            finally:
+                try:
+                    cdp.call("Emulation.clearDeviceMetricsOverride")
+                except Exception:
+                    pass
+
+        self.assertTrue(res["defaultViewGridActive"])
+        self.assertEqual(res["dateLabelsInGrid"], 0)
+        self.assertEqual(res["dateLabels"], ["Today", "Yesterday"])
+        self.assertEqual(res["listRows"], 6)
+        self.assertTrue(res["listHasPrompt"])
+        self.assertTrue(res["colsDisabledInList"])
+        self.assertTrue(res["colsEnabledInGrid"])
+        self.assertTrue(res["hotkeyMaskActive"])
+        self.assertEqual(res["hotkeyRef2Mask"], "Mask")
+        self.assertTrue(res["hotkeyOutActive"])
+        self.assertTrue(res["dblClickOpenedViewer"])
+        self.assertTrue(res["enterOpenedViewer"])
+        self.assertTrue(res["swapVisible"])
+        self.assertEqual(res["lblLeftBefore"], res["lblRightAfter"])
+        self.assertEqual(res["lblRightBefore"], res["lblLeftAfter"])
+        self.assertEqual(res["t2iTag"], "T2I")
+        self.assertEqual(res["maskTag"], "Mask")
+        self.assertTrue(res["fitActive"])
+        self.assertTrue(res["stageHiddenOnT2i"])
+        self.assertFalse(res["heroHasStagesOnT2i"])
+        self.assertTrue(res["stageVisibleOnFull"])
+        self.assertTrue(res["heroHasStagesOnFull"])
+        self.assertEqual(res["visibleStages"], ["out", "raw", "ref", "mask", "ref2", "ref3"])
+        self.assertEqual(res["ref2StageMask"], "Mask")
+        self.assertIn("Mask", res["dlTitleMask"])
+        self.assertEqual(res["ref2StageOut"], "Result")
+        self.assertTrue(res["cmpActive"])
+        self.assertEqual(res["cmpActiveText"], "Cancel Pick (0/2)")
+        self.assertEqual(res["cmpIdleText"], "Compare (Pick 2)")
+        self.assertTrue(res["paramsClosedInitially"])
+        self.assertTrue(res["paramsVisible"])
+        self.assertEqual(res["chevTransformOpen"], "rotate(180deg)")
+        self.assertIn("Output Size:", res["drawerText"])
+        self.assertIn("Inpaint Mask:", res["drawerText"])
+        self.assertIn("Extra Refs:", res["drawerText"])
+        self.assertTrue(res["stayedOpenAfterSeedClick"])
+        self.assertTrue(res["paramsClosedAgain"])
+        self.assertFalse(res["hasMoreMenu"])
+        self.assertTrue(res["sendActionsVisible"])
+        self.assertTrue(res["movedDown"])
+        self.assertTrue(res["movedBackUp"])
+        self.assertTrue(res["selectBarVisible"])
+        self.assertEqual(res["selBmText"], "Bookmark (3)")
+        self.assertEqual(res["selAllText"], "Delete (6)")
+        self.assertEqual(res["selInvText"], "Delete (0)")
+        self.assertTrue(res["diffVisible"])
+        self.assertIn("Seed:", res["diffText"])
+        self.assertIn("Steps:", res["diffText"])
+        self.assertIn("Prompt:changed", res["diffText"].replace(" ", ""))
+        self.assertTrue(res["hasDiffToggle"])
+        self.assertIn("more", res["diffToggleBefore"])
+        self.assertTrue(res["diffExpanded"])
+        self.assertEqual(res["diffToggleAfter"], "Show less")
+        self.assertTrue(res["viewerFavActive"])
+
+    def test_stage2_bugfixes_shift_anchor_viewer_space_stage_and_delete_page(self) -> None:
+        from PIL import Image
+        from fs.core import history as history_mod
+
+        img_dir = self._tmp / "bugfix_imgs"
+        img_dir.mkdir(parents=True, exist_ok=True)
+        out_p = img_dir / "out.png"
+        mask_p = img_dir / "mask.png"
+        Image.new("RGB", (64, 48), (70, 100, 150)).save(out_p, "PNG")
+        Image.new("RGB", (64, 48), (255, 255, 255)).save(mask_p, "PNG")
+
+        hdir = self._tmp / "bugfix_history"
+        with (
+            mock.patch.object(config, "history_dir", return_value=str(hdir)),
+            mock.patch.object(config, "history_limit", return_value=0),
+            mock.patch.object(config, "save_format", return_value="png"),
+        ):
+            # Log 45 records so items below index 40 require preserveLoadedCount on delete.
+            # Records 0, 1 (oldest, seq 1, 2) have masks; record 2 (seq 3) has no mask.
+            # Record 44 (newest, seq 45) and 43 (seq 44) have masks; record 42 (seq 43) has no mask.
+            created_ids = []
+            for i in range(45):
+                with_mask = i in (0, 1, 43, 44)
+                rec = history_mod.log_generation(
+                    "qwen",
+                    f"bugfix item {i + 1}",
+                    {"seed": 1000 + i, "steps": 20, "cfg": 1.0, "denoise": 0.9, "model": "qwen.safetensors"},
+                    out_path=str(out_p),
+                    mask_path=str(mask_p) if with_mask else None,
+                )
+                created_ids.append(rec["id"])
+
+            cdp = self._connect_cdp()
+            cdp.call("Emulation.setDeviceMetricsOverride", {"width": 1366, "height": 768, "deviceScaleFactor": 1, "mobile": False})
+            try:
+                cdp.call("Page.navigate", {"url": f"http://127.0.0.1:{self._app_port}/"})
+                res = cdp.eval_js(
+                    f"""
+                    (async () => {{
+                      const welcomeDl = Date.now() + 3000;
+                      while (!document.getElementById('setup-dialog')?.open && Date.now() < welcomeDl) {{
+                        await new Promise(r => setTimeout(r, 50));
+                      }}
+                      const welcomeClose = document.querySelector('[data-action="welcome-close"]');
+                      if (welcomeClose && document.getElementById('setup-dialog')?.open) welcomeClose.click();
+
+                      document.getElementById('tab-btn-library').click();
+                      const waitFor = async (fn, ms = 6000) => {{
+                        const dl = Date.now() + ms;
+                        while (!fn() && Date.now() < dl) await new Promise(r => setTimeout(r, 40));
+                      }};
+                      await waitFor(() => document.querySelectorAll('#lib-gallery-grid .lib-card').length === 40);
+                      await waitFor(() => document.getElementById('hist-meta-gen').textContent.includes('GEN #45'));
+
+                      // 1. Shift+Click after ArrowDown uses the arrow-navigated card as anchor
+                      const cards = () => Array.from(document.querySelectorAll('#lib-gallery-grid .lib-card'));
+                      cards()[0].click();
+                      await waitFor(() => document.getElementById('hist-meta-gen').textContent.includes('GEN #45'));
+                      document.dispatchEvent(new KeyboardEvent('keydown', {{ key: 'ArrowDown', bubbles: true }}));
+                      await waitFor(() => document.getElementById('hist-meta-gen').textContent.includes('GEN #41'));
+                      // Shift+Click card index 5 (GEN #40) -> should select index 4 & 5 (2 cards, NOT 0..5!)
+                      cards()[5].dispatchEvent(new MouseEvent('click', {{ bubbles: true, shiftKey: true }}));
+                      const shiftCountAfterArrow = document.querySelectorAll('#lib-gallery-grid .lib-card.is-selected').length;
+                      document.getElementById('btn-lib-sel-done').click();
+
+                      // 2. Viewer preserves Mask stage across ArrowRight to masked record, falls back to Result on unmasked
+                      cards()[0].click();
+                      await waitFor(() => document.getElementById('hist-meta-gen').textContent.includes('GEN #45'));
+                      document.querySelector('[data-action="lib-open-viewer"]').click();
+                      await waitFor(() => !document.getElementById('cmp-modal').classList.contains('hidden'));
+                      document.getElementById('viewer-stage-mask').click();
+                      const stageOn45 = document.getElementById('viewer-stage-mask').classList.contains('fs-viewer-stage-active');
+                      document.dispatchEvent(new KeyboardEvent('keydown', {{ key: 'ArrowRight', bubbles: true }}));
+                      await waitFor(() => document.getElementById('viewer-gen-label').textContent.includes('GEN #44'));
+                      const stageOn44 = document.getElementById('viewer-stage-mask').classList.contains('fs-viewer-stage-active');
+                      document.dispatchEvent(new KeyboardEvent('keydown', {{ key: 'ArrowRight', bubbles: true }}));
+                      await waitFor(() => document.getElementById('viewer-gen-label').textContent.includes('GEN #43'));
+                      const stageFallbackOn43 = document.getElementById('viewer-stage-out').classList.contains('fs-viewer-stage-active');
+
+                      // 3. Space closes at 100% zoom, and holds pan cursor ONLY when zoomed > 100%
+                      document.dispatchEvent(new KeyboardEvent('keydown', {{ code: 'Space', key: ' ', bubbles: true }}));
+                      await waitFor(() => document.getElementById('cmp-modal').classList.contains('hidden'));
+                      const closedBySpaceAt100 = document.getElementById('cmp-modal').classList.contains('hidden');
+
+                      document.querySelector('[data-action="lib-open-viewer"]').click();
+                      await waitFor(() => !document.getElementById('cmp-modal').classList.contains('hidden'));
+                      document.dispatchEvent(new KeyboardEvent('keydown', {{ key: '+', code: 'Equal', bubbles: true }}));
+                      await waitFor(() => document.getElementById('viewer-zoom-label').textContent !== '100%');
+                      document.dispatchEvent(new KeyboardEvent('keydown', {{ code: 'Space', key: ' ', bubbles: true }}));
+                      const stayedOpenWhenZoomed = !document.getElementById('cmp-modal').classList.contains('hidden');
+                      const cursorWhenZoomed = document.getElementById('cmp-stage-slider').style.cursor;
+                      document.dispatchEvent(new KeyboardEvent('keyup', {{ code: 'Space', key: ' ', bubbles: true }}));
+                      document.querySelector('[data-action="viewer-close"]').click();
+
+                      // 4. Deleting item below #40 (seq 3, index 42) keeps Viewer/Library on neighbor (seq 2), NOT seq 45
+                      const grid = document.getElementById('lib-gallery-grid');
+                      grid.scrollTop = grid.scrollHeight;
+                      await waitFor(() => document.querySelectorAll('#lib-gallery-grid .lib-card').length === 45);
+                      const cardSeq3 = document.querySelector('.lib-card[data-id="{created_ids[2]}"]');
+                      cardSeq3.click();
+                      await waitFor(() => document.getElementById('hist-meta-gen').textContent.includes('GEN #3'));
+                      document.querySelector('[data-action="lib-open-viewer"]').click();
+                      await waitFor(() => !document.getElementById('cmp-modal').classList.contains('hidden'));
+                      document.dispatchEvent(new KeyboardEvent('keydown', {{ key: 'Delete', bubbles: true }}));
+                      await waitFor(() => document.getElementById('delete-confirm-modal').classList.contains('is-open'));
+                      document.getElementById('del-modal-confirm-btn').click();
+                      await waitFor(() => document.querySelectorAll('#lib-gallery-grid .lib-card').length === 44);
+                      await waitFor(() => !document.getElementById('viewer-gen-label').textContent.includes('GEN #3'));
+                      const viewerLabelAfterDelete = document.getElementById('viewer-gen-label').textContent.trim();
+                      const gridCountAfterDelete = document.querySelectorAll('#lib-gallery-grid .lib-card').length;
+                      document.querySelector('[data-action="viewer-close"]').click();
+
+                      return {{
+                        shiftCountAfterArrow,
+                        stageOn45,
+                        stageOn44,
+                        stageFallbackOn43,
+                        closedBySpaceAt100,
+                        stayedOpenWhenZoomed,
+                        cursorWhenZoomed,
+                        viewerLabelAfterDelete,
+                        gridCountAfterDelete,
+                      }};
+                    }})()
+                    """
+                )
+            finally:
+                try:
+                    cdp.call("Emulation.clearDeviceMetricsOverride")
+                except Exception:
+                    pass
+
+        self.assertEqual(res["shiftCountAfterArrow"], 2)
+        self.assertTrue(res["stageOn45"])
+        self.assertTrue(res["stageOn44"])
+        self.assertTrue(res["stageFallbackOn43"])
+        self.assertTrue(res["closedBySpaceAt100"])
+        self.assertTrue(res["stayedOpenWhenZoomed"])
+        self.assertEqual(res["cursorWhenZoomed"], "grab")
+        self.assertEqual(res["gridCountAfterDelete"], 44)
+        self.assertEqual(res["viewerLabelAfterDelete"], "GEN #2")
 
 
 if __name__ == "__main__":

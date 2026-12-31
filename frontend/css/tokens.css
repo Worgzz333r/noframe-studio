@@ -184,6 +184,7 @@ html[data-surface="obsidian"] {
     html[data-theme="light"]:hover::-webkit-scrollbar-thumb,
     html[data-theme="light"] #hud-drawer:hover::-webkit-scrollbar-thumb,
     html[data-theme="light"] textarea:hover::-webkit-scrollbar-thumb,
+    html[data-theme="light"] #last-prompt-text:hover::-webkit-scrollbar-thumb,
     html[data-theme="light"] #hist-prompt-text:hover::-webkit-scrollbar-thumb,
     html[data-theme="light"] #lib-gallery-grid:hover::-webkit-scrollbar-thumb,
     html[data-theme="light"] #studio-pills-list:hover::-webkit-scrollbar-thumb,
