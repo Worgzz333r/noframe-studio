@@ -114,7 +114,7 @@ def _schedule_idle_unload_locked(delay: float | None = None) -> None:
     if _encoder_sess is None and _decoder_sess is None:
         return
     wait_s = IDLE_UNLOAD_SECONDS if delay is None else float(delay)
-    timer = threading.Timer(wait_s, unload_if_unused)
+    timer = threading.Timer(wait_s, lambda: unload_if_unused(min_idle_s=max(0.0, wait_s - 0.5)))
     timer.daemon = True
     _idle_timer = timer
     timer.start()
@@ -270,6 +270,7 @@ def encode_image(image_bytes: bytes, image_key: str, orig_w: int = 0, orig_h: in
     if cached_dims is not None:
         with _session_lock:
             _last_used_at = time.monotonic()
+            _schedule_idle_unload_locked()
         return {"ok": True, "image_key": image_key, "w": cached_dims[0], "h": cached_dims[1], "cached": True}
 
     with Image.open(io.BytesIO(image_bytes)) as im:

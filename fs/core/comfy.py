@@ -127,6 +127,22 @@ def build_llm_server_cmd(
     return cmd
 
 
+_ORIG_URLOPEN = urllib.request.urlopen
+_LOOPBACK_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+
+
+def open_url(req_or_url: str | urllib.request.Request, timeout: float = 30.0):
+    """Open HTTP URLs, bypassing Windows system proxies for loopback hosts while honoring patched urlopen."""
+    if urllib.request.urlopen is not _ORIG_URLOPEN:
+        return urllib.request.urlopen(req_or_url, timeout=timeout)
+    raw_url = req_or_url.full_url if isinstance(req_or_url, urllib.request.Request) else str(req_or_url)
+    host = (urllib.parse.urlparse(raw_url).hostname or "").lower()
+    if host in _LOOPBACK_HOSTS:
+        return _LOOPBACK_OPENER.open(req_or_url, timeout=timeout)
+    return urllib.request.urlopen(req_or_url, timeout=timeout)
+
+
 def api(
     url: str,
     data: dict[str, Any] | None = None,
@@ -143,7 +159,7 @@ def api(
         data=json.dumps(data).encode("utf-8") if data is not None else None,
         headers=req_headers,
     )
-    with urllib.request.urlopen(req, timeout=timeout) as r:
+    with open_url(req, timeout=timeout) as r:
         raw = r.read()
         if not raw:
             return {}
@@ -153,7 +169,7 @@ def api(
 def check_comfy_online(base_url: str | None = None, timeout: float = 1.5) -> bool:
     url = (base_url or cfg.comfy_url()).rstrip("/")
     try:
-        with urllib.request.urlopen(f"{url}/queue", timeout=timeout) as r:
+        with open_url(f"{url}/queue", timeout=timeout) as r:
             return r.status == 200
     except Exception:
         return False
@@ -162,7 +178,7 @@ def check_comfy_online(base_url: str | None = None, timeout: float = 1.5) -> boo
 def check_llm_online(base_url: str | None = None, timeout: float = 1.5) -> bool:
     url = (base_url or cfg.llm_url()).rstrip("/")
     try:
-        with urllib.request.urlopen(f"{url}/health", timeout=timeout) as r:
+        with open_url(f"{url}/health", timeout=timeout) as r:
             return r.status == 200
     except Exception:
         return False
@@ -318,7 +334,7 @@ def free_vram(timeout: float = 10.0) -> bool:
         headers={"Content-Type": "application/json"},
         method="POST",
     )
-    with urllib.request.urlopen(req, timeout=timeout) as r:
+    with open_url(req, timeout=timeout) as r:
         return r.status == 200
 
 
@@ -356,7 +372,7 @@ def cancel_prompt(prompt_id: str, timeout: float = 5.0) -> bool:
         method="POST",
     )
     try:
-        with urllib.request.urlopen(req, timeout=timeout):
+        with open_url(req, timeout=timeout):
             return True
     except urllib.error.HTTPError as exc:
         if exc.code not in (404, 405):
@@ -369,7 +385,7 @@ def cancel_prompt(prompt_id: str, timeout: float = 5.0) -> bool:
         headers={"Content-Type": "application/json"},
         method="POST",
     )
-    with urllib.request.urlopen(req, timeout=timeout):
+    with open_url(req, timeout=timeout):
         return False
 
 
@@ -424,7 +440,7 @@ def upload_image(path: str, timeout: float = 20.0) -> str:
         method="POST",
         headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
     )
-    with urllib.request.urlopen(req, timeout=timeout) as r:
+    with open_url(req, timeout=timeout) as r:
         resp = json.loads(r.read().decode("utf-8"))
     if isinstance(resp, dict) and resp.get("name"):
         return str(resp["name"])
@@ -1067,7 +1083,7 @@ def grab_image(entry: dict[str, Any], node_id: str, timeout: float = 60.0) -> st
         ext = raw_ext if re.fullmatch(r"\.[A-Za-z0-9]{1,8}", raw_ext) else ".png"
         tmp_path: str | None = None
         try:
-            with urllib.request.urlopen(url, timeout=timeout) as r:
+            with open_url(url, timeout=timeout) as r:
                 fd, tmp_path = tempfile.mkstemp(prefix="fs_comfy_", suffix=ext)
                 with os.fdopen(fd, "wb") as out_f:
                     while True:

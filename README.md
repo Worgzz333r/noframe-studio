@@ -1,6 +1,6 @@
 # NoFrame Studio (`v0.2.0-beta.1`)
 
-Local Windows image generator & masked editor for **Qwen Image 2.1** — 100% offline UI, built-in **ComfyUI**, **SAM 2.1 Smart Magic Wand**, and optional **Qwen3-VL 4B** prompt enhancer.
+Local Windows image generator & masked editor for **Qwen Image 2.1**, **FLUX.2 Klein 4B**, and **Z-Image-Turbo** — 100% offline UI, built-in **ComfyUI**, **SAM 2.1 Smart Magic Wand**, and optional **Qwen3-VL 4B** prompt enhancer.
 
 ## Download
 
@@ -44,11 +44,11 @@ Initial setup needs an internet connection to download dependencies, engines, an
 
 ## Key Features
 
-- **Qwen Image 2.1 & Seamless Masked Editing:** Brush, Eraser, Lasso, **SAM 2.1 Smart Magic Wand** (CPU ONNX, 0 MB VRAM, with Color Wand fallback), OpenCV/LAB/Laplacian seamless compositing, `#base` / `#ref2` / `#ref3` reference chips, inline Seed lock bar, frosted Live Preview (`Latent2RGB`), persisted Result Preview, and `×1 / ×2 / ×4` batch variations.
-- **1-Click Engines & Models Manager:** built-in ComfyUI (`v0.47.0`) & `llama.cpp` installer, **Steam-style `httpx` multi-stream chunked downloader** with adaptive Wi-Fi gateway-RTT pacing, automatic `curl.exe` / `urllib` fallback, Pause/Resume (`.part`), live speed cap (`Auto` or `1–500 MB/s`), and SHA256 verification.
-- **Persistent Queue & Library:** crash-recoverable queue, bookmarks, filters, split compare (`Pick 2` / `Ref vs Result`), `Load in Editor`, and `Regenerate`.
-- **Prompt Studio:** Prompt Pills, Modifier Sliders, Starter Demo Pack, JSON export/import, and optional local Qwen3-VL 4B prompt enhancer.
-- **Local operation and English interface:** generation and editing run on your PC, with no CDN assets or telemetry.
+- **Multi-Model & Seamless Masked Editing:** **Qwen Image 2.1** (Edit + T2I), **FLUX.2 Klein 4B** (Edit + T2I), and **Z-Image-Turbo** (fast T2I), with LoRA compatibility badges & local/URL import. Brush, Eraser, Lasso, **SAM 2.1 Smart Magic Wand** (CPU ONNX, 0 MB VRAM, with Color Wand fallback), OpenCV/LAB/Laplacian seamless compositing, `#base` / `#ref2` / `#ref3` reference chips, T2I Output Dock (Aspect Ratio presets, Swap, Custom W×H, MP selector), inline Seed lock bar, frosted Live Preview (`Latent2RGB`), persisted Result Preview, and `×1 / ×2 / ×4` batch variations.
+- **1-Click Engines & Models Manager:** built-in ComfyUI (`v0.47.0`) & `llama.cpp` installer, **Steam-style `httpx` multi-stream chunked downloader** with adaptive Wi-Fi gateway-RTT pacing, ModelScope mirror fallback, automatic `curl.exe` / `urllib` fallback, Pause/Resume (`.part`), live speed cap (`Auto` or `1–500 MB/s`), `HF_TOKEN` / `CIVITAI_TOKEN` support, and SHA256 verification.
+- **Persistent Queue & Zen Borderless Library:** crash-recoverable queue, bookmarks, filters, Zen Borderless Library/Inspector, 6-stage Fullscreen Viewer with split compare (`Pick 2` diff strip, `X` swap, `Ref vs Result`), `Load in Editor`, and `Regenerate`.
+- **Prompt Studio & Appearance:** Prompt Pills, Modifier Sliders, Starter Demo Pack, JSON export/import, optional local Qwen3-VL 4B prompt enhancer, plus **Obsidian / Graphite / Daylight / Paper** themes, accent colors, and Standard/Compact header modes.
+- **Native Launcher & Local Operation:** native `NoFrameStudio.exe` Windows launcher; generation and editing run locally on your PC with an English UI, zero CDN assets, and zero telemetry.
 
 <details>
 <summary><strong>More Screenshots</strong> (Library, Prompt Studio, Settings)</summary>
@@ -102,7 +102,7 @@ If the Windows installer fails during setup, check `logs/setup_log.txt` inside t
 
 ```mermaid
 flowchart LR
-    Tray["fs_tray.py (Windows Job + Tk IPC)"] -->|spawns| App["app_comfy.py (Uvicorn :7870)"]
+    Tray["fs_tray.py (Windows Job + HTTP IPC)"] -->|spawns| App["app_comfy.py (Uvicorn :7870)"]
     Tray -->|spawns| Comfy["ComfyUI (:8188)"]
     Tray -->|spawns| LLM["Qwen3-VL 4B (:8081)"]
     Browser["Browser UI (frontend/)"] <-->|REST / SSE| App
@@ -124,7 +124,7 @@ $env:FS_ALLOW_NO_TRAY="1"
 
 ### Build Windows Installer
 
-Requires [Inno Setup 6](https://jrsoftware.org/isinfo.php) and [`uv`](https://docs.astral.sh/uv/):
+Requires [Inno Setup 6](https://jrsoftware.org/isinfo.php), [Visual Studio Build Tools (C++ x64 / MSVC)](https://visualstudio.microsoft.com/visual-cpp-build-tools/), and [`uv`](https://docs.astral.sh/uv/):
 ```powershell
 powershell -ExecutionPolicy Bypass -File installer\build_installer.ps1
 ```
@@ -136,6 +136,7 @@ Outputs `dist\NoFrameStudio-Setup-<version>.exe` and `dist\SHA256SUMS.txt`.
 $env:FS_NO_POPUP="1"
 .venv\Scripts\python.exe -m unittest discover -s tests -p "test_*.py"
 .venv\Scripts\python.exe -X utf8 tests/snippet_matrix.py
+node --test tests/prompt.test.mjs tests/aspect.test.mjs tests/library_helpers.test.mjs
 Get-ChildItem frontend/js/*.js, frontend/js/locales/*.js | ForEach-Object { node --check $_.FullName }
 ```
 

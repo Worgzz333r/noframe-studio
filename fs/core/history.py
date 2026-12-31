@@ -828,26 +828,35 @@ def scan_orphans() -> list[dict[str, Any]]:
     return orphans
 
 
-def import_orphans() -> int:
-    """Copy unimported ComfyUI/output/qwen_* files into history/out/ and log them."""
+def import_orphans_with_stats() -> dict[str, int]:
+    """Copy unimported ComfyUI/output render files into history/out/ and log them with stats."""
     with _IMPORT_LOCK:
         orphans = scan_orphans()
+        skipped_limit = 0
         lim = config.history_limit()
         if lim > 0:
             existing_non_bm = count_non_bookmarked()
             room = max(0, lim - existing_non_bm)
             if room <= 0:
-                return 0
+                return {"imported": 0, "skipped_limit": len(orphans)}
             if len(orphans) > room:
+                skipped_limit = len(orphans) - room
                 orphans = orphans[:room]
         count = 0
         for item in reversed(orphans):
             try:
+                fname_low = str(item.get("filename") or "").lower()
+                if fname_low.startswith("flux2_"):
+                    model_hint = "flux2_klein"
+                elif fname_low.startswith("zimage_"):
+                    model_hint = "z_image_turbo"
+                else:
+                    model_hint = "uc_int8"
                 log_generation(
                     tab="qwen",
                     prompt="(imported orphan from ComfyUI output)",
                     prompt_raw="(imported orphan)",
-                    params={"model": "uc_int8", "orphan_source": item["filename"]},
+                    params={"model": model_hint, "orphan_source": item["filename"]},
                     out_path=item["path"],
                     _skip_retention=True,
                 )
@@ -856,4 +865,9 @@ def import_orphans() -> int:
                 print(f"[ORPHAN] failed to import {item['filename']}: {exc}", flush=True)
         if count > 0 and lim > 0:
             apply_retention(lim)
-        return count
+        return {"imported": count, "skipped_limit": skipped_limit}
+
+
+def import_orphans() -> int:
+    """Copy unimported ComfyUI/output render files into history/out/ and log them."""
+    return import_orphans_with_stats()["imported"]

@@ -2,10 +2,12 @@
 """NoFrame Studio — Studio API routes (Prompt Pills, Sliders Registry, Export/Import Pack)."""
 from __future__ import annotations
 
+import asyncio
 import math
+import threading
 from typing import Any
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
@@ -63,6 +65,11 @@ class SliderAutocompleteBody(BaseModel):
     max: float = 2
     step: float = 1
     default: float = 0
+    steps: dict[str, str] = {}
+    lock: str = ""
+    uc: str = ""
+    lock_steps: bool = False
+    regenerate_steps: bool = False
     steps: dict[str, str] = {}
     lock: str = ""
     uc: str = ""
@@ -142,16 +149,33 @@ def set_pills_visibility(body: BulkVisibilityBody):
 
 
 @router.post("/pills/autocomplete")
-def autocomplete_pill(body: PillAutocompleteBody):
+async def autocomplete_pill(request: Request, body: PillAutocompleteBody):
+    cancel_event = threading.Event()
     try:
-        res = enhancer.complete_pill(
-            label=body.label,
-            text=body.text,
-            tip=body.tip,
-            regenerate=body.regenerate,
-            prev_text=body.prev_text,
+        task = asyncio.create_task(
+            asyncio.to_thread(
+                enhancer.complete_pill,
+                label=body.label,
+                text=body.text,
+                tip=body.tip,
+                regenerate=body.regenerate,
+                prev_text=body.prev_text,
+                cancel_event=cancel_event,
+            )
         )
+        try:
+            while not task.done():
+                if await request.is_disconnected():
+                    cancel_event.set()
+                    break
+                await asyncio.sleep(0.12)
+            res = await task
+        except asyncio.CancelledError:
+            cancel_event.set()
+            raise
         return {"ok": True, **res}
+    except enhancer.EnhanceCancelledError:
+        return JSONResponse({"ok": False, "cancelled": True, "error": "Autocomplete cancelled"}, status_code=499)
     except enhancer.SidecarOfflineError as exc:
         return JSONResponse({"ok": False, "code": "llm_offline", "error": str(exc)}, status_code=503)
     except ValueError as exc:
@@ -239,7 +263,7 @@ def set_sliders_visibility(body: BulkVisibilityBody):
 
 
 @router.post("/sliders/autocomplete")
-def autocomplete_slider(body: SliderAutocompleteBody):
+async def autocomplete_slider(request: Request, body: SliderAutocompleteBody):
     if not (
         math.isfinite(body.min)
         and math.isfinite(body.max)
@@ -251,19 +275,38 @@ def autocomplete_slider(body: SliderAutocompleteBody):
             {"ok": False, "error": f"Invalid scale: min < max, step > 0, at most {sliders_mod.MAX_STEPS} steps"},
             status_code=400,
         )
+    cancel_event = threading.Event()
     try:
-        res = enhancer.complete_slider(
-            label=body.label,
-            tip=body.tip,
-            min_val=body.min,
-            max_val=body.max,
-            step=body.step,
-            default=body.default,
-            steps=body.steps,
-            lock=body.lock,
-            uc=body.uc,
+        task = asyncio.create_task(
+            asyncio.to_thread(
+                enhancer.complete_slider,
+                label=body.label,
+                tip=body.tip,
+                min_val=body.min,
+                max_val=body.max,
+                step=body.step,
+                default=body.default,
+                steps=body.steps,
+                lock=body.lock,
+                uc=body.uc,
+                lock_steps=body.lock_steps,
+                regenerate_steps=body.regenerate_steps,
+                cancel_event=cancel_event,
+            )
         )
+        try:
+            while not task.done():
+                if await request.is_disconnected():
+                    cancel_event.set()
+                    break
+                await asyncio.sleep(0.12)
+            res = await task
+        except asyncio.CancelledError:
+            cancel_event.set()
+            raise
         return {"ok": True, **res}
+    except enhancer.EnhanceCancelledError:
+        return JSONResponse({"ok": False, "cancelled": True, "error": "Autocomplete cancelled"}, status_code=499)
     except enhancer.SidecarOfflineError as exc:
         return JSONResponse({"ok": False, "code": "llm_offline", "error": str(exc)}, status_code=503)
     except ValueError as exc:

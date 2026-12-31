@@ -345,6 +345,7 @@ def _kill_proc_tree(proc: Any) -> None:
                 stderr=subprocess.DEVNULL,
                 creationflags=_NO_WINDOW,
                 timeout=5.0,
+                env=config.sanitized_subprocess_env(),
             )
             return
         except Exception:
@@ -1098,6 +1099,7 @@ class EnvInstaller:
                 creationflags=_NO_WINDOW,
                 text=True,
                 stderr=subprocess.DEVNULL,
+                env=config.sanitized_subprocess_env(),
             )
             info = parse_nvidia_smi_output(out)
         except Exception:
@@ -1296,7 +1298,7 @@ class EnvInstaller:
 
         try:
             q_url = config.comfy_url().rstrip("/") + "/queue"
-            with urllib.request.urlopen(q_url, timeout=1.0) as resp:
+            with comfy.open_url(q_url, timeout=1.0) as resp:
                 if getattr(resp, "status", 0) == 200:
                     raise InstallConflictError(
                         "ComfyUI is currently running — stop it first before reinstalling or updating."
@@ -1474,6 +1476,7 @@ class EnvInstaller:
                         creationflags=_NO_WINDOW,
                         text=True,
                         stderr=subprocess.DEVNULL,
+                        env=config.sanitized_subprocess_env(),
                     ).strip()
                 except Exception:
                     existing_torch = ""
@@ -1551,11 +1554,21 @@ class EnvInstaller:
                     config.save_app_config({"comfy_dir": prev_comfy_dir, "comfy_python": prev_comfy_python})
                 except Exception:
                     pass
+                try:
+                    from fs.core import models_manager as _mm
+                    _mm.get_downloader().cancel_queued_for_dir(str(dest))
+                except Exception:
+                    pass
             self._update_job("comfy", force_emit=True, job_gen=job_gen, status="cancelled", phase="Cancelled", detail="Installation cancelled")
         except Exception as exc:
             if prev_comfy_dir and not (dest / "main.py").is_file() and Path(config.comfy_dir()) == dest:
                 try:
                     config.save_app_config({"comfy_dir": prev_comfy_dir, "comfy_python": prev_comfy_python})
+                except Exception:
+                    pass
+                try:
+                    from fs.core import models_manager as _mm
+                    _mm.get_downloader().cancel_queued_for_dir(str(dest))
                 except Exception:
                     pass
             self._update_job("comfy", force_emit=True, job_gen=job_gen, status="error", phase="Failed", error=str(exc), detail=str(exc))
@@ -1581,7 +1594,7 @@ class EnvInstaller:
         try:
             m_url = config.llm_url().rstrip("/") + "/v1/models"
             req = urllib.request.Request(m_url, headers=comfy.llm_auth_headers(m_url))
-            with urllib.request.urlopen(req, timeout=1.5) as resp:
+            with comfy.open_url(req, timeout=1.5) as resp:
                 if 200 <= getattr(resp, "status", 0) < 400:
                     raise InstallConflictError("LLM server is currently running; stop it before updating")
         except InstallConflictError:

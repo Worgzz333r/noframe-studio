@@ -99,7 +99,14 @@ Type: dirifempty; Name: "{app}\fs\data"
 Type: dirifempty; Name: "{app}\fs\prompts"
 Type: dirifempty; Name: "{app}\fs"
 Type: files; Name: "{app}\fs_jobs.json"
+Type: files; Name: "{app}\fs_jobs.json.bak"
+Type: files; Name: "{app}\fs_jobs.json.tmp"
+Type: files; Name: "{app}\.fs_jobs.json.*.tmp"
+Type: files; Name: "{app}\.app_config.json.*.tmp"
+Type: files; Name: "{app}\.ui_settings_v2.json.*.tmp"
 Type: files; Name: "{app}\fs_pending.json"
+Type: files; Name: "{localappdata}\NoFrameStudio\tray_ipc.json"
+Type: files; Name: "{localappdata}\NoFrameStudio\tray_ipc.json.tmp*"
 Type: dirifempty; Name: "{autoprograms}\{#MyAppName}"
 
 [Code]
@@ -497,8 +504,11 @@ end;
 procedure DeleteConfigFiles(const AppDir: String);
 begin
   DeleteFile(AppDir + '\app_config.json');
+  DeleteFile(AppDir + '\app_config.json.tmp');
+  DeleteFile(AppDir + '\app_config.json.bak');
   DeleteFile(AppDir + '\ui_settings_v2.json');
   DeleteFile(AppDir + '\ui_settings_v2.json.tmp');
+  DeleteFile(AppDir + '\ui_settings_v2.json.bak');
   DeleteFile(AppDir + '\ui_settings.json');
   DeleteFile(AppDir + '\ui_settings.json.tmp');
   DeleteFile(AppDir + '\pills.json');
@@ -509,6 +519,8 @@ begin
   DeleteFile(AppDir + '\sliders.json.bak');
   DeleteFile(AppDir + '\user_models.json');
   DeleteFile(AppDir + '\user_models.json.tmp');
+  DeleteFile(AppDir + '\user_models.json.bak');
+  DeleteFile(AppDir + '\fs_jobs.json.bak');
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);

@@ -1,7 +1,6 @@
 import en from './locales/en.js';
-import uk from './locales/uk.js';
 
-const LOCALES = { en, uk };
+const LOCALES = { en };
 let currentLocale = 'en';
 
 export function setLocale(lang) {

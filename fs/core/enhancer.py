@@ -33,7 +33,6 @@ class EnhanceCancelledError(RuntimeError):
     """Raised when an active prompt enhancement request is cancelled by the client."""
 
 _PROMPTS_DIR = config.ROOT_DIR / "fs" / "prompts"
-PILL_SYS_PROMPT = str(_PROMPTS_DIR / "qwen_pill_prompt.txt")
 PILL_COMPLETE_SYS_PROMPT = str(_PROMPTS_DIR / "qwen_pill_complete_prompt.txt")
 SLIDER_COMPLETE_SYS_PROMPT = str(_PROMPTS_DIR / "qwen_slider_complete_prompt.txt")
 
@@ -279,6 +278,7 @@ def complete_pill(
     tip: str = "",
     regenerate: bool = False,
     prev_text: str = "",
+    cancel_event: threading.Event | None = None,
 ) -> dict[str, str]:
     """Pill autocomplete & smart regeneration: fills missing fields or regenerates non-anchor fields."""
     l_in = (label or "").strip()
@@ -328,10 +328,11 @@ def complete_pill(
     refused = False
     best_result: dict[str, str] | None = None
     for attempt in range(2):
+        if cancel_event and cancel_event.is_set():
+            raise EnhanceCancelledError("Autocomplete cancelled")
         body["seed"] = random.randint(1, 2**31 - 1)
         llm_ep = f"{config.llm_url()}/v1/chat/completions"
-        auth_hdrs = comfy.llm_auth_headers(llm_ep)
-        out = comfy.api(llm_ep, body, timeout=120, headers=auth_hdrs) if auth_hdrs else comfy.api(llm_ep, body, timeout=120)
+        out = _post_llm_json(llm_ep, body, timeout=120, cancel_event=cancel_event)
         raw = _extract_choice_content(out)
         if is_llm_refusal(raw):
             refused = True
@@ -381,8 +382,11 @@ def complete_slider(
     steps: dict[str, str] | None = None,
     lock: str = "",
     uc: str = "",
+    lock_steps: bool = False,
+    regenerate_steps: bool = False,
+    cancel_event: threading.Event | None = None,
 ) -> dict[str, Any]:
-    """Non-destructive slider autocomplete: fills ONLY empty non-default steps and empty tip/lock/uc."""
+    """Slider autocomplete: fills empty non-default steps (or regenerates all when regenerate_steps=True and unlocked)."""
     l_in = (label or "").strip()
     if not l_in:
         raise ValueError("Enter a slider label before autocompleting")
@@ -406,11 +410,16 @@ def complete_slider(
             norm_k = str(k).strip()
         if norm_k:
             existing_steps[norm_k] = val
-    missing_step_keys = [
-        sl_mod._key(v)
-        for v in vals
-        if sl_mod._key(v) != def_key and sl_mod._key(v) not in existing_steps
-    ]
+    if lock_steps:
+        missing_step_keys = []
+    elif regenerate_steps:
+        missing_step_keys = [sl_mod._key(v) for v in vals if sl_mod._key(v) != def_key]
+    else:
+        missing_step_keys = [
+            sl_mod._key(v)
+            for v in vals
+            if sl_mod._key(v) != def_key and sl_mod._key(v) not in existing_steps
+        ]
     tip_in = (tip or "").strip()
     lock_in = (lock or "").strip()
     uc_in = (uc or "").strip()
@@ -453,10 +462,11 @@ def complete_slider(
     parsed: dict[str, Any] | None = None
     refused = False
     for attempt in range(2):
+        if cancel_event and cancel_event.is_set():
+            raise EnhanceCancelledError("Autocomplete cancelled")
         body["seed"] = random.randint(1, 2**31 - 1)
         llm_ep = f"{config.llm_url()}/v1/chat/completions"
-        auth_hdrs = comfy.llm_auth_headers(llm_ep)
-        out = comfy.api(llm_ep, body, timeout=120, headers=auth_hdrs) if auth_hdrs else comfy.api(llm_ep, body, timeout=120)
+        out = _post_llm_json(llm_ep, body, timeout=120, cancel_event=cancel_event)
         raw = _strip_think(_extract_choice_content(out))
         if is_llm_refusal(raw):
             refused = True

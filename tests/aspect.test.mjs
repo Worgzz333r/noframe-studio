@@ -31,6 +31,8 @@ test('normalizeCustomSide snaps to 32 and clamps to 256..2048', () => {
 test('swapAspectRatio flips presets and custom dimensions', () => {
   assert.equal(isSwappableAspect('1:1'), false);
   assert.equal(isSwappableAspect('4:3'), true);
+  assert.equal(isSwappableAspect('custom', 1024, 1024), false);
+  assert.equal(isSwappableAspect('custom', 1024, 768), true);
   assert.equal(swapAspectRatio('4:3').aspect_ratio, '3:4');
   assert.equal(swapAspectRatio('16:9').aspect_ratio, '9:16');
   assert.equal(swapAspectRatio('21:9').aspect_ratio, '9:16');
@@ -58,6 +60,10 @@ test('computeMiniBoxSize preserves orientation and clamps minimum', () => {
 });
 
 test('getVramBudgetBadge returns sensible tone across VRAM tiers', () => {
+  assert.equal(getVramBudgetBadge(768, 768, 4).tone, 'ok');
+  assert.equal(getVramBudgetBadge(1024, 1024, 4).tone, 'note');
+  assert.equal(getVramBudgetBadge(1280, 1280, 4).tone, 'warn');
+  assert.equal(getVramBudgetBadge(1024, 1024, 6).tone, 'note');
   assert.equal(getVramBudgetBadge(1024, 1024, 8).tone, 'ok');
   assert.equal(getVramBudgetBadge(1280, 1280, 8).tone, 'note');
   assert.equal(getVramBudgetBadge(1536, 1536, 8).tone, 'warn');

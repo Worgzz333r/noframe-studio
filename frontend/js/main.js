@@ -65,6 +65,7 @@ import {
   registerEditNavCallbacks,
   restoreEditSession,
   openModelInEditor,
+  syncObservedOverflow,
 } from './edit.js';
 import { initQueue, renderQueue, setQueueExpanded, handleQueueAction, markQueueLiveUpdate } from './queue.js';
 
@@ -82,7 +83,7 @@ function updateTabSlider(btnEl) {
   slider.style.width = `${btnEl.offsetWidth}px`;
 }
 
-export function switchTab(tabKey, { animate = true, skipSettingsReload = false } = {}) {
+export function switchTab(tabKey, { animate = true, skipSettingsReload = false, skipCatalogRefresh = false } = {}) {
   if (!TAB_PAGES[tabKey]) return;
   closeAllDropdowns();
   delete document.documentElement.dataset.initTab;
@@ -122,6 +123,8 @@ export function switchTab(tabKey, { animate = true, skipSettingsReload = false }
   closeTransferPopover();
   closeStatusPopover();
   setState({ activeTab: tabKey });
+  const titleMap = { qwen: 'Edit', library: 'Library', studio: 'Studio', settings: 'Settings' };
+  document.title = `NoFrame Studio — ${titleMap[tabKey] || 'Edit'}`;
   try {
     const curHash = (location.hash || '').replace(/^#/, '');
     if (tabKey === 'qwen') {
@@ -142,11 +145,14 @@ export function switchTab(tabKey, { animate = true, skipSettingsReload = false }
     }
   } catch (_) {}
   if (tabKey === 'qwen' && prevTab !== 'qwen') {
-    const shouldReloadSettings = !skipSettingsReload && (prevTab === 'settings' || state.settingsResetPending);
-    if (state.settingsResetPending && !skipSettingsReload) setState({ settingsResetPending: false });
-    flushPromise
-      .catch(() => {})
-      .then(() => refreshEditCatalogs({ reloadSettings: shouldReloadSettings }));
+    if (!skipCatalogRefresh) {
+      const shouldReloadSettings = !skipSettingsReload && (prevTab === 'settings' || state.settingsResetPending);
+      if (state.settingsResetPending && !skipSettingsReload) setState({ settingsResetPending: false });
+      flushPromise
+        .catch(() => {})
+        .then(() => refreshEditCatalogs({ reloadSettings: shouldReloadSettings }));
+    }
+    requestAnimationFrame(() => syncObservedOverflow());
   } else if (tabKey === 'settings') {
     const curHash = (location.hash || '').replace(/^#/, '');
     const sec = curHash.startsWith('settings/') ? curHash.split('/')[1] : '';
@@ -346,6 +352,7 @@ function bindDelegatedActions() {
       case 'queue-stop-all':
       case 'queue-move':
       case 'queue-cancel':
+      case 'queue-dismiss-error':
       case 'queue-load-job':
         runSafeAction(handleQueueAction(action, actionEl, ev));
         break;
@@ -585,7 +592,7 @@ function bindDelegatedActions() {
   });
 
   document.addEventListener('keydown', (ev) => {
-    if (document.getElementById('setup-dialog').open) return;
+    if (document.getElementById('setup-dialog')?.open) return;
     // 1. Highest priority: Reusable Confirm Modal
     if (isConfirmModalOpen()) {
       handleConfirmModalKey(ev);
@@ -635,7 +642,7 @@ function bindDelegatedActions() {
     const tag = (ev.target?.tagName || '').toLowerCase();
     const type = (ev.target?.type || '').toLowerCase();
     const inTextInput =
-      (tag === 'input' && type !== 'range' && type !== 'checkbox' && type !== 'button') ||
+      (tag === 'input' && type !== 'range' && type !== 'checkbox' && type !== 'button' && type !== 'color' && type !== 'radio') ||
       tag === 'textarea' ||
       ev.target?.isContentEditable;
 
@@ -749,7 +756,7 @@ function init() {
   registerSettingsNavCallbacks({
     onEditor: () => switchTab("qwen"),
     onOpenModelInEdit: (modelId) => {
-      switchTab('qwen', { skipSettingsReload: true });
+      switchTab('qwen', { skipSettingsReload: true, skipCatalogRefresh: true });
       openModelInEditor(modelId);
     },
     onRefreshEditorModels: refreshEditCatalogs,

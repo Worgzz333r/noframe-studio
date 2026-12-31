@@ -361,11 +361,11 @@
 
 /* Unified equal height & header alignment for Mask Editor (.mc) and Result Preview (#result-box) */
 #page-qwen {
-  --fs-editor-frame-h: min(clamp(280px, 38vh, 410px), calc(100vh - 340px));
+  --fs-editor-frame-h: max(220px, min(clamp(280px, 38vh, 410px), calc(100vh - 340px)));
 }
 @media (max-height: 820px) {
   #page-qwen {
-    --fs-editor-frame-h: min(clamp(236px, 33vh, 270px), calc(100vh - 340px));
+    --fs-editor-frame-h: max(200px, min(clamp(236px, 33vh, 270px), calc(100vh - 340px)));
   }
 }
 .fs-preview-hdr {
@@ -411,7 +411,6 @@
   font-weight: 500;
   white-space: nowrap;
   cursor: pointer;
-  padding: 0;
   transition: border-color 0.15s ease, color 0.15s ease;
 }
 .mc-collapse-btn:hover {

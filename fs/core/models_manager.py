@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import unquote, urljoin, urlparse, urlunparse
 
+from fs import APP_VERSION
 from fs.core import config, sam_wand
 
 try:
@@ -628,7 +629,7 @@ _SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$", re.IGNORECASE)
 
 
 def _auth_headers_for_url(url: str) -> dict[str, str]:
-    headers = {"User-Agent": "NoFrameStudio/1.0"}
+    headers = {"User-Agent": f"NoFrameStudio/{APP_VERSION}"}
     parsed = urlparse(str(url or ""))
     if (parsed.scheme or "").lower() != "https":
         return headers
@@ -2003,7 +2004,7 @@ def _build_curl_invocation(
         cmd.extend(["--limit-rate", f"{rate_k}K"])
     cmd.append(url)
 
-    cfg_lines = ['user-agent = "NoFrameStudio/1.0"']
+    cfg_lines = [f'user-agent = "NoFrameStudio/{APP_VERSION}"']
     if auth_headers:
         auth_val = str(auth_headers.get("Authorization") or "")
         auth_clean = auth_val.replace("\r", "").replace("\n", "").replace('"', "").strip()
@@ -2298,7 +2299,7 @@ class ModelDownloadManager:
                 self._items.pop(dl_id, None)
                 self._cancel_events.pop(dl_id, None)
 
-        for item in MODEL_CATALOG:
+        for item in get_catalog_items():
             slot_id = item["slot"]
             slot_def = MODEL_SLOTS[slot_id]
             base_dir = _slot_base_dir(slot_id)
@@ -2684,15 +2685,47 @@ class ModelDownloadManager:
                 self._emit(emit_rec)
         return snap
 
+    def cancel_queued_for_dir(self, target_dir: str) -> int:
+        """Cancel queued downloads targeting a rolled-back engine directory."""
+        if not target_dir:
+            return 0
+        norm_base = os.path.normcase(os.path.abspath(target_dir))
+        to_cancel: list[str] = []
+        with self._lock:
+            for dl_id in list(self._queue):
+                rec = self._items.get(dl_id)
+                if not rec or rec.get("status") != "queued":
+                    continue
+                dest = str(rec.get("dest_dir") or rec.get("dest_path") or "")
+                if not dest:
+                    continue
+                norm_dest = os.path.normcase(os.path.abspath(dest))
+                try:
+                    if os.path.commonpath([norm_base, norm_dest]) == norm_base:
+                        to_cancel.append(dl_id)
+                except ValueError:
+                    continue
+        for dl_id in to_cancel:
+            self.cancel_download(dl_id)
+        return len(to_cancel)
+
     def discard_partial(self, catalog_id: str) -> dict[str, Any]:
         """Cancel any active/tracked download for catalog_id and delete its partial .part file."""
-        item = _CATALOG_BY_ID.get((catalog_id or "").strip())
+        item = get_catalog_item((catalog_id or "").strip())
         if not item:
             raise ValueError(f"Unknown catalog model id: {catalog_id}")
         base_dir = _slot_base_dir(item["slot"])
         slot_def = MODEL_SLOTS[item["slot"]]
         dest_dir = os.path.join(base_dir, slot_def["primary_dir"]) if base_dir else ""
         part_path = os.path.join(dest_dir, item["filename"] + ".part") if dest_dir else ""
+        if dest_dir and part_path:
+            abs_dir = os.path.abspath(dest_dir)
+            abs_part = os.path.abspath(part_path)
+            try:
+                if os.path.commonpath([abs_dir, abs_part]) != abs_dir:
+                    raise ValueError(f"Invalid catalog model path for {catalog_id}")
+            except ValueError as exc:
+                raise ValueError(f"Invalid catalog model path for {catalog_id}") from exc
         norm_part = os.path.normcase(os.path.abspath(part_path)) if part_path else ""
 
         matching_id: str | None = None
@@ -3107,7 +3140,8 @@ class ModelDownloadManager:
         opener = urllib.request.build_opener(redir_handler)
         try:
             with opener.open(req, timeout=8.0) as resp:
-                c_len = int(resp.headers.get("Content-Length") or 0)
+                raw_cl = str(resp.headers.get("Content-Length") or "").strip()
+                c_len = int(raw_cl) if raw_cl.isdigit() else 0
                 sha = redir_handler.linked_sha256 or _extract_expected_sha256(resp.headers)
                 final_u = str(redir_handler.final_url or resp.geturl() or url)
                 return (max(0, c_len), sha, final_u)
@@ -4095,8 +4129,8 @@ class ModelDownloadManager:
                             continue
                         if _is_aborted():
                             break
-                        is_retryable = not isinstance(exc, urllib.error.HTTPError) and isinstance(
-                            exc, (httpx.HTTPError, OSError, TimeoutError)
+                        is_retryable = not isinstance(exc, urllib.error.HTTPError) and (
+                            isinstance(exc, httpx.HTTPError) or _is_retryable_download_error(exc)
                         )
                         with state_lock:
                             r_num = chunk_retries.get(idx, 0)
@@ -4431,16 +4465,28 @@ class ModelDownloadManager:
                         resp = opener.open(req, timeout=_HTTP_TIMEOUT_S)
                         status_code = getattr(resp, "status", 200) or 200
                         expected_sha256_run = explicit_sha or redir_handler.linked_sha256 or _extract_expected_sha256(resp.headers)
+                        cr_hdr = str(resp.headers.get("Content-Range") or "").strip()
+                        raw_cl = str(resp.headers.get("Content-Length") or "").strip()
+                        c_len = int(raw_cl) if raw_cl.isdigit() else 0
                         if status_code == 206 and offset > 0:
-                            mode = "ab"
-                            start_offset = offset
-                            c_len = int(resp.headers.get("Content-Length") or 0)
-                            cr_total = _parse_content_range_total(resp.headers.get("Content-Range"))
-                            total_bytes = cr_total or (start_offset + c_len if c_len > 0 else 0)
+                            if cr_hdr.lower().startswith(f"bytes {offset}-"):
+                                mode = "ab"
+                                start_offset = offset
+                                cr_total = _parse_content_range_total(cr_hdr)
+                                total_bytes = cr_total or (start_offset + c_len if c_len > 0 else 0)
+                            else:
+                                # Server returned misaligned 206 Content-Range; restart cleanly from 0
+                                try:
+                                    resp.close()
+                                except Exception:
+                                    pass
+                                offset = 0
+                                if attempt == 0:
+                                    continue
+                                raise RuntimeError(f"Misaligned HTTP 206 Content-Range: {cr_hdr or '(missing)'}")
                         else:
                             mode = "wb"
                             start_offset = 0
-                            c_len = int(resp.headers.get("Content-Length") or 0)
                             total_bytes = c_len if c_len > 0 else 0
                         break
                     except urllib.error.HTTPError as exc:
@@ -5034,6 +5080,7 @@ def import_local_model(
     if os.path.isfile(abs_dest) and os.path.getsize(abs_dest) > 0:
         raise DownloadConflictError(f"{safe_filename} already exists in {slot_def['primary_dir']}")
 
+    move_warning = ""
     same_drive = os.path.splitdrive(abs_src)[0].lower() == os.path.splitdrive(abs_dest)[0].lower()
     if eff_mode == "move" and same_drive:
         _replace_with_retry(abs_src, abs_dest)
@@ -5043,7 +5090,7 @@ def import_local_model(
             need_gb = round((size_b + _MIN_FREE_BUFFER_BYTES) / (1024 ** 3), 2)
             free_gb = round(free_bytes / (1024 ** 3), 2)
             raise RuntimeError(f"Insufficient disk space: {free_gb} GB free, need at least {need_gb} GB")
-        tmp_path = abs_dest + ".import.tmp"
+        tmp_path = f"{abs_dest}.import.{uuid.uuid4().hex[:8]}.tmp"
         try:
             shutil.copy2(abs_src, tmp_path)
             _replace_with_retry(tmp_path, abs_dest)
@@ -5057,8 +5104,10 @@ def import_local_model(
         if eff_mode == "move":
             try:
                 os.remove(abs_src)
-            except OSError:
-                pass
+            except OSError as exc:
+                _log_dl(f"Import move could not remove source {abs_src}: {exc}")
+                eff_mode = "copy"
+                move_warning = f"Copied to models folder, but could not remove original file: {exc}"
 
     cfg_key = slot_def.get("config_key") or ""
     if not cfg_key or _is_other_family_component(slot_id, safe_filename):
@@ -5077,6 +5126,8 @@ def import_local_model(
         "mode": eff_mode,
         "activated": should_activate,
     }
+    if move_warning:
+        result["move_warning"] = move_warning
     if slot_id == "lora":
         result["compat"] = detect_lora_compatibility(abs_dest)
     return result
@@ -5188,7 +5239,7 @@ def delete_sam2_variant(variant: str) -> dict[str, Any]:
                 "cancelling",
             ):
                 raise DownloadConflictError(f"{vdef['name']} is currently downloading")
-        if sam_wand._active_ops > 0:
+        if sam_wand._active_ops > 0 or sam_wand._loading:
             raise DownloadConflictError("SAM 2.1 Magic Wand is currently in use — please wait a moment and try again")
 
         if not target_dir.is_dir():

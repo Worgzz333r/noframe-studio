@@ -109,10 +109,28 @@ function saveThemeToBackend(delayMs = 0) {
   }
 }
 
+function computeUiAccentHex(hex, isLight) {
+  const toLin = (c) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+  const ri = parseInt(hex.slice(1, 3), 16);
+  const gi = parseInt(hex.slice(3, 5), 16);
+  const bi = parseInt(hex.slice(5, 7), 16);
+  const lum = 0.2126 * toLin(ri / 255) + 0.7152 * toLin(gi / 255) + 0.0722 * toLin(bi / 255);
+  if (isLight && lum > 0.42) {
+    return `#${[ri, gi, bi].map((v) => Math.max(0, Math.min(255, Math.round(v * 0.58))).toString(16).padStart(2, '0')).join('')}`;
+  }
+  if (!isLight && lum < 0.08) {
+    return `#${[ri, gi, bi].map((v) => Math.max(0, Math.min(255, Math.round(v * 0.45 + 255 * 0.55))).toString(16).padStart(2, '0')).join('')}`;
+  }
+  return hex;
+}
+
+let userTouchedTheme = false;
+
 export function applyTheme(
   { surface, accent, header } = {},
   { persist = true, syncBackend = true, delayMs = 0 } = {},
 ) {
+  if (syncBackend) userTouchedTheme = true;
   if (surface !== undefined) currentSurface = normalizeSurface(surface);
   if (accent !== undefined) currentAccent = normalizeAccent(accent);
   if (header !== undefined) currentHeader = normalizeHeader(header);
@@ -124,6 +142,7 @@ export function applyTheme(
   root.dataset.theme = isLight ? 'light' : 'dark';
   root.dataset.header = currentHeader;
   root.style.setProperty('--fs-acc', hex);
+  root.style.setProperty('--fs-acc-ui', computeUiAccentHex(hex, isLight));
   root.style.setProperty('--fs-acc-ink', computeAccentInk(hex));
 
   if (persist) {
@@ -204,18 +223,16 @@ export function initTheme() {
     });
   }
 
-  if (!hasStoredSurface || !hasStoredAccent || !hasStoredHeader) {
-    apiFetch('/api/ui-settings')
-      .then((settings) => {
-        if (!settings) return;
-        const patch = {};
-        if (!hasStoredSurface && settings.ui_surface) patch.surface = settings.ui_surface;
-        if (!hasStoredAccent && settings.ui_accent) patch.accent = settings.ui_accent;
-        if (!hasStoredHeader && settings.ui_header) patch.header = settings.ui_header;
-        if (Object.keys(patch).length) {
-          applyTheme(patch, { persist: true, syncBackend: false });
-        }
-      })
-      .catch(() => {});
-  }
+  apiFetch('/api/ui-settings')
+    .then((settings) => {
+      if (!settings || userTouchedTheme) return;
+      const patch = {};
+      if (settings.ui_surface && settings.ui_surface !== currentSurface) patch.surface = settings.ui_surface;
+      if (settings.ui_accent && settings.ui_accent !== currentAccent) patch.accent = settings.ui_accent;
+      if (settings.ui_header && settings.ui_header !== currentHeader) patch.header = settings.ui_header;
+      if (Object.keys(patch).length) {
+        applyTheme(patch, { persist: true, syncBackend: false });
+      }
+    })
+    .catch(() => {});
 }

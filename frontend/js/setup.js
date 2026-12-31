@@ -9,11 +9,11 @@ let fromWelcome = false;
 const steps = [
   ['transfer-button', 'Downloads', 'Check progress and pause or resume files here. You can keep exploring while Studio downloads.'],
   ['btn-svc-comfy-toggle', 'Start ComfyUI', 'Once the engine and required models are ready, start ComfyUI here or from the editor. Use the Auto-start switch to launch it automatically.'],
-  ['prompt-input', 'Describe your image', 'Write in everyday language. Include the subject, light and setting.'],
-  ['mc-stage', 'Create or edit', 'Leave the canvas empty to create an image. Drop a photo onto the canvas to describe what should change.'],
-  ['auto-enhance-wrap', 'Optional AI Enhancer', 'Enhance expands your prompt locally. Auto-enhance starts off. You can install the enhancer later in Models.'],
+  ['prompt-input', 'Describe your image', 'Write in everyday language. Include the subject, light, and setting.'],
+  ['mc-stage', 'Create or edit', 'Leave the canvas empty for Text-to-Image (set aspect ratio in Output Dock). Drop a photo onto the canvas to edit with masks or references.'],
+  ['auto-enhance-wrap', 'Optional AI Enhancer', 'Enhance expands your prompt locally. Auto-enhance starts off. Switch models/LoRAs in the top bar and track jobs in Queue.'],
   ['btn-generate', 'Generate', 'This button shows what you need next. When ready, click Generate or use Ctrl + Enter.'],
-  ['tab-btn-library', 'Find your results', 'Open Library to revisit images and reuse prompts. Replay this tour anytime from Guide.'],
+  ['tab-btn-library', 'Find your results', 'Open Library to revisit images, compare versions, and reuse prompts. Replay this tour anytime from Guide.'],
 ];
 export const button = (action, text, primary = false) =>
   `<button type="button" class="btn btn-sm btn-${primary ? 'primary' : 'secondary'}" data-action="${action}">${text}</button>`;
@@ -117,7 +117,7 @@ export function inviteTour() {
     button('welcome-models','← Models') + button('welcome-close','Maybe later') + button('tour-open','Take tour',true));
 }
 
-function positionTour() {
+function positionTour(scrollTarget = false) {
   if (page !== 'tour') return;
   const d = modal();
   const targetId = steps[step][0];
@@ -136,23 +136,41 @@ function positionTour() {
     return;
   }
   if (hl) hl.style.display = '';
-  target.scrollIntoView({block:'nearest',behavior:'instant'});
+  if (scrollTarget) {
+    target.scrollIntoView({block:'nearest',behavior:'instant'});
+  }
   const r = target.getBoundingClientRect();
   Object.assign(hl.style, {left:r.left-4+'px', top:r.top-4+'px', width:r.width+8+'px', height:r.height+8+'px'});
   const clamp = (n,max) => Math.max(12,Math.min(n,max-12));
   const x = innerWidth - d.offsetWidth, y = innerHeight - d.offsetHeight;
   const side = r.right + 28 < x ? r.right+16 : r.left>d.offsetWidth+28 ? r.left-d.offsetWidth-16 : null;
-  d.style.left = clamp(side ?? r.left,x)+'px';
-  d.style.top = clamp(side !== null ? r.top : r.bottom+28 < y ? r.bottom+16 : r.top-d.offsetHeight-16,y)+'px';
+  const rawTop = side !== null ? r.top : r.bottom + 28 < y ? r.bottom + 16 : r.top > d.offsetHeight + 28 ? r.top - d.offsetHeight - 16 : 12;
+  d.style.left = clamp(side ?? r.left, x) + 'px';
+  d.style.top = clamp(rawTop, y) + 'px';
 }
 
 function tour(i) {
   step = i;
   navigate(i === 1 ? 'services' : 'qwen');
-  const desc = steps[i][2];
+  let desc = steps[i][2];
+  if (i === 3 && byId('mc-card')?.classList.contains('is-locked')) {
+    desc = 'The active model is Text-to-Image only, so canvas editing is locked. Switch to an Edit + T2I model in the top bar to edit photos with masks.';
+  }
   display('tour', steps[i][1], '<p>'+desc+'</p>', button('welcome-close','Skip tour') +
     (i ? button('tour-back','← Back') : '') + button('tour-next',i === steps.length-1 ? 'Finish' : 'Next →',true));
-  positionTour();
+  positionTour(true);
+}
+
+function closeDialog() {
+  const d = modal();
+  const host = document.fullscreenElement || document.body;
+  for (const id of ['fs-toast-stack', 'fs-confirm-modal', 'fs-tooltip']) {
+    const el = byId(id);
+    if (el && d?.contains(el)) {
+      host.appendChild(el);
+    }
+  }
+  d?.close();
 }
 
 function close() {
@@ -161,20 +179,15 @@ function close() {
   remember();
   fromWelcome = false;
   page = '';
-  const toastStack = byId('fs-toast-stack');
-  const d = modal();
-  if (toastStack && d?.contains(toastStack)) {
-    (document.fullscreenElement || document.body).appendChild(toastStack);
-  }
-  d?.close();
+  closeDialog();
 }
 
 export function initWelcome(nav, apply) {
   navigate = nav;
   applyFolder = apply;
   modal().oncancel = e => {e.preventDefault();close();};
-  window.addEventListener('resize',positionTour);
-  window.addEventListener('scroll',positionTour,true);
+  window.addEventListener('resize', () => positionTour(false));
+  window.addEventListener('scroll', () => positionTour(false), true);
 }
 
 export async function welcomeAction(action, path) {
@@ -184,7 +197,12 @@ export async function welcomeAction(action, path) {
     case 'welcome-back': return welcome(folder);
     case 'welcome-folder': return folderPage();
     case 'welcome-close': return close();
-    case 'welcome-models': page = ''; modal().close(); return;
+    case 'welcome-models':
+      remember();
+      page = '';
+      closeDialog();
+      navigate('models');
+      return;
     case 'tour-open': return tour(0);
     case 'tour-back': return tour(step-1);
     case 'tour-next': return step+1 === steps.length ? close() : tour(step+1);
@@ -193,7 +211,7 @@ export async function welcomeAction(action, path) {
   const input = byId('welcome-path');
   const submit = modal().querySelector('.btn-primary');
   const prevSubmitText = submit ? submit.textContent : '';
-  input.readOnly = true;
+  if (input) input.readOnly = true;
   try {
     if (action === 'welcome-browse') {
       const res = await apiFetch('/api/system/browse-dir',{method:'POST',json:{initial_dir:folder}});
@@ -210,7 +228,7 @@ export async function welcomeAction(action, path) {
     const ready = await applyFolder(info);
     remember();
     page = '';
-    modal().close();
+    closeDialog();
     navigate('models');
     if (ready) inviteTour();
   } catch (e) {
@@ -219,5 +237,5 @@ export async function welcomeAction(action, path) {
       submit.disabled = false;
       if (prevSubmitText) submit.textContent = prevSubmitText;
     }
-  } finally { pending = false; input.readOnly = false; }
+  } finally { pending = false; if (input) input.readOnly = false; }
 }

@@ -14,6 +14,7 @@ export const state = {
   settingsResetPending: false,
   canvasHasImage: false,
   canvasHasMask: false,
+  samActive: false,
   canvasDims: { w: 0, h: 0 },
   sseConnected: false,
   editStatus: 'idle', // idle | enhancing | warming | queued | running | done | error
@@ -51,6 +52,8 @@ export function getLlmDisplayName() {
 export function hasUnsavedWork() {
   return Boolean(
     state.isDirty ||
+      state.canvasHasImage ||
+      state.samActive ||
       state.editDirty ||
       state.studioDirty ||
       state.studioLlmBusy ||

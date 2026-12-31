@@ -14,8 +14,6 @@ comfy_starting.flag
 # машинний конфіг шляхів (створює майстер установки)
 app_config.json
 logs/
-comfy_log.txt
-ui_log.txt
 
 # персист налаштувань UI (створюється app)
 ui_settings.json
@@ -40,6 +38,9 @@ fs_jobs.json.tmp
 sliders.json
 sliders.json.tmp
 sliders.json.bak
+user_models.json
+user_models.json.tmp
+user_models.json.bak
 
 # локальні ONNX-моделі та runtime-папки
 ComfyUI/

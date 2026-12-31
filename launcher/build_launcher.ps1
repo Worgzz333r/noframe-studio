@@ -30,7 +30,7 @@ if ($AppVersion -match '^(\d+)\.(\d+)\.(\d+)') {
     $VerPatch = $Matches[3]
 } else {
     $VerMajor = "0"
-    $VerMinor = "1"
+    $VerMinor = "2"
     $VerPatch = "0"
 }
 

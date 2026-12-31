@@ -44,6 +44,19 @@
         var g = toLin(parseInt(hex.slice(3, 5), 16) / 255);
         var b = toLin(parseInt(hex.slice(5, 7), 16) / 255);
         var lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        var uiHex = hex;
+        if (isLight && lum > 0.42) {
+          var dr = Math.round(parseInt(hex.slice(1, 3), 16) * 0.58);
+          var dg = Math.round(parseInt(hex.slice(3, 5), 16) * 0.58);
+          var db = Math.round(parseInt(hex.slice(5, 7), 16) * 0.58);
+          uiHex = '#' + [dr, dg, db].map(function (v) { return Math.max(0, Math.min(255, v)).toString(16).padStart(2, '0'); }).join('');
+        } else if (!isLight && lum < 0.08) {
+          var lr = Math.round(parseInt(hex.slice(1, 3), 16) * 0.45 + 255 * 0.55);
+          var lg = Math.round(parseInt(hex.slice(3, 5), 16) * 0.45 + 255 * 0.55);
+          var lb = Math.round(parseInt(hex.slice(5, 7), 16) * 0.45 + 255 * 0.55);
+          uiHex = '#' + [lr, lg, lb].map(function (v) { return Math.max(0, Math.min(255, v)).toString(16).padStart(2, '0'); }).join('');
+        }
+        document.documentElement.style.setProperty('--fs-acc-ui', uiHex);
         document.documentElement.style.setProperty('--fs-acc-ink', lum > 0.179 ? '#111215' : '#f6f7f9');
       } catch (_) {}
     })();
@@ -62,9 +75,9 @@
       <!-- Quiet Status Items + Borderless Utility Icons -->
       <div class="fs-hdr-right">
         <div class="fs-status-strip">
-          <span id="hdr-comfy-pill" class="fs-status-seg" title="ComfyUI :8188"><span id="hdr-comfy-dot" class="w-1.5 h-1.5 rounded-full bg-[var(--fs-line-3)] transition-colors"></span><span id="hdr-comfy-label">ComfyUI :8188</span></span>
-          <span id="hdr-llm-pill" class="fs-status-seg" title="LLM :8081"><span id="hdr-llm-dot" class="w-1.5 h-1.5 rounded-full bg-[var(--fs-line-3)] transition-colors"></span><span id="hdr-llm-label">LLM :8081</span></span>
-          <span id="hdr-vram-pill" class="fs-status-seg is-vram" title="GPU VRAM usage"><span id="hdr-vram-dot" class="w-1.5 h-1.5 rounded-full bg-[var(--fs-line-3)] transition-colors"></span><span id="hdr-vram-text">— VRAM</span></span>
+          <button type="button" id="hdr-comfy-pill" data-action="settings-jump" data-section="services" class="fs-status-seg fs-status-seg-btn" title="Open Settings → Engines (ComfyUI :8188)"><span id="hdr-comfy-dot" class="w-1.5 h-1.5 rounded-full bg-[var(--fs-line-3)] transition-colors"></span><span id="hdr-comfy-label">ComfyUI :8188</span></button>
+          <button type="button" id="hdr-llm-pill" data-action="settings-jump" data-section="services" class="fs-status-seg fs-status-seg-btn" title="Open Settings → Engines (LLM :8081)"><span id="hdr-llm-dot" class="w-1.5 h-1.5 rounded-full bg-[var(--fs-line-3)] transition-colors"></span><span id="hdr-llm-label">LLM :8081</span></button>
+          <button type="button" id="hdr-vram-pill" data-action="settings-jump" data-section="performance" class="fs-status-seg is-vram fs-status-seg-btn" title="Open Settings → Performance (GPU VRAM)"><span id="hdr-vram-dot" class="w-1.5 h-1.5 rounded-full bg-[var(--fs-line-3)] transition-colors"></span><span id="hdr-vram-text">— VRAM</span></button>
         </div>
         <div class="fs-status-anchor">
           <button type="button" id="hdr-status-btn" data-action="status-toggle" class="fs-status-btn" aria-expanded="false" aria-controls="status-popover" aria-label="System status &amp; VRAM" title="System status &amp; VRAM">
@@ -157,19 +170,19 @@
       <div id="edit-model-bar" class="fs-tab-model-bar">
         <span id="edit-model-mode-pill" class="fs-model-mode-pill">Edit + T2I</span>
         <div class="custom-select fs-tab-model-select" title="Diffusion Model">
-          <div class="select-btn py-1 px-2 text-xs" data-action="toggle-dropdown" data-menu="select-model-menu">
+          <button type="button" class="select-btn py-1 px-2 text-xs" data-action="toggle-dropdown" data-menu="select-model-menu" aria-expanded="false" aria-controls="select-model-menu">
             <span id="selected-model-text" class="truncate">Loading…</span>
             <svg class="w-3 h-3 text-[var(--fs-mut)] shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M19 9l-7 7-7-7"/></svg>
-          </div>
+          </button>
           <div class="select-menu fs-tab-select-menu" id="select-model-menu">
             <div class="select-opt selected" data-action="edit-select-opt" data-field="model" data-value="">Loading…</div>
           </div>
         </div>
         <div class="custom-select fs-tab-lora-select" title="LoRA Adapter">
-          <div class="select-btn py-1 px-2 text-xs" data-action="toggle-dropdown" data-menu="select-lora-menu">
+          <button type="button" class="select-btn py-1 px-2 text-xs" data-action="toggle-dropdown" data-menu="select-lora-menu" aria-expanded="false" aria-controls="select-lora-menu">
             <span id="selected-lora-text" class="truncate">(No LoRA)</span>
             <svg class="w-3 h-3 text-[var(--fs-mut)] shrink-0" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M19 9l-7 7-7-7"/></svg>
-          </div>
+          </button>
           <div class="select-menu fs-tab-select-menu" id="select-lora-menu">
             <div class="select-opt selected" data-action="edit-select-opt" data-field="lora" data-value="">(No LoRA)</div>
           </div>
@@ -210,7 +223,7 @@
           <span class="text-[var(--fs-acc)] font-mono" id="val-lora-s">0.70</span>
         </div>
         <div class="slider-box">
-          <input id="slider-lora-s" type="range" min="0.0" max="1.5" step="0.05" value="0.70">
+          <input id="slider-lora-s" type="range" min="0.0" max="1.5" step="0.05" value="0.70" aria-label="LoRA strength">
           <div class="fs-ticks fs-ticks-pos">
             <div class="fs-tick major" style="left: 0.0%" title="0.00 (off)"></div>
             <div class="fs-tick" style="left: 3.3%" title="0.05"></div>
@@ -284,23 +297,23 @@
           <!-- Unified Top Toolbar Strip -->
           <div class="mc-topbar">
             <div class="mc-group">
-              <button type="button" class="mc-t" id="tool-open" data-action="mc-open" title="Open image">
+              <button type="button" class="mc-t" id="tool-open" data-action="mc-open" title="Open image" aria-label="Open image">
                 <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24"><path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2"/></svg>
               </button>
-              <button type="button" class="mc-t" id="tool-paste" data-action="mc-paste" title="Paste image from clipboard (Ctrl+V)">
+              <button type="button" class="mc-t" id="tool-paste" data-action="mc-paste" title="Paste image from clipboard (Ctrl+V)" aria-label="Paste image">
                 <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24"><rect width="8" height="4" x="8" y="2" rx="1" ry="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/></svg>
               </button>
               <span class="mc-vsep"></span>
-              <button type="button" class="mc-t on" id="tool-brush" data-action="mc-tool" data-tool="brush" title="Brush (B)">
+              <button type="button" class="mc-t on" id="tool-brush" data-action="mc-tool" data-tool="brush" title="Brush (B)" aria-label="Brush tool">
                 <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path d="m9.06 11.9 8.07-8.06a2.85 2.85 0 1 1 4.03 4.03l-8.06 8.08"/><path d="M7.07 14.94c-1.66 0-3 1.35-3 3.02 0 1.33-2.5 1.52-2 2.02 1.08 1.1 2.49 2.02 4 2.02 2.2 0 4-1.8 4-4.04a3.01 3.01 0 0 0-3-3.02z"/></svg>
               </button>
-              <button type="button" class="mc-t" id="tool-eraser" data-action="mc-tool" data-tool="eraser" title="Eraser (E)">
+              <button type="button" class="mc-t" id="tool-eraser" data-action="mc-tool" data-tool="eraser" title="Eraser (E)" aria-label="Eraser tool">
                 <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path d="m7 21-4.3-4.3c-1-1-1-2.5 0-3.4l9.6-9.6c1-1 2.5-1 3.4 0l5.6 5.6c1 1 1 2.5 0 3.4L13 21"/><path d="M22 21H7"/><path d="m5 11 9 9"/></svg>
               </button>
-              <button type="button" class="mc-t" id="tool-lasso" data-action="mc-tool" data-tool="lasso" title="Lasso (L) · Alt+drag to erase">
+              <button type="button" class="mc-t" id="tool-lasso" data-action="mc-tool" data-tool="lasso" title="Lasso (L) · Alt+drag to erase" aria-label="Lasso tool">
                 <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path d="M7 22a5 5 0 0 1-2-4"/><path d="M3.3 14A6.8 6.8 0 0 1 2 10c0-4.4 4.5-8 10-8s10 3.6 10 8-4.5 8-10 8a12 12 0 0 1-5-1"/><path d="M5 18a2 2 0 1 0 0-4 2 2 0 0 0 0 4"/></svg>
               </button>
-              <button type="button" class="mc-t" id="tool-wand" data-action="mc-tool" data-tool="wand" title="Smart Wand (W) · Click: +pt · Alt/Right-click: −pt · Drag: box · Enter: apply">
+              <button type="button" class="mc-t" id="tool-wand" data-action="mc-tool" data-tool="wand" title="Smart Wand (W) · Click: +pt · Alt/Right-click: −pt · Drag: box · Enter: apply" aria-label="Smart Wand tool">
                 <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24"><path d="M19 7L6 20a2.121 2.121 0 0 1-3-3L16 4a2.121 2.121 0 0 1 3 3z"/><path d="m14 6 3 3"/><path d="M9 2.5v3M7.5 4h3"/><path d="M19 12.5v3M17.5 14h3"/></svg>
               </button>
               <span class="mc-vsep" id="mc-tool-vsep"></span>
@@ -321,23 +334,23 @@
             </div>
 
             <div class="mc-group">
-              <button type="button" class="mc-t" id="tool-grow" data-action="mc-grow" title="Grow mask (+2px)" disabled>
+              <button type="button" class="mc-t" id="tool-grow" data-action="mc-grow" title="Grow mask (+2px)" aria-label="Grow mask" disabled>
                 <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2"/><path d="M12 9v6M9 12h6"/></svg>
               </button>
-              <button type="button" class="mc-t" id="tool-shrink" data-action="mc-shrink" title="Shrink mask (−2px)" disabled>
+              <button type="button" class="mc-t" id="tool-shrink" data-action="mc-shrink" title="Shrink mask (−2px)" aria-label="Shrink mask" disabled>
                 <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2"/><path d="M9 12h6"/></svg>
               </button>
-              <button type="button" class="mc-t" id="tool-invert" data-action="mc-invert" title="Invert mask (I) · Hold H to peek" disabled>
+              <button type="button" class="mc-t" id="tool-invert" data-action="mc-invert" title="Invert mask (I) · Hold H to peek" aria-label="Invert mask" disabled>
                 <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24"><path d="M4 4h.01M8 4h.01M12 4h.01M16 4h.01M4 8h.01M4 12h.01M4 16h.01"/><rect x="8" y="8" width="12" height="12" rx="3"/></svg>
               </button>
-              <button type="button" class="mc-t hover:!text-rose-400" id="mc-btn-clear" data-action="mc-clear" title="Clear mask" disabled>
+              <button type="button" class="mc-t hover:!text-rose-400" id="mc-btn-clear" data-action="mc-clear" title="Clear mask" aria-label="Clear mask" disabled>
                 <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg>
               </button>
               <span class="mc-vsep"></span>
-              <button type="button" class="mc-t" id="mc-btn-undo" data-action="mc-undo" title="Undo (Ctrl+Z)" disabled>
+              <button type="button" class="mc-t" id="mc-btn-undo" data-action="mc-undo" title="Undo (Ctrl+Z)" aria-label="Undo" disabled>
                 <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5a5.5 5.5 0 0 1-5.5 5.5H11"/></svg>
               </button>
-              <button type="button" class="mc-t" id="mc-btn-redo" data-action="mc-redo" title="Redo (Ctrl+Y)" disabled>
+              <button type="button" class="mc-t" id="mc-btn-redo" data-action="mc-redo" title="Redo (Ctrl+Y)" aria-label="Redo" disabled>
                 <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path d="m15 14 5-5-5-5"/><path d="M20 9H9.5A5.5 5.5 0 0 0 4 14.5A5.5 5.5 0 0 0 9.5 20H13"/></svg>
               </button>
             </div>
@@ -384,11 +397,11 @@
             </div>
             <div class="flex items-center gap-1 shrink-0">
               <button type="button" class="mc-t sm mc-txt" id="mc-btn-one" data-action="mc-zoom-one" title="Actual size (1:1)">1:1</button>
-              <button type="button" class="mc-t sm font-mono text-xs" id="mc-btn-zout" data-action="mc-zoom-out" title="Zoom out">−</button>
+              <button type="button" class="mc-t sm font-mono text-xs" id="mc-btn-zout" data-action="mc-zoom-out" title="Zoom out" aria-label="Zoom out">−</button>
               <button type="button" class="mc-mut font-mono px-1 select-none min-w-[38px] text-center hover:text-[var(--fs-text-hi)] transition-colors cursor-pointer" id="canvas-zoom-val" data-action="mc-zoom-fit" title="Fit to view (0)">100%</button>
-              <button type="button" class="mc-t sm font-mono text-xs" id="mc-btn-zin" data-action="mc-zoom-in" title="Zoom in">+</button>
+              <button type="button" class="mc-t sm font-mono text-xs" id="mc-btn-zin" data-action="mc-zoom-in" title="Zoom in" aria-label="Zoom in">+</button>
               <span class="mc-vsep"></span>
-              <button type="button" class="mc-t sm" id="mc-btn-fullscreen" data-action="mc-fullscreen" title="Toggle Fullscreen (Esc to exit)">
+              <button type="button" class="mc-t sm" id="mc-btn-fullscreen" data-action="mc-fullscreen" title="Toggle Fullscreen (Esc to exit)" aria-label="Toggle fullscreen canvas">
                 <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path d="M15 3h6v6"/><path d="m21 3-7 7"/><path d="m3 21 7-7"/><path d="M9 21H3v-6"/></svg>
               </button>
             </div>
@@ -397,7 +410,7 @@
 
         <!-- References (optional) — grouped inside Base Image card -->
         <div id="mc-refs-section" class="mc-refs-section space-y-1.5">
-          <div role="button" tabindex="0" id="refs-toggle-bar" class="fs-toggle-bar" data-action="toggle-section" data-target="wrap-refs">
+          <div role="button" tabindex="0" id="refs-toggle-bar" class="fs-toggle-bar" data-action="toggle-section" data-target="wrap-refs" aria-expanded="false" aria-controls="wrap-refs">
             <span class="fs-toggle-title">
               <svg class="w-4 h-4 fs-toggle-ico flex-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 8h.01"/><path d="M12.5 21H6a3 3 0 0 1-3-3V6a3 3 0 0 1 3-3h12a3 3 0 0 1 3 3v6.5"/><path d="M3 16l5-5c.928-.893 2.072-.893 3 0l3.5 3.5"/><path d="M14 14l1-1c.679-.653 1.473-.829 2.214-.526"/><path d="M19 22v-6"/><path d="m16 19 3-3 3 3"/></svg>
               <span>References (optional)</span>
@@ -417,9 +430,9 @@
                   <div class="bg-[var(--fs-card)] border border-[var(--fs-line)] rounded-xl p-2.5 flex flex-col" data-ref-slot="ref2">
                     <div class="flex items-center justify-between mb-1.5">
                       <span class="text-[11px] font-semibold text-[var(--fs-mid)] uppercase tracking-wider">Ref 2</span>
-                      <button type="button" id="ref2-clear" data-action="ref-clear" data-slot="ref2" class="hidden w-5 h-5 rounded hover:bg-[var(--fs-hover)] text-[var(--fs-mut)] hover:text-[var(--fs-danger)] flex items-center justify-center transition-colors" title="Clear Ref 2">✕</button>
+                      <button type="button" id="ref2-clear" data-action="ref-clear" data-slot="ref2" class="hidden w-5 h-5 rounded hover:bg-[var(--fs-hover)] text-[var(--fs-mut)] hover:text-[var(--fs-danger)] flex items-center justify-center transition-colors" title="Clear Ref 2" aria-label="Clear Ref 2">✕</button>
                     </div>
-                    <div role="button" tabindex="0" class="fs-ref-dropzone relative overflow-hidden" id="ref2-dropzone" data-action="ref-upload" data-slot="ref2">
+                    <div role="button" tabindex="0" class="fs-ref-dropzone relative overflow-hidden" id="ref2-dropzone" data-action="ref-upload" data-slot="ref2" aria-label="Upload Ref 2 image">
                       <img id="ref2-preview" alt="Ref 2" class="hidden absolute inset-0 w-full h-full object-contain fs-ref-preview-img">
                       <div id="ref2-placeholder" class="flex flex-col items-center justify-center">
                         <svg class="w-7 h-7 text-[var(--fs-acc)] mb-1" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M15 8h.01"/><path d="M12.5 21H6a3 3 0 0 1-3-3V6a3 3 0 0 1 3-3h12a3 3 0 0 1 3 3v6.5"/><path d="M3 16l5-5c.928-.893 2.072-.893 3 0l3.5 3.5"/><path d="M14 14l1-1c.679-.653 1.473-.829 2.214-.526"/><path d="M19 22v-6"/><path d="m16 19 3-3 3 3"/></svg>
@@ -430,8 +443,8 @@
                     </div>
                     <input type="file" id="ref2-file-input" accept="image/*" class="hidden">
                     <div class="flex items-center justify-center gap-3 pt-2 text-[var(--fs-mut)]">
-                      <button type="button" data-action="ref-upload" data-slot="ref2" class="p-1 hover:text-[var(--fs-acc)] transition-colors" title="Upload file"><svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" x2="12" y1="3" y2="15"/></svg></button>
-                      <button type="button" data-action="ref-paste" data-slot="ref2" class="p-1 hover:text-[var(--fs-acc)] transition-colors" title="Paste from clipboard"><svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="8" height="4" x="8" y="2" rx="1" ry="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/></svg></button>
+                      <button type="button" data-action="ref-upload" data-slot="ref2" class="p-1 hover:text-[var(--fs-acc)] transition-colors" title="Upload file" aria-label="Upload Ref 2"><svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" x2="12" y1="3" y2="15"/></svg></button>
+                      <button type="button" data-action="ref-paste" data-slot="ref2" class="p-1 hover:text-[var(--fs-acc)] transition-colors" title="Paste from clipboard" aria-label="Paste Ref 2 from clipboard"><svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="8" height="4" x="8" y="2" rx="1" ry="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/></svg></button>
                     </div>
                   </div>
 
@@ -439,9 +452,9 @@
                   <div class="bg-[var(--fs-card)] border border-[var(--fs-line)] rounded-xl p-2.5 flex flex-col" data-ref-slot="ref3">
                     <div class="flex items-center justify-between mb-1.5">
                       <span class="text-[11px] font-semibold text-[var(--fs-mid)] uppercase tracking-wider">Ref 3</span>
-                      <button type="button" id="ref3-clear" data-action="ref-clear" data-slot="ref3" class="hidden w-5 h-5 rounded hover:bg-[var(--fs-hover)] text-[var(--fs-mut)] hover:text-[var(--fs-danger)] flex items-center justify-center transition-colors" title="Clear Ref 3">✕</button>
+                      <button type="button" id="ref3-clear" data-action="ref-clear" data-slot="ref3" class="hidden w-5 h-5 rounded hover:bg-[var(--fs-hover)] text-[var(--fs-mut)] hover:text-[var(--fs-danger)] flex items-center justify-center transition-colors" title="Clear Ref 3" aria-label="Clear Ref 3">✕</button>
                     </div>
-                    <div role="button" tabindex="0" class="fs-ref-dropzone relative overflow-hidden" id="ref3-dropzone" data-action="ref-upload" data-slot="ref3">
+                    <div role="button" tabindex="0" class="fs-ref-dropzone relative overflow-hidden" id="ref3-dropzone" data-action="ref-upload" data-slot="ref3" aria-label="Upload Ref 3 image">
                       <img id="ref3-preview" alt="Ref 3" class="hidden absolute inset-0 w-full h-full object-contain fs-ref-preview-img">
                       <div id="ref3-placeholder" class="flex flex-col items-center justify-center">
                         <svg class="w-7 h-7 text-[var(--fs-acc)] mb-1" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M15 8h.01"/><path d="M12.5 21H6a3 3 0 0 1-3-3V6a3 3 0 0 1 3-3h12a3 3 0 0 1 3 3v6.5"/><path d="M3 16l5-5c.928-.893 2.072-.893 3 0l3.5 3.5"/><path d="M14 14l1-1c.679-.653 1.473-.829 2.214-.526"/><path d="M19 22v-6"/><path d="m16 19 3-3 3 3"/></svg>
@@ -452,8 +465,8 @@
                     </div>
                     <input type="file" id="ref3-file-input" accept="image/*" class="hidden">
                     <div class="flex items-center justify-center gap-3 pt-2 text-[var(--fs-mut)]">
-                      <button type="button" data-action="ref-upload" data-slot="ref3" class="p-1 hover:text-[var(--fs-acc)] transition-colors" title="Upload file"><svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" x2="12" y1="3" y2="15"/></svg></button>
-                      <button type="button" data-action="ref-paste" data-slot="ref3" class="p-1 hover:text-[var(--fs-acc)] transition-colors" title="Paste from clipboard"><svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="8" height="4" x="8" y="2" rx="1" ry="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/></svg></button>
+                      <button type="button" data-action="ref-upload" data-slot="ref3" class="p-1 hover:text-[var(--fs-acc)] transition-colors" title="Upload file" aria-label="Upload Ref 3"><svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" x2="12" y1="3" y2="15"/></svg></button>
+                      <button type="button" data-action="ref-paste" data-slot="ref3" class="p-1 hover:text-[var(--fs-acc)] transition-colors" title="Paste from clipboard" aria-label="Paste Ref 3 from clipboard"><svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="8" height="4" x="8" y="2" rx="1" ry="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/></svg></button>
                     </div>
                   </div>
                 </div>
@@ -526,20 +539,24 @@
 
         <!-- Capsule 1: Prompt Addons (collapsed by default) -->
         <div class="space-y-1.5">
-          <div role="button" tabindex="0" class="fs-toggle-bar" data-action="toggle-section" data-target="wrap-pills">
-            <span class="fs-toggle-title">
-              <svg class="w-4 h-4 fs-toggle-ico flex-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h3a1 1 0 0 0 1-1v-1a2 2 0 0 1 4 0v1a1 1 0 0 0 1 1h3a1 1 0 0 1 1 1v3a1 1 0 0 0 1 1h1a2 2 0 0 1 0 4h-1a1 1 0 0 0-1 1v3a1 1 0 0 1-1 1h-3a1 1 0 0 1-1-1v-1a2 2 0 0 0-4 0v1a1 1 0 0 1-1 1h-3a1 1 0 0 1-1-1v-3a1 1 0 0 1 1-1h1a2 2 0 0 0 0-4h-1a1 1 0 0 1-1-1v-3a1 1 0 0 1 1-1"/></svg>
-              <span>Prompt Pills</span>
-              <span id="badge-pills-count" class="fs-count-badge" title="Active prompt pills" style="display:none;">0</span>
-            </span>
-            <div class="flex items-center gap-2.5">
+          <div class="fs-toggle-bar fs-toggle-bar-split">
+            <button type="button" class="fs-toggle-main" data-action="toggle-section" data-target="wrap-pills" aria-expanded="false" aria-controls="wrap-pills">
+              <span class="fs-toggle-title">
+                <svg class="w-4 h-4 fs-toggle-ico flex-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h3a1 1 0 0 0 1-1v-1a2 2 0 0 1 4 0v1a1 1 0 0 0 1 1h3a1 1 0 0 1 1 1v3a1 1 0 0 0 1 1h1a2 2 0 0 1 0 4h-1a1 1 0 0 0-1 1v3a1 1 0 0 1-1 1h-3a1 1 0 0 1-1-1v-1a2 2 0 0 0-4 0v1a1 1 0 0 1-1 1h-3a1 1 0 0 1-1-1v-3a1 1 0 0 1 1-1h1a2 2 0 0 0 0-4h-1a1 1 0 0 1-1-1v-3a1 1 0 0 1 1-1"/></svg>
+                <span>Prompt Pills</span>
+                <span id="badge-pills-count" class="fs-count-badge" title="Active prompt pills" style="display:none;">0</span>
+              </span>
+            </button>
+            <div class="flex items-center gap-2.5 shrink-0">
               <button type="button" id="btn-reset-pills" data-action="edit-reset-pills" class="fs-toggle-reset-link" title="Deselect all active pills" style="display:none;">
                 Reset
               </button>
               <button type="button" data-action="edit-goto-pills" class="fs-toggle-link">
                 Manage Pills
               </button>
-              <svg class="w-3.5 h-3.5 fs-chevron flex-none" id="arr-pills" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
+              <button type="button" class="fs-icon-btn" data-action="toggle-section" data-target="wrap-pills" aria-label="Toggle Prompt Pills" aria-expanded="false" aria-controls="wrap-pills" style="width:20px;height:20px;padding:0;border:0;background:transparent;">
+                <svg class="w-3.5 h-3.5 fs-chevron flex-none" id="arr-pills" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
+              </button>
             </div>
           </div>
 
@@ -554,20 +571,24 @@
 
         <!-- Capsule 2: Modifier Sliders (collapsed by default) -->
         <div class="space-y-1.5">
-          <div role="button" tabindex="0" class="fs-toggle-bar" data-action="toggle-section" data-target="wrap-sliders">
-            <span class="fs-toggle-title">
-              <svg class="w-4 h-4 fs-toggle-ico flex-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 10a2 2 0 1 0 4 0a2 2 0 0 0 -4 0"/><path d="M6 4v4"/><path d="M6 12v8"/><path d="M10 16a2 2 0 1 0 4 0a2 2 0 0 0 -4 0"/><path d="M12 4v10"/><path d="M12 18v2"/><path d="M16 7a2 2 0 1 0 4 0a2 2 0 0 0 -4 0"/><path d="M18 4v1"/><path d="M18 9v11"/></svg>
-              <span>Modifier Sliders</span>
-              <span id="badge-sliders-count" class="fs-count-badge" title="Active non-default modifier sliders" style="display:none;">0</span>
-            </span>
-            <div class="flex items-center gap-2.5">
+          <div class="fs-toggle-bar fs-toggle-bar-split">
+            <button type="button" class="fs-toggle-main" data-action="toggle-section" data-target="wrap-sliders" aria-expanded="false" aria-controls="wrap-sliders">
+              <span class="fs-toggle-title">
+                <svg class="w-4 h-4 fs-toggle-ico flex-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 10a2 2 0 1 0 4 0a2 2 0 0 0 -4 0"/><path d="M6 4v4"/><path d="M6 12v8"/><path d="M10 16a2 2 0 1 0 4 0a2 2 0 0 0 -4 0"/><path d="M12 4v10"/><path d="M12 18v2"/><path d="M16 7a2 2 0 1 0 4 0a2 2 0 0 0 -4 0"/><path d="M18 4v1"/><path d="M18 9v11"/></svg>
+                <span>Modifier Sliders</span>
+                <span id="badge-sliders-count" class="fs-count-badge" title="Active non-default modifier sliders" style="display:none;">0</span>
+              </span>
+            </button>
+            <div class="flex items-center gap-2.5 shrink-0">
               <button type="button" id="btn-reset-sliders" data-action="edit-reset-sliders" class="fs-toggle-reset-link" title="Reset all sliders to neutral" style="display:none;">
                 Reset
               </button>
               <button type="button" data-action="edit-goto-sliders" class="fs-toggle-link">
                 Manage Sliders
               </button>
-              <svg class="w-3.5 h-3.5 fs-chevron flex-none" id="arr-sliders" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
+              <button type="button" class="fs-icon-btn" data-action="toggle-section" data-target="wrap-sliders" aria-label="Toggle Modifier Sliders" aria-expanded="false" aria-controls="wrap-sliders" style="width:20px;height:20px;padding:0;border:0;background:transparent;">
+                <svg class="w-3.5 h-3.5 fs-chevron flex-none" id="arr-sliders" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
+              </button>
             </div>
           </div>
 
@@ -584,7 +605,7 @@
         <div class="pt-0.5">
           <div class="flex justify-between items-center mb-0.5">
             <label for="final-prompt" class="text-[11.5px] text-[var(--fs-text)] font-medium">Final Prompt</label>
-            <button type="button" id="btn-clear-final-prompt" data-action="edit-clear-final-prompt" class="text-[10.5px] text-[var(--fs-acc)] hover:underline transition-opacity" style="display: none;">Clear</button>
+            <button type="button" id="btn-clear-final-prompt" data-action="edit-clear-final-prompt" class="text-[10.5px] text-[var(--fs-acc)] hover:underline transition-opacity" title="Clear Final Prompt (keeps active Pills &amp; Sliders for Auto-enhance)" style="display: none;">Clear</button>
           </div>
           <div id="final-prompt-wrap" class="fs-final-prompt-wrap relative">
             <textarea id="final-prompt" rows="4" autocomplete="off" class="fs-prompt-resizable fs-textarea w-full min-h-[86px] font-mono text-xs leading-relaxed block" placeholder="Optional manual override — click 'Enhance Prompt' or type here to bypass Instruction + Auto-enhance..."></textarea>
@@ -610,7 +631,7 @@
 
       <!-- Accordion: Advanced Settings -->
       <div class="space-y-1.5">
-        <div role="button" tabindex="0" class="fs-toggle-bar fs-toggle-bar-card" data-action="toggle-section" data-target="wrap-adv">
+        <div role="button" tabindex="0" class="fs-toggle-bar fs-toggle-bar-card" data-action="toggle-section" data-target="wrap-adv" aria-expanded="false" aria-controls="wrap-adv">
           <span class="fs-toggle-title min-w-0">
             <svg class="w-4 h-4 fs-toggle-ico flex-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 7h-9M5 7H4M14 17H4M20 17h-2M9 5v4M16 15v4"/></svg>
             <span>Advanced Settings</span>
@@ -629,15 +650,15 @@
                 <div class="space-y-1">
                   <label class="fs-adv-label">
                     Resolution Preset
-                    <span class="fs-info-tip" tabindex="0" data-tip-title="Resolution Preset" data-tip="Area-based scaling (~MP) preserves aspect ratio at Qwen 2.1 native multiple-of-32 grids without upscaling small photos. Recommended badge adapts to your GPU VRAM.">
+                    <span class="fs-info-tip" tabindex="0" data-tip-title="Resolution Preset" data-tip="Area-based scaling (~MP) preserves aspect ratio at native multiple-of-32 grids without upscaling small photos. Recommended badge adapts to your GPU VRAM.">
                       <svg class="w-3.5 h-3.5 text-[var(--fs-mut)] hover:text-[var(--fs-acc)] transition-colors cursor-help" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="16" x2="12" y2="12"></line><line x1="12" y1="8" x2="12.01" y2="8"></line></svg>
                     </span>
                   </label>
                   <div class="custom-select">
-                    <div class="select-btn py-1 px-2 text-xs" data-action="toggle-dropdown" data-menu="select-res-menu">
+                    <button type="button" class="select-btn py-1 px-2 text-xs" data-action="toggle-dropdown" data-menu="select-res-menu" aria-expanded="false" aria-controls="select-res-menu">
                       <span id="selected-res-text" class="truncate">Balanced (1.0 MP)</span>
                       <svg class="w-3 h-3 text-[var(--fs-mut)]" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M19 9l-7 7-7-7"/></svg>
-                    </div>
+                    </button>
                     <div class="select-menu" id="select-res-menu">
                       <div class="select-opt fs-res-opt" data-action="edit-select-opt" data-field="resolution" data-value="768">
                         <div class="fs-res-row"><span class="fs-res-title">Fast · 0.6 MP</span><span class="fs-res-badge" data-res-badge="768"></span></div>
@@ -645,7 +666,7 @@
                       </div>
                       <div class="select-opt fs-res-opt selected" data-action="edit-select-opt" data-field="resolution" data-value="1024">
                         <div class="fs-res-row"><span class="fs-res-title">Balanced · 1.0 MP</span><span class="fs-res-badge" data-res-badge="1024"></span></div>
-                        <div class="fs-res-sub">Qwen 2.1 native standard</div>
+                        <div class="fs-res-sub">Native balanced standard</div>
                       </div>
                       <div class="select-opt fs-res-opt" data-action="edit-select-opt" data-field="resolution" data-value="1280">
                         <div class="fs-res-row"><span class="fs-res-title">High Detail · 1.6 MP</span><span class="fs-res-badge" data-res-badge="1280"></span></div>
@@ -666,10 +687,10 @@
                 <div class="space-y-1">
                   <label class="fs-adv-label">Upscale Method</label>
                   <div class="custom-select">
-                    <div class="select-btn py-1 px-2 text-xs" data-action="toggle-dropdown" data-menu="select-upscale-menu">
+                    <button type="button" class="select-btn py-1 px-2 text-xs" data-action="toggle-dropdown" data-menu="select-upscale-menu" aria-expanded="false" aria-controls="select-upscale-menu">
                       <span id="selected-upscale-text" class="truncate">Lanczos</span>
                       <svg class="w-3 h-3 text-[var(--fs-mut)]" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M19 9l-7 7-7-7"/></svg>
-                    </div>
+                    </button>
                     <div class="select-menu" id="select-upscale-menu">
                       <div class="select-opt selected" data-action="edit-select-opt" data-field="upscale_method" data-value="lanczos">Lanczos (clean scaling)</div>
                     </div>
@@ -677,7 +698,7 @@
                 </div>
               </div>
 
-              <div id="res-preview-text" class="text-[11px] font-mono text-[var(--fs-mut)] px-0.5">Source: — → Qwen render: 1024 × 1024 px (1.05 MP, t2i)</div>
+              <div id="res-preview-text" class="text-[11px] font-mono text-[var(--fs-mut)] px-0.5">Source: — → render: 1024 × 1024 px (1.05 MP, t2i)</div>
 
               <!-- Row 2: Enhancer Mode (Batch variations now lives in Output Dock above Generate) -->
               <div class="space-y-1">
@@ -688,10 +709,10 @@
                   </span>
                 </label>
                 <div class="custom-select">
-                  <div class="select-btn py-1 px-2 text-xs" data-action="toggle-dropdown" data-menu="select-enhancer-mode-menu">
+                  <button type="button" class="select-btn py-1 px-2 text-xs" data-action="toggle-dropdown" data-menu="select-enhancer-mode-menu" aria-expanded="false" aria-controls="select-enhancer-mode-menu">
                     <span id="selected-enhancer-mode-text" class="truncate">Balanced</span>
                     <svg class="w-3 h-3 text-[var(--fs-mut)]" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path d="M19 9l-7 7-7-7"/></svg>
-                  </div>
+                  </button>
                   <div class="select-menu" id="select-enhancer-mode-menu">
                     <div class="select-opt" data-action="edit-select-opt" data-field="enhancer_mode" data-value="strict">Strict (surgical)</div>
                     <div class="select-opt selected" data-action="edit-select-opt" data-field="enhancer_mode" data-value="balanced">Balanced (default)</div>
@@ -714,7 +735,7 @@
                     <span class="text-[var(--fs-acc)] font-mono" id="val-denoise">1.00</span>
                   </div>
                   <div class="slider-box">
-                    <input id="slider-denoise" type="range" min="0.4" max="1.0" step="0.05" value="1.0">
+                    <input id="slider-denoise" type="range" min="0.4" max="1.0" step="0.05" value="1.0" aria-label="Denoise strength">
                     <div class="fs-ticks fs-ticks-pos">
                       <div class="fs-tick major" style="left: 0.0%" title="0.40 (min)"></div>
                       <div class="fs-tick" style="left: 8.3%" title="0.45"></div>
@@ -745,7 +766,7 @@
                     <span class="text-[var(--fs-acc)] font-mono" id="val-steps">25</span>
                   </div>
                   <div class="slider-box">
-                    <input id="slider-steps" type="range" min="4" max="40" step="1" value="25">
+                    <input id="slider-steps" type="range" min="4" max="40" step="1" value="25" aria-label="Inference steps">
                     <div class="fs-ticks fs-ticks-pos">
                       <div class="fs-tick major" style="left: 0.0%" title="4 (min)"></div>
                       <div class="fs-tick" style="left: 2.8%" title="5"></div>
@@ -793,7 +814,7 @@
                   <div class="flex justify-between items-center text-[11px]">
                     <span class="text-[var(--fs-text)] flex items-center gap-1.5">
                       CFG scale
-                      <span class="fs-info-tip" tabindex="0" data-tip-title="CFG scale" data-tip="1.0 (default): fastest Qwen 2.1 native path (skips negative pass). 2.0–4.0: activates Slider Avoid (UC) and tighter prompt adherence, ~2× slower.">
+                      <span class="fs-info-tip" tabindex="0" data-tip-title="CFG scale" data-tip="1.0 (default): fastest native path (required for distilled models like FLUX.2 &amp; Z-Image). 2.0–4.0 (Qwen 2.1): activates Slider Avoid (UC) and tighter prompt adherence, ~2× slower.">
                         <svg class="w-3.5 h-3.5 text-[var(--fs-mut)] hover:text-[var(--fs-acc)] transition-colors cursor-help" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="16" x2="12" y2="12"></line><line x1="12" y1="8" x2="12.01" y2="8"></line></svg>
                       </span>
                     </span>
@@ -803,7 +824,7 @@
                     </span>
                   </div>
                   <div class="slider-box">
-                    <input id="slider-cfg" type="range" min="1.0" max="5.0" step="0.5" value="1.0">
+                    <input id="slider-cfg" type="range" min="1.0" max="5.0" step="0.5" value="1.0" aria-label="CFG scale">
                     <div class="fs-ticks fs-ticks-pos">
                       <div class="fs-tick major" style="left: 0.0%" title="1.0 (default)"></div>
                       <div class="fs-tick" style="left: 12.5%" title="1.5"></div>
@@ -830,7 +851,7 @@
                     <span class="text-[var(--fs-acc)] font-mono" id="val-feather">4.0%</span>
                   </div>
                   <div class="slider-box">
-                    <input id="slider-feather" type="range" min="1.0" max="6.0" step="0.5" value="4.0">
+                    <input id="slider-feather" type="range" min="1.0" max="6.0" step="0.5" value="4.0" aria-label="Mask feathering">
                     <div class="fs-ticks fs-ticks-pos">
                       <div class="fs-tick major" style="left: 0.0%" title="1.0% (min)"></div>
                       <div class="fs-tick" style="left: 10.0%" title="1.5%"></div>
@@ -866,13 +887,13 @@
             </span>
           </div>
           <div class="flex items-center gap-1.5 shrink-0">
-            <button type="button" id="btn-result-copy-img" data-action="edit-result-copy-img" disabled class="fs-icon-btn fs-dis-none" title="Copy image to clipboard">
+            <button type="button" id="btn-result-copy-img" data-action="edit-result-copy-img" disabled class="fs-icon-btn fs-dis-none" title="Copy image to clipboard" aria-label="Copy result image">
               <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
             </button>
-            <button type="button" id="btn-result-reveal" data-action="edit-result-reveal" disabled class="fs-icon-btn fs-dis-none" title="Reveal file in Explorer">
+            <button type="button" id="btn-result-reveal" data-action="edit-result-reveal" disabled class="fs-icon-btn fs-dis-none" title="Reveal file in Explorer" aria-label="Reveal result in Explorer">
               <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
             </button>
-            <button type="button" id="btn-result-clear" data-action="edit-result-clear" disabled class="fs-icon-btn fs-dis-none fs-icon-btn-danger" title="Clear result preview (keeps image in Library)">
+            <button type="button" id="btn-result-clear" data-action="edit-result-clear" disabled class="fs-icon-btn fs-dis-none fs-icon-btn-danger" title="Clear result preview (keeps image in Library)" aria-label="Clear result preview">
               <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
             </button>
           </div>
@@ -939,6 +960,10 @@
                 <div class="fs-pop-group">
                   <span class="fs-pop-group-lbl">Landscape</span>
                   <div class="fs-frame-grid">
+                    <button type="button" class="fs-frame-opt" data-action="edit-aspect-ratio" data-ratio="5:4" aria-pressed="false" title="Medium-format photo (landscape)">
+                      <span class="fs-frame-box" style="width:20px;height:16px;"></span>
+                      <span>5:4</span>
+                    </button>
                     <button type="button" class="fs-frame-opt" data-action="edit-aspect-ratio" data-ratio="4:3" aria-pressed="false" title="Standard photo (landscape)">
                       <span class="fs-frame-box" style="width:20px;height:15px;"></span>
                       <span>4:3</span>
@@ -1279,7 +1304,7 @@
 
         <!-- Form Actions -->
         <div class="sticky bottom-0 z-10 px-5 py-3 fs-sticky-save-bar flex items-center gap-2 border-t border-[var(--fs-line-0)] rounded-b-2xl">
-          <button type="button" id="btn-pill-delete-one" data-action="pill-delete-one" class="btn btn-sm btn-danger flex items-center justify-center gap-1.5 text-xs btn-compact disabled:opacity-40 disabled:cursor-not-allowed" title="Delete this pill">
+          <button type="button" id="btn-pill-delete-one" data-action="pill-delete-one" class="btn btn-sm btn-danger flex items-center justify-center gap-1.5 text-xs btn-compact disabled:opacity-40 disabled:cursor-not-allowed" title="Delete this pill" aria-label="Delete pill">
             <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 7h16M10 11v6M14 11v6M5 7l1 12a2 2 0 0 0 2 2h8a2 2 0 0 0 2 -2l1 -12M9 7V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v3"/></svg>
           </button>
           <button type="button" data-action="pill-reset" class="btn btn-sm btn-secondary flex-1 flex items-center justify-center gap-1.5">
@@ -1471,7 +1496,7 @@
         </div>
 
         <div class="sticky bottom-0 z-10 px-5 py-3 fs-sticky-save-bar flex items-center gap-2 border-t border-[var(--fs-line-0)] rounded-b-2xl">
-          <button type="button" id="btn-slider-delete-one" data-action="slider-delete-one" class="btn btn-sm btn-danger flex items-center justify-center gap-1.5 text-xs btn-compact disabled:opacity-40 disabled:cursor-not-allowed" title="Delete this slider">
+          <button type="button" id="btn-slider-delete-one" data-action="slider-delete-one" class="btn btn-sm btn-danger flex items-center justify-center gap-1.5 text-xs btn-compact disabled:opacity-40 disabled:cursor-not-allowed" title="Delete this slider" aria-label="Delete slider">
             <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 7h16M10 11v6M14 11v6M5 7l1 12a2 2 0 0 0 2 2h8a2 2 0 0 0 2 -2l1 -12M9 7V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v3"/></svg>
           </button>
           <button type="button" data-action="slider-reset" class="btn btn-sm btn-secondary flex-1 flex items-center justify-center gap-1.5">
@@ -1633,7 +1658,7 @@
           <svg class="lib-search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
           <input id="lib-search-input" type="search" autocomplete="off" placeholder="Search prompt, seed, model, #id…" class="lib-search-input">
         </div>
-        <button type="button" id="btn-lib-refresh" data-action="lib-refresh" class="fs-icon-refresh shrink-0" title="Refresh Gallery">
+        <button type="button" id="btn-lib-refresh" data-action="lib-refresh" class="fs-icon-refresh shrink-0" title="Refresh Gallery" aria-label="Refresh gallery">
           <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8.1 8.1 0 0 0 -15.5 -2m-.5 -4v4h4"/><path d="M4 13a8.1 8.1 0 0 0 15.5 2m.5 4v-4h-4"/></svg>
         </button>
         <span class="fs-lib-cols-label">Columns</span>
@@ -1658,7 +1683,7 @@
       <!-- Filter + Fit Row -->
       <div class="fs-lib-zen-filters">
         <button type="button" id="lib-filter-all" data-action="lib-filter-all" class="fs-filter-pill is-active" title="Show all generations (bookmarked and unbookmarked)"><span>All (<span id="lib-count-all">0</span>)</span></button>
-        <button type="button" id="lib-filter-fav" data-action="lib-filter-fav" title="Show bookmarked only" class="fs-filter-pill">
+        <button type="button" id="lib-filter-fav" data-action="lib-filter-fav" title="Show bookmarked only" aria-label="Bookmarked (0)" class="fs-filter-pill">
           <svg class="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="currentColor"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path></svg>
           <span id="lib-count-fav" class="font-mono text-[11px]">0</span>
         </button>
@@ -1680,7 +1705,7 @@
             <div class="select-opt selected" data-action="lib-filter-lora" data-value="all">All LoRAs</div>
           </div>
         </div>
-        <button type="button" id="btn-lib-reset-filters" data-action="lib-reset-filters" class="is-hidden shrink-0 rounded-full bg-[var(--fs-field)] border text-[var(--fs-acc)] flex items-center justify-center cursor-pointer" title="Reset all filters">
+        <button type="button" id="btn-lib-reset-filters" data-action="lib-reset-filters" class="is-hidden shrink-0 rounded-full bg-[var(--fs-field)] border text-[var(--fs-acc)] flex items-center justify-center cursor-pointer" title="Reset all filters" aria-label="Reset all filters">
           <svg class="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
         </button>
         <div id="lib-fit-bar" role="group" aria-label="Thumbnail fit" class="fs-seg fs-seg-sm font-mono shrink-0">
@@ -1691,7 +1716,7 @@
 
       <!-- Gallery Grid Wrapper -->
       <div class="relative flex-1 min-h-0 flex flex-col">
-        <div id="lib-gallery-grid" class="grid grid-cols-4 content-start gap-2.5 flex-1 min-h-[260px] overflow-y-auto">
+        <div id="lib-gallery-grid" class="grid grid-cols-4 content-start gap-2.5 flex-1 overflow-y-auto">
           <!-- Cards rendered dynamically by library.js -->
 
           <!-- Empty state for filtered / empty Library -->
@@ -1767,16 +1792,16 @@
           </div>
         </div>
         <div class="fs-lib-zen-icons">
-          <button type="button" id="hist-copy-img-btn" data-action="lib-copy-img" class="fs-icon-btn fs-dis-none" title="Copy active image to clipboard" disabled>
+          <button type="button" id="hist-copy-img-btn" data-action="lib-copy-img" class="fs-icon-btn fs-dis-none" title="Copy active image to clipboard" aria-label="Copy active image" disabled>
             <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
           </button>
-          <button type="button" id="hist-download-btn" data-action="lib-download" class="fs-icon-btn fs-dis-none" title="Download Result file" disabled>
+          <button type="button" id="hist-download-btn" data-action="lib-download" class="fs-icon-btn fs-dis-none" title="Download Result file" aria-label="Download active file" disabled>
             <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 20h14"/></svg>
           </button>
-          <button type="button" id="hist-reveal-btn" data-action="lib-reveal" class="fs-icon-btn fs-dis-none" title="Reveal active file in Explorer" disabled>
+          <button type="button" id="hist-reveal-btn" data-action="lib-reveal" class="fs-icon-btn fs-dis-none" title="Reveal active file in Explorer" aria-label="Reveal active file in Explorer" disabled>
             <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
           </button>
-          <button type="button" id="hist-fav-toggle-btn" data-action="lib-toggle-current-fav" class="fs-icon-btn fs-icon-btn-fav fs-dis-none" title="Bookmark (B)" disabled>
+          <button type="button" id="hist-fav-toggle-btn" data-action="lib-toggle-current-fav" class="fs-icon-btn fs-icon-btn-fav fs-dis-none" title="Bookmark (B)" aria-label="Toggle bookmark" disabled>
             <span class="fav-icon flex items-center justify-center pointer-events-none">
               <svg class="ico-bm-outline w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path></svg>
               <svg class="ico-bm-filled w-3.5 h-3.5 hidden" viewBox="0 0 24 24" fill="currentColor"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path></svg>
@@ -1789,7 +1814,7 @@
       <div id="hist-side-container" class="fs-lib-zen-hero-well">
         <div role="button" tabindex="0" data-action="lib-open-viewer" class="fs-lib-zen-hero-hit group" title="Click for fullscreen view (Space)">
           <img id="hist-hero-img" class="fs-lib-zen-hero-img" alt="Active stage preview">
-          <span class="absolute bottom-2 right-2 px-2.5 py-1 rounded-md bg-black/75 backdrop-blur-md border border-white/15 opacity-0 group-hover:opacity-100 text-[10.5px] font-mono text-white/90 transition-opacity pointer-events-none flex items-center gap-1.5">
+          <span class="fs-lib-hero-fs-badge px-2.5 py-1 rounded-md bg-black/75 backdrop-blur-md border border-white/15 opacity-0 group-hover:opacity-100 text-[10.5px] font-mono text-white/90 transition-opacity pointer-events-none flex items-center gap-1.5">
             <svg class="w-3 h-3 text-[var(--fs-acc)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M15 3h6v6"/><path d="m21 3-7 7"/><path d="m3 21 7-7"/><path d="M9 21H3v-6"/></svg>
             <span>Fullscreen · Space</span>
           </span>
@@ -1835,7 +1860,7 @@
             <svg class="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h4l10.5 -10.5a2.828 2.828 0 1 0 -4 -4l-10.5 10.5v4"/><path d="M13.5 6.5l4 4"/></svg>
             <span class="truncate">Load in Editor</span>
           </button>
-          <button type="button" id="btn-lib-regen" data-action="lib-regenerate" class="btn btn-sm btn-secondary fs-lib-act-icon" title="Queue instant regenerate with new seed (stays in Library)">
+          <button type="button" id="btn-lib-regen" data-action="lib-regenerate" class="btn btn-sm btn-secondary fs-lib-act-icon" title="Queue instant regenerate with new seed (stays in Library)" aria-label="Regenerate with new seed">
             <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M4.067 13.041a8 8 0 1 0 9.925 -8.788c-3.899 -1 -7.935 1.007 -9.425 4.747"/><path d="M4 4v5h5"/></svg>
           </button>
           <button type="button" data-action="lib-open-compare" class="btn btn-sm btn-secondary fs-lib-zen-cmp" title="Open comparison slider (C)">Compare</button>
@@ -2233,7 +2258,7 @@
                   <div class="fs-model-add-footer">
                     <label class="fs-model-add-check fs-model-add-activate-wrap">
                       <input type="checkbox" id="model-custom-activate">
-                      <span>Set as default slot after download</span>
+                      <span>Set as active default slot after download (Qwen / LLM / Upscaler)</span>
                     </label>
                     <button type="button" id="btn-model-custom-download" data-action="model-custom-download" class="btn btn-sm btn-primary text-xs !h-7 btn-compact">Download</button>
                   </div>
@@ -2263,7 +2288,7 @@
                   <div class="fs-model-add-footer">
                     <label class="fs-model-add-check fs-model-add-activate-wrap">
                       <input type="checkbox" id="model-import-activate">
-                      <span>Set as default slot after import</span>
+                      <span>Set as active default slot after import (Qwen / LLM / Upscaler)</span>
                     </label>
                     <button type="button" id="btn-model-import-submit" data-action="model-import-submit" class="btn btn-sm btn-primary text-xs !h-7 btn-compact">Import File</button>
                   </div>
@@ -2668,12 +2693,12 @@
 
         <div class="flex items-center gap-1 flex-none">
           <!-- 1. Quick Pause / Resume Action -->
-          <button type="button" data-action="queue-pause" class="qv3-pill-icon-btn qv3-pill-pause" id="qv3-pill-btn-pause" title="Pause / Resume active generation">
+          <button type="button" data-action="queue-pause" class="qv3-pill-icon-btn qv3-pill-pause" id="qv3-pill-btn-pause" title="Pause / Resume active generation" aria-label="Pause or resume queue">
             <svg class="w-2.5 h-2.5" viewBox="0 0 24 24" fill="currentColor" id="qv3-pill-icon-pause"><path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/></svg>
           </button>
 
           <!-- 2. Quick Stop Action (requires confirmation) -->
-          <button type="button" data-action="queue-stop-current" class="qv3-pill-icon-btn qv3-pill-stop" id="qv3-pill-btn-stop" title="Stop current generation (asks confirmation)">
+          <button type="button" data-action="queue-stop-current" class="qv3-pill-icon-btn qv3-pill-stop" id="qv3-pill-btn-stop" title="Stop current generation (asks confirmation)" aria-label="Stop current generation">
             <svg class="w-2.5 h-2.5" viewBox="0 0 24 24" fill="currentColor"><rect x="4" y="4" width="16" height="16" rx="2"/></svg>
           </button>
 
@@ -2933,6 +2958,7 @@
               <div class="fs-guide-row"><span>Prev / Next</span><div class="flex gap-1"><kbd class="fs-guide-kbd">←</kbd><kbd class="fs-guide-kbd">→</kbd></div></div>
               <div class="fs-guide-row"><span>Viewer stages</span><div class="flex gap-1 items-center"><kbd class="fs-guide-kbd">1</kbd><span class="text-[10px] text-[var(--fs-mut)]">–</span><kbd class="fs-guide-kbd">6</kbd></div></div>
               <div class="fs-guide-row"><span>Toggle compare</span><kbd class="fs-guide-kbd">C</kbd></div>
+              <div class="fs-guide-row"><span>Swap A ⇄ B (Compare)</span><kbd class="fs-guide-kbd">X</kbd></div>
               <div class="fs-guide-row"><span>Bookmark / Delete</span><div class="flex gap-1"><kbd class="fs-guide-kbd">B</kbd><kbd class="fs-guide-kbd">Del</kbd></div></div>
               <div class="fs-guide-row"><span>Zoom / Fit view</span><div class="flex gap-1"><kbd class="fs-guide-kbd">+</kbd><kbd class="fs-guide-kbd">-</kbd><kbd class="fs-guide-kbd">0</kbd></div></div>
               <div class="fs-guide-row"><span>Pan (zoomed) / Close</span><div class="flex gap-1"><kbd class="fs-guide-kbd">Space</kbd><kbd class="fs-guide-kbd">Esc</kbd></div></div>
@@ -2992,24 +3018,24 @@
       <!-- Right: Quick Actions + Zoom Controls + Close Button -->
       <div class="justify-self-end flex items-center gap-2">
         <div id="viewer-actions-bar" class="fs-viewer-actions-bar">
-          <button type="button" id="viewer-act-fav" data-action="viewer-fav" class="fs-viewer-act-btn" title="Bookmark (B)">
+          <button type="button" id="viewer-act-fav" data-action="viewer-fav" class="fs-viewer-act-btn" title="Bookmark (B)" aria-label="Toggle bookmark">
             <svg class="ico-bm-outline w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path></svg>
             <svg class="ico-bm-filled w-3.5 h-3.5 hidden" viewBox="0 0 24 24" fill="currentColor"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path></svg>
           </button>
-          <button type="button" id="viewer-act-copy" data-action="viewer-copy-img" class="fs-viewer-act-btn" title="Copy image to clipboard">
+          <button type="button" id="viewer-act-copy" data-action="viewer-copy-img" class="fs-viewer-act-btn" title="Copy image to clipboard" aria-label="Copy image">
             <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
           </button>
-          <button type="button" id="viewer-act-load" data-action="viewer-load-editor" class="fs-viewer-act-btn" title="Load in Editor">
+          <button type="button" id="viewer-act-load" data-action="viewer-load-editor" class="fs-viewer-act-btn" title="Load in Editor" aria-label="Load in Editor">
             <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h4l10.5 -10.5a2.828 2.828 0 1 0 -4 -4l-10.5 10.5v4"/><path d="M13.5 6.5l4 4"/></svg>
           </button>
-          <button type="button" id="viewer-act-delete" data-action="viewer-delete" class="fs-viewer-act-btn is-danger" title="Delete generation (Del)">
+          <button type="button" id="viewer-act-delete" data-action="viewer-delete" class="fs-viewer-act-btn is-danger" title="Delete generation (Del)" aria-label="Delete generation">
             <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M10 11v6M14 11v6M5 7l1 12a2 2 0 0 0 2 2h8a2 2 0 0 0 2 -2l1 -12M9 7V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v3"/></svg>
           </button>
         </div>
         <div class="inline-flex items-center gap-0.5 p-0.5 rounded-lg bg-black/60 backdrop-blur-md border border-white/15 text-[11px] font-mono shadow-lg">
-          <button type="button" data-action="viewer-zoom-out" class="px-2 py-1 rounded-md fs-viewer-zoom-btn transition-colors cursor-pointer" title="Zoom out (-)">−</button>
+          <button type="button" data-action="viewer-zoom-out" class="px-2 py-1 rounded-md fs-viewer-zoom-btn transition-colors cursor-pointer" title="Zoom out (-)" aria-label="Zoom out">−</button>
           <button type="button" id="viewer-zoom-label" data-action="viewer-zoom-reset" class="px-2 py-1 rounded-md fs-viewer-zoom-label transition-colors cursor-pointer" title="Reset zoom (0 / Double-click)">100%</button>
-          <button type="button" data-action="viewer-zoom-in" class="px-2 py-1 rounded-md fs-viewer-zoom-btn transition-colors cursor-pointer" title="Zoom in (+)">+</button>
+          <button type="button" data-action="viewer-zoom-in" class="px-2 py-1 rounded-md fs-viewer-zoom-btn transition-colors cursor-pointer" title="Zoom in (+)" aria-label="Zoom in">+</button>
         </div>
         <button type="button" data-action="viewer-close" class="px-3 py-1.5 rounded-md bg-black/60 hover:bg-black/85 backdrop-blur-md border border-white/20 text-xs font-mono text-white/90 hover:text-white flex items-center gap-1.5 shadow-xl transition-all cursor-pointer group" title="Close (Esc)">
           <svg class="w-3.5 h-3.5 text-white/70 group-hover:text-white transition-colors" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M18 6 6 18M6 6l12 12"/></svg>
@@ -3023,10 +3049,10 @@
     <div id="viewer-compare-diff" class="fs-viewer-diff-bar hidden" aria-label="Parameter differences"></div>
 
     <!-- Prev / Next Mouse Arrows (Lightbox mode) -->
-    <button type="button" id="viewer-nav-prev" data-action="viewer-prev" class="fixed left-4 top-1/2 -translate-y-1/2 z-30 w-10 h-10 rounded-full bg-black/60 hover:bg-black/85 border border-white/20 text-white/85 hover:text-white flex items-center justify-center shadow-xl transition-all cursor-pointer" title="Previous (←)">
+    <button type="button" id="viewer-nav-prev" data-action="viewer-prev" class="fixed left-4 top-1/2 -translate-y-1/2 z-30 w-10 h-10 rounded-full bg-black/60 hover:bg-black/85 border border-white/20 text-white/85 hover:text-white flex items-center justify-center shadow-xl transition-all cursor-pointer" title="Previous (←)" aria-label="Previous generation">
       <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="m15 18-6-6 6-6"/></svg>
     </button>
-    <button type="button" id="viewer-nav-next" data-action="viewer-next" class="fixed right-4 top-1/2 -translate-y-1/2 z-30 w-10 h-10 rounded-full bg-black/60 hover:bg-black/85 border border-white/20 text-white/85 hover:text-white flex items-center justify-center shadow-xl transition-all cursor-pointer" title="Next (→)">
+    <button type="button" id="viewer-nav-next" data-action="viewer-next" class="fixed right-4 top-1/2 -translate-y-1/2 z-30 w-10 h-10 rounded-full bg-black/60 hover:bg-black/85 border border-white/20 text-white/85 hover:text-white flex items-center justify-center shadow-xl transition-all cursor-pointer" title="Next (→)" aria-label="Next generation">
       <svg class="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="m9 18 6-6-6-6"/></svg>
     </button>
 
@@ -3034,7 +3060,7 @@
     <div class="fs-viewer-stage relative touch-none select-none overflow-hidden rounded-none border border-white/10 bg-[#070709]" id="cmp-stage-slider">
       <div id="cmp-zoom-layer" class="relative w-full h-full">
         <!-- Layer 2: Right/After Image (or Single Image in View mode) -->
-        <img id="cmp-img-right" class="w-full h-full object-contain pointer-events-none block select-none" alt="Right comparison image">
+        <img id="cmp-img-right" class="w-full h-full object-contain pointer-events-none block select-none" alt="Generation preview">
         
         <!-- Layer 1: Left/Before Image (Clipped, Compare mode only) -->
         <img id="cmp-img-left" class="absolute inset-0 w-full h-full object-contain pointer-events-none select-none" style="clip-path: inset(0 50% 0 0);" alt="Left comparison image">

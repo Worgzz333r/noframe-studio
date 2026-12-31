@@ -127,17 +127,19 @@ def format_comfy_error(raw: Any) -> str:
             "GPU ran out of VRAM. Try restarting ComfyUI, lowering Resolution, stopping LLM Sidecar, "
             "or switching to a lower VRAM Profile in Settings."
         )
-    if "hostbuf_file_reader_read failed" in low:
+    if (
+        "hostbuf_file_reader_read failed" in low
+        or "winerror 1455" in low
+        or "paging file is too small" in low
+    ):
         return (
             "ComfyUI failed to read model weights into memory (likely low system RAM or pagefile space). "
             "Close heavy background apps, keep Windows pagefile System Managed, and restart ComfyUI."
         )
-    if (
-        "textencodeqwenimage21" in low
-        or "qwenimage21cache" in low
-        or "cannot execute because a node is missing" in low
-    ):
+    if "textencodeqwenimage21" in low or "qwenimage21cache" in low:
         return "Missing required ComfyUI node for Qwen Image 2.1. Update ComfyUI and check Settings -> Environment Check."
+    if "cannot execute because a node is missing" in low:
+        return "Missing required ComfyUI node — update ComfyUI in Settings -> Engines."
     if "4x-ultrasharp.pth" in low:
         return "4x-UltraSharp.pth not found in ComfyUI/models/upscale_models. Disable UltraSharp upscale or install the model."
     if any(tok in low for tok in ("not in list", "not found", "no such file", "does not exist", "cannot find")):
@@ -780,7 +782,18 @@ def _fallback_crop_paste(
         rendered = rendered_src.convert("RGB")
         if rendered.size != target_size:
             rendered = rendered.resize(target_size, Image.Resampling.LANCZOS)
-        work_image.paste(rendered, (x0, y0))
+        crop_mask_path = crop_ctx.get("crop_mask_path")
+        if crop_mask_path and os.path.isfile(crop_mask_path):
+            mask_src = _open_oriented(crop_mask_path)
+            try:
+                mask_im = mask_src.convert("L")
+                if mask_im.size != target_size:
+                    mask_im = mask_im.resize(target_size, Image.Resampling.NEAREST)
+                work_image.paste(rendered, (x0, y0), mask_im)
+            finally:
+                mask_src.close()
+        else:
+            work_image.paste(rendered, (x0, y0))
     finally:
         rendered_src.close()
     target_dir = Path(out_dir) if out_dir else Path(tempfile.gettempdir())
@@ -1547,7 +1560,7 @@ def prepare_and_submit(
             **({"custom_width": width, "custom_height": height} if (not work_paths and aspect_ratio == "custom") else {}),
             "resolution": res_preset,
             "feathering": feathering,
-            "upscale": bool(up_size),
+            "upscale": bool(up_size or (crop_ctx and upscale_flag)),
             "upscale_method": upscale_method if up_size else "off",
             "model": model,
             "family": family_id,
@@ -1584,10 +1597,30 @@ def check_and_finish(
     st = entry.get("status") or {}
     if st.get("status_str") == "error":
         messages = st.get("messages") or []
-        interrupted = any("interrupted" in str(m).lower() for m in messages)
+        interrupted = False
+        err_parts: list[str] = []
+        for m in messages:
+            if isinstance(m, (list, tuple)) and m:
+                ev_type = str(m[0])
+                payload = m[1] if len(m) >= 2 else None
+                if ev_type == "execution_interrupted":
+                    interrupted = True
+                    break
+                if ev_type == "execution_error" and isinstance(payload, dict):
+                    exc_msg = str(payload.get("exception_message") or "").strip()
+                    exc_type = str(payload.get("exception_type") or "").strip()
+                    node_type = str(payload.get("node_type") or "").strip()
+                    if exc_msg:
+                        err_parts.append(f"{node_type}: {exc_msg}" if node_type and node_type not in exc_msg else exc_msg)
+                    elif exc_type:
+                        err_parts.append(f"{node_type}: {exc_type}" if node_type else exc_type)
+            elif isinstance(m, str) and "interrupted" in m.lower():
+                interrupted = True
+                break
         if interrupted:
             raise JobInterruptedError("Generation stopped")
-        raise RuntimeError(format_comfy_error(messages) if messages else "ComfyUI execution error")
+        err_text = " | ".join(err_parts) if err_parts else ""
+        raise RuntimeError(format_comfy_error(err_text) if err_text else "ComfyUI execution error")
 
     if not entry.get("outputs"):
         if st.get("completed") is True or st.get("status_str") == "success":

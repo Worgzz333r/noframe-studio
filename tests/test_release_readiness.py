@@ -256,7 +256,7 @@ class TestReleaseReadiness(unittest.TestCase):
                         continue
                     if tok.startswith(util_prefixes):
                         esc_cls = re.sub(r"([^A-Za-z0-9_-])", lambda x: "\\" + x.group(1), tok)
-                        if ("." + esc_cls) not in css_norm:
+                        if not re.search(r"\." + re.escape(esc_cls) + r"(?![A-Za-z0-9_-])", css_norm):
                             missing_utils.setdefault(tok, set()).add(fe_p.name)
         self.assertEqual(
             {k: sorted(v) for k, v in missing_utils.items()},
@@ -264,20 +264,15 @@ class TestReleaseReadiness(unittest.TestCase):
             f"Tailwind utility classes missing from offline CSS bundle: {missing_utils}",
         )
 
-        # 5. Locale parity and static key coverage via Node (skip gracefully only if node binary unavailable)
+        # 5. Locale key coverage via Node (skip gracefully only if node binary unavailable)
         node_exe = shutil.which("node")
         if node_exe:
             script = r"""
 import fs from 'fs';
 import path from 'path';
 import en from './frontend/js/locales/en.js';
-import uk from './frontend/js/locales/uk.js';
 
 const enKeys = new Set(Object.keys(en));
-const ukKeys = new Set(Object.keys(uk));
-const missingUk = [...enKeys].filter(k => !ukKeys.has(k));
-const missingEn = [...ukKeys].filter(k => !enKeys.has(k));
-
 const html = fs.readFileSync('frontend/index.html', 'utf8');
 const used = new Set();
 for (const m of html.matchAll(/data-i18n(?:-[a-z-]+)?="([^"]+)"/g)) used.add(m[1]);
@@ -286,15 +281,7 @@ for (const f of fs.readdirSync('frontend/js').filter(x => x.endsWith('.js'))) {
   for (const m of code.matchAll(/\bt\(\s*['"]([^'"]+)['"]/g)) used.add(m[1]);
 }
 const missingUsedEn = [...used].filter(k => !enKeys.has(k));
-const missingUsedUk = [...used].filter(k => !ukKeys.has(k));
-const badPh = [];
-for (const k of enKeys) {
-  if (!ukKeys.has(k)) continue;
-  const pEn = [...String(en[k]).matchAll(/\{([a-zA-Z0-9_]+)\}/g)].map(m => m[1]).sort().join(',');
-  const pUk = [...String(uk[k]).matchAll(/\{([a-zA-Z0-9_]+)\}/g)].map(m => m[1]).sort().join(',');
-  if (pEn !== pUk) badPh.push(k);
-}
-console.log(JSON.stringify({ missingUk, missingEn, missingUsedEn, missingUsedUk, badPh }));
+console.log(JSON.stringify({ enCount: enKeys.size, missingUsedEn }));
 """
             res = subprocess.run(
                 [node_exe, "--input-type=module", "-e", script],
@@ -305,11 +292,8 @@ console.log(JSON.stringify({ missingUk, missingEn, missingUsedEn, missingUsedUk,
             )
             self.assertEqual(res.returncode, 0, res.stderr)
             report = json.loads(res.stdout.strip())
-            self.assertEqual(report["missingUk"], [])
-            self.assertEqual(report["missingEn"], [])
+            self.assertGreater(report["enCount"], 0)
             self.assertEqual(report["missingUsedEn"], [])
-            self.assertEqual(report["missingUsedUk"], [])
-            self.assertEqual(report["badPh"], [])
 
     def test_version_parity_and_no_accidental_secrets_or_dev_paths(self) -> None:
         iss_txt = (ROOT_DIR / "installer" / "NoFrameStudio.iss").read_text(encoding="utf-8")

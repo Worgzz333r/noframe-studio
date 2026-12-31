@@ -29,6 +29,10 @@ def normalize_aspect_ratio(val: Any) -> str:
     return "1:1"
 
 
+def _round_half_up(x: float) -> int:
+    return int(math.floor(x + 0.5))
+
+
 def normalize_custom_side(
     val: Any,
     default: int = 1024,
@@ -49,7 +53,7 @@ def normalize_custom_side(
                 num = fv
         except (TypeError, ValueError, OverflowError):
             num = default
-    clamped = max(min_side, min(max_side, round(num / multiple) * multiple))
+    clamped = max(min_side, min(max_side, _round_half_up(num / multiple) * multiple))
     return int(clamped)
 
 
@@ -82,7 +86,7 @@ def compute_t2i_dimensions(
     target = max(min_side, min(max_side, target))
 
     if ar == "1:1":
-        side = max(min_side, min(max_side, round(target / multiple) * multiple))
+        side = max(min_side, min(max_side, _round_half_up(target / multiple) * multiple))
         return int(side), int(side)
 
     rw, rh = ASPECT_PRESETS[ar]
@@ -91,6 +95,6 @@ def compute_t2i_dimensions(
     raw_w = math.sqrt(area * ratio)
     raw_h = math.sqrt(area / ratio)
     cap = min(1.0, max_side / max(raw_w, raw_h))
-    w = max(min_side, min(max_side, round((raw_w * cap) / multiple) * multiple))
-    h = max(min_side, min(max_side, round((raw_h * cap) / multiple) * multiple))
+    w = max(min_side, min(max_side, _round_half_up((raw_w * cap) / multiple) * multiple))
+    h = max(min_side, min(max_side, _round_half_up((raw_h * cap) / multiple) * multiple))
     return int(w), int(h)

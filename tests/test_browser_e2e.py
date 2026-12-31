@@ -867,6 +867,14 @@ class TestBrowserE2E(unittest.TestCase):
               window.fetch = async (url, opts) => {
                 if (url === '/api/wand/status') return Response.json({ available: true });
                 if (url === '/api/wand/encode') return Response.json({ ok: true });
+                if (url === '/api/models') {
+                  return Response.json({
+                    models: [{ id: 'uc_int8', label: 'Qwen 2.1', family: 'qwen21', roles: ['edit', 't2i'], installed: true, ready: true, missing_components: [] }],
+                    active_model: 'uc_int8',
+                    loras: [],
+                    upscalers: [],
+                  });
+                }
                 if (url === '/api/wand/segment') {
                   await new Promise(r => setTimeout(r, 200));
                   return new Response(segMaskBlob, {
@@ -895,6 +903,7 @@ class TestBrowserE2E(unittest.TestCase):
               };
               Object.assign(state.system, { comfy_online: true, comfy_ready: true, llm_online: false, llm_ready: false });
               state.setupLabel = '';
+              await edit.refreshEditCatalogs();
               await canvas.refreshSamAvailability();
               document.querySelector('#mc-sam-wrap [data-action="mc-wand-mode"][data-mode="color"]').click();
               const switchedToColorTopVisible = !el('mc-wand-mode-group-top')?.classList.contains('hidden');

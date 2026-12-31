@@ -24,7 +24,6 @@ from pydantic import BaseModel
 from fs.core import comfy, config, enhancer, models_manager, pipeline, queue as queue_core, sam_wand
 
 router = APIRouter(tags=["edit"])
-from PIL import Image as _PILImage
 
 log = logging.getLogger(__name__)
 MAX_UPLOAD_BYTES = 40 * 1024 * 1024  # 40 MB per image slot
@@ -513,6 +512,13 @@ def get_queue_media(job_id: str, slot: str):
         return JSONResponse({"error": "not_found"}, status_code=404)
     path = (detail.get("files") or {}).get(slot)
     if not path or not os.path.isfile(path):
+        return JSONResponse({"error": "not_found"}, status_code=404)
+    try:
+        staging_root = Path(queue_core.get_queue()._staging_root).resolve()
+        resolved_path = Path(path).resolve()
+        if not resolved_path.is_relative_to(staging_root):
+            return JSONResponse({"error": "not_found"}, status_code=404)
+    except (AttributeError, OSError, ValueError):
         return JSONResponse({"error": "not_found"}, status_code=404)
     raw_mime = mimetypes.guess_type(path)[0] or "application/octet-stream"
     media_type = raw_mime if raw_mime in _SAFE_IMAGE_MIMES else "application/octet-stream"

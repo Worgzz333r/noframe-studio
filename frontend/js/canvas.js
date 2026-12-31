@@ -814,9 +814,12 @@ function updateButtonsAndBadges() {
   if (els.btnInvert) els.btnInvert.disabled = !S.hasImg;
   if (els.btnClear) {
     els.btnClear.disabled = !S.hasImg;
-    els.btnClear.title = hasAnyPaint
-      ? 'Clear mask (Ctrl+Z to undo)'
-      : 'Remove base image (asks confirmation)';
+    els.btnClear.title =
+      samSession.active && !hasAnyPaint
+        ? 'Cancel active Smart Wand selection'
+        : hasAnyPaint
+          ? 'Clear mask (Ctrl+Z to undo)'
+          : 'Remove base image (asks confirmation)';
   }
   if (els.dimsBadge) {
     els.dimsBadge.textContent = S.hasImg ? `${S.w} × ${S.h}` : '';
@@ -1353,7 +1356,6 @@ const samSession = {
   points: [], // { x, y, label }
   box: null, // [x1, y1, x2, y2] | null
   subtract: false,
-  _tempSub: false,
   level: 'auto', // 'auto' | 's' | 'm' | 'l'
   resolvedLevel: null,
   preview: null, // { bMinX, bMinY, bw, bh, maskAlpha } | null
@@ -1787,7 +1789,7 @@ function resetSamSessionState({ keepPref = true } = {}) {
   samSession.draggingBox = false;
   samSession.hoveredPointIdx = -1;
   els?.stage?.classList.remove('wand-pt-hover');
-  samSession._tempSub = false;
+  setState({ samActive: false });
   samSession.subtract = keepPref ? wandSubtractPref : false;
   if (samOverlayCanvas && samOverlayCanvas.width > 1) {
     samOverlayCanvas.width = 1;
@@ -1806,6 +1808,10 @@ function cancelSamSession() {
     updateWandToolbar();
     updateButtonsAndBadges();
   }
+}
+
+export function commitPendingSam() {
+  return commitSamSession();
 }
 
 function commitSamSession() {
@@ -1940,6 +1946,8 @@ function runSamSegment() {
           updateWandToolbar();
           showToast('AI Wand unavailable — switched to Color Wand', 'warn', 2400);
           if (firstPt) magicWandWithWorkerOrSync(Math.floor(firstPt.x), Math.floor(firstPt.y), wasSub);
+        } else {
+          showToast(`Smart Wand failed (HTTP ${res.status})`, 'err', 2800);
         }
         return;
       }
@@ -2596,7 +2604,11 @@ async function handleClearButton() {
 }
 
 async function handleFileLoad(file) {
-  if (!file || !file.type?.startsWith('image/')) return;
+  if (!file) return;
+  if (!file.type?.startsWith('image/')) {
+    showToast('Unsupported file type — drop a PNG, JPEG, or WebP image', 'warn', 2800);
+    return;
+  }
   if (file.type === 'image/svg+xml') {
     showToast('SVG vector files are not supported — please use PNG, JPEG, or WebP', 'warn', 3200);
     return;
@@ -2845,7 +2857,7 @@ export async function pasteImageFromClipboard() {
   }
 }
 
-export function handleCanvasAction(action, el) {
+export async function handleCanvasAction(action, el) {
   if (!els) return;
   switch (action) {
     case 'mc-open':
@@ -2858,6 +2870,9 @@ export function handleCanvasAction(action, el) {
     case 'mc-paste':
       return pasteImageFromClipboard();
     case 'mc-tool':
+      if (samSession.active && samSegmentPromise && el.dataset.tool !== 'wand') {
+        await waitForPendingMaskWork();
+      }
       setTool(el.dataset.tool);
       return;
     case 'mc-wand-mode': {
@@ -2886,7 +2901,6 @@ export function handleCanvasAction(action, el) {
     case 'mc-wand-op':
       if (samSession.active) {
         samSession.subtract = !samSession.subtract;
-        samSession._tempSub = false;
         renderSamOverlay();
       } else {
         wandSubtractPref = !wandSubtractPref;
@@ -2905,18 +2919,22 @@ export function handleCanvasAction(action, el) {
       return;
     }
     case 'mc-wand-apply':
+      if (samSegmentPromise) await waitForPendingMaskWork();
       commitSamSession();
       return;
     case 'mc-wand-cancel':
       cancelSamSession();
       return;
     case 'mc-grow':
+      if (samSession.active && samSegmentPromise) await waitForPendingMaskWork();
       morphMask(2);
       return;
     case 'mc-shrink':
+      if (samSession.active && samSegmentPromise) await waitForPendingMaskWork();
       morphMask(-2);
       return;
     case 'mc-invert':
+      if (samSession.active && samSegmentPromise) await waitForPendingMaskWork();
       invertMask();
       return;
     case 'mc-clear':
@@ -2976,6 +2994,8 @@ export function handleCanvasKey(ev) {
   }
 
   if (state.activeTab !== 'qwen' && !isCanvasFullscreen()) return false;
+  if (inputLockedReason) return false;
+  const mcCardCollapsed = document.getElementById('mc-card')?.classList.contains('is-collapsed');
 
   const ae = document.activeElement;
   const tag = (ae?.tagName || '').toLowerCase();
@@ -2990,6 +3010,10 @@ export function handleCanvasKey(ev) {
 
   const k = ev.key.toLowerCase();
   const code = ev.code || '';
+
+  if (mcCardCollapsed && !((ev.ctrlKey || ev.metaKey) && (code === 'KeyY' || k === 'y' || (ev.shiftKey && (code === 'KeyZ' || k === 'z'))) && S.frameRedo.length > 0)) {
+    return false;
+  }
 
   // Undo / Redo (layout-independent via ev.code)
   if ((ev.ctrlKey || ev.metaKey) && (code === 'KeyZ' || k === 'z')) {
@@ -3016,7 +3040,13 @@ export function handleCanvasKey(ev) {
 
   if (ev.key === 'Enter' && samSession.active) {
     ev.preventDefault();
-    commitSamSession();
+    if (samSegmentPromise) {
+      waitForPendingMaskWork().then(() => {
+        if (samSession.active) commitSamSession();
+      });
+    } else {
+      commitSamSession();
+    }
     return true;
   }
   if ((ev.key === 'Backspace' || ev.key === 'Delete') && samSession.active) {
@@ -3027,6 +3057,7 @@ export function handleCanvasKey(ev) {
 
   // Space pan (only when hovering canvas, focused inside canvas, or fullscreen)
   if (code === 'Space') {
+    if (ae?.closest?.('button')) return false;
     if (S.hasImg && (S.hover || S.rootHover || isCanvasFullscreen() || els.root.contains(ae))) {
       ev.preventDefault();
       if (!S.space) {
@@ -3338,9 +3369,9 @@ function bindEvents() {
         if (x2 - x1 >= 2 && y2 - y1 >= 2) {
           if (!samSession.active) {
             samSession.subtract = wandSubtractPref;
-            samSession._tempSub = false;
           }
           samSession.active = true;
+          setState({ samActive: true });
           samSession.history.push({ type: 'box', prevBox: samSession.box });
           samSession.box = [x1, y1, x2, y2];
           renderSamOverlay();
@@ -3370,8 +3401,8 @@ function bindEvents() {
           samSession.history.push({ type: 'point', pt });
         } else {
           samSession.active = true;
+          setState({ samActive: true });
           samSession.subtract = true;
-          samSession._tempSub = true;
           const pt = { x: ix, y: iy, label: 1 };
           samSession.points.push(pt);
           samSession.history.push({ type: 'point', pt });
@@ -3379,9 +3410,9 @@ function bindEvents() {
       } else {
         if (!samSession.active) {
           samSession.subtract = wandSubtractPref;
-          samSession._tempSub = false;
         }
         samSession.active = true;
+        setState({ samActive: true });
         const pt = { x: ix, y: iy, label: 1 };
         samSession.points.push(pt);
         samSession.history.push({ type: 'point', pt });
@@ -3549,7 +3580,7 @@ function bindEvents() {
 
   document.addEventListener('paste', (e) => {
     if (state.activeTab !== 'qwen' && !isCanvasFullscreen()) return;
-    if (state.guideOpen || isViewerOpen() || isConfirmModalOpen()) return;
+    if (state.guideOpen || isViewerOpen() || isConfirmModalOpen() || document.getElementById('setup-dialog')?.open) return;
     const ae = document.activeElement;
     const tag = (ae?.tagName || '').toLowerCase();
     const type = (ae?.type || '').toLowerCase();

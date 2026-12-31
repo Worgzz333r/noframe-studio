@@ -3,7 +3,7 @@
  * 6-stage switcher, single-row actions + More menu, Select range & batch actions, Compare Pick-2).
  */
 import { apiFetch } from './api.js';
-import { closeAllDropdowns, esc, showToast, formatDuration, copyImageUrlToClipboard, lockPageScroll, unlockPageScroll } from './dom.js';
+import { closeAllDropdowns, esc, showToast, showConfirmModal, formatDuration, copyImageUrlToClipboard, lockPageScroll, unlockPageScroll } from './dom.js';
 import { state } from './state.js';
 import { openLightbox, openPairCompare, closeViewer, updateViewerDetail, isViewerOpen, getViewerMode, getViewerStage } from './viewer.js';
 import { sendImageToCanvas, sendMaskToCanvas, sendPromptToEditor, sendRef2ToEditor, loadRecordInEditor } from './edit.js';
@@ -79,18 +79,27 @@ function updateFilterUI() {
   if (countFavEl) countFavEl.textContent = String(bookmarkedCount);
 
   if (allBtn) allBtn.classList.toggle('is-active', !filterBookmarked);
-  if (favBtn) favBtn.classList.toggle('is-fav-active', filterBookmarked);
+  if (favBtn) {
+    favBtn.classList.toggle('is-fav-active', filterBookmarked);
+    favBtn.setAttribute('aria-label', `Bookmarked (${bookmarkedCount})`);
+  }
   if (resetBtn) resetBtn.classList.toggle('is-hidden', !isAnyFilterActive());
 
   const mMenu = document.getElementById('select-lib-model-menu');
   const mTxt = document.getElementById('selected-lib-model-text');
-  if (mTxt) mTxt.textContent = filterModel === 'all' ? 'All models' : filterModel;
+  if (mTxt) {
+    mTxt.textContent = filterModel === 'all' ? 'All models' : formatLibraryModelLabel(filterModel);
+    mTxt.title = filterModel === 'all' ? 'All models' : filterModel;
+  }
   if (mMenu) {
-    const opts = [{ v: 'all', l: 'All models' }, ...modelsList.map((m) => ({ v: m, l: m }))];
+    const opts = [
+      { v: 'all', l: 'All models', t: 'All models' },
+      ...modelsList.map((m) => ({ v: m, l: formatLibraryModelLabel(m), t: m })),
+    ];
     mMenu.innerHTML = opts
       .map(
         (o) =>
-          `<div class="select-opt ${filterModel === o.v ? 'selected' : ''}" data-action="lib-filter-model" data-value="${esc(o.v)}">${esc(o.l)}</div>`,
+          `<div class="select-opt ${filterModel === o.v ? 'selected' : ''}" data-action="lib-filter-model" data-value="${esc(o.v)}" title="${esc(o.t)}">${esc(o.l)}</div>`,
       )
       .join('');
   }
@@ -175,6 +184,7 @@ function setViewMode(mode, { persist = true, rerender = true } = {}) {
   }
   if (rerender && changed) {
     renderGalleryGrid();
+    document.querySelector('#lib-gallery-grid .lib-card.active')?.scrollIntoView({ block: 'nearest' });
   }
 }
 
@@ -201,7 +211,10 @@ function setParamsOpen(open, { persist = true } = {}) {
   const drawer = document.getElementById('hud-drawer');
   const chev = document.getElementById('hud-chevron');
   if (drawer) drawer.classList.toggle('is-collapsed', !isOpen);
-  if (box) box.classList.toggle('open', isOpen);
+  if (box) {
+    box.classList.toggle('open', isOpen);
+    box.querySelector('.hud-strip')?.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+  }
   if (chev) chev.style.transform = isOpen ? 'rotate(180deg)' : '';
   if (persist) {
     try {
@@ -317,8 +330,8 @@ function renderCardHTML(it) {
   const tagHtml = tag ? `<span class="lib-card-tag">${esc(tag)}</span>` : '';
 
   return `
-    <div class="${cls}" data-action="lib-card-click" data-id="${esc(it.id)}">
-      <button type="button" data-action="lib-card-fav" data-id="${esc(it.id)}" class="lib-fav-btn" title="Toggle bookmark">
+    <div class="${cls}" tabindex="0" data-action="lib-card-click" data-id="${esc(it.id)}">
+      <button type="button" data-action="lib-card-fav" data-id="${esc(it.id)}" class="lib-fav-btn" title="Toggle bookmark" aria-label="Toggle bookmark">
         <svg class="ico-bm-outline w-3 h-3 pointer-events-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path></svg>
         <svg class="ico-bm-filled w-3 h-3 pointer-events-none" viewBox="0 0 24 24" fill="currentColor"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path></svg>
       </button>
@@ -357,7 +370,7 @@ function renderListRowHTML(it) {
   const modelLabel = formatLibraryModelLabel(it.model);
 
   return `
-    <div class="${cls}" data-action="lib-card-click" data-id="${esc(it.id)}">
+    <div class="${cls}" tabindex="0" data-action="lib-card-click" data-id="${esc(it.id)}">
       <div class="lib-list-thumb">
         <img src="${esc(it.thumb_url)}" loading="lazy" decoding="async" alt="GEN #${esc(it.seq)}">
         <span class="lib-check" aria-hidden="true">${checkContent}</span>
@@ -371,7 +384,7 @@ function renderListRowHTML(it) {
         </div>
         <div class="lib-list-prompt">${esc(promptText)}</div>
       </div>
-      <button type="button" data-action="lib-card-fav" data-id="${esc(it.id)}" class="lib-fav-btn lib-list-fav" title="Toggle bookmark">
+      <button type="button" data-action="lib-card-fav" data-id="${esc(it.id)}" class="lib-fav-btn lib-list-fav" title="Toggle bookmark" aria-label="Toggle bookmark">
         <svg class="ico-bm-outline w-3 h-3 pointer-events-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path></svg>
         <svg class="ico-bm-filled w-3 h-3 pointer-events-none" viewBox="0 0 24 24" fill="currentColor"><path d="M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z"></path></svg>
       </button>
@@ -487,19 +500,21 @@ function setInspectorButtonsDisabled(disabled, detail = null) {
   const hasPrompt = Boolean((detail?.prompt || detail?.prompt_raw || '').trim());
   const activeUrl = urls[activeStage] || urls.out || null;
 
-  document.querySelectorAll('#page-library .fs-hist-actions button, #hist-download-btn').forEach((btn) => {
+  document.querySelectorAll('#page-library .fs-hist-actions button, #hist-download-btn, #hist-copy-img-btn, #hist-reveal-btn, [data-action="lib-copy-prompt"]').forEach((btn) => {
     const act = btn.dataset.action;
     if (disabled) {
       btn.disabled = true;
     } else if (act === 'lib-send-ref') {
       btn.disabled = !urls.ref;
+    } else if (act === 'lib-send-out') {
+      btn.disabled = !urls.out;
     } else if (act === 'lib-open-compare') {
       btn.disabled = !canCompare;
     } else if (act === 'lib-send-mask') {
       btn.disabled = !urls.mask;
-    } else if (act === 'lib-send-prompt') {
+    } else if (act === 'lib-send-prompt' || act === 'lib-copy-prompt') {
       btn.disabled = !hasPrompt;
-    } else if (act === 'lib-send-ref2' || act === 'lib-download') {
+    } else if (act === 'lib-send-ref2' || act === 'lib-download' || act === 'lib-copy-img' || act === 'lib-reveal') {
       btn.disabled = !activeUrl;
     } else {
       btn.disabled = false;
@@ -641,7 +656,7 @@ function renderInspector(detail) {
         : '';
 
     hudBox.innerHTML = `
-      <div class="hud-strip justify-between cursor-pointer" data-action="lib-toggle-hud">
+      <div class="hud-strip justify-between cursor-pointer" role="button" tabindex="0" aria-expanded="${paramsOpen ? 'true' : 'false'}" data-action="lib-toggle-hud">
         <button type="button" data-action="lib-copy-seed" data-seed="${esc(specs.seed)}" class="hud-seed-btn flex items-center gap-1 cursor-pointer group shrink-0" title="Click to copy seed">
           <span class="text-[var(--fs-mut)] text-[9.5px] pointer-events-none select-none">SEED</span>
           <span class="font-bold fs-hud-seed-val group-hover:underline underline-offset-2 transition-colors">${esc(specs.seed)}</span>
@@ -727,11 +742,22 @@ function renderPromptBox() {
         : activeDetail.prompt || ''
       : '';
   }
+  const copyPromptBtn = document.querySelector('#page-library [data-action="lib-copy-prompt"]');
+  if (copyPromptBtn) {
+    copyPromptBtn.disabled = !Boolean(txt?.value?.trim());
+  }
 }
 
 function getViewerCallbacks() {
   return {
     onNav: navigateDelta,
+    getNavBounds: () => {
+      const idx = items.findIndex((x) => x.id === activeId);
+      return {
+        hasPrev: idx > 0,
+        hasNext: idx >= 0 && (idx < items.length - 1 || items.length < totalFiltered),
+      };
+    },
     onToggleFav: () => {
       if (activeId) toggleBookmarkById(activeId);
     },
@@ -825,12 +851,16 @@ async function selectRecord(genId, { skipViewerSync = false, scrollIntoView = fa
   }
 }
 
-function navigateDelta(delta, { scrollIntoView = false } = {}) {
+async function navigateDelta(delta, { scrollIntoView = false } = {}) {
   if (!items.length) return;
   const idx = items.findIndex((x) => x.id === activeId);
-  const nextIdx = idx < 0 ? 0 : Math.max(0, Math.min(items.length - 1, idx + delta));
-  if (items[nextIdx] && items[nextIdx].id !== activeId) {
-    selectRecord(items[nextIdx].id, { scrollIntoView });
+  let targetIdx = idx < 0 ? 0 : idx + delta;
+  if (targetIdx >= items.length && items.length < totalFiltered && !loadingPage) {
+    await fetchLibraryPage(false);
+  }
+  targetIdx = Math.max(0, Math.min(items.length - 1, targetIdx));
+  if (items[targetIdx] && items[targetIdx].id !== activeId) {
+    await selectRecord(items[targetIdx].id, { scrollIntoView });
   }
 }
 
@@ -878,14 +908,17 @@ let fetchSeq = 0;
 
 async function fetchLibraryPage(
   reset = false,
-  { background = false, preferredActiveId = null, preserveLoadedCount = false } = {},
+  { background = false, preferredActiveId = null, preserveLoadedCount = false, _retriedStale = false } = {},
 ) {
   if (!reset && loadingPage) return;
   if (!reset && items.length >= totalFiltered && totalFiltered > 0) return;
 
   if (reset && !background) {
+    clearCmpPickTimer();
     selectedIds.clear();
     cmpPickedIds = [];
+    selectMode = false;
+    cmpPickMode = false;
     lastSelectedAnchorId = null;
   }
 
@@ -924,6 +957,22 @@ async function fetchLibraryPage(
     bookmarkedCount = res.bookmarked_count || 0;
     modelsList = res.models || [];
     lorasList = res.loras || [];
+
+    if (reset && !_retriedStale) {
+      let staleCleared = false;
+      if (filterModel !== 'all' && modelsList.length > 0 && !modelsList.includes(filterModel)) {
+        filterModel = 'all';
+        staleCleared = true;
+      }
+      if (filterLora !== 'all' && filterLora !== '__none__' && !lorasList.includes(filterLora)) {
+        filterLora = 'all';
+        staleCleared = true;
+      }
+      if (staleCleared) {
+        loadingPage = false;
+        return fetchLibraryPage(true, { background, preferredActiveId, preserveLoadedCount, _retriedStale: true });
+      }
+    }
 
     if (reset) {
       const fetched = [...(res.items || [])];
@@ -1011,9 +1060,13 @@ async function toggleBookmarkById(genId) {
 
     if (filterBookmarked && !nextBookmarked) {
       const idx = items.findIndex((x) => x.id === genId);
-      const neighbor = items[idx + 1] || items[idx - 1] || null;
-      items = items.filter((x) => x.id !== genId);
-      totalFiltered = Math.max(0, totalFiltered - 1);
+      const neighbor = idx >= 0 ? items[idx + 1] || items[idx - 1] || null : null;
+      if (idx >= 0) {
+        items = items.filter((x) => x.id !== genId);
+        totalFiltered = Math.max(0, totalFiltered - 1);
+      }
+      selectedIds.delete(genId);
+      cmpPickedIds = cmpPickedIds.filter((x) => x !== genId);
       if (activeId === genId) {
         if (neighbor) await selectRecord(neighbor.id);
         else {
@@ -1068,6 +1121,7 @@ async function batchBookmarkSelected() {
       items = items.filter((x) => !idSet.has(x.id));
       totalFiltered = Math.max(0, totalFiltered - ids.length);
       selectedIds.clear();
+      selectMode = false;
       if (!items.some((x) => x.id === activeId)) {
         if (items[0]) await selectRecord(items[0].id);
         else renderInspector(null);
@@ -1085,9 +1139,14 @@ async function batchBookmarkSelected() {
   }
 }
 
+let deleteModalPrevFocus = null;
+
 function openDeleteModal(ids) {
   if (!ids.length) return;
   const wasOpen = deleteModalOpen;
+  if (!wasOpen) {
+    deleteModalPrevFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  }
   pendingDeleteIds = [...ids];
   deleteModalOpen = true;
   if (!wasOpen) lockPageScroll();
@@ -1119,6 +1178,13 @@ function closeDeleteModal() {
   pendingDeleteIds = [];
   document.getElementById('delete-confirm-modal')?.classList.remove('is-open');
   if (wasOpen) unlockPageScroll();
+  const prev = deleteModalPrevFocus;
+  deleteModalPrevFocus = null;
+  if (prev?.isConnected) {
+    try {
+      prev.focus({ preventScroll: true });
+    } catch (_) {}
+  }
 }
 
 async function confirmDelete() {
@@ -1254,16 +1320,6 @@ export async function handleLibraryAction(action, el, ev) {
       const id = el.dataset.id;
       if (!id) return;
 
-      // Ctrl+Click instant compare against currently active card
-      if (ev?.ctrlKey && activeDetail && activeDetail.id !== id) {
-        const curItem = items.find((x) => x.id === activeDetail.id) || { id: activeDetail.id, seq: activeDetail.seq, out_url: activeDetail.urls?.out };
-        const other = items.find((x) => x.id === id);
-        if (other) {
-          await openPairCompareWithDetails(curItem, other);
-          return;
-        }
-      }
-
       if (cmpPickMode) {
         const idx = cmpPickedIds.indexOf(id);
         if (idx >= 0) {
@@ -1320,6 +1376,17 @@ export async function handleLibraryAction(action, el, ev) {
         return;
       }
 
+      // Ctrl+Click instant compare against currently active card
+      if (ev?.ctrlKey && activeDetail && activeDetail.id !== id) {
+        const curItem = items.find((x) => x.id === activeDetail.id) || { id: activeDetail.id, seq: activeDetail.seq, out_url: activeDetail.urls?.out };
+        const other = items.find((x) => x.id === id);
+        if (other) {
+          await openPairCompareWithDetails(curItem, other);
+          return;
+        }
+      }
+
+      el.focus?.({ preventScroll: true });
       lastSelectedAnchorId = id;
       if (id === activeId && activeDetail?.id === id) return;
       return selectRecord(id);
@@ -1468,6 +1535,16 @@ export async function handleLibraryAction(action, el, ev) {
         showToast('This record has no reference image', 'warn', 2200);
         return;
       }
+      if (state.isDirty || state.editDirty || state.canvasHasImage) {
+        const ok = await showConfirmModal({
+          title: 'Replace canvas image?',
+          message: 'Sending this reference image will overwrite your current canvas and mask.',
+          confirmLabel: 'Replace Canvas',
+          kicker: 'Overwrite Workspace',
+          danger: false,
+        });
+        if (!ok) return;
+      }
       await sendImageToCanvas(activeDetail.urls.ref, {
         sourceId: activeDetail.id,
         toastMsg: 'Reference sent to canvas',
@@ -1478,6 +1555,16 @@ export async function handleLibraryAction(action, el, ev) {
       if (!activeDetail?.urls?.out) {
         showToast('No result image available', 'warn', 2200);
         return;
+      }
+      if (state.isDirty || state.editDirty || state.canvasHasImage) {
+        const ok = await showConfirmModal({
+          title: 'Replace canvas image?',
+          message: 'Sending this result image will overwrite your current canvas and mask.',
+          confirmLabel: 'Replace Canvas',
+          kicker: 'Overwrite Workspace',
+          danger: false,
+        });
+        if (!ok) return;
       }
       await sendImageToCanvas(activeDetail.urls.out, {
         sourceId: activeDetail.id,
@@ -1521,16 +1608,42 @@ export async function handleLibraryAction(action, el, ev) {
         return;
       }
       const sep = url.includes('?') ? '&' : '?';
-      const a = document.createElement('a');
-      a.href = `${url}${sep}download=1&seq=${encodeURIComponent(activeDetail?.seq || 0)}`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
+      const dlUrl = `${url}${sep}download=1&seq=${encodeURIComponent(activeDetail?.seq || 0)}`;
+      try {
+        const resp = await fetch(dlUrl);
+        if (!resp.ok) {
+          throw new Error(resp.status === 404 ? 'File no longer exists on disk' : `HTTP ${resp.status}`);
+        }
+        const blob = await resp.blob();
+        const disp = resp.headers.get('Content-Disposition') || '';
+        const fnMatch = disp.match(/filename="([^"]+)"/i);
+        const dlName = fnMatch ? fnMatch[1] : `noframe_gen_${activeDetail?.seq || 0}.png`;
+        const objUrl = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = objUrl;
+        a.download = dlName;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(objUrl), 1000);
+      } catch (err) {
+        showToast(`Download failed: ${err.message}`, 'err', 3200);
+      }
       return;
     }
 
     case 'lib-load-editor':
       if (!activeDetail) return;
+      if (state.isDirty || state.editDirty || state.canvasHasImage) {
+        const ok = await showConfirmModal({
+          title: 'Replace current editor workspace?',
+          message: 'Loading this generation will overwrite your current canvas, mask, prompt, and references.',
+          confirmLabel: 'Load in Editor',
+          kicker: 'Overwrite Workspace',
+          danger: false,
+        });
+        if (!ok) return;
+      }
       await loadRecordInEditor(activeDetail);
       return;
 
@@ -1580,7 +1693,7 @@ export async function handleLibraryAction(action, el, ev) {
       } finally {
         if (btn) {
           btn.classList.remove('is-regenerating');
-          btn.disabled = false;
+          btn.disabled = !activeDetail?.id;
         }
       }
       return;

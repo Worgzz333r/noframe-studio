@@ -9,6 +9,7 @@ let isOpen = false;
 let viewerMode = 'view'; // 'view' | 'compare'
 let isPairCompare = false;
 let currentStage = 'out'; // 'out' | 'raw' | 'ref' | 'mask' | 'ref2' | 'ref3'
+let preferredStage = 'out';
 let cmpLeftSource = 'ref'; // 'ref' | 'raw'
 let currentDetail = null;
 let viewerCallbacks = {};
@@ -221,13 +222,16 @@ function resetZoom() {
 function setZoomAt(nextZoom, clientX = null, clientY = null) {
   const clamped = Math.max(1, Math.min(6, Number(nextZoom) || 1));
   const { stageSlider } = getEls();
+  const ratio = clamped / zoom;
   if (stageSlider && clientX !== null && clientY !== null && clamped > 1) {
     const rect = stageSlider.getBoundingClientRect();
     const cx = clientX - (rect.left + rect.width / 2);
     const cy = clientY - (rect.top + rect.height / 2);
-    const ratio = clamped / zoom;
     panX = cx - (cx - panX) * ratio;
     panY = cy - (cy - panY) * ratio;
+  } else if (clamped > 1) {
+    panX *= ratio;
+    panY *= ratio;
   }
   zoom = clamped;
   if (zoom <= 1.001) {
@@ -255,9 +259,33 @@ function renderViewer() {
 
   if (els.modeSwitch) els.modeSwitch.style.display = isPairCompare ? 'none' : 'inline-flex';
   if (els.barCompare) els.barCompare.style.display = showCompare ? 'inline-flex' : 'none';
-  if (els.actionsBar) els.actionsBar.classList.toggle('hidden', isPairCompare);
-  if (els.navPrev) els.navPrev.style.display = !isPairCompare && viewerCallbacks.onNav ? 'flex' : 'none';
-  if (els.navNext) els.navNext.style.display = !isPairCompare && viewerCallbacks.onNav ? 'flex' : 'none';
+  if (els.imgRight) els.imgRight.alt = showCompare ? 'Right comparison image' : 'Generation preview';
+  const hasAnyAction = !isPairCompare && Boolean(
+    viewerCallbacks.onToggleFav || viewerCallbacks.onCopyImg || viewerCallbacks.onLoadEditor || viewerCallbacks.onDelete
+  );
+  if (els.actionsBar) {
+    els.actionsBar.classList.toggle('hidden', !hasAnyAction);
+    const toggleAct = (sel, show) => {
+      const btn = els.actionsBar.querySelector(sel);
+      if (btn) btn.classList.toggle('hidden', !show);
+    };
+    toggleAct('[data-action="viewer-fav"]', Boolean(viewerCallbacks.onToggleFav));
+    toggleAct('[data-action="viewer-copy-img"]', Boolean(viewerCallbacks.onCopyImg));
+    toggleAct('[data-action="viewer-load-editor"]', Boolean(viewerCallbacks.onLoadEditor));
+    toggleAct('[data-action="viewer-delete"]', Boolean(viewerCallbacks.onDelete));
+  }
+  const showNav = !isPairCompare && Boolean(viewerCallbacks.onNav);
+  const navBounds = showNav && typeof viewerCallbacks.getNavBounds === 'function'
+    ? viewerCallbacks.getNavBounds()
+    : { hasPrev: true, hasNext: true };
+  if (els.navPrev) {
+    els.navPrev.style.display = showNav ? 'flex' : 'none';
+    els.navPrev.disabled = !navBounds.hasPrev;
+  }
+  if (els.navNext) {
+    els.navNext.style.display = showNav ? 'flex' : 'none';
+    els.navNext.disabled = !navBounds.hasNext;
+  }
   if (!isPairCompare && els.diffBar) {
     els.diffBar.classList.add('hidden');
     els.diffBar.innerHTML = '';
@@ -338,7 +366,11 @@ export function openLightbox(detail, initialStage = 'out', initialMode = 'view',
     viewerPrevFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   }
   currentDetail = detail;
-  currentStage = detail.urls?.[initialStage] ? initialStage : 'out';
+  if (!wasOpen) {
+    preferredStage = detail.urls?.[initialStage] ? initialStage : 'out';
+  }
+  const targetStage = wasOpen ? preferredStage : initialStage;
+  currentStage = detail.urls?.[targetStage] ? targetStage : 'out';
   viewerMode = initialMode === 'compare' && hasComparisonSource(detail) ? 'compare' : 'view';
   isPairCompare = false;
   diffExpanded = false;
@@ -462,6 +494,7 @@ export function handleViewerAction(action, el, ev) {
     case 'viewer-stage':
       if (isPairCompare) return;
       currentStage = el.dataset.stage || 'out';
+      preferredStage = currentStage;
       renderViewer();
       return;
     case 'viewer-cmp-source':
@@ -477,7 +510,7 @@ export function handleViewerAction(action, el, ev) {
       return viewerCallbacks.onToggleFav?.();
     case 'viewer-copy-img':
       if (isPairCompare) return;
-      return viewerCallbacks.onCopyImg?.(currentStage);
+      return viewerCallbacks.onCopyImg?.(viewerMode === 'compare' ? 'out' : currentStage);
     case 'viewer-load-editor': {
       if (isPairCompare) return;
       const fn = viewerCallbacks.onLoadEditor;
@@ -529,6 +562,7 @@ export function handleViewerKey(ev) {
     return true;
   }
   if (ev.code === 'Space') {
+    if (document.activeElement?.closest?.('button') && document.activeElement.dataset?.action !== 'viewer-close') return false;
     ev.preventDefault();
     if (ev.repeat) return true;
     if (zoom <= 1.001) {
@@ -594,6 +628,7 @@ export function handleViewerKey(ev) {
       if (ev.code === `Digit${s.hotkey}` || ev.key === s.hotkey) {
         if (s.key === 'out' || currentDetail?.urls?.[s.key]) {
           currentStage = s.key;
+          preferredStage = s.key;
           viewerMode = 'view';
           renderViewer();
         }
@@ -626,10 +661,10 @@ export function initViewer() {
     { passive: false },
   );
 
-  slider.addEventListener('dblclick', () => {
+  slider.addEventListener('dblclick', (e) => {
     if (!isOpen) return;
     if (zoom > 1.05) resetZoom();
-    else setZoomAt(2.2);
+    else setZoomAt(2.2, e.clientX, e.clientY);
   });
 
   slider.addEventListener('pointerdown', (e) => {

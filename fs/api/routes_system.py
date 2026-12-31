@@ -51,7 +51,7 @@ def _call_tray_ipc(path: str, payload: dict[str, Any] | None = None, timeout: fl
         headers={"Content-Type": "application/json", "X-FS-Token": token},
         method="POST",
     )
-    with urllib.request.urlopen(req, timeout=timeout) as r:
+    with comfy.open_url(req, timeout=timeout) as r:
         raw = r.read().decode("utf-8")
         return json.loads(raw) if raw else {"ok": True}
 
@@ -106,7 +106,7 @@ def _live_qwen_readiness(url: str, model_names: tuple[str, str, str]) -> tuple[b
                 return (False, "missing_nodes")
             choices = comfy.extract_loader_choices(info, node, input_key)
             # ComfyUI validates model names against loader choices, including the relative folder.
-            if name.replace("\\", "/") not in {choice.replace("\\", "/") for choice in choices}:
+            if name.replace("\\", "/").lower() not in {choice.replace("\\", "/").lower() for choice in choices}:
                 return (False, "missing_models")
     except (OSError, ValueError, HTTPException):
         return (False, "readiness_unavailable")
@@ -355,7 +355,7 @@ def collect_preflight() -> dict[str, Any]:
         has_torch = _python_has_torch(resolved_py)
         if has_torch is False and not comfy_on:
             py_status = "missing"
-            py_detail = f"{resolved_py} ({py_source}) — PyTorch not installed; set ComfyUI Python in Advanced Launch Options"
+            py_detail = f"{resolved_py} ({py_source}) — PyTorch not installed; set ComfyUI Python in Advanced Launch & Path Overrides"
         elif has_torch is False and comfy_on:
             py_status = "warn"
             py_detail = f"{resolved_py} ({py_source}) — PyTorch not installed (ComfyUI is running externally; set ComfyUI Python for tray launch)"
@@ -567,17 +567,22 @@ def get_system_preflight():
 
 
 _WIN_USER_PATH_RE = re.compile(
-    r"([A-Za-z]:(?:\\\\|\\|/)+Users(?:\\\\|\\|/)+)([^\\/\"'\r\n]{1,80}?(?=(?:\\\\|\\|/))|[^\\/\s\"']+)",
+    r"([A-Za-z]:(?:\\\\|\\|/)+Users(?:\\\\|\\|/)+)([^\\/\"'\r\n]{1,80}?(?=(?:\\\\|\\|/|\s*[\"'\r\n]|$))|[^\\/\s\"']+)",
     re.IGNORECASE,
 )
 _LOG_PROMPT_JSON_RE = re.compile(
     r'("(?:prompt|final_prompt|negative_prompt|prompt_raw|content)"\s*:\s*")((?:\\.|[^"\\])*)(")',
     re.IGNORECASE,
 )
+_DIAG_SECRET_RES = (
+    (re.compile(r"(Authorization\s*:\s*Bearer\s+)[^\s\"']+", re.IGNORECASE), r"\1<REDACTED>"),
+    (re.compile(r"\bhf_[A-Za-z0-9]{10,}\b"), "<REDACTED_HF_TOKEN>"),
+    (re.compile(r"((?:X-FS-Token|LLAMA_API_KEY|CIVITAI_TOKEN|HF_TOKEN|HUGGINGFACE_HUB_TOKEN)\s*[:=]\s*[\"']?)[^\s\"',;}]+", re.IGNORECASE), r"\1<REDACTED>"),
+)
 
 
 def sanitize_diagnostics_text(text: str) -> str:
-    """Mask local Windows usernames/home paths and potential user prompts in log tails."""
+    """Mask local Windows usernames/home paths, secrets, and potential user prompts in log tails."""
     masked = text
     home = os.path.expanduser("~")
     if home and len(home) > 3:
@@ -594,6 +599,8 @@ def sanitize_diagnostics_text(text: str) -> str:
             for variant in dict.fromkeys((home, home.replace("\\", "/"), home.replace("\\", "\\\\"))):
                 masked = masked.replace(variant, "<HOME>")
     masked = _WIN_USER_PATH_RE.sub(r"\1<USER>", masked)
+    for rx, repl in _DIAG_SECRET_RES:
+        masked = rx.sub(repl, masked)
 
     out_lines: list[str] = []
     in_log_section = False

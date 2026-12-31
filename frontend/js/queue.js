@@ -9,7 +9,7 @@
  */
 import { state, setState, hasUnsavedWork } from './state.js';
 import { apiFetch } from './api.js';
-import { esc, showToast, showConfirmModal } from './dom.js';
+import { esc, formatDuration, showToast, showConfirmModal } from './dom.js';
 import { t } from './i18n.js';
 import { loadQueueJobInEditor } from './edit.js';
 
@@ -19,7 +19,9 @@ const SVG_PLAY = '<path d="M8 5v14l11-7z"/>';
 let armStopCurrentTimer = null;
 let armStopAllTimer = null;
 let armedStopCurrent = false;
+let armedStopCurrentJobId = '';
 let armedStopAll = false;
+let dismissedQueueErrorKey = '';
 let lastWaitingSignature = null;
 let reorderingInFlight = false;
 let lastSwapInfo = null; // { upId, downId } for one-shot reorder animation
@@ -31,6 +33,7 @@ export function markQueueLiveUpdate() {
 
 function resetArmedStopCurrent() {
   armedStopCurrent = false;
+  armedStopCurrentJobId = '';
   clearTimeout(armStopCurrentTimer);
   const stopBtn = document.getElementById('qv3-reel-btn-stop');
   if (stopBtn) {
@@ -92,7 +95,7 @@ export function renderQueue(q) {
     hdrQueueBtn.classList.toggle('is-paused', active && paused);
     hdrQueueBtn.title = active
       ? (paused ? `Queue paused (${totalCount})` : `Queue · ${totalCount} in queue`)
-      : 'Queue Idle';
+      : t('queue.idle');
   }
   if (hdrQueueCount) hdrQueueCount.textContent = String(totalCount);
   const pillBtn = wrap.querySelector('.queue-pill-btn');
@@ -114,7 +117,7 @@ export function renderQueue(q) {
   const pillStopBtn = document.getElementById('qv3-pill-btn-stop');
 
   if (pillCount) pillCount.textContent = String(totalCount);
-  if (pillPct) pillPct.textContent = cur ? `${pct}%` : `${items.length}`;
+  if (pillPct) pillPct.textContent = cur ? `${pct}%` : '';
   if (pillTitle) {
     pillTitle.textContent = finishing
       ? t('queue.finishing')
@@ -190,7 +193,7 @@ export function renderQueue(q) {
     if (promptEl) promptEl.textContent = cur.prompt_preview || '(empty prompt)';
     if (barEl) barEl.style.width = `${pct}%`;
     if (pctEl) {
-      const elapsed = cur.elapsed_s ? ` · ${cur.elapsed_s}s` : '';
+      const elapsed = cur.elapsed_s ? ` · ${formatDuration(cur.elapsed_s)}` : '';
       pctEl.textContent = `${pct}% · ${phase || 'Running'}${elapsed}`;
     }
   }
@@ -198,6 +201,21 @@ export function renderQueue(q) {
   // Waiting items list (only re-render DOM when items signature changes so SSE progress ticks don't drop clicks)
   const listEl = document.getElementById('qv3-reel-queued-list');
   if (listEl) {
+    const qErr = q?.last_error || null;
+    const errKey = qErr ? `${qErr.job_id || ''}:${qErr.finished_at || ''}:${qErr.error || ''}` : '';
+    let errBanner = document.getElementById('qv3-last-error-banner');
+    if (qErr && qErr.error && errKey !== dismissedQueueErrorKey) {
+      if (!errBanner) {
+        errBanner = document.createElement('div');
+        errBanner.id = 'qv3-last-error-banner';
+        errBanner.className = 'qv3-error-banner';
+        listEl.parentElement?.insertBefore(errBanner, listEl);
+      }
+      errBanner.innerHTML = `<span class="flex-1 min-w-0 break-words"><strong>Last job failed:</strong> ${esc(String(qErr.error))}</span><button type="button" data-action="queue-dismiss-error" class="q-act-btn shrink-0" aria-label="Dismiss error" title="Dismiss">✕</button>`;
+      errBanner.classList.remove('hidden');
+    } else if (errBanner) {
+      errBanner.classList.add('hidden');
+    }
     const sig = items
       .map((it) => `${it.job_id}:${it.steps || 25}:${it.has_mask ? 1 : 0}:${it.refs_count || 0}:${it.prompt_preview || ''}`)
       .join('|');
@@ -227,9 +245,9 @@ export function renderQueue(q) {
                   <div class="text-[10px] font-mono text-[var(--fs-mut)] mt-0.5">${esc(badges.join(' · '))}</div>
                 </div>
                 <div class="flex items-center gap-0.5 shrink-0">
-                  <button type="button" data-action="queue-move" data-job-id="${esc(it.job_id)}" data-dir="-1" ${canUp ? '' : 'disabled'} class="q-act-btn" title="Move up">↑</button>
-                  <button type="button" data-action="queue-move" data-job-id="${esc(it.job_id)}" data-dir="1" ${canDown ? '' : 'disabled'} class="q-act-btn" title="Move down">↓</button>
-                  <button type="button" data-action="queue-cancel" data-job-id="${esc(it.job_id)}" class="q-act-btn q-act-del" title="Remove from queue">✕</button>
+                  <button type="button" data-action="queue-move" data-job-id="${esc(it.job_id)}" data-dir="-1" ${canUp ? '' : 'disabled'} class="q-act-btn" title="Move up" aria-label="Move job up">↑</button>
+                  <button type="button" data-action="queue-move" data-job-id="${esc(it.job_id)}" data-dir="1" ${canDown ? '' : 'disabled'} class="q-act-btn" title="Move down" aria-label="Move job down">↓</button>
+                  <button type="button" data-action="queue-cancel" data-job-id="${esc(it.job_id)}" class="q-act-btn q-act-del" title="Remove from queue" aria-label="Remove job from queue">✕</button>
                 </div>
               </div>`;
           })
@@ -268,6 +286,7 @@ async function stopCurrent(fromPill = false) {
     if (!ok) return;
   } else if (!armedStopCurrent) {
     armedStopCurrent = true;
+    armedStopCurrentJobId = targetJobId;
     const stopBtn = document.getElementById('qv3-reel-btn-stop');
     stopBtn?.classList.add('is-armed');
     const sp = stopBtn?.querySelector('span');
@@ -276,9 +295,10 @@ async function stopCurrent(fromPill = false) {
     armStopCurrentTimer = setTimeout(resetArmedStopCurrent, 3500);
     return;
   }
+  const armedJobId = armedStopCurrentJobId;
   resetArmedStopCurrent();
   const curJobId = state.queue?.current_job?.job_id || '';
-  if (targetJobId && curJobId && curJobId !== targetJobId) {
+  if ((armedJobId && curJobId && curJobId !== armedJobId) || (targetJobId && curJobId && curJobId !== targetJobId)) {
     showToast('Previous generation already finished', 'info', 2000);
     return;
   }
@@ -288,6 +308,7 @@ async function stopCurrent(fromPill = false) {
       queueLiveSeq++;
       setState({ queue: res.queue });
       renderQueue(res.queue);
+      showToast('Removed job from queue', 'info', 1800);
     }
     if (res?.ok) {
       showToast('Stopping current generation…', 'warn', 2200);
@@ -353,6 +374,7 @@ async function cancelWaitingJob(jobId) {
       queueLiveSeq++;
       setState({ queue: res.queue });
       renderQueue(res.queue);
+      showToast('Removed job from queue', 'info', 1800);
     }
   } catch (err) {
     showToast(`Cancel failed: ${err.message}`, 'err', 2600);
@@ -390,6 +412,12 @@ export async function handleQueueAction(action, el, ev) {
       ev?.stopPropagation();
       await cancelWaitingJob(el.dataset.jobId);
       return;
+    case 'queue-dismiss-error': {
+      const qErr = state.queue?.last_error;
+      dismissedQueueErrorKey = qErr ? `${qErr.job_id || ''}:${qErr.finished_at || ''}:${qErr.error || ''}` : '__dismissed__';
+      document.getElementById('qv3-last-error-banner')?.classList.add('hidden');
+      return;
+    }
     case 'queue-load-job': {
       const jid = el.dataset.jobId;
       if (!jid) return;
@@ -403,6 +431,7 @@ export async function handleQueueAction(action, el, ev) {
         });
         if (!ok) return;
       }
+      setQueueExpanded(false);
       await loadQueueJobInEditor(jid);
       return;
     }

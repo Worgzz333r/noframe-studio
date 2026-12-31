@@ -178,6 +178,6 @@ def get_orphans_scan():
 
 @router.post("/api/system/orphans/import")
 def post_orphans_import():
-    imported = history.import_orphans()
+    stats = history.import_orphans_with_stats()
     routes_system._invalidate_history_stats_cache()
-    return {"ok": True, "imported_count": imported}
+    return {"ok": True, "imported_count": stats["imported"], "skipped_limit": stats["skipped_limit"]}

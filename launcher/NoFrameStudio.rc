@@ -4,7 +4,7 @@
 #define FS_VER_MAJOR 0
 #endif
 #ifndef FS_VER_MINOR
-#define FS_VER_MINOR 1
+#define FS_VER_MINOR 2
 #endif
 #ifndef FS_VER_PATCH
 #define FS_VER_PATCH 0
@@ -13,7 +13,7 @@
 #define FS_STRINGIFY(x) FS_STRINGIFY_INNER(x)
 
 #ifndef FS_VER_STR
-#define FS_VER_STR 0.1.0
+#define FS_VER_STR 0.2.0
 #endif
 
 101 ICON "..\\noframe_studio.ico"

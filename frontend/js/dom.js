@@ -85,7 +85,10 @@ export function closeAllDropdowns(exceptId = null) {
   document.querySelectorAll('.select-menu.show, .select-menu.open').forEach((menu) => {
     if (menu.id !== exceptId) {
       menu.classList.remove('show', 'open');
-      const arrow = menu.closest('.custom-select')?.querySelector('.select-btn svg');
+      const cs = menu.closest('.custom-select');
+      const trigger = cs?.querySelector('.select-btn');
+      if (trigger) trigger.setAttribute('aria-expanded', 'false');
+      const arrow = trigger?.querySelector('svg');
       if (arrow) arrow.style.transform = 'none';
     }
   });
@@ -98,7 +101,9 @@ export function toggleDropdown(menuId) {
   closeAllDropdowns();
   if (!wasOpen) {
     menu.classList.add('show', 'open');
-    const arrow = menu.closest('.custom-select')?.querySelector('.select-btn svg');
+    const trigger = menu.closest('.custom-select')?.querySelector('.select-btn');
+    if (trigger) trigger.setAttribute('aria-expanded', 'true');
+    const arrow = trigger?.querySelector('svg');
     if (arrow) arrow.style.transform = 'rotate(180deg)';
   }
 }
@@ -112,9 +117,14 @@ export function toggleSection(targetId, headerEl) {
     wrapper.classList.remove('settled');
   }
   wrapper.classList.toggle('open', willOpen);
-  if (headerEl) {
-    headerEl.classList.toggle('open', willOpen);
+  const bar = headerEl?.closest?.('.fs-toggle-bar') || headerEl;
+  if (bar) {
+    bar.classList.toggle('open', willOpen);
+    bar.setAttribute('aria-expanded', String(willOpen));
   }
+  document
+    .querySelectorAll(`[data-action="toggle-section"][data-target="${CSS.escape(targetId)}"]`)
+    .forEach((btn) => btn.setAttribute('aria-expanded', String(willOpen)));
   if (willOpen) {
     wrapper._settleTimer = setTimeout(() => {
       if (wrapper.classList.contains('open')) {
@@ -122,7 +132,7 @@ export function toggleSection(targetId, headerEl) {
       }
     }, 310);
 
-    const targetEl = headerEl?.parentElement || wrapper;
+    const targetEl = bar?.parentElement || wrapper;
     const scrollBottomIntoView = () => {
       const rect = targetEl.getBoundingClientRect();
       const excess = rect.bottom + 32 - window.innerHeight;
@@ -138,6 +148,7 @@ export function toggleSection(targetId, headerEl) {
 let activeConfirmResolver = null;
 let confirmModalBound = false;
 let confirmScrollLocked = false;
+let confirmPrevFocus = null;
 let pageScrollLockCount = 0;
 let lockedScrollY = 0;
 
@@ -178,6 +189,13 @@ function resolveConfirmModal(result) {
   }
   const fn = activeConfirmResolver;
   activeConfirmResolver = null;
+  const prevFocus = confirmPrevFocus;
+  confirmPrevFocus = null;
+  if (prevFocus?.isConnected) {
+    try {
+      prevFocus.focus({ preventScroll: true });
+    } catch (_) {}
+  }
   if (fn) fn(Boolean(result));
 }
 
@@ -300,15 +318,15 @@ export function showConfirmModal({
   }
   if (cancelBtn) cancelBtn.textContent = cancelLabel;
 
-  // Native Browser Fullscreen renders only descendants of fullscreenElement in the Top Layer.
-  // Reparent the confirm modal inside it while open so it never hides underneath fullscreen canvas.
-  const fsEl = document.fullscreenElement;
-  if (fsEl && !fsEl.contains(modal)) {
-    fsEl.appendChild(modal);
-  } else if (!fsEl && modal.parentElement !== document.body) {
-    document.body.appendChild(modal);
+  // Native Browser Fullscreen and open <dialog> render in the Top Layer.
+  // Reparent the confirm modal inside the active top-layer host while open.
+  const setupDlg = document.getElementById('setup-dialog');
+  const host = document.fullscreenElement || (setupDlg?.open ? setupDlg : document.body);
+  if (host && modal.parentElement !== host) {
+    host.appendChild(modal);
   }
 
+  confirmPrevFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   modal.classList.add('is-open');
   if (!confirmScrollLocked) {
     confirmScrollLocked = true;
@@ -364,7 +382,8 @@ function ensureTooltipEl() {
   }
   tooltipTitleEl = tooltipEl.querySelector('.fs-tip-title');
   tooltipBodyEl = tooltipEl.querySelector('.fs-tip-body');
-  const host = document.fullscreenElement || document.body;
+  const setupDlg = document.getElementById('setup-dialog');
+  const host = document.fullscreenElement || (setupDlg?.open ? setupDlg : document.body);
   if (host && tooltipEl.parentElement !== host) {
     host.appendChild(tooltipEl);
   }
@@ -392,7 +411,8 @@ function positionTooltip(target) {
   }
   const titleText = (target.getAttribute('data-tip-title') || '').trim();
   const tip = ensureTooltipEl();
-  const host = document.fullscreenElement || document.body;
+  const setupDlg = document.getElementById('setup-dialog');
+  const host = document.fullscreenElement || (setupDlg?.open ? setupDlg : document.body);
   if (host && tip.parentElement !== host) {
     host.appendChild(tip);
   }

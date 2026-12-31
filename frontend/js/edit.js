@@ -13,6 +13,7 @@ import { esc, showToast, showConfirmModal, closeAllDropdowns, formatDuration, co
 import { generationSetup, renderHeaderBusyDots, ensureLlmSidecarOrPrompt, ensureComfyBackendOrPrompt, getComfyReadinessMessage } from './settings.js';
 import {
   exportCanvasBlobs,
+  commitPendingSam,
   loadCanvasImage,
   loadCanvasMask,
   clearCanvasAll,
@@ -456,6 +457,10 @@ function syncBaseImagePanelState() {
       } else if (cv.hasImage) {
         collapsedTitle.textContent = `Base image loaded (${cv.w} × ${cv.h})`;
         collapsedSub.textContent = 'Canvas collapsed — click Expand to edit image or mask.';
+      } else if (refs.ref2.blob || refs.ref3.blob) {
+        const prom = refs.ref2.blob ? 'Ref 2' : 'Ref 3';
+        collapsedTitle.textContent = `${prom} active as Base image`;
+        collapsedSub.textContent = `Canvas is empty — ${prom} will be promoted to Image 1.`;
       } else {
         collapsedTitle.textContent = 'No image — Text-to-Image mode';
         collapsedSub.textContent = 'Drop an image here, paste (Ctrl+V), or upload to edit.';
@@ -472,7 +477,11 @@ function syncBaseImagePanelState() {
   if (refsBar) {
     refsBar.classList.toggle('is-locked', isT2iOnly);
     refsBar.setAttribute('aria-disabled', isT2iOnly ? 'true' : 'false');
-    if (isT2iOnly) refsWrap?.classList.remove('open');
+    if (isT2iOnly) {
+      refsWrap?.classList.remove('open', 'settled');
+      refsBar.classList.remove('open');
+      refsBar.setAttribute('aria-expanded', 'false');
+    }
   }
   if (refsSummary && isT2iOnly) refsSummary.style.display = 'none';
 
@@ -527,7 +536,15 @@ function updateAccordionSummaries() {
   const cv = getCanvasState();
   if (promoteHint) {
     syncPromptHint();
-    promoteHint.classList.toggle('hidden', isT2iOnly || Boolean(cv.hasImage || (!refs.ref2.blob && !refs.ref3.blob)));
+    const hasPromote = !isT2iOnly && !cv.hasImage && Boolean(refs.ref2.blob || refs.ref3.blob);
+    if (hasPromote) {
+      if (refs.ref2.blob) {
+        promoteHint.innerHTML = 'Base canvas is empty — <strong>Ref 2</strong> will be used as the Base image (Image 1), and Ref 3 will shift to Image 2.';
+      } else {
+        promoteHint.innerHTML = 'Base canvas and Ref 2 are empty — <strong>Ref 3</strong> will be used as the Base image (Image 1).';
+      }
+    }
+    promoteHint.classList.toggle('hidden', !hasPromote);
   }
 
   const refChipsBar = document.getElementById('prompt-ref-chips');
@@ -792,7 +809,7 @@ function syncGenerateButtonState(q = state.queue) {
 
 function syncPromptHint() {
   const isT2iOnly = !activeModelSupportsEdit();
-  const image = !isT2iOnly && getCanvasState().hasImage;
+  const image = !isT2iOnly && Boolean(getCanvasState().hasImage || refs.ref2.blob || refs.ref3.blob);
   const input = document.getElementById('prompt-input');
   document.querySelector('label[for="prompt-input"]').textContent = image ? 'What should change?' : 'Describe the image';
   input.placeholder = image ? 'Change the sky to a warm sunset…' : 'Describe a scene in your own words…';
@@ -1018,7 +1035,7 @@ export function updateResolutionPreview() {
   if (mpReadout) {
     mpReadout.textContent = `${mp} MP`;
   }
-  const canSwap = isT2i && isSwappableAspect(ar);
+  const canSwap = isT2i && isSwappableAspect(ar, currentSettings.custom_width, currentSettings.custom_height);
   if (swapBtn) swapBtn.disabled = !canSwap;
   if (popSwapBtn) popSwapBtn.disabled = !canSwap;
   if (t2iSec) t2iSec.classList.toggle('hidden', !isT2i);
@@ -1352,11 +1369,6 @@ function syncSettingsToDOM() {
     if (!mObj) mTxt.textContent = 'No model installed';
     else mTxt.textContent = mObj.label.split('—')[0].trim() + (mObj.installed === false ? ' (missing)' : '');
   }
-  const hdrModelSub = document.getElementById('hdr-model-subtitle');
-  if (hdrModelSub) {
-    if (!mObj) hdrModelSub.textContent = 'No model installed';
-    else hdrModelSub.textContent = mObj.installed === false ? 'No diffusion model installed' : mObj.label.split('—')[0].trim();
-  }
 
   // LoRA label & strength visibility
   const loraVal = currentSettings.lora || '';
@@ -1403,9 +1415,17 @@ function syncSettingsToDOM() {
     btn.classList.toggle('active', active);
     btn.setAttribute('aria-pressed', active ? 'true' : 'false');
   });
+  const isCustomAr = arVal === 'custom';
   document.querySelectorAll('#output-pop-mp-grid [data-field="resolution"]').forEach((btn) => {
     btn.classList.toggle('selected', (btn.dataset.value ?? '') === resVal);
+    btn.disabled = isCustomAr;
+    btn.title = isCustomAr ? 'Controlled by Custom W×H' : '';
   });
+  const mpGridEl = document.getElementById('output-pop-mp-grid');
+  if (mpGridEl) mpGridEl.style.opacity = isCustomAr ? '0.45' : '';
+  const swapDisabled = !isSwappableAspect(arVal, currentSettings.custom_width, currentSettings.custom_height);
+  const popSwapBtn = document.getElementById('btn-pop-swap');
+  if (popSwapBtn) popSwapBtn.disabled = swapDisabled;
   const customRow = document.getElementById('t2i-custom-dims-row');
   if (customRow) customRow.classList.toggle('hidden', arVal !== 'custom');
   const cwEl = document.getElementById('input-custom-w');
@@ -1571,18 +1591,20 @@ async function setRefFromUrl(slot, url) {
   const mySeq = ++refLoadSeq[slot];
   if (!url) {
     await setRefBlob(slot, null, { expectedSeq: mySeq });
-    return;
+    return true;
   }
   try {
     const res = await fetch(url);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const blob = await res.blob();
-    if (mySeq !== refLoadSeq[slot]) return;
+    if (mySeq !== refLoadSeq[slot]) return false;
     await setRefBlob(slot, blob, { expectedSeq: mySeq });
+    return true;
   } catch (err) {
-    if (mySeq !== refLoadSeq[slot]) return;
+    if (mySeq !== refLoadSeq[slot]) return false;
     console.warn(`[edit load ${slot}]`, err);
     await setRefBlob(slot, null, { expectedSeq: mySeq });
+    return false;
   }
 }
 
@@ -2061,14 +2083,19 @@ export function onEditJobError(ev) {
 }
 
 export async function onEditSseReconnected() {
-  if (!pendingActiveJobId) return;
   const expectedJobId = pendingActiveJobId;
   try {
     const q = await apiFetch('/api/queue');
-    if (q?.running && q?.current_job?.job_id === expectedJobId) {
+    if (expectedJobId && q?.running && q?.current_job?.job_id === expectedJobId) {
       return;
     }
-    if (Array.isArray(q?.items) && q.items.some((it) => it?.job_id === expectedJobId)) {
+    if (expectedJobId && Array.isArray(q?.items) && q.items.some((it) => it?.job_id === expectedJobId)) {
+      return;
+    }
+    if (!expectedJobId) {
+      if (q?.last_error?.error && q?.last_error?.job_id) {
+        onEditJobError(q.last_error);
+      }
       return;
     }
     if (q?.last_done?.job_id === expectedJobId && q?.last_done?.gen_id) {
@@ -2094,6 +2121,22 @@ export async function onEditSseReconnected() {
     if (q?.last_error?.job_id === expectedJobId) {
       onEditJobError(q.last_error);
       return;
+    }
+    if (q?.last_done?.gen_id && pendingActiveJobStartedAt && Number(q.last_done.finished_at || 0) * 1000 >= pendingActiveJobStartedAt - 1000) {
+      const detail = await apiFetch(`/api/library/${encodeURIComponent(q.last_done.gen_id)}`);
+      const outUrl = detail?.urls?.out || detail?.out_url;
+      if (detail && outUrl) {
+        onEditJobDone({
+          gen_id: detail.id,
+          out_url: outUrl,
+          raw_url: detail?.urls?.raw || detail?.raw_url || null,
+          ref_url: detail?.urls?.ref || detail?.ref_url || null,
+          seed: detail.params?.seed,
+          elapsed_s: detail.params?.generation_time_s ?? 0,
+          prompt: detail.prompt || '',
+        });
+        return;
+      }
     }
     const lib = await apiFetch('/api/library?limit=5');
     const matched = Array.isArray(lib?.items)
@@ -2156,7 +2199,7 @@ function restoreIdleOrLastStatus() {
   }
 }
 
-function syncObservedOverflow() {
+export function syncObservedOverflow() {
   const row = document.getElementById('enhance-observed-row');
   const txt = document.getElementById('enhance-observed-text');
   if (!row || !txt || row.classList.contains('hidden') || row.classList.contains('is-expanded')) return;
@@ -2400,6 +2443,11 @@ export async function triggerGenerate() {
     return;
   }
   if (isComfyBlocked() || state.setupLabel) return generationSetup();
+  const activeDefCheck = getActiveModelDef();
+  if (activeDefCheck && activeDefCheck.ready === false) {
+    showToast(`Model "${activeDefCheck.label || activeDefCheck.id}" is missing required components — check Settings → Models`, 'warn', 3600);
+    return;
+  }
   commitCustomDimInputs({ save: true });
 
   const promptText = document.getElementById('prompt-input')?.value || '';
@@ -2408,7 +2456,12 @@ export async function triggerGenerate() {
   const willAutoEnhance = Boolean(effectiveAutoEnhance && promptText.trim() && !finalText.trim());
   const seedRaw = (document.getElementById('input-seed')?.value ?? '').trim();
   const parsedSeed = seedRaw === '' ? -1 : Number(seedRaw);
-  const seedNum = Number.isFinite(parsedSeed) && parsedSeed >= 0 ? Math.trunc(parsedSeed) : -1;
+  const seedNum = Number.isFinite(parsedSeed) && parsedSeed >= 0 && parsedSeed <= Number.MAX_SAFE_INTEGER ? Math.trunc(parsedSeed) : -1;
+  if (seedRaw !== '' && Number.isFinite(parsedSeed) && parsedSeed >= 0 && parsedSeed <= Number.MAX_SAFE_INTEGER && seedNum !== currentSettings.seed) {
+    currentSettings.seed = seedNum;
+    updateAccordionSummaries();
+    scheduleSettingsSave();
+  }
   const isT2iOnly = !activeModelSupportsEdit();
   const snapshotParams = {
     prompt: promptText,
@@ -2444,7 +2497,7 @@ export async function triggerGenerate() {
   try {
     capturedBlobs = isT2iOnly
       ? { image: null, mask: null, ref2: null, ref3: null }
-      : await captureEditorBlobs({ commitSam: true });
+      : await captureEditorBlobs({ commitSam: false });
     const comfyCheck = await ensureComfyBackendOrPrompt({
       actionLabel: `generate with ${getActiveModelDef()?.family_name || 'ComfyUI'}`,
       confirmLabel: 'Start & Generate',
@@ -2472,6 +2525,9 @@ export async function triggerGenerate() {
         }
         return;
       }
+    }
+    if (!isT2iOnly) {
+      commitPendingSam();
     }
   } finally {
     generatePreparing = false;
@@ -2523,6 +2579,7 @@ function syncResultToCanvasBtn() {
   if (!activeModelSupportsEdit()) {
     btn.disabled = true;
     btn.title = 'Not available with this model (Text-to-Image only)';
+    btn.innerHTML = ICON_RESULT_TO_CANVAS;
     return;
   }
   if (canUndoResultToCanvas()) {
@@ -2636,14 +2693,19 @@ export async function sendRef2ToEditor(url) {
     return;
   }
   tabSwitchFn?.('qwen');
-  await setRefFromUrl('ref2', url);
+  const ok = await setRefFromUrl('ref2', url);
+  if (!ok) {
+    showToast('Failed to load image as Ref 2', 'err', 2800);
+    return;
+  }
   updateAccordionSummaries();
   updateResolutionPreview();
   const wrapRefs = document.getElementById('wrap-refs');
   if (wrapRefs && !wrapRefs.classList.contains('open')) {
     wrapRefs.classList.add('open', 'settled');
-    const toggleBtn = document.querySelector('[data-action="toggle-section"][data-target="wrap-refs"]');
-    toggleBtn?.setAttribute('aria-expanded', 'true');
+    const refsBar = document.getElementById('refs-toggle-bar');
+    refsBar?.classList.add('open');
+    refsBar?.setAttribute('aria-expanded', 'true');
   }
   showToast('Loaded as Ref 2', 'ok', 2000);
 }
@@ -2672,7 +2734,16 @@ function applyParamsToEditor(params, { promptRaw = '', finalPrompt = '', preserv
     const um = String(p.upscale_method).toLowerCase();
     currentSettings.upscale_method = um.includes('ultrasharp') ? 'ultrasharp' : 'lanczos';
   }
-  if (p.model) currentSettings.model = String(p.model);
+  if (p.model) {
+    const reqModel = String(p.model);
+    if (!modelDefs.length || modelDefs.some((m) => m.id === reqModel)) {
+      currentSettings.model = reqModel;
+    } else {
+      const fallback = modelDefs.find((m) => m.installed !== false) || modelDefs[0];
+      if (fallback) currentSettings.model = fallback.id;
+      showToast(`Original model "${reqModel}" is not installed — using ${fallback?.label || 'active model'}`, 'warn', 3200);
+    }
+  }
   const rawLora = p.lora && !String(p.lora).startsWith('(') ? String(p.lora) : '';
   currentSettings.lora = rawLora && (!loraList.length || loraList.includes(rawLora)) ? rawLora : '';
   const loraS = finiteNum(p.lora_strength);
@@ -2738,24 +2809,37 @@ export async function loadRecordInEditor(detail) {
     hasRef: Boolean(urls.ref),
   });
 
-  if (urls.ref) {
-    try {
-      await loadCanvasImage(urls.ref, {
-        maskSource: urls.mask || null,
-        sourceGenId: detail.id || null,
-        resetMask: true,
-        persist: true,
-      });
-    } catch (err) {
-      showToast(`Could not load source photo: ${err.message}`, 'warn', 3000);
+  if (activeModelSupportsEdit()) {
+    if (urls.ref) {
+      try {
+        await loadCanvasImage(urls.ref, {
+          maskSource: urls.mask || null,
+          sourceGenId: detail.id || null,
+          resetMask: true,
+          persist: true,
+        });
+      } catch (err) {
+        showToast(`Could not load source photo: ${err.message}`, 'warn', 3000);
+      }
+    } else {
+      clearCanvasAll({ history: 'record', sourceGenId: detail.id || null });
     }
-  } else {
-    clearCanvasAll({ history: 'record', sourceGenId: detail.id || null });
-  }
-  if (mySeq !== editorLoadSeq) return;
+    if (mySeq !== editorLoadSeq) return;
 
-  await Promise.all([setRefFromUrl('ref2', urls.ref2 || null), setRefFromUrl('ref3', urls.ref3 || null)]);
-  if (mySeq !== editorLoadSeq) return;
+    await Promise.all([setRefFromUrl('ref2', urls.ref2 || null), setRefFromUrl('ref3', urls.ref3 || null)]);
+    if (mySeq !== editorLoadSeq) return;
+    if (urls.ref2 || urls.ref3) {
+      const wrapRefs = document.getElementById('wrap-refs');
+      if (wrapRefs && !wrapRefs.classList.contains('open')) {
+        wrapRefs.classList.add('open', 'settled');
+        const refsBar = document.getElementById('refs-toggle-bar');
+        refsBar?.classList.add('open');
+        refsBar?.setAttribute('aria-expanded', 'true');
+      }
+    }
+  } else if (urls.ref || urls.ref2 || urls.ref3) {
+    showToast('Active model is Text-to-Image only — prompt & settings loaded without images', 'info', 3000);
+  }
   updateAccordionSummaries();
   updateResolutionPreview();
   showToast(`Loaded GEN #${detail.seq || ''} in Editor`, 'ok', 2200);
@@ -3025,7 +3109,18 @@ export async function handleEditAction(action, el, ev) {
             },
             'out',
             'compare',
-            null
+            {
+              onCopyImg: async (stage) => {
+                const targetUrl = stage === 'ref' ? lastResult.refUrl : stage === 'raw' ? lastResult.rawUrl : lastResult.outUrl;
+                if (!targetUrl) return;
+                try {
+                  await copyImageUrlToClipboard(targetUrl);
+                  showToast('Image copied to clipboard', 'ok', 1800);
+                } catch (err) {
+                  showToast(`Copy failed: ${err.message}`, 'err', 2600);
+                }
+              },
+            }
           );
         } else {
           openPairCompare(lastResult.outUrl, 'Result', lastResult.outUrl, 'Result');
@@ -3068,7 +3163,18 @@ export async function handleEditAction(action, el, ev) {
           },
           'out',
           'view',
-          null
+          {
+            onCopyImg: async (stage) => {
+              const targetUrl = stage === 'ref' ? lastResult.refUrl : stage === 'raw' ? lastResult.rawUrl : lastResult.outUrl;
+              if (!targetUrl) return;
+              try {
+                await copyImageUrlToClipboard(targetUrl);
+                showToast('Image copied to clipboard', 'ok', 1800);
+              } catch (err) {
+                showToast(`Copy failed: ${err.message}`, 'err', 2600);
+              }
+            },
+          }
         );
       }
       return;
@@ -3134,6 +3240,7 @@ export async function handleEditAction(action, el, ev) {
         if (fIn) {
           finalComposition = null;
           fIn.value = lastUsedPrompt;
+          setEnhanceObserved('');
           finalPromptVerbatim = Boolean(lastUsedPrompt.trim());
           finalPromptManuallyEdited = true;
           promptUserTouched = true;
@@ -3177,7 +3284,7 @@ function bindStaticInputs() {
       renderSliders();
       scheduleSettingsSave();
     }
-    if (!val.trim()) finalPromptVerbatim = false;
+    finalPromptVerbatim = Boolean(val.trim());
     finalPromptManuallyEdited = Boolean(val.trim());
     promptUserTouched = true;
     syncClearButtons();
@@ -3235,6 +3342,7 @@ function bindStaticInputs() {
       if (Number.isFinite(fv) && fv >= 256 && fv <= 2048) {
         currentSettings[key] = normalizeCustomSide(fv, currentSettings[key]);
         updateResolutionPreview();
+        scheduleSettingsSave();
       }
     });
     const commitCustom = () => {
@@ -3447,6 +3555,9 @@ export async function refreshEditCatalogs({ reloadSettings = false } = {}) {
     renderPills();
     renderSliders();
     renderModelsAndLoras();
+    if (reloadSettings && (document.getElementById('final-prompt')?.value || '').trim()) {
+      syncAddonsInFinalPrompt();
+    }
   } catch (err) {
     console.error('[edit load catalogs]', err);
   }

@@ -558,6 +558,11 @@ class JobQueue:
                         self._stop_requested = False
                     elif outcome == "dropped":
                         print(f"[QUEUE RECOVER] job {cur['job_id']} ended with error: {err_msg}", flush=True)
+                        self._last_error = {
+                            "job_id": cur["job_id"],
+                            "error": err_msg or "Recovered job ended with an error",
+                            "finished_at": time.time(),
+                        }
                         to_cleanup = cur
                         self._current = None
                         self._progress_pct = 0
@@ -1324,9 +1329,9 @@ class JobQueue:
                         print(f"[QUEUE] final check_and_finish HTTP error ({consecutive_finish_errors}): {exc}", flush=True)
                         if consecutive_finish_errors >= 4:
                             raise RuntimeError(pipeline.format_comfy_error(exc))
-                    except Exception:
-                        # ComfyUI offline or unreachable — keep waiting
-                        pass
+                    except Exception as exc:
+                        if not isinstance(exc, (urllib.error.URLError, TimeoutError, ConnectionError, OSError)):
+                            print(f"[QUEUE] final check warning: {exc}", flush=True)
 
         return None
 

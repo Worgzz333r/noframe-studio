@@ -129,19 +129,19 @@ const VRAM_PROFILE_META = {
     label: '4–6 GB · Max RAM Offload',
     summary: 'Best for 4–6 GB GPUs. Maximizes RAM offload and keeps AI Enhancer on CPU so ComfyUI has all GPU memory.',
     comfy: 'Aggressive RAM offload · no model cache · 0.6 GB VRAM reserve · auto-frees idle VRAM',
-    llm: 'CPU only (0 MB VRAM) · 4K context',
+    llm: 'CPU only (0 MB VRAM) · 6K context',
     clip: 'Qwen3-VL 8B W4A8 (5.9 GB, compact)',
     res: 'Up to 768 px',
-    hint: 'ComfyUI: --cache-none --disable-cuda-malloc --disable-async-offload --disable-pinned-memory --reserve-vram 0.6  |  LLM: -ngl 0 --no-mmproj-offload -np 1 -c 4096',
+    hint: 'ComfyUI: --cache-none --disable-cuda-malloc --disable-async-offload --disable-pinned-memory --reserve-vram 0.6  |  LLM: -ngl 0 --no-mmproj-offload -np 1 -c 6144',
   },
   '8gb': {
     label: '8 GB · Balanced Offload',
     summary: 'Balanced default for 8 GB GPUs. Offloads weights to RAM safely while keeping 2.5 GB VRAM headroom.',
     comfy: 'RAM offload · no model cache · 2.5 GB VRAM reserve · auto-frees idle VRAM',
-    llm: 'Hybrid (6 GPU layers, vision encoder on CPU) · 4K context',
+    llm: 'Hybrid (6 GPU layers, vision encoder on CPU) · 8K context',
     clip: 'Qwen3-VL 8B W4A8 (5.9 GB, compact)',
     res: '768 – 1024 px',
-    hint: 'ComfyUI: --cache-none --disable-cuda-malloc --disable-async-offload --disable-pinned-memory --reserve-vram 2.5  |  LLM: -ngl 6 --no-mmproj-offload -np 1 -c 4096',
+    hint: 'ComfyUI: --cache-none --disable-cuda-malloc --disable-async-offload --disable-pinned-memory --reserve-vram 2.5  |  LLM: -ngl 6 --no-mmproj-offload -np 1 -c 8192',
   },
   '12gb': {
     label: '12 GB · VRAM Cached',
@@ -551,6 +551,13 @@ export function renderSystemStats(stats) {
   // Settings tab service rows
   setDotColor(document.getElementById('svc-comfy-dot'), stats.comfy_online);
   setDotColor(document.getElementById('svc-llm-dot'), stats.llm_online);
+  const freeVramBtn = document.getElementById('btn-free-vram');
+  if (freeVramBtn) {
+    freeVramBtn.disabled = !stats.comfy_online;
+    freeVramBtn.title = stats.comfy_online
+      ? 'Unload ComfyUI models and free GPU VRAM'
+      : 'ComfyUI is offline';
+  }
 
   const comfySt = document.getElementById('svc-comfy-status');
   const comfyStarting = serviceTransition.comfy === 'starting' || serviceTransition.comfy === 'restarting';
@@ -699,10 +706,11 @@ function updateVramProfileUI(profile) {
 
   const hint = document.getElementById('set-vram-profile-hint');
   if (hint) {
-    hint.textContent =
-      key === 'custom'
-        ? `ComfyUI: ${extraVal || '(none set)'}  |  LLM: -ngl 6 -c 8192`
-        : meta.hint;
+    if (key === 'custom') {
+      hint.textContent = `ComfyUI: ${extraVal || '(none set)'}  |  LLM: -ngl 6 --no-mmproj-offload -c 8192`;
+    } else {
+      hint.textContent = extraVal ? `${meta.hint}  |  Extra: ${extraVal}` : meta.hint;
+    }
   }
 }
 
@@ -940,7 +948,7 @@ function renderPreflight(data, { autoExpandOnIssue = true } = {}) {
       if (id === 'llm_model' || id === 'llm_mmproj') {
         return { section: 'models', filter: 'llm', label: 'Go to Models →' };
       }
-      if (id === 'comfy_dir' || id === 'comfy_python' || id === 'llm_exe') {
+      if (id === 'comfy_dir' || id === 'comfy_python' || id === 'llm_exe' || id === 'nodes_qwen21') {
         return { section: 'services', filter: '', label: 'Engines →' };
       }
       return null;
@@ -1493,7 +1501,7 @@ function renderFlatModelRow({ iconSvg, muted = false, title, badgeHtml = '', sub
 }
 
 function renderDiscoverButton(target) {
-  return `<button type="button" data-action="models-view" data-view="discover" data-target="${esc(target)}" class="btn btn-sm btn-secondary text-xs !h-7 btn-compact shrink-0">Open Discover</button>`;
+  return `<button type="button" data-action="models-view" data-view="discover" data-target="${esc(target)}" class="btn btn-sm btn-secondary text-xs !h-7 btn-compact shrink-0">Open Catalog</button>`;
 }
 
 function renderMissingModelRow({ icon, title, target }) {
@@ -1690,7 +1698,7 @@ function renderStorageBar(inv) {
         .map((s) => {
           const pct = (s.bytes / total) * 100;
           const pctLbl = pct < 1 ? '<1%' : `${Math.round(pct)}%`;
-          return `<button type="button" class="fs-storage-seg is-${s.key}" data-action="models-filter" data-filter="${s.filter}" style="width:${pct.toFixed(2)}%" title="${esc(s.label)}: ${esc(formatBytesShort(s.bytes))} (${pctLbl})"></button>`;
+          return `<button type="button" class="fs-storage-seg is-${s.key}" data-action="models-filter" data-filter="${s.filter}" style="width:${pct.toFixed(2)}%" title="${esc(s.label)}: ${esc(formatBytesShort(s.bytes))} (${pctLbl})" aria-label="${esc(s.label)}: ${esc(formatBytesShort(s.bytes))}"></button>`;
         })
         .join('')
     : '';
@@ -1738,8 +1746,9 @@ function renderImageFamilyCard(fam, { allCatalog, allFamilies = [], slots, famRe
   const fr = famReadiness[fid] || {};
   const famUnetsAll = allCatalog.filter((i) => i.family === fid && i.slot === 'unet');
   const famUnets = famUnetsAll.filter((i) => showInModelView(i.installed, findDownloadForCatalogItem(i)));
-  const isInstalledLocal = Boolean(fr.unet_installed);
-  const anyDownloading = famUnetsAll.some((i) => ACTIVE_DL_STATUSES.has(findDownloadForCatalogItem(i)?.status));
+  const famCompInstalled = allCatalog.some((i) => i.family === fid && i.slot !== 'unet' && i.installed);
+  const isInstalledLocal = Boolean(fr.unet_installed || famCompInstalled);
+  const anyDownloading = allCatalog.some((i) => i.family === fid && ACTIVE_DL_STATUSES.has(findDownloadForCatalogItem(i)?.status));
   if (modelsView === 'installed' && !isInstalledLocal && !anyDownloading) return '';
 
   const isT2i = Array.isArray(fam.roles) && !fam.roles.includes('edit');
@@ -2496,8 +2505,9 @@ function applyDownloadEvent(ev) {
     if (meta) meta.textContent = metaTxt;
     if (stats) stats.textContent = bytesTxt;
 
-    if (ev.catalog_id) {
-      const selId = CSS.escape(String(ev.catalog_id));
+    const dlKey = ev.catalog_id || ev.id;
+    if (dlKey) {
+      const selId = CSS.escape(String(dlKey));
       document.querySelectorAll(`[data-cat-dl-fill="${selId}"]`).forEach((el) => {
         el.style.width = `${pct}%`;
       });
@@ -2747,7 +2757,7 @@ async function applyFolder(info) {
   if (changing && (state.system?.comfy_online || envJobsMap.get('comfy')?.status === 'running')) {
     throw Error('Stop ComfyUI and finish the current installation before switching folders.');
   }
-  if (changing && state.settingsDirty) throw Error('Save or discard your edits in Advanced before switching folders.');
+  if (changing && state.settingsDirty) throw Error('Save or discard your edits in Settings before switching folders.');
   if (!info.in_progress) {
     if (!info.installed) {
       const res = await apiFetch('/api/env/install/comfy',{method:'POST',json:{target_dir:info.path}});
@@ -3371,9 +3381,12 @@ async function saveConfigPatch(patch, confirm = false) {
       json: { ...patch, confirm },
     });
     if (res.requires_confirm) {
+      const isDirChange = Boolean(patch && 'output_dir' in patch && !('history_limit' in patch));
       const ok = await showConfirmModal({
         title: `Trim Library to last ${res.new_limit} records?`,
-        message: `Lowering History Retention to ${res.new_limit} will permanently delete ${res.will_delete_count} older non-bookmarked record(s). Bookmarked records are never deleted.`,
+        message: isDirChange
+          ? `The selected output folder has ${res.will_delete_count} non-bookmarked record(s) over your current History Retention limit (${res.new_limit}). Continuing will permanently delete them in the new folder. Bookmarked records are never deleted.`
+          : `Lowering History Retention to ${res.new_limit} will permanently delete ${res.will_delete_count} older non-bookmarked record(s). Bookmarked records are never deleted.`,
         confirmLabel: `Delete ${res.will_delete_count} & Save`,
         kicker: 'History Retention',
         danger: true,
@@ -3938,7 +3951,7 @@ export async function handleSettingsAction(action, el, ev) {
       } catch (err) {
         showToast(`Free VRAM failed: ${err.message}`, 'err', 3500);
       } finally {
-        if (el) el.disabled = false;
+        if (el) el.disabled = !state.system?.comfy_online;
       }
       return;
 
@@ -4020,6 +4033,7 @@ export async function handleSettingsAction(action, el, ev) {
           loadPreflight({ autoExpandOnIssue: false, force: true }),
           refreshSystemStatusOnly(),
         ]);
+        refreshEditorModels?.();
         if (preflight?.summary?.ready) {
           showToast('Environment & models ready', 'ok', 2200);
         } else {
@@ -4180,8 +4194,20 @@ export async function handleSettingsAction(action, el, ev) {
         }
         syncDownloadPolling();
         if (dls.length) {
-          showToast(`Queued ${dls.length} download(s) for ${pack}`, 'info', 2600);
+          const packLabels = {
+            required: 'Qwen 2.1 Base Pack',
+            flux2_klein_nvfp4: 'FLUX.2 Klein 4B (NVFP4)',
+            flux2_klein_fp8: 'FLUX.2 Klein 4B (FP8)',
+            z_image_turbo: 'Z-Image-Turbo',
+            llm_enhancer: 'AI Prompt Enhancer',
+          };
+          showToast(`Queued ${dls.length} download(s) for ${packLabels[pack] || pack}`, 'info', 2600);
         } else {
+          const skipped = Array.isArray(res?.skipped) ? res.skipped : [];
+          if (skipped.some((s) => s?.reason === 'activated_existing')) {
+            await Promise.all([loadModelsInventory({ force: true }), refreshSystemStatusOnly()]);
+            refreshEditorModels?.();
+          }
           showToast('All files for this pack are already installed or queued', 'ok', 2400);
         }
       } catch (err) {
@@ -4221,6 +4247,8 @@ export async function handleSettingsAction(action, el, ev) {
         const res = await apiFetch(`/api/models/download/${encodeURIComponent(dlId)}/pause`, { method: 'POST' });
         if (res?.download) {
           upsertDownload(res.download);
+          downloadsUserCollapsed = false;
+          downloadsExpanded = true;
           renderDownloadsList();
           if (lastInventory) renderModelsTab(lastInventory);
           syncDownloadPolling();
@@ -4258,6 +4286,8 @@ export async function handleSettingsAction(action, el, ev) {
         const res = await apiFetch(`/api/models/download/${encodeURIComponent(dlId)}/cancel`, { method: 'POST' });
         if (res?.download) {
           upsertDownload(res.download);
+          downloadsUserCollapsed = false;
+          downloadsExpanded = true;
           renderDownloadsList();
           if (lastInventory) renderModelsTab(lastInventory);
           if (res.download.status === 'cancelled') {
@@ -4330,6 +4360,8 @@ export async function handleSettingsAction(action, el, ev) {
         if (res?.download) {
           if (dlId && res.download.id !== dlId) downloadsMap.delete(dlId);
           upsertDownload(res.download);
+          downloadsUserCollapsed = false;
+          downloadsExpanded = true;
           renderDownloadsList();
           if (lastInventory) renderModelsTab(lastInventory);
           syncDownloadPolling();
@@ -4403,6 +4435,8 @@ export async function handleSettingsAction(action, el, ev) {
         });
         if (res?.download) {
           upsertDownload(res.download);
+          downloadsUserCollapsed = false;
+          downloadsExpanded = true;
           renderDownloadsList();
           if (lastInventory) renderModelsTab(lastInventory);
           syncDownloadPolling();
@@ -4462,9 +4496,20 @@ export async function handleSettingsAction(action, el, ev) {
           method: 'POST',
           json: { slot, name },
         });
-        showToast(`Deleted ${res?.deleted || name}`, 'info', 2600);
-        await loadModelsInventory({ force: true });
-        await loadPreflight({ autoExpandOnIssue: false, force: true });
+        const reassigned = res?.reassigned_to ? ` (active slot switched to ${res.reassigned_to})` : '';
+        showToast(`Deleted ${res?.deleted || name}${reassigned}`, 'info', 3000);
+        if (slot === 'llm_model' && state.system?.llm_online && res?.reassigned_to) {
+          pendingRestartServices.llm = true;
+          renderRestartBanner();
+        }
+        await Promise.all([
+          apiFetch('/api/config').then((cfg) => {
+            if (cfg && typeof cfg === 'object') applyConfigToForm(cfg);
+          }).catch(() => {}),
+          loadModelsInventory({ force: true }),
+          loadPreflight({ autoExpandOnIssue: false, force: true }),
+          refreshSystemStatusOnly(),
+        ]);
         if (['unet', 'clip', 'vae', 'lora', 'upscaler'].includes(slot)) refreshEditorModels?.();
       } catch (err) {
         showToast(`Delete failed: ${err.message}`, 'err', 3500);
@@ -4591,7 +4636,7 @@ export async function handleSettingsAction(action, el, ev) {
     case 'reset-ui-defaults': {
       const ok = await showConfirmModal({
         title: 'Restore Edit defaults?',
-        message: 'All Edit parameters (steps, denoise, seed, active prompt pills, and sliders) will be reset to factory defaults.',
+        message: 'All Edit parameters (steps, denoise, aspect ratio, resolution, seed, active prompt pills, and sliders) will be reset to factory defaults.',
         confirmLabel: 'Reset Defaults',
         kicker: 'Workspace Defaults',
         danger: true,
@@ -4643,9 +4688,15 @@ export async function handleSettingsAction(action, el, ev) {
       try {
         const res = await apiFetch('/api/system/orphans/import', { method: 'POST' });
         const cnt = res.imported_count || 0;
+        const skippedLim = res.skipped_limit || 0;
         resBox?.classList.add('hidden');
-        if (statusEl) statusEl.textContent = `Imported ${cnt} render(s) into Library.`;
-        showToast(`Imported ${cnt} orphan render(s) into Library`, 'ok', 3000);
+        if (cnt === 0 && skippedLim > 0) {
+          if (statusEl) statusEl.textContent = `Skipped ${skippedLim} render(s) due to History Retention limit.`;
+          showToast(`Imported 0 — ${skippedLim} skipped because History Retention (Keep last N) is full`, 'warn', 4200);
+        } else {
+          if (statusEl) statusEl.textContent = `Imported ${cnt} render(s) into Library.`;
+          showToast(`Imported ${cnt} orphan render(s) into Library`, 'ok', 3000);
+        }
         refreshSystemStatusOnly();
       } catch (err) {
         showToast(`Orphan import failed: ${err.message}`, 'err', 3500);
@@ -4737,6 +4788,16 @@ export function initSettings() {
       syncUnsavedBar(true);
     });
   }
+  document.getElementById('cfg-perf-extra-args')?.addEventListener('input', (e) => {
+    const advInp = document.getElementById('cfg-comfy-extra-args');
+    if (advInp) advInp.value = e.target.value;
+    setState({ settingsDirty: true });
+    syncUnsavedBar(true);
+  });
+  document.getElementById('cfg-comfy-extra-args')?.addEventListener('input', (e) => {
+    const perfInp = document.getElementById('cfg-perf-extra-args');
+    if (perfInp) perfInp.value = e.target.value;
+  });
   switchSettingsSection('services', { updateHash: false });
   loadSettingsData();
 }

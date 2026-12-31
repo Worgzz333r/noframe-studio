@@ -59,8 +59,17 @@ export function normalizeCustomSide(val, fallback = 1024, { multiple = 32, minSi
   return Math.max(minSide, Math.min(maxSide, snapped));
 }
 
-export function isSwappableAspect(ar) {
-  return normalizeAspectRatio(ar) !== '1:1';
+export function isSwappableAspect(ar, customW = null, customH = null) {
+  const norm = normalizeAspectRatio(ar);
+  if (norm === '1:1') return false;
+  if (norm === 'custom' && customW !== null && customH !== null) {
+    const nw = Number(customW);
+    const nh = Number(customH);
+    if (Number.isFinite(nw) && nw > 0 && Number.isFinite(nh) && nh > 0) {
+      return normalizeCustomSide(nw) !== normalizeCustomSide(nh);
+    }
+  }
+  return true;
 }
 
 export function swapAspectRatio(ar, customW = 1024, customH = 1024) {
@@ -132,6 +141,11 @@ export function getVramBudgetBadge(rw, rh, vramTotalGb) {
   const hasNum = typeof vramTotalGb === 'number' && Number.isFinite(vramTotalGb) && vramTotalGb > 0;
   const vram = hasNum ? Math.round(vramTotalGb) : 8;
   const mp = Math.max(0, (Number(rw) || 0) * (Number(rh) || 0)) / 1_000_000;
+  if (vram <= 6) {
+    if (mp <= 0.65) return { tone: 'ok', text: `${vram} GB · OK` };
+    if (mp <= 1.15) return { tone: 'note', text: `${vram} GB · Tight` };
+    return { tone: 'warn', text: `Heavy · ${vram} GB` };
+  }
   if (vram <= 10) {
     if (mp <= 1.15) return { tone: 'ok', text: `${vram} GB · OK` };
     if (mp <= 1.75) return { tone: 'note', text: `${vram} GB · Moderate` };

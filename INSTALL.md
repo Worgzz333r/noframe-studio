@@ -7,7 +7,7 @@ NoFrame Studio is a local **Windows** image generation and masked editing studio
 ## 1. System Requirements
 
 - **OS:** Windows 10 / Windows 11 (64-bit)
-- **Runtime:** [Microsoft Visual C++ 2015–2022 Redistributable (x64)](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist) (already present on most PCs; checked in **Settings → Diagnostics & Advanced**)
+- **Runtime:** [Microsoft Visual C++ 2015–2022 Redistributable (x64)](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist) (already present on most PCs; checked in **Settings → Advanced**)
 - **GPU:** NVIDIA GPU with **8 GB+ VRAM** (12 GB+ recommended for higher resolutions). GPUs under 8 GB VRAM (e.g., 4–6 GB laptops) use the `4–6 GB · Max RAM Offload` VRAM profile (verified on a 4 GB VRAM laptop) and rely heavily on RAM offload — the optional LLM Sidecar runs CPU-only in this profile, and on `<6.5 GB` GPUs its auto-start is disabled by default.
 - **RAM:** **16 GB+** system RAM (`32 GB` recommended when offloading on 4–6 GB VRAM GPUs).
 - **Disk Space:** **~25–30 GB** free for ComfyUI + required Qwen Image 2.1 models (`+3.5 GB` if you also install the optional LLM sidecar and SAM 2.1).
@@ -25,7 +25,7 @@ NoFrame Studio is a local **Windows** image generation and masked editing studio
 2. Choose an installation folder (default: `%LOCALAPPDATA%\NoFrameStudio`).
 3. Optionally point to existing **ComfyUI** / **`llama.cpp`** folders, or leave them blank to install both inside NoFrame Studio after launch.
 4. During setup, an isolated Python 3.12 environment is created via bundled `uv`, and your initial **VRAM Profile** is auto-detected from your GPU.
-5. Launch **NoFrame Studio** from the Start Menu or Desktop shortcut (`http://127.0.0.1:7870/`, silent system-tray launcher with no console window).
+5. Launch **NoFrame Studio** from the Start Menu or Desktop shortcut (native `NoFrameStudio.exe` silent system-tray launcher with no console window, web UI at `http://127.0.0.1:7870/`).
 
 ### Option B — From Source / Portable ZIP
 
@@ -51,7 +51,7 @@ NoFrame Studio is a local **Windows** image generation and masked editing studio
 
 1. Follow **Welcome** on first launch to install or connect ComfyUI. You can reopen Welcome from **Guide**.
 2. In **Settings → Engines**, install **ComfyUI** (and optionally **`llama.cpp`**) in 1 click, or click **Use Existing…** / **Change Folder** to link existing directories.
-   - If you use a custom Python environment or URL/extra flags, set them under **Settings → Diagnostics & Advanced → Advanced Launch & Path Overrides**.
+   - If you use a custom Python environment or URL/extra flags, set them under **Settings → Advanced → Advanced Launch & Path Overrides**.
 3. In **Settings → Performance**, verify the **VRAM Profile** (auto-detected from GPU memory on first install; changeable anytime):
    - `4–6 GB · Max RAM Offload` (`--cache-none --disable-cuda-malloc --disable-async-offload --disable-pinned-memory --reserve-vram 0.6`, CPU-only LLM `-ngl 0 --no-mmproj-offload -np 1 -c 6144`)
    - `8 GB · Balanced Offload` (`--cache-none --disable-cuda-malloc --disable-async-offload --disable-pinned-memory --reserve-vram 2.5`, LLM `-ngl 6 --no-mmproj-offload -np 1 -c 8192`)
@@ -65,8 +65,9 @@ NoFrame Studio is a local **Windows** image generation and masked editing studio
 ## 4. Installing Models
 
 1. Open **Settings → Models → Catalog** and choose **Install base set**, or download the components individually. The AI Enhancer is optional. If you already have compatible files, use **Installed** to open their folders and click **Re-check** after placing them there.
-   - Downloads use a Steam-style **`httpx` multi-stream chunked downloader** with adaptive Wi-Fi gateway-RTT pacing, automatic fallback to native Windows `curl.exe` / Python `urllib`, **Pause / Resume** (`.part` files), a live **`Speed`** cap (`Auto` or `1–500 MB/s`), automatic HuggingFace **`X-Linked-Etag` SHA256** integrity verification, and clean UI deletion.
-   - If you hit HuggingFace rate limits (HTTP 429) or use gated repos, set the `HF_TOKEN` (or `HUGGINGFACE_HUB_TOKEN`) environment variable before launching.
+   - Downloads use a Steam-style **`httpx` multi-stream chunked downloader** with adaptive Wi-Fi gateway-RTT pacing, ModelScope mirror fallback, automatic fallback to native Windows `curl.exe` / Python `urllib`, **Pause / Resume** (`.part` files), a live **`Speed`** cap (`Auto` or `1–500 MB/s`), automatic HuggingFace **`X-Linked-Etag` SHA256** integrity verification, and clean UI deletion.
+   - Optional image model families (**FLUX.2 Klein 4B** for Edit + T2I, **Z-Image-Turbo** for fast T2I) and custom **LoRA adapters** (with automatic compatibility badges and local/URL import) are managed in **Settings → Models**.
+   - If you hit HuggingFace rate limits (HTTP 429) or use gated repos, set the `HF_TOKEN` (or `HUGGINGFACE_HUB_TOKEN`) environment variable before launching. For Civitai downloads, set `CIVITAI_TOKEN`.
 
 ### Manual Model Paths (if you already downloaded files)
 
@@ -87,13 +88,13 @@ If you didn't link existing folders during setup, open **Settings → Engines** 
 
 ### Optional Smart Magic Wand (`SAM 2.1 ONNX`)
 
-For AI object selection with Magic Wand (`W`), download **SAM 2.1 Hiera Tiny** (`~148 MB`) or **SAM 2.1 Hiera Base+** (`~327 MB`) directly from **Settings → Models → Tools · SAM & Upscale**. Both run strictly on **CPU** (`0 MB` GPU VRAM) and fall back to the built-in Color Wand Web Worker if not installed or set to `Off`.
+For AI object selection with Magic Wand (`W`), download **SAM 2.1 Hiera Tiny** (`~148 MB`) or **SAM 2.1 Hiera Base+** (`~327 MB`) directly from **Settings → Models → Tools**. Both run strictly on **CPU** (`0 MB` GPU VRAM) and fall back to the built-in Color Wand Web Worker if not installed or set to `Off`.
 
 ---
 
 ## 5. Verify & Load Starter Demo Pack
 
-1. Check **Environment Check** in **Settings → Diagnostics & Advanced**: click **Re-check** once ComfyUI is online to confirm all models and native `Qwen 2.1` nodes (`TextEncodeQwenImage21`, `QwenImage21Cache`).
+1. Check **Environment Check** in **Settings → Advanced**: click **Re-check** once ComfyUI is online to confirm all models and native `Qwen 2.1` nodes (`TextEncodeQwenImage21`, `QwenImage21Cache`).
 2. New installations start with empty `pills.json` and `sliders.json`. To load 3 sample Prompt Pills and 2 Modifier Sliders right away, go to **Studio → Export / Import** and click **Load Starter Demo Pack**.
 
 ---
@@ -124,4 +125,4 @@ For AI object selection with Magic Wand (`W`), download **SAM 2.1 Hiera Tiny** (
 - **Missing Qwen 2.1 nodes:** Update ComfyUI to `0.43+` so `TextEncodeQwenImage21` and `QwenImage21Cache` are present.
 - **Service fails to start:** Look directly inside the engine card in **Settings → Engines** for the startup error, or click **Open Logs** (`logs/ui_log.txt`, `logs/comfy_log.txt`, `logs/llm_log.txt`).
 - **Out of VRAM:** Click **Free VRAM** in **Settings → Performance**, lower Resolution in **Edit**, switch **VRAM Profile** to `8 GB · Balanced Offload` or `4–6 GB · Max RAM Offload`, and turn off **Auto-enhance** on 4–6 GB GPUs. After a CUDA allocation error (`AcceleratorError`), click **Restart** on ComfyUI in **Settings → Engines** because Dynamic VRAM can stay stuck until restarted. Keep Windows pagefile set to **System Managed** with free space on `C:` when offloading on 4–8 GB GPUs.
-- **Sharing a bug report:** Click **Copy Diagnostics** in **Settings → Diagnostics & Advanced** and paste the report (usernames in local paths and prompt payloads in logs are automatically masked).
+- **Sharing a bug report:** Click **Copy Diagnostics** in **Settings → Advanced** and paste the report (usernames in local paths and prompt payloads in logs are automatically masked).

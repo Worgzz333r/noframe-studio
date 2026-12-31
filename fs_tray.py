@@ -10,7 +10,26 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import tkinter as tk
 from tkinter import filedialog
 from urllib.parse import urlparse
-from urllib.request import urlopen, Request
+from urllib.request import urlopen, Request, build_opener, ProxyHandler
+
+_ORIG_URLOPEN = urlopen
+_LOOPBACK_OPENER = build_opener(ProxyHandler({}))
+
+
+def _open_local_url(req_or_url, timeout: float = 1.5):
+    """Open loopback HTTP URLs bypassing Windows system proxies, while honoring mocked urlopen in tests."""
+    if urlopen is not _ORIG_URLOPEN:
+        return urlopen(req_or_url, timeout=timeout)
+    return _LOOPBACK_OPENER.open(req_or_url, timeout=timeout)
+
+
+def _is_ui_script_proc(proc, args: list[str], ui_target: str) -> bool:
+    for a in args:
+        if os.path.normcase(a) == ui_target:
+            return True
+        if os.path.basename(a).lower() == "app_comfy.py" and _proc_belongs_to_dir(proc, APP_DIR, args):
+            return True
+    return False
 import pystray
 from PIL import Image, ImageDraw, ImageTk
 
@@ -285,7 +304,7 @@ def _adopt_orphans():
             hit = None
             if name.startswith("python"):
                 args = pr.cmdline() or []
-                if any(os.path.normcase(a) == ui_target for a in args):
+                if _is_ui_script_proc(pr, args, ui_target):
                     hit = "UI"
                 elif (
                     any(os.path.basename(a).lower() == "main.py" for a in args)
@@ -416,7 +435,7 @@ def _try_activate_existing_instance(open_browser: bool = True) -> bool:
             },
             method="POST",
         )
-        with urlopen(req, timeout=3.0) as resp:
+        with _open_local_url(req, timeout=3.0) as resp:
             if resp.status == 200:
                 print(f"[FS] Tray already running (PID {pid}). Sent activation signal.", flush=True)
                 return True
@@ -439,7 +458,7 @@ def _kill_stale_tray_instances() -> None:
                 cmdline = p.info.get("cmdline") or []
                 cmd_str = " ".join(cmdline).lower()
                 if ("python" in name or "pythonw" in name) and "fs_tray.py" in cmd_str:
-                    same_dir = any(app_dir_norm in os.path.normcase(a) for a in cmdline)
+                    same_dir = any(_is_path_under(a, APP_DIR) for a in cmdline)
                     if not same_dir:
                         try:
                             same_dir = os.path.normcase(os.path.abspath(p.cwd())) == app_dir_norm
@@ -472,7 +491,7 @@ def _pick_font_family(root: "tk.Tk") -> str:
 # ── Перевірка порту ──────────────────────────────────────────────────────────
 def _port_alive(port: int, path: str = "/api/health") -> bool:
     try:
-        with urlopen(f"http://127.0.0.1:{port}{path}", timeout=1.5) as r:
+        with _open_local_url(f"http://127.0.0.1:{port}{path}", timeout=1.5) as r:
             r.read(64)
         return True
     except Exception:
@@ -490,7 +509,7 @@ def _tcp_port_in_use(port: int, timeout: float = 0.4) -> bool:
 def _is_noframe_ui_alive(port: int, timeout: float = 1.2) -> bool:
     """Verify port is served specifically by NoFrame Studio (status=='ok' and app/build_id match)."""
     try:
-        with urlopen(f"http://127.0.0.1:{port}/api/health", timeout=timeout) as r:
+        with _open_local_url(f"http://127.0.0.1:{port}/api/health", timeout=timeout) as r:
             if getattr(r, "status", 200) != 200:
                 return False
             data = json.loads(r.read(4096).decode("utf-8"))
@@ -517,7 +536,7 @@ def _is_expected_service_proc(proc, key: str) -> bool:
         return False
     if key == "ui":
         ui_target = os.path.normcase(os.path.join(APP_DIR, "app_comfy.py"))
-        return any(os.path.normcase(a) == ui_target for a in args)
+        return _is_ui_script_proc(proc, args, ui_target)
     if key == "comfy":
         return (
             name.startswith("python")
@@ -544,7 +563,7 @@ def _request_ui_graceful_shutdown(port: int, timeout: float = 1.5) -> bool:
             },
             method="POST",
         )
-        with urlopen(req, timeout=timeout) as r:
+        with _open_local_url(req, timeout=timeout) as r:
             return r.status == 200
     except Exception:
         return False
@@ -575,7 +594,7 @@ def _kill_port(port: int, service_key: str | None = None) -> None:
                     pass
         if service_key == "ui" and targets and _IPC_TOKEN:
             _request_ui_graceful_shutdown(port)
-            _, alive = psutil.wait_procs(targets, timeout=4.0)
+            _, alive = psutil.wait_procs(targets, timeout=6.0)
             targets = list(alive)
         for proc in targets:
             try:
@@ -622,7 +641,7 @@ def _kill_service(key: str, port: int) -> None:
                 targets.append(p)
         if key == "ui" and targets and _IPC_TOKEN:
             _request_ui_graceful_shutdown(port)
-            _, alive = psutil.wait_procs(targets, timeout=4.0)
+            _, alive = psutil.wait_procs(targets, timeout=6.0)
             targets = list(alive)
         for proc in targets:
             try:
@@ -740,8 +759,11 @@ def _focus_ui_window(exact_only: bool = False) -> bool:
                 t = buf.value.lower()
                 if "noframe studio" in t and "starting noframe studio" not in t:
                     is_exact_ui = (
-                        "noframe studio — edit" in t
-                        or "noframe studio - edit" in t
+                        any(
+                            f"noframe studio {dash} {tab}" in t
+                            for dash in ("—", "-")
+                            for tab in ("edit", "library", "studio", "settings")
+                        )
                         or "qwen edit" in t
                     )
                     hits.append((0 if is_exact_ui else 1, hwnd))
@@ -775,9 +797,10 @@ def _maybe_reload_cfg() -> None:
         mtime = None
     with _CFG_MTIME_LOCK:
         if mtime != _CFG_LAST_MTIME:
-            _CFG_LAST_MTIME = mtime
             try:
                 _cfg.reload_config()
+                if getattr(_cfg, "_CONFIG_LOAD_OK", True):
+                    _CFG_LAST_MTIME = mtime
             except Exception:
                 pass
 
@@ -1164,7 +1187,7 @@ def _service_procs(key: str) -> list:
                 name = (p.info["name"] or "").lower()
                 args = p.info["cmdline"] or []
                 if key == "ui":
-                    if any(os.path.normcase(a) == ui_target for a in args):
+                    if _is_ui_script_proc(p, args, ui_target):
                         out.append(p)
                 elif key == "comfy" and name.startswith("python"):
                     if any(os.path.basename(a).lower() == "main.py" for a in args) and _proc_belongs_to_dir(
@@ -1218,13 +1241,17 @@ def _open_ui_in_browser() -> None:
     webbrowser.open(f"http://127.0.0.1:{ui_port}")
 
 
-def _start_ui() -> bool:
-    from_splash = os.environ.pop("FS_STARTUP_BROWSER", "") == "1"
+def _start_ui(open_browser: bool | None = None) -> bool:
+    if open_browser is None:
+        from_splash = os.environ.pop("FS_STARTUP_BROWSER", "") == "1"
+        open_browser = not from_splash
+    else:
+        os.environ.pop("FS_STARTUP_BROWSER", None)
     ui_port = _get_service_port("ui", UI_PORT)
     if _port_alive(ui_port) or _tcp_port_in_use(ui_port):
         if _is_noframe_ui_alive(ui_port):
             _clear_service_error("ui")
-            if not _focus_ui_window():
+            if open_browser and not _focus_ui_window():
                 webbrowser.open(f"http://127.0.0.1:{ui_port}")
             return True
         _log_service_error(
@@ -1252,7 +1279,7 @@ def _start_ui() -> bool:
             # UI вже стартує (повторний клік / «Запустити все») — другий
             # процес не спавнимо, просто чекаємо порт
             _clear_service_error("ui")
-            if not from_splash:
+            if open_browser:
                 threading.Thread(target=_wait_open_ui, daemon=True).start()
             return True
     if not os.path.isfile(VENV_PYC):
@@ -1273,7 +1300,7 @@ def _start_ui() -> bool:
                 stdout=lf, stderr=subprocess.STDOUT, creationflags=NO_WINDOW)
         _job_assign_handle(int(proc._handle))     # смерть трею = смерть UI
         _clear_service_error("ui")
-        if not from_splash:
+        if open_browser:
             threading.Thread(target=_wait_open_ui, daemon=True).start()
         return True
     except OSError as exc:
@@ -1427,6 +1454,7 @@ class TrayPopup:
     def __init__(self, root, services, cb):
         self.root, self.services, self.cb = root, services, cb
         self.win = None
+        self.visible = False
         self._pos = None
 
     # ---------- публічне API ----------
@@ -1455,10 +1483,13 @@ class TrayPopup:
             try: w.grab_set()
             except Exception: pass
         w.bind("<Button-1>", self._on_global_click)
+        w.bind("<Destroy>", lambda e: setattr(self, "visible", False) if e.widget is w else None)
+        self.visible = True
         w.focus_force()
         w.bind("<Escape>", lambda e: self.hide())
 
     def hide(self):
+        self.visible = False
         if self.win:
             try: self.win.grab_release()
             except Exception: pass
@@ -1782,13 +1813,7 @@ class FSTray:
         # 2. СТАРТУЄ або ПІДВИСАЄ (порт таймаутить, але процес живий) — жовтий
         if now - last_start < _WAIT_SECS:
             return "wait"
-        popup_visible = False
-        try:
-            win = getattr(self._popup, "win", None)
-            if win is not None and win.winfo_viewable():
-                popup_visible = True
-        except Exception:
-            popup_visible = False
+        popup_visible = bool(getattr(getattr(self, "_popup", None), "visible", False))
         ticks = getattr(self, "_proc_poll_ticks", 0)
         if (popup_visible or (ticks % 5 == 0)) and _service_procs(key):
             return "wait"
@@ -1836,7 +1861,7 @@ class FSTray:
         self._refresh_ui_now()
         threading.Thread(target=self._spawn_clean, args=(i, False), daemon=True).start()
 
-    def _spawn_clean_locked(self, i, expect_stopped: bool = False):
+    def _spawn_clean_locked(self, i, expect_stopped: bool = False, open_browser: bool | None = None):
         key, _, port, path, fn = SERVICES[i]
         eff_port = _get_service_port(key, port)
         if expect_stopped:
@@ -1853,7 +1878,7 @@ class FSTray:
                 self._started_ports = {}
             self._started_ports[key] = eff_port
         try:
-            ok = fn()
+            ok = fn(open_browser=open_browser) if key == "ui" and open_browser is not None else fn()
         except Exception as exc:
             _log_service_error(key, f"{key}_log.txt", f"Unhandled error starting {key}: {exc}")
             ok = False
@@ -1863,13 +1888,13 @@ class FSTray:
                 self.states[i] = "off"
             self._refresh_ui_now()
 
-    def _spawn_clean(self, i, expect_stopped: bool = False):
+    def _spawn_clean(self, i, expect_stopped: bool = False, open_browser: bool | None = None):
         key = SERVICES[i][0]
         svc_lock = _SERVICE_LOCKS.get(key)
         if svc_lock:
             svc_lock.acquire()
         try:
-            self._spawn_clean_locked(i, expect_stopped=expect_stopped)
+            self._spawn_clean_locked(i, expect_stopped=expect_stopped, open_browser=open_browser)
         finally:
             if svc_lock:
                 svc_lock.release()
@@ -2215,10 +2240,10 @@ class FSTray:
                     self.states[i] = "wait"
             self._refresh_ui_now()
             for i in dead:
-                if SERVICES[i][0] == "ui" and not open_browser and not os.environ.get("FS_STARTUP_BROWSER"):
-                    os.environ["FS_STARTUP_BROWSER"] = "1"
-                threading.Thread(target=self._spawn_clean, args=(i,), daemon=True).start()
+                ob = bool(open_browser) if SERVICES[i][0] == "ui" else None
+                threading.Thread(target=self._spawn_clean, args=(i, False, ob), daemon=True).start()
         if open_browser and not ui_was_dead:
+            os.environ.pop("FS_STARTUP_BROWSER", None)
             threading.Thread(target=_open_ui_in_browser, daemon=True).start()
 
     def run(self) -> None:

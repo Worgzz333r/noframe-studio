@@ -122,7 +122,7 @@ async def lifespan(_app: FastAPI):
     jq.start(recover_async=True)
     dm = models_manager.get_downloader()
     dm.set_emitter(broadcast_event)
-    dm.hydrate_partials_from_disk()
+    hydrate_task = asyncio.create_task(asyncio.to_thread(dm.hydrate_partials_from_disk))
     ei = env_installer.get_installer()
     ei.set_emitter(broadcast_event)
     sam_wand.preload_async()
@@ -136,7 +136,7 @@ async def lifespan(_app: FastAPI):
         await asyncio.to_thread(ei.cancel_install, "llm")
         await asyncio.to_thread(dm.stop, 2.0)
         await asyncio.to_thread(jq.stop, 2.0)
-        for t in (_stats_task, _cleanup_task):
+        for t in (_stats_task, _cleanup_task, hydrate_task):
             if t is not None:
                 t.cancel()
                 try:

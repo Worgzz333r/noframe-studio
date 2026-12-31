@@ -36,8 +36,8 @@
     --fs-line: #28282f;
     --fs-text: #ececee;
     --fs-text-hi: #f4f4f6;
-    --fs-mid: #b4b4bb;
-    --fs-mut: #8e8e96;
+    --fs-mid: #c2c2ca;
+    --fs-mut: #9c9ca6;
     --fs-acc: #a3b350;
     --fs-ok: #22c55e;
     --fs-warn: #f59e0b;
@@ -263,6 +263,11 @@
   .open-link:hover {
     text-decoration: underline;
   }
+  .open-link:focus-visible {
+    outline: 2px solid var(--fs-acc);
+    outline-offset: 2px;
+    border-radius: 4px;
+  }
 
   .open-link.visible {
     display: inline-block;
@@ -287,7 +292,7 @@
           <span class="svc-name">NoFrame UI</span>
           <span class="svc-port" id="ui-port-badge">:7870</span>
         </div>
-        <span class="svc-pill"><i class="dot"></i><span id="ui">Starting…</span></span>
+        <span class="svc-pill"><i class="dot" aria-hidden="true"></i><span id="ui" aria-live="polite">Starting…</span></span>
       </div>
 
       <div class="svc-row" id="comfyrow">
@@ -295,12 +300,12 @@
           <span class="svc-name">ComfyUI</span>
           <span class="svc-port" id="comfy-port-badge">:8188</span>
         </div>
-        <span class="svc-pill"><i class="dot"></i><span id="comfy">Checking…</span></span>
+        <span class="svc-pill"><i class="dot" aria-hidden="true"></i><span id="comfy" aria-live="polite">Checking…</span></span>
       </div>
     </div>
 
     <div class="footer">
-      <span id="hint">Opening interface automatically once NoFrame UI is ready…</span>
+      <span id="hint" aria-live="polite">Opening interface automatically once NoFrame UI is ready…</span>
       <a id="open-now" class="open-link" href="http://127.0.0.1:7870">Open now ↗</a>
     </div>
   </main>

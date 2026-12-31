@@ -19,6 +19,7 @@ html[data-surface="obsidian"] {
       --fs-mut: #9c9ca6;
 
       --fs-acc: #a3b350;
+      --fs-acc-ui: #a3b350;
       --fs-acc-ink: #12130a;
       --fs-acc-hover: color-mix(in srgb, var(--fs-acc) 86%, white);
       --fs-acc-text: color-mix(in srgb, var(--fs-acc) 76%, white);

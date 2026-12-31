@@ -118,22 +118,31 @@ def _atomic_write_json(path: Path, data: dict[str, Any]) -> None:
 _CONFIG_LOAD_OK = False
 
 
-def _read_json_checked(path: Path) -> tuple[dict[str, Any], bool]:
+def _read_json_checked_reason(path: Path) -> tuple[dict[str, Any], bool, str]:
     if not path.is_file():
-        return {}, True
+        return {}, True, ""
     for attempt in range(5):
         try:
             with open(path, "r", encoding="utf-8-sig") as f:
                 data = json.load(f)
-                return (data if isinstance(data, dict) else {}), isinstance(data, dict)
+                if isinstance(data, dict):
+                    return data, True, ""
+                return {}, False, "corrupt"
         except PermissionError:
             if attempt < 4:
                 time.sleep(0.03 * (attempt + 1))
                 continue
-            return {}, False
+            return {}, False, "locked"
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            return {}, False, "corrupt"
         except Exception:
-            return {}, False
-    return {}, False
+            return {}, False, "error"
+    return {}, False, "locked"
+
+
+def _read_json_checked(path: Path) -> tuple[dict[str, Any], bool]:
+    data, ok, _ = _read_json_checked_reason(path)
+    return data, ok
 
 
 def _read_json(path: Path) -> dict[str, Any]:
@@ -141,10 +150,13 @@ def _read_json(path: Path) -> dict[str, Any]:
 
 
 def reload_config() -> dict[str, Any]:
-    """Force-reload app_config.json from disk."""
+    """Force-reload app_config.json from disk without poisoning cache on transient read errors."""
     global _CONFIG_CACHE, _CONFIG_LOAD_OK
     with _LOCK:
         data, ok = _read_json_checked(APP_CONFIG_PATH)
+        if not ok and APP_CONFIG_PATH.is_file() and _CONFIG_CACHE is not None:
+            _CONFIG_LOAD_OK = False
+            return dict(_CONFIG_CACHE)
         _CONFIG_CACHE = data
         _CONFIG_LOAD_OK = ok
         return dict(_CONFIG_CACHE)
@@ -347,6 +359,8 @@ def sanitized_subprocess_env(extra: dict[str, str] | None = None) -> dict[str, s
 
 def _validate_extra_args(raw: str) -> str:
     cleaned = raw.strip()
+    if any(ord(ch) < 32 for ch in cleaned):
+        raise ValueError("comfy_extra_args cannot contain control characters")
     if len(cleaned) > 500:
         raise ValueError("comfy_extra_args cannot exceed 500 characters")
     if cleaned:
@@ -816,9 +830,17 @@ def load_ui_settings() -> dict[str, Any]:
 def save_ui_settings(patch: dict[str, Any]) -> dict[str, Any]:
     with _LOCK:
         if UI_SETTINGS_V2_PATH.is_file():
-            raw, ok = _read_json_checked(UI_SETTINGS_V2_PATH)
+            raw, ok, reason = _read_json_checked_reason(UI_SETTINGS_V2_PATH)
             if not ok:
-                raise OSError("ui_settings_v2.json is temporarily unreadable")
+                if reason == "corrupt":
+                    bak_path = UI_SETTINGS_V2_PATH.with_name(f"{UI_SETTINGS_V2_PATH.name}.bak")
+                    try:
+                        os.replace(UI_SETTINGS_V2_PATH, bak_path)
+                    except OSError:
+                        pass
+                    raw = {}
+                else:
+                    raise OSError("ui_settings_v2.json is temporarily unreadable")
         else:
             raw = {}
         cur = dict(DEFAULT_UI_SETTINGS)
@@ -838,7 +860,7 @@ def reset_ui_settings() -> dict[str, Any]:
         if UI_SETTINGS_V2_PATH.is_file():
             raw, ok = _read_json_checked(UI_SETTINGS_V2_PATH)
             if ok:
-                for k in ("ui_surface", "ui_accent", "ui_header"):
+                for k in ("locale", "ui_surface", "ui_accent", "ui_header"):
                     if k in raw:
                         cur[k] = _sanitize_ui_setting(k, raw[k], DEFAULT_UI_SETTINGS[k])
         _atomic_write_json(UI_SETTINGS_V2_PATH, cur)
