@@ -16,6 +16,7 @@ from fs.api import routes_system
 from fs.core import config, history, pills as pills_mod, pipeline, queue as queue_core, sliders as sliders_mod
 
 _SAFE_IMAGE_MIMES = {"image/png", "image/webp", "image/jpeg"}
+mimetypes.add_type("image/webp", ".webp")
 
 router = APIRouter(tags=["library"])
 

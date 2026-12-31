@@ -32,6 +32,7 @@ _SAFE_IMAGE_MIMES = {
     "image/jpeg",
     "image/webp",
 }
+mimetypes.add_type("image/webp", ".webp")
 
 
 def _safe_media_headers(mime: str, filename: str = "media") -> dict[str, str]:
