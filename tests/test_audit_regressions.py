@@ -751,6 +751,7 @@ class TestAuditRegressions(unittest.TestCase):
         from fs.core import pipeline
 
         self.assertIn("out of VRAM", pipeline.format_comfy_error("CUDA out of memory while allocating 512 MiB"))
+        self.assertIn("low system RAM", pipeline.format_comfy_error("hostbuf_file_reader_read failed"))
         acc_msg = pipeline.format_comfy_error("torch.AcceleratorError: CUDA error: out of memory\ncudaErrorMemoryAllocation")
         self.assertIn("out of VRAM", acc_msg)
         self.assertIn("Restart", acc_msg)

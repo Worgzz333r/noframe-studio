@@ -111,7 +111,7 @@ $pyFiles = @("app_comfy.py", "fs_tray.py", "fs/__init__.py") + (Get-ChildItem fs
 .venv\Scripts\python.exe -X utf8 tests/snippet_matrix.py
 
 # 4. JS юніт-тести (промпт і aspect ratio)
-node --test tests/prompt.test.mjs tests/aspect.test.mjs
+node --test tests/prompt.test.mjs tests/aspect.test.mjs tests/library_helpers.test.mjs
 
 # 5. Синтаксис та ES-модульний парсинг усіх JS-модулів
 Get-ChildItem frontend/js/*.js, frontend/js/locales/*.js | ForEach-Object { node --check $_.FullName; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE } }

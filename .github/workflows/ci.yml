@@ -60,7 +60,7 @@ jobs:
         run: python -X utf8 tests/snippet_matrix.py
 
       - name: Run JS unit tests
-        run: node --test tests/prompt.test.mjs tests/aspect.test.mjs
+        run: node --test tests/prompt.test.mjs tests/aspect.test.mjs tests/library_helpers.test.mjs
 
       - name: Check JS syntax
         shell: pwsh

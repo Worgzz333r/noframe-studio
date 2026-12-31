@@ -655,7 +655,6 @@ function renderInspector(detail) {
           <span class="font-bold ${specs.hasCustomCfg ? 'fs-hud-acc' : ''}">${esc(specs.cfg)}</span><span class="text-[var(--fs-mut)] text-[9.5px]">cfg</span>
         </div>
         ${timePart}
-        <span class="hud-sep"></span>
         <svg id="hud-chevron" class="w-3.5 h-3.5 hud-chevron flex-none ml-auto text-[var(--fs-mut)] pointer-events-none transition-transform" style="${paramsOpen ? 'transform:rotate(180deg)' : ''}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
       </div>
       <div id="hud-drawer" class="${paramsOpen ? '' : 'is-collapsed'} overflow-y-auto p-3 pr-2 text-xs font-mono text-[var(--fs-mut)] space-y-2 select-text">

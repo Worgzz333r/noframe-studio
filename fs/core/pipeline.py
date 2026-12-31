@@ -127,6 +127,11 @@ def format_comfy_error(raw: Any) -> str:
             "GPU ran out of VRAM. Try restarting ComfyUI, lowering Resolution, stopping LLM Sidecar, "
             "or switching to a lower VRAM Profile in Settings."
         )
+    if "hostbuf_file_reader_read failed" in low:
+        return (
+            "ComfyUI failed to read model weights into memory (likely low system RAM or pagefile space). "
+            "Close heavy background apps, keep Windows pagefile System Managed, and restart ComfyUI."
+        )
     if (
         "textencodeqwenimage21" in low
         or "qwenimage21cache" in low
