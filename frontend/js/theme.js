@@ -223,16 +223,18 @@ export function initTheme() {
     });
   }
 
-  apiFetch('/api/ui-settings')
-    .then((settings) => {
-      if (!settings || userTouchedTheme) return;
-      const patch = {};
-      if (settings.ui_surface && settings.ui_surface !== currentSurface) patch.surface = settings.ui_surface;
-      if (settings.ui_accent && settings.ui_accent !== currentAccent) patch.accent = settings.ui_accent;
-      if (settings.ui_header && settings.ui_header !== currentHeader) patch.header = settings.ui_header;
-      if (Object.keys(patch).length) {
-        applyTheme(patch, { persist: true, syncBackend: false });
-      }
-    })
-    .catch(() => {});
+  if (!hasStoredSurface || !hasStoredAccent || !hasStoredHeader) {
+    apiFetch('/api/ui-settings')
+      .then((settings) => {
+        if (!settings || userTouchedTheme) return;
+        const patch = {};
+        if (!hasStoredSurface && settings.ui_surface) patch.surface = settings.ui_surface;
+        if (!hasStoredAccent && settings.ui_accent) patch.accent = settings.ui_accent;
+        if (!hasStoredHeader && settings.ui_header) patch.header = settings.ui_header;
+        if (Object.keys(patch).length) {
+          applyTheme(patch, { persist: true, syncBackend: false });
+        }
+      })
+      .catch(() => {});
+  }
 }

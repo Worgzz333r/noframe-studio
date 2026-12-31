@@ -90,9 +90,9 @@
       background-image:
         linear-gradient(
           135deg,
-          color-mix(in srgb, var(--fs-acc) 92%, white) 0%,
-          var(--fs-acc) 60%,
-          color-mix(in srgb, var(--fs-acc) 94%, black) 100%
+          color-mix(in srgb, var(--fs-acc) 88%, white) 0%,
+          var(--fs-acc) 55%,
+          color-mix(in srgb, var(--fs-acc) 85%, black) 100%
         ),
         linear-gradient(
           135deg,
@@ -1485,9 +1485,9 @@
     /* Dropdowns */
     .custom-select { position: relative; }
     .select-btn {
-      width: 100%; display: flex; align-items: center; justify-content: space-between;
+      width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 6px;
       background: var(--fs-field); border: 1px solid var(--fs-border-input); border-radius: var(--fs-r-input);
-      padding: 8px 12px; font-size: 12px; color: var(--fs-text); cursor: pointer;
+      padding: 8px 12px; font-size: 12px; color: var(--fs-text); text-align: left; cursor: pointer;
       transition: border-color 0.18s ease, background 0.18s ease;
     }
     .select-btn:hover { border-color: var(--fs-border-input-hover); }
@@ -2241,14 +2241,12 @@ html[data-theme="light"] .fs-viewer-stage-active {
   background: rgba(255, 255, 255, 0.18) !important;
 }
 html[data-theme="light"] #cmp-modal {
-  --fs-acc: #c8d679;
-  --fs-acc-ui: #c8d679;
-  --fs-acc-text: #dce69f;
+  --fs-acc-text: color-mix(in srgb, var(--fs-acc) 76%, white);
 }
 html[data-theme="light"] #cmp-modal .fs-viewer-stage-active,
 html[data-theme="light"] #cmp-modal .fs-viewer-diff-b,
 html[data-theme="light"] #cmp-modal #cmp-flt-lbl-right {
-  color: #dce69f !important;
+  color: var(--fs-acc-text) !important;
 }
 html[data-theme="light"] #mc-btn-clear:hover,
 html[data-theme="light"] .fs-dep-del:hover,
