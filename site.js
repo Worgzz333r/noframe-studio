@@ -65,12 +65,12 @@ const heroScenes = {
       uk: 'Засніжений зимовий A-frame будинок стає яскравим літнім днем із темною шиферною покрівлею та смарагдовим озером.'
     }
   },
-  coupe: {
-    model: 'Qwen Image 2.1',
-    task: { en: 'Masked Body Repaint', uk: 'Масковане перефарбування' },
+  portrait: {
+    model: 'Qwen Image 2.1 · SAM 2.1',
+    task: { en: 'Masked Clothing Edit', uk: 'Маскована заміна одягу' },
     desc: {
-      en: 'A masked Qwen 2.1 repaint turns the persimmon orange coupe satin emerald green while keeping the asphalt, cliffs, sea, and chrome untouched.',
-      uk: 'Масковане редагування Qwen 2.1 перефарбовує купе в матово-смарагдовий колір зі збереженням асфальту, скель, моря й хрому.'
+      en: 'A masked Qwen 2.1 edit replaces the sand-beige trench coat with a forest emerald suede jacket while keeping the face, hair, t-shirt, and gallery background intact.',
+      uk: 'Масковане редагування Qwen 2.1 замінює бежеве пальто на смарагдову замшеву куртку зі збереженням обличчя, волосся, футболки та фону.'
     }
   },
   room: {
@@ -162,8 +162,8 @@ examples.addEventListener('click', async event => {
   if (!button) return;
   const name = button.dataset.scene;
   requestedScene = name;
-  const origSrc = assetBase + 'assets/showcase/hero-' + name + '-orig.webp?v=6';
-  const editSrc = assetBase + 'assets/showcase/hero-' + name + '-edit.webp?v=6';
+  const origSrc = assetBase + 'assets/showcase/hero-' + name + '-orig.webp?v=7';
+  const editSrc = assetBase + 'assets/showcase/hero-' + name + '-edit.webp?v=7';
   const origImg = new Image();
   const editImg = new Image();
   origImg.src = origSrc;
@@ -200,8 +200,9 @@ document.addEventListener('keydown', event => {
 // ==================== WORKSPACE 4-TAB TOUR ====================
 const choices = document.querySelector('.choices');
 const workspaceMeta = {
-  'screen-edit': { en: 'Edit tab · 1920×1080 · Graphite surface', uk: 'Вкладка Edit · 1920×1080 · Тема Graphite' },
+  'screen-edit': { en: 'Edit tab · Live SAM 2.1 mask · 1920×1080', uk: 'Вкладка Edit · Жива маска SAM 2.1 · 1920×1080' },
   'screen-library': { en: 'Library tab · Zen 44/56 · 1920×1080', uk: 'Вкладка Library · Zen 44/56 · 1920×1080' },
+  'screen-models': { en: 'Settings → Models & Downloads · 1920×1080', uk: 'Settings → Models & Downloads · 1920×1080' },
   'screen-studio': { en: 'Prompt Studio · Experimental · 1920×1080', uk: 'Prompt Studio · Експериментально · 1920×1080' },
   'screen-settings': { en: 'Settings → Performance · 1920×1080', uk: 'Settings → Performance · 1920×1080' }
 };
@@ -217,7 +218,7 @@ choices.addEventListener('click', event => {
   const button = event.target.closest('button[data-screen]');
   if (!button) return;
   for (const item of choices.children) item.setAttribute('aria-pressed', String(item === button));
-  screenshot.src = assetBase + 'assets/' + button.dataset.screen + '.webp?v=5';
+  screenshot.src = assetBase + 'assets/' + button.dataset.screen + '.webp?v=7';
   screenshot.alt = 'NoFrame Studio — ' + button.querySelector('strong').textContent;
   updateWorkspaceCaption();
 });
@@ -295,11 +296,11 @@ const artworks = [
     prompt: 'Underwater macro photograph of two luminous golden jellyfish drifting in deep midnight-blue ocean water, delicate glowing tentacles, subtle caustic light rays from above.'
   },
   {
-    en: 'Emerald coupe edit', uk: 'Смарагдове купе',
-    model: 'Qwen Image 2.1 Uncensored', modelShort: 'Qwen 2.1',
-    size: '1184×896', aspect: '4:3', steps: 25, cfg: 1.0, denoise: 1.0, seed: 410212,
-    image: 'showcase/hero-coupe-edit', source: 'showcase/hero-coupe-orig',
-    prompt: 'Repaint the entire orange car body—roof, doors, fenders, quarter panels, rear panel, hood, and pillars—in deep satin emerald green metallic paint. Keep the exact car shape, chrome bumpers, taillights, glass, reflections, silver alloy wheels, asphalt road, coastal cliffs, sea, and late afternoon lighting unchanged.'
+    en: 'Emerald suede jacket', uk: 'Смарагдова замшева куртка',
+    model: 'Qwen Image 2.1 Uncensored · SAM 2.1', modelShort: 'Qwen 2.1',
+    size: '1184×896', aspect: '4:3', steps: 25, cfg: 1.0, denoise: 1.0, seed: 410601,
+    image: 'showcase/hero-portrait-edit', source: 'showcase/hero-portrait-orig',
+    prompt: 'Replace the beige wool trench coat with a deep forest emerald suede moto jacket with subtle silver zippers and natural creases. Keep the exact face, skin, hair, white t-shirt, pose, lighting, and softly blurred gallery background completely unchanged.'
   },
   {
     en: 'Ceramic espresso', uk: 'Керамічний еспресо',

@@ -944,6 +944,20 @@ p {
   line-height: 1.48;
   color: var(--fs-mut);
 }
+.enhance-demo {
+  margin-top: 9px;
+  padding: 7px 9px;
+  border-radius: 7px;
+  background: var(--fs-card);
+  border: 1px solid var(--fs-line);
+  font-family: var(--fs-mono);
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--fs-mid);
+}
+.enhance-demo .enh-in { color: var(--fs-mut); }
+.enhance-demo .enh-arrow { color: var(--fs-acc-text); margin: 0 5px; }
+.enhance-demo .enh-out { color: var(--fs-text-hi); }
 
 /* ==================== SWITCH & GALLERY ==================== */
 .switch {

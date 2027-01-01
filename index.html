@@ -122,8 +122,8 @@
     }
   </script>
   <link rel="icon" href="assets/favicon.png">
-  <link rel="stylesheet" href="style.css?v=6">
-  <script src="site.js?v=6" defer></script>
+  <link rel="stylesheet" href="style.css?v=7">
+  <script src="site.js?v=7" defer></script>
 </head>
 <body id="top">
   <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -202,8 +202,8 @@
           <span class="badge-acc" id="demo-task">Season &amp; Lighting Edit</span>
         </div>
         <div class="comparison">
-          <img id="after" src="assets/showcase/hero-cabin-edit.webp?v=6" fetchpriority="high" alt="Edited result generated locally in NoFrame Studio">
-          <img id="before" src="assets/showcase/hero-cabin-orig.webp?v=6" fetchpriority="high" alt="Original image generated locally in NoFrame Studio">
+          <img id="after" src="assets/showcase/hero-cabin-edit.webp?v=7" fetchpriority="high" alt="Edited result generated locally in NoFrame Studio">
+          <img id="before" src="assets/showcase/hero-cabin-orig.webp?v=7" fetchpriority="high" alt="Original image generated locally in NoFrame Studio">
           <span class="tag left" data-uk="Оригінал">Original</span>
           <span class="tag right" data-uk="Після NoFrame">NoFrame edit</span>
           <input type="range" min="0" max="100" value="46" aria-label="Compare original and NoFrame edit" data-label="Порівняти оригінал і результат NoFrame" aria-describedby="scene">
@@ -211,9 +211,9 @@
         </div>
         <figcaption class="demo-footer">
           <div class="examples" role="group" aria-label="NoFrame edits" data-label="Приклади редагування в NoFrame">
-            <button type="button" data-scene="cabin" aria-pressed="true" aria-label="Cabin season edit" data-label="Будинок біля озера"><img src="assets/showcase/hero-cabin-orig.webp?v=6" alt=""></button>
-            <button type="button" data-scene="coupe" aria-pressed="false" aria-label="Coupe repaint" data-label="Перефарбування купе"><img src="assets/showcase/hero-coupe-orig.webp?v=6" alt=""></button>
-            <button type="button" data-scene="room" aria-pressed="false" aria-label="Living room sunset" data-label="Вітальня на заході сонця"><img src="assets/showcase/hero-room-orig.webp" alt=""></button>
+            <button type="button" data-scene="cabin" aria-pressed="true" aria-label="Cabin season edit" data-label="Будинок біля озера"><img src="assets/showcase/hero-cabin-orig.webp?v=7" alt=""></button>
+            <button type="button" data-scene="portrait" aria-pressed="false" aria-label="Portrait jacket edit" data-label="Заміна одягу на портреті"><img src="assets/showcase/hero-portrait-orig.webp?v=7" alt=""></button>
+            <button type="button" data-scene="room" aria-pressed="false" aria-label="Living room sunset" data-label="Вітальня на заході сонця"><img src="assets/showcase/hero-room-orig.webp?v=7" alt=""></button>
           </div>
           <span class="hint"><svg viewBox="0 0 24 24"><path d="M2 12h20M7 7l-5 5 5 5m10-10 5 5-5 5"/></svg><span data-uk="Тягни повзунок">Drag to compare</span></span>
           <div class="demo-caption">
@@ -241,7 +241,7 @@
               <strong data-uk="Edit і маскування">Edit &amp; Masking</strong>
               <span class="choice-tag">T2I + Edit</span>
             </div>
-            <p data-uk="Вибирай модель (Qwen 2.1, FLUX.2 Klein 4B, Z-Image-Turbo) та пропорції кадру (1:1–21:9 або Custom). У цьому прикладі зимовий A-frame будинок перетворено на літній день зі збереженням архітектури. Доступні пензель, SAM 2.1 Smart Magic Wand на CPU (0 VRAM), LoRA, черга й локальний Qwen3-VL Enhancer.">Switch between Qwen 2.1, FLUX.2 Klein 4B, and Z-Image-Turbo with aspect ratio presets (1:1–21:9 or Custom). Shown here: turning a snowy A-frame cabin into midsummer while keeping architecture intact. Includes brush masking, CPU SAM 2.1 Smart Magic Wand (0 VRAM), LoRA slot, persistent queue, and Qwen3-VL Enhancer.</p>
+            <p data-uk="Вибирай модель (Qwen 2.1, FLUX.2 Klein 4B, Z-Image-Turbo) та пропорції кадру (1:1–21:9 або Custom). Тут на полотні видно живу маску SAM 2.1 по пальто (працює на CPU, 0 VRAM), а праворуч — готовий результат із незмінним обличчям і фоном завдяки LAB/Laplacian-зшиванню.">Switch between Qwen 2.1, FLUX.2 Klein 4B, and Z-Image-Turbo with aspect ratio presets (1:1–21:9 or Custom). Shown here: live CPU SAM 2.1 mask on the coat (0 VRAM) on the left and the emerald suede jacket result on the right with face and background kept untouched via LAB/Laplacian blending.</p>
           </button>
           <button type="button" aria-pressed="false" data-screen="screen-library">
             <div class="choice-head">
@@ -249,6 +249,13 @@
               <span class="choice-tag">Zen 44/56</span>
             </div>
             <p data-uk="Новий розділений макет 44/56, режими Grid / By Date / List, плаваючий перемикач 6 стадій (Result, Pre-up, Ref, Mask, Ref 2, Ref 3), згорнутий HUD параметрів, Pair Compare із diff-смужкою та повернення в редактор в один клік.">Split 44/56 layout with Grid / By Date / List views, floating 6-stage switcher (Result, Pre-up, Ref, Mask, Ref 2, Ref 3), collapsible HUD parameters strip, Pair Compare with a diff bar, and 1-click Load in Editor.</p>
+          </button>
+          <button type="button" aria-pressed="false" data-screen="screen-models">
+            <div class="choice-head">
+              <strong data-uk="Models і LoRA">Models &amp; LoRA</strong>
+              <span class="choice-tag" data-uk="Каталог">Catalog</span>
+            </div>
+            <p data-uk="Єдиний каталог усіх сімейств моделей (Qwen 2.1, FLUX.2 Klein 4B, Z-Image-Turbo), AI Enhancer і SAM 2.1: статус готовності, використання диска, пошук LoRA, завантаження з паузою/докачкою та перевіркою SHA-256.">Unified catalog for Qwen 2.1, FLUX.2 Klein 4B, Z-Image-Turbo, AI Enhancer, and SAM 2.1: storage breakdown, readiness badges, LoRA links, resumable downloads with speed cap, and SHA-256 verification.</p>
           </button>
           <button type="button" aria-pressed="false" data-screen="screen-studio">
             <div class="choice-head">
@@ -268,11 +275,11 @@
 
         <div class="screen-frame">
           <button type="button" class="screen" aria-label="Enlarge screenshot" data-label="Збільшити знімок екрана">
-            <img loading="lazy" src="assets/screen-edit.webp?v=6" alt="NoFrame Studio — Edit & Masking">
+            <img loading="lazy" src="assets/screen-edit.webp?v=7" alt="NoFrame Studio — Edit & Masking">
             <span class="screen-zoom"><svg><use href="#expand"/></svg></span>
           </button>
           <div class="screen-bar">
-            <span id="screen-label">Edit tab · 1920×1080 · Graphite surface</span>
+            <span id="screen-label">Edit tab · Live SAM 2.1 mask · 1920×1080</span>
             <span data-uk="Клікни для збільшення">Click to enlarge</span>
           </div>
         </div>
@@ -336,6 +343,7 @@
           <div>
             <strong>Qwen3-VL 4B Enhancer</strong>
             <p data-uk="Опційний локальний VLM-сайдкар: бачить зображення й маску та перетворює короткий опис українською чи англійською на детальний промпт.">Optional local vision-language sidecar that reads your image and mask to turn short EN/UK instructions into detailed prompts.</p>
+            <div class="enhance-demo"><span class="enh-in" data-uk="«смарагдова замшева куртка»">"emerald suede jacket"</span><span class="enh-arrow">→</span><span class="enh-out">"deep forest emerald suede moto jacket, subtle silver zippers, natural creases"</span></div>
           </div>
         </div>
         <div class="stack-card">
