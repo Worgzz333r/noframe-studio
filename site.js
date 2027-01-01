@@ -162,8 +162,8 @@ examples.addEventListener('click', async event => {
   if (!button) return;
   const name = button.dataset.scene;
   requestedScene = name;
-  const origSrc = assetBase + 'assets/showcase/hero-' + name + '-orig.webp?v=8';
-  const editSrc = assetBase + 'assets/showcase/hero-' + name + '-edit.webp?v=8';
+  const origSrc = assetBase + 'assets/showcase/hero-' + name + '-orig.webp?v=9';
+  const editSrc = assetBase + 'assets/showcase/hero-' + name + '-edit.webp?v=9';
   const origImg = new Image();
   const editImg = new Image();
   origImg.src = origSrc;
@@ -218,7 +218,7 @@ choices.addEventListener('click', event => {
   const button = event.target.closest('button[data-screen]');
   if (!button) return;
   for (const item of choices.children) item.setAttribute('aria-pressed', String(item === button));
-  screenshot.src = assetBase + 'assets/' + button.dataset.screen + '.webp?v=8';
+  screenshot.src = assetBase + 'assets/' + button.dataset.screen + '.webp?v=9';
   screenshot.alt = 'NoFrame Studio — ' + button.querySelector('strong').textContent;
   updateWorkspaceCaption();
 });
@@ -263,7 +263,7 @@ const artworks = [
   {
     en: 'Cliffside sunset', uk: 'Павільйон на скелі',
     model: 'Qwen Image 2.1 Uncensored', modelShort: 'Qwen 2.1',
-    size: '1176×888', aspect: '4:3', steps: 25, cfg: 1.0, denoise: 1.0, seed: 410702,
+    size: '1168×880', aspect: '4:3', steps: 25, cfg: 1.0, denoise: 1.0, seed: 410702,
     image: 'showcase/hero-cliff-edit', source: 'showcase/hero-cliff-orig',
     prompt: 'Transform the cool overcast morning into a dramatic fiery golden sunset. Paint the sky with rich amber, deep orange, and violet clouds, cast warm golden sunset light across the basalt cliffs and shimmering ocean surface, and illuminate the pavilion interior with warm architectural amber lighting. Keep the exact brutalist concrete pavilion architecture, cliff silhouette, horizon, and camera angle unchanged.'
   },
@@ -344,7 +344,7 @@ function renderGallery() {
     button.setAttribute('aria-haspopup', 'dialog');
     const image = new Image();
     image.loading = 'lazy';
-    image.src = assetBase + 'assets/' + item.image + '.webp';
+    image.src = assetBase + 'assets/' + item.image + '.webp?v=9';
     image.alt = item[currentLang];
     const badge = document.createElement('span');
     badge.className = 'card-model';
@@ -365,7 +365,7 @@ function setVersion(index) {
   const item = visibleArt[current];
   selectOption(versions, index);
   const srcKey = (index || !item.source) ? item.image : item.source;
-  artImage.src = assetBase + 'assets/' + srcKey + '.webp';
+  artImage.src = assetBase + 'assets/' + srcKey + '.webp?v=9';
   artImage.alt = item[currentLang] + (item.source ? ' · ' + versions.children[index].textContent : '');
 }
 
