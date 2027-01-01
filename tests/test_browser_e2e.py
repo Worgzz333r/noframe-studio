@@ -1310,6 +1310,10 @@ class TestBrowserE2E(unittest.TestCase):
                   if (document.readyState !== 'complete') {
                     await new Promise(resolve => window.addEventListener('load', resolve, { once: true }));
                   }
+                  const initDl = Date.now() + 4000;
+                  while (!document.getElementById('tab-btn-qwen')?.classList.contains('active') && Date.now() < initDl) {
+                    await new Promise(r => setTimeout(r, 40));
+                  }
                   const welcomeClose = document.querySelector('[data-action="welcome-close"]');
                   if (welcomeClose && document.getElementById('setup-dialog')?.open) welcomeClose.click();
 
@@ -1341,7 +1345,6 @@ class TestBrowserE2E(unittest.TestCase):
                   const queueClosedFromHeader = !queueWrap.classList.contains('expanded') && getComputedStyle(queueWrap).display === 'none';
                   const queueMod = await import('/js/queue.js');
                   queueMod.renderQueue({ running: true, paused: false, progress_pct: 42, phase: 'Sampling', current_job: { job_id: 'j1', prompt_preview: 'test' }, items: [] });
-                  await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
                   const queueRect = queueWrap.getBoundingClientRect();
                   const pillRect = queuePill.getBoundingClientRect();
                   const queueActiveVisible = getComputedStyle(queueWrap).display !== 'none';
@@ -1847,6 +1850,10 @@ class TestBrowserE2E(unittest.TestCase):
                   if (document.readyState !== 'complete') {
                     await new Promise(resolve => window.addEventListener('load', resolve, { once: true }));
                   }
+                  const initDl = Date.now() + 4000;
+                  while (!document.getElementById('tab-btn-qwen')?.classList.contains('active') && Date.now() < initDl) {
+                    await new Promise(r => setTimeout(r, 40));
+                  }
                   const welcomeClose = document.querySelector('[data-action="welcome-close"]');
                   if (welcomeClose && document.getElementById('setup-dialog')?.open) welcomeClose.click();
                   await new Promise(r => setTimeout(r, 200));
@@ -2016,6 +2023,10 @@ class TestBrowserE2E(unittest.TestCase):
                 (async () => {
                   if (document.readyState !== 'complete') {
                     await new Promise(resolve => window.addEventListener('load', resolve, { once: true }));
+                  }
+                  const initDl = Date.now() + 4000;
+                  while (!document.getElementById('tab-btn-qwen')?.classList.contains('active') && Date.now() < initDl) {
+                    await new Promise(r => setTimeout(r, 40));
                   }
                   const welcomeClose = document.querySelector('[data-action="welcome-close"]');
                   if (welcomeClose && document.getElementById('setup-dialog')?.open) welcomeClose.click();
@@ -2227,6 +2238,10 @@ class TestBrowserE2E(unittest.TestCase):
                 (async () => {
                   if (document.readyState !== 'complete') {
                     await new Promise(resolve => window.addEventListener('load', resolve, { once: true }));
+                  }
+                  const initDl = Date.now() + 4000;
+                  while (!document.getElementById('tab-btn-qwen')?.classList.contains('active') && Date.now() < initDl) {
+                    await new Promise(r => setTimeout(r, 40));
                   }
                   const welcomeClose = document.querySelector('[data-action="welcome-close"]');
                   if (welcomeClose && document.getElementById('setup-dialog')?.open) welcomeClose.click();
@@ -2875,8 +2890,15 @@ class TestBrowserE2E(unittest.TestCase):
             cdp.eval_js(
                 """
                 (async () => {
-                  const dl = Date.now() + 4000;
-                  while (!document.getElementById('tab-btn-qwen') && Date.now() < dl) {
+                  if (document.readyState !== 'complete') {
+                    await new Promise(resolve => window.addEventListener('load', resolve, { once: true }));
+                  }
+                  const dl = Date.now() + 5000;
+                  while (!document.getElementById('tab-btn-qwen')?.classList.contains('active') && Date.now() < dl) {
+                    await new Promise(r => setTimeout(r, 40));
+                  }
+                  const setupDl = Date.now() + 1500;
+                  while (!document.getElementById('setup-dialog')?.open && Date.now() < setupDl) {
                     await new Promise(r => setTimeout(r, 50));
                   }
                   const dlg = document.getElementById('setup-dialog');
@@ -2937,19 +2959,30 @@ class TestBrowserE2E(unittest.TestCase):
                         }}
                       }};
 
+                      const closeSetupIfOpen = () => {{
+                        const dlg = document.getElementById('setup-dialog');
+                        if (dlg && dlg.open) dlg.close();
+                      }};
+
                       for (const [surface, header, deep] of combos) {{
+                        closeSetupIfOpen();
                         document.documentElement.dataset.surface = surface;
                         document.documentElement.dataset.theme = (surface === 'daylight' || surface === 'paper') ? 'light' : 'dark';
                         document.documentElement.dataset.header = header;
                         await waitFrames();
 
                         for (const tab of tabs) {{
+                          closeSetupIfOpen();
                           const btn = document.getElementById(`tab-btn-${{tab}}`);
                           if (!btn) {{ issues.push(`missing tab btn ${{tab}}`); continue; }}
                           btn.click();
-                          await waitFrames();
                           const page = document.getElementById(`page-${{tab}}`);
                           if (!page) {{ issues.push(`missing page ${{tab}}`); continue; }}
+                          const tabDl = Date.now() + 1000;
+                          while (!page.classList.contains('tab-active') && Date.now() < tabDl) {{
+                            await new Promise(r => setTimeout(r, 20));
+                          }}
+                          await waitFrames();
                           const pr = page.getBoundingClientRect();
                           if (pr.width <= 0 || pr.height <= 0) {{
                             issues.push(`${{surface}}/${{header}}/${{tab}}: page not visible (${{pr.width}}x${{pr.height}})`);
@@ -2986,6 +3019,13 @@ class TestBrowserE2E(unittest.TestCase):
                       const qToggle = document.querySelector('[data-action="queue-toggle"]');
                       if (qToggle) {{
                         qToggle.click();
+                        const errDl = Date.now() + 3000;
+                        while (
+                          !document.getElementById('qv3-last-error-banner')?.textContent?.includes('ERR_UNBROKEN_') &&
+                          Date.now() < errDl
+                        ) {{
+                          await new Promise(r => setTimeout(r, 40));
+                        }}
                         await waitFrames();
                         checkLayout('queue-drawer-open');
                         const errBanner = document.getElementById('qv3-last-error-banner');
