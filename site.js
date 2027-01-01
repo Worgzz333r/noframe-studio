@@ -67,10 +67,10 @@ const heroScenes = {
   },
   coupe: {
     model: 'Qwen Image 2.1',
-    task: { en: 'Full-Body Repaint', uk: 'Перефарбування кузова' },
+    task: { en: 'Masked Body Repaint', uk: 'Масковане перефарбування' },
     desc: {
-      en: 'The persimmon orange sports coupe is repainted satin emerald green while keeping chrome, glass, wheels, and coastline intact.',
-      uk: 'Помаранчеве спорткупе перефарбоване в матово-смарагдовий колір зі збереженням хрому, скла, дисків і узбережжя.'
+      en: 'A masked Qwen 2.1 repaint turns the persimmon orange coupe satin emerald green while keeping the asphalt, cliffs, sea, and chrome untouched.',
+      uk: 'Масковане редагування Qwen 2.1 перефарбовує купе в матово-смарагдовий колір зі збереженням асфальту, скель, моря й хрому.'
     }
   },
   room: {
@@ -162,8 +162,8 @@ examples.addEventListener('click', async event => {
   if (!button) return;
   const name = button.dataset.scene;
   requestedScene = name;
-  const origSrc = assetBase + 'assets/showcase/hero-' + name + '-orig.webp';
-  const editSrc = assetBase + 'assets/showcase/hero-' + name + '-edit.webp';
+  const origSrc = assetBase + 'assets/showcase/hero-' + name + '-orig.webp?v=6';
+  const editSrc = assetBase + 'assets/showcase/hero-' + name + '-edit.webp?v=6';
   const origImg = new Image();
   const editImg = new Image();
   origImg.src = origSrc;
@@ -262,7 +262,7 @@ const artworks = [
   {
     en: 'Summer cabin edit', uk: 'Літній будинок біля озера',
     model: 'Qwen Image 2.1 Uncensored', modelShort: 'Qwen 2.1',
-    size: '1184×896', aspect: '4:3', steps: 25, cfg: 1.0, denoise: 1.0, seed: 410105,
+    size: '1156×868', aspect: '4:3', steps: 25, cfg: 1.0, denoise: 1.0, seed: 410105,
     image: 'showcase/hero-cabin-edit', source: 'showcase/hero-cabin-orig',
     prompt: 'Change the season from winter to bright midsummer. Remove all snow from the cabin roof, mountains, trees, and shoreline completely. Replace the snow on the roof with bare dark slate tiles, turn the snowy trees into sunlit green pines, cover the rocky shore with lush green grass, and turn the frozen water into clear emerald lake water reflecting warm golden sunlight and a blue sky. Keep the exact A-frame cabin architecture, windows, glowing interior lights, mountains, and camera angle.'
   },
@@ -297,9 +297,9 @@ const artworks = [
   {
     en: 'Emerald coupe edit', uk: 'Смарагдове купе',
     model: 'Qwen Image 2.1 Uncensored', modelShort: 'Qwen 2.1',
-    size: '1184×896', aspect: '4:3', steps: 25, cfg: 1.0, denoise: 1.0, seed: 410205,
+    size: '1184×896', aspect: '4:3', steps: 25, cfg: 1.0, denoise: 1.0, seed: 410212,
     image: 'showcase/hero-coupe-edit', source: 'showcase/hero-coupe-orig',
-    prompt: 'Repaint the entire orange car body—roof, doors, fenders, quarter panels, rear panel, hood, and pillars—in deep satin emerald green metallic paint. Remove all orange paint from the vehicle. Keep the exact car shape, chrome bumpers, taillights, glass, reflections, silver alloy wheels, asphalt road, coastal cliffs, sea, and late afternoon lighting unchanged.'
+    prompt: 'Repaint the entire orange car body—roof, doors, fenders, quarter panels, rear panel, hood, and pillars—in deep satin emerald green metallic paint. Keep the exact car shape, chrome bumpers, taillights, glass, reflections, silver alloy wheels, asphalt road, coastal cliffs, sea, and late afternoon lighting unchanged.'
   },
   {
     en: 'Ceramic espresso', uk: 'Керамічний еспресо',
