@@ -1,37 +1,96 @@
+// NoFrame Studio — Official Website (v0.2 Beta)
+// Supports Graphite (dark) and Paper (warm light) surfaces, EN/UK languages,
+// Hero before/after comparison, 4-tab Workspace tour, multi-model Gallery with
+// verbatim prompts & exact parameters, and interactive GPU/VRAM profile calculator.
+
+const htmlEl = document.documentElement;
+const themeMeta = document.querySelector('meta[name="theme-color"]');
 const langSwitch = document.querySelector('.lang-switch');
+const surfaceSwitch = document.querySelector('.surface-switch');
 const comparison = document.querySelector('.comparison');
-const before = document.querySelector('#before');
-const after = document.querySelector('#after');
-const range = comparison.querySelector('input');
+const beforeImg = document.querySelector('#before');
+const afterImg = document.querySelector('#after');
+const rangeInput = comparison.querySelector('input');
 const examples = document.querySelector('.examples');
-const scene = document.querySelector('#scene');
-const menu = document.querySelector('.menu');
+const sceneLive = document.querySelector('#scene');
+const demoModelLabel = document.querySelector('#demo-model');
+const demoTaskLabel = document.querySelector('#demo-task');
+const menuBtn = document.querySelector('.menu');
 const nav = document.querySelector('#nav');
 const screenButton = document.querySelector('.screen');
 const screenshot = screenButton.querySelector('img');
-const preview = document.querySelector('#screenshot');
+const screenLabel = document.querySelector('#screen-label');
+const previewDialog = document.querySelector('#screenshot');
 
-const assetBase = document.documentElement.dataset.assetBase || '';
-const defaultLang = document.documentElement.dataset.defaultLang || 'en';
+const assetBase = htmlEl.dataset.assetBase || '';
+const defaultLang = htmlEl.dataset.defaultLang || 'en';
 let currentLang = defaultLang === 'uk' ? 'uk' : 'en';
-const descriptions = {
-  portrait: {
-    en: 'The face and landscape turn black and white while the flowing fabric stays red.',
-    uk: 'Обличчя та пейзаж стають чорно-білими, а тканина зберігає червоний колір.'
-  },
+
+const SURFACE_KEY = 'nf-site-surface';
+
+function applySurface(surface) {
+  const s = surface === 'paper' ? 'paper' : 'graphite';
+  htmlEl.dataset.surface = s;
+  htmlEl.dataset.theme = s === 'paper' ? 'light' : 'dark';
+  if (themeMeta) {
+    themeMeta.setAttribute('content', s === 'paper' ? '#f4f1ea' : '#0f1014');
+  }
+  if (surfaceSwitch) {
+    surfaceSwitch.querySelectorAll('button[data-surface]').forEach(btn => {
+      btn.setAttribute('aria-pressed', String(btn.dataset.surface === s));
+    });
+  }
+  try {
+    localStorage.setItem(SURFACE_KEY, s);
+  } catch { /* ignore storage errors */ }
+}
+
+if (surfaceSwitch) {
+  surfaceSwitch.addEventListener('click', event => {
+    const btn = event.target.closest('button[data-surface]');
+    if (!btn) return;
+    applySurface(btn.dataset.surface);
+  });
+}
+
+// Initialize button pressed state to match <head> pre-paint theme
+applySurface(htmlEl.dataset.surface || 'graphite');
+
+const heroScenes = {
   cabin: {
-    en: 'A winter evening at a lakeside cabin becomes a summer day.',
-    uk: 'Зимовий вечір біля будинку на озері змінюється на літній день.'
+    model: 'Qwen Image 2.1',
+    task: { en: 'Season & Lighting Edit', uk: 'Зміна сезону та світла' },
+    desc: {
+      en: 'A snowy blue-hour A-frame cabin transforms into a bright midsummer afternoon with slate roof tiles and emerald water.',
+      uk: 'Засніжений зимовий A-frame будинок стає яскравим літнім днем із темною шиферною покрівлею та смарагдовим озером.'
+    }
   },
-  car: {
-    en: 'A sports car changes from bright yellow to graphite gray.',
-    uk: 'Колір спорткара змінюється з яскраво-жовтого на графітово-сірий.'
+  coupe: {
+    model: 'Qwen Image 2.1',
+    task: { en: 'Full-Body Repaint', uk: 'Перефарбування кузова' },
+    desc: {
+      en: 'The persimmon orange sports coupe is repainted satin emerald green while keeping chrome, glass, wheels, and coastline intact.',
+      uk: 'Помаранчеве спорткупе перефарбоване в матово-смарагдовий колір зі збереженням хрому, скла, дисків і узбережжя.'
+    }
+  },
+  room: {
+    model: 'FLUX.2 Klein 4B',
+    task: { en: 'Atmosphere & Sunset Edit', uk: 'Атмосфера та захід сонця' },
+    desc: {
+      en: 'A rainy overcast Scandinavian living room turns into golden-hour sunset light with long olive-tree shadows and a glowing lamp.',
+      uk: 'Похмура скандинавська вітальня наповнюється теплим світлом заходу сонця з довгими тінями оливкового дерева.'
+    }
   }
 };
 
-function updateDescription() {
+function updateDemoCaption() {
   const selected = examples.querySelector('[aria-pressed="true"]');
-  scene.textContent = descriptions[selected.dataset.scene][currentLang];
+  if (!selected) return;
+  const info = heroScenes[selected.dataset.scene];
+  if (!info) return;
+  if (demoModelLabel) demoModelLabel.textContent = info.model;
+  if (demoTaskLabel) demoTaskLabel.textContent = info.task[currentLang];
+  if (sceneLive) sceneLive.textContent = info.desc[currentLang];
 }
 
 const translations = [...document.querySelectorAll('[data-uk]')].map(element => ({
@@ -40,13 +99,17 @@ const translations = [...document.querySelectorAll('[data-uk]')].map(element => 
 const labels = [...document.querySelectorAll('[data-label]')].map(element => ({
   element, en: element.dataset.labelEn || element.getAttribute('aria-label'), uk: element.dataset.label
 }));
-const englishTitle = document.documentElement.dataset.titleEn || document.title;
+const englishTitle = htmlEl.dataset.titleEn || document.title;
 const metaDescription = document.querySelector('meta[name="description"]');
 const englishDescription = metaDescription.dataset.en || metaDescription.content;
 
+function local(en, uk) {
+  return currentLang === 'uk' ? uk : en;
+}
+
 function changeLanguage(lang) {
   currentLang = lang;
-  document.documentElement.lang = lang;
+  htmlEl.lang = lang;
   if (langSwitch) {
     for (const link of langSwitch.querySelectorAll('a[data-lang]')) {
       if (link.dataset.lang === lang) link.setAttribute('aria-current', 'page');
@@ -56,11 +119,15 @@ function changeLanguage(lang) {
   document.title = lang === 'uk' ? 'NoFrame Studio — Генерація та редагування зображень на ПК' : englishTitle;
   for (const item of translations) item.element.textContent = item[lang];
   for (const item of labels) item.element.setAttribute('aria-label', item[lang]);
-  metaDescription.content = local(englishDescription, 'Створюй і редагуй зображення локально у NoFrame Studio для Windows. Переглянь приклади з промптами й підбери профіль для своєї відеокарти NVIDIA.');
+  metaDescription.content = local(
+    englishDescription,
+    'Локальна ШІ-студія для генерації та редагування зображень на Windows. Qwen Image 2.1, FLUX.2 Klein 4B, Z-Image-Turbo, SAM 2.1 на CPU та Qwen3-VL.'
+  );
   showProfile();
   renderGpuDetectMessage();
   renderGallery();
-  updateDescription();
+  updateDemoCaption();
+  updateWorkspaceCaption();
 }
 
 if (langSwitch) {
@@ -73,176 +140,290 @@ if (langSwitch) {
       return;
     }
     const isHttp = location.protocol === 'http:' || location.protocol === 'https:';
-    if (isHttp) {
-      return;
-    }
+    if (isHttp) return;
     event.preventDefault();
     changeLanguage(targetLang);
   });
 }
 
 function updateSplit() {
-  comparison.style.setProperty('--split', range.value + '%');
-  const leftWidth = comparison.clientWidth * range.valueAsNumber / 100;
-  comparison.querySelector('.left').hidden = leftWidth < 105;
-  comparison.querySelector('.right').hidden = comparison.clientWidth - leftWidth < (comparison.clientWidth < 500 ? 128 : 158);
+  comparison.style.setProperty('--split', rangeInput.value + '%');
+  const leftWidth = comparison.clientWidth * rangeInput.valueAsNumber / 100;
+  comparison.querySelector('.left').hidden = leftWidth < 96;
+  comparison.querySelector('.right').hidden = comparison.clientWidth - leftWidth < (comparison.clientWidth < 500 ? 116 : 142);
 }
 
-range.addEventListener('input', updateSplit);
+rangeInput.addEventListener('input', updateSplit);
 new ResizeObserver(updateSplit).observe(comparison);
+
 let requestedScene;
 examples.addEventListener('click', async event => {
-  const button = event.target.closest('button');
+  const button = event.target.closest('button[data-scene]');
   if (!button) return;
   const name = button.dataset.scene;
   requestedScene = name;
-  // Thumbnails use the full originals that were passed to NoFrame.
-  const original = button.querySelector('img');
-  const edited = new Image();
-  edited.src = assetBase + 'assets/' + name + '-noframe.webp';
+  const origSrc = assetBase + 'assets/showcase/hero-' + name + '-orig.webp';
+  const editSrc = assetBase + 'assets/showcase/hero-' + name + '-edit.webp';
+  const origImg = new Image();
+  const editImg = new Image();
+  origImg.src = origSrc;
+  editImg.src = editSrc;
   try {
-    await Promise.all([original.decode(), edited.decode()]);
+    await Promise.all([origImg.decode(), editImg.decode()]);
   } catch {
     if (requestedScene !== name) return;
-    scene.textContent = currentLang === 'uk' ? 'Не вдалося відкрити приклад.' : 'Could not load this example.';
+    if (sceneLive) sceneLive.textContent = local('Could not load this example.', 'Не вдалося відкрити приклад.');
     return;
   }
   if (requestedScene !== name) return;
-  before.src = original.src;
-  after.src = edited.src;
+  beforeImg.src = origSrc;
+  afterImg.src = editSrc;
   for (const item of examples.children) item.setAttribute('aria-pressed', String(item === button));
-  range.value = name === 'portrait' ? range.defaultValue : 50;
+  rangeInput.value = name === 'cabin' ? rangeInput.defaultValue : 50;
   updateSplit();
-  updateDescription();
+  updateDemoCaption();
 });
 
 function showMenu(open) {
-  menu.setAttribute('aria-expanded', String(open));
+  menuBtn.setAttribute('aria-expanded', String(open));
   nav.classList.toggle('open', open);
 }
 document.addEventListener('click', event => {
-  showMenu(menu.contains(event.target) && !nav.classList.contains('open'));
+  showMenu(menuBtn.contains(event.target) && !nav.classList.contains('open'));
 });
 document.addEventListener('keydown', event => {
   if (event.key !== 'Escape') return;
-  if (nav.classList.contains('open')) menu.focus();
+  if (nav.classList.contains('open')) menuBtn.focus();
   showMenu(false);
 });
 
+// ==================== WORKSPACE 4-TAB TOUR ====================
 const choices = document.querySelector('.choices');
-document.querySelector('#about a').addEventListener('click', () => {
-  choices.querySelector('[data-screen="qwen-edit"]').click();
-});
+const workspaceMeta = {
+  'screen-edit': { en: 'Edit tab · 1920×1080 · Graphite surface', uk: 'Вкладка Edit · 1920×1080 · Тема Graphite' },
+  'screen-library': { en: 'Library tab · Zen 44/56 · 1920×1080', uk: 'Вкладка Library · Zen 44/56 · 1920×1080' },
+  'screen-studio': { en: 'Prompt Studio · Experimental · 1920×1080', uk: 'Prompt Studio · Експериментально · 1920×1080' },
+  'screen-settings': { en: 'Settings → Performance · 1920×1080', uk: 'Settings → Performance · 1920×1080' }
+};
+
+function updateWorkspaceCaption() {
+  const active = choices.querySelector('[aria-pressed="true"]');
+  if (!active || !screenLabel) return;
+  const info = workspaceMeta[active.dataset.screen];
+  if (info) screenLabel.textContent = info[currentLang];
+}
+
 choices.addEventListener('click', event => {
-  const button = event.target.closest('button');
+  const button = event.target.closest('button[data-screen]');
   if (!button) return;
   for (const item of choices.children) item.setAttribute('aria-pressed', String(item === button));
-  screenshot.src = assetBase + 'assets/' + button.dataset.screen + '.webp';
+  screenshot.src = assetBase + 'assets/' + button.dataset.screen + '.webp?v=5';
   screenshot.alt = 'NoFrame Studio — ' + button.querySelector('strong').textContent;
-});
-screenButton.addEventListener('click', () => {
-  const full = preview.querySelector('img');
-  full.src = screenshot.src;
-  full.alt = screenshot.alt;
-  preview.showModal();
+  updateWorkspaceCaption();
 });
 
-// Prompts are verbatim from the isolated Beta 3 runs. Only public render settings are included.
+screenButton.addEventListener('click', () => {
+  const full = previewDialog.querySelector('img');
+  full.src = screenshot.src;
+  full.alt = screenshot.alt;
+  previewDialog.showModal();
+});
+
+// ==================== GALLERY (100% REAL LOCAL RUNS) ====================
 const artworks = [
   {
-    en: 'Mountain air', uk: 'Гірське повітря', seed: 625055, preset: 768,
-    image: 'gallery/wind',
-    prompt: "Cinematic fashion portrait of an adult woman with a short black bob and freckles in a vivid orange high collar technical windbreaker. Looking over her shoulder, close profile, windswept hair, misty blue mountains behind her, soft side light, 85mm film photography."
+    en: 'Kyoto coffee shop', uk: 'Кав’ярня в Кіото',
+    model: 'Z-Image-Turbo INT8', modelShort: 'Z-Image-Turbo',
+    size: '1376×768', aspect: '16:9', steps: 8, cfg: 1.0, denoise: 1.0, seed: 630101,
+    image: 'showcase/gal-zimg-cafe',
+    prompt: "Atmospheric twilight street photograph of a quiet Kyoto-inspired coffee shop storefront with a clean illuminated wooden sign reading 'NOFRAME COFFEE', warm interior glow reflecting on rain-slicked cobblestones, moody cinematic color grading."
   },
   {
-    en: 'Golden jellyfish', uk: 'Золоті медузи', seed: 625049, preset: 768,
-    image: 'gallery/jellyfish',
-    prompt: "Close up of two luminous translucent golden jellyfish with long delicate filament tentacles floating through a deep navy blue sea. Underwater macro photography, ethereal glow, rich shadows."
+    en: 'Coastal portrait', uk: 'Портрет на узбережжі',
+    model: 'Qwen Image 2.1 Uncensored', modelShort: 'Qwen 2.1',
+    size: '896×1184', aspect: '3:4', steps: 25, cfg: 1.0, denoise: 1.0, seed: 410301,
+    image: 'showcase/gal-qwen-portrait',
+    prompt: 'Close-up editorial portrait of an adult woman with freckles and windblown dark hair wearing a textured charcoal wool coat on a misty coastal cliff, soft overcast daylight, 85mm lens, shallow depth of field, natural skin texture, fine 35mm film grain.'
   },
   {
-    en: 'Martian dunes', uk: 'Марсіанські дюни', seed: 625052, preset: 768,
-    image: 'gallery/mars',
-    prompt: "A solitary astronaut in a white spacesuit on a vivid orange Martian dune, seen from behind, huge pale planet in a deep navy sky. Cinematic sci-fi still, minimalist, powerful graphic shapes."
+    en: 'Desert observatory', uk: 'Обсерваторія в пустелі',
+    model: 'FLUX.2 Klein 4B NVFP4', modelShort: 'FLUX.2 Klein',
+    size: '1376×768', aspect: '16:9', steps: 4, cfg: 1.0, denoise: 1.0, seed: 520201,
+    image: 'showcase/gal-flux-observatory',
+    prompt: 'Wide architectural photograph of a serene brutalist concrete observatory built into red desert sandstone cliffs at twilight, warm amber light glowing from narrow slit windows, vast starry indigo sky above, crisp cinematic photography.'
   },
   {
-    en: 'Arctic fox', uk: 'Песець', seed: 625051, preset: 768,
-    image: 'gallery/fox',
-    prompt: "Extreme close-up of a white arctic fox with amber eyes against snow, cold pale blue shadows, wind blowing through its thick white fur, wildlife photography, soft film grain."
+    en: 'Matte chronograph', uk: 'Матовий хронограф',
+    model: 'Z-Image-Turbo INT8', modelShort: 'Z-Image-Turbo',
+    size: '896×1184', aspect: '3:4', steps: 8, cfg: 1.0, denoise: 1.0, seed: 630201,
+    image: 'showcase/gal-zimg-watch',
+    prompt: 'Studio product photograph of a sleek matte-black mechanical chronograph watch resting on dark volcanic rock with water droplets, sharp metallic reflections, dramatic low-key lighting.'
   },
   {
-    en: 'Coastal drive', uk: 'Узбережжя', seed: 625048, preset: 768,
-    image: 'gallery/coast',
-    prompt: "An editorial photograph of a glossy persimmon orange 1970s sports coupe on a winding cliff road high above the cobalt Mediterranean, close rear three quarter view, late afternoon sun, dynamic composition, rich shadows, silver rims, vintage film grain."
+    en: 'Summer cabin edit', uk: 'Літній будинок біля озера',
+    model: 'Qwen Image 2.1 Uncensored', modelShort: 'Qwen 2.1',
+    size: '1184×896', aspect: '4:3', steps: 25, cfg: 1.0, denoise: 1.0, seed: 410105,
+    image: 'showcase/hero-cabin-edit', source: 'showcase/hero-cabin-orig',
+    prompt: 'Change the season from winter to bright midsummer. Remove all snow from the cabin roof, mountains, trees, and shoreline completely. Replace the snow on the roof with bare dark slate tiles, turn the snowy trees into sunlit green pines, cover the rocky shore with lush green grass, and turn the frozen water into clear emerald lake water reflecting warm golden sunlight and a blue sky. Keep the exact A-frame cabin architecture, windows, glowing interior lights, mountains, and camera angle.'
   },
   {
-    en: 'Forest retreat', uk: 'Будинок у лісі', seed: 625050, preset: 768,
-    image: 'gallery/retreat',
-    prompt: "A minimalist forest retreat with a glass facade, warm lit interiors and dark timber, nestled under giant green pine trees. Foggy morning in the Pacific Northwest, architectural photography, moody contrast."
+    en: 'Autumn red fox', uk: 'Лисиця в осінньому лісі',
+    model: 'FLUX.2 Klein 4B NVFP4', modelShort: 'FLUX.2 Klein',
+    size: '896×1184', aspect: '3:4', steps: 4, cfg: 1.0, denoise: 1.0, seed: 520301,
+    image: 'showcase/gal-flux-fox',
+    prompt: 'Intimate wildlife photograph of a red fox resting on a mossy autumn forest floor with fallen golden birch leaves, soft dappled morning light, sharp amber eyes and detailed fur, 200mm telephoto lens.'
   },
   {
-    en: 'Scarlet poppy', uk: 'Червоний мак', seed: 625053, preset: 768,
-    image: 'gallery/poppy',
-    prompt: "Macro photograph of a single vivid scarlet poppy in bloom, backlit translucent ruffled petals, dark background, dew, dramatic side light, delicate natural texture."
+    en: 'Basalt sea stacks', uk: 'Базальтові скелі',
+    model: 'Qwen Image 2.1 Uncensored', modelShort: 'Qwen 2.1',
+    size: '1376×768', aspect: '16:9', steps: 25, cfg: 1.0, denoise: 1.0, seed: 410401,
+    image: 'showcase/gal-qwen-coast',
+    prompt: 'Wide cinematic landscape photograph of basalt sea stacks rising from misty North Atlantic waves at sunrise, pale peach and slate-blue sky, wet black volcanic sand foreground, dramatic natural light, medium format film.'
   },
   {
-    en: 'Alpine sunrise', uk: 'Світанок в Альпах', seed: 625054, preset: 768,
-    image: 'gallery/alps',
-    prompt: "A sharp snowcapped Alpine peak towering over a turquoise glacial lake, reflected in the water, pink sunrise illuminating the mountain tip, dark foreground pines. Fine art landscape photograph."
+    en: 'Golden-hour room', uk: 'Вітальня на заході сонця',
+    model: 'FLUX.2 Klein 4B NVFP4', modelShort: 'FLUX.2 Klein',
+    size: '1184×896', aspect: '4:3', steps: 4, cfg: 1.0, denoise: 1.0, seed: 520102,
+    image: 'showcase/hero-room-edit', source: 'showcase/hero-room-orig',
+    prompt: 'Change the lighting and atmosphere of this room to a warm late-afternoon golden sunset pouring long amber sunbeams across the oak table and linen sofa, warm sunset sky outside the windows, glowing floor lamp turned on. Keep the exact furniture, olive tree, and room layout.'
   },
   {
-    en: 'Turquoise paint', uk: 'Бірюзове купе', seed: 2236918854, preset: 768,
-    image: 'gallery/turquoise', source: 'gallery/coast',
-    prompt: "Change only the orange paint of the car to glossy turquoise blue. Preserve the chrome, wheels, reflections and coastal landscape."
+    en: 'Golden jellyfish', uk: 'Золоті медузи',
+    model: 'Z-Image-Turbo INT8', modelShort: 'Z-Image-Turbo',
+    size: '1024×1024', aspect: '1:1', steps: 8, cfg: 1.0, denoise: 1.0, seed: 630301,
+    image: 'showcase/gal-zimg-jellyfish',
+    prompt: 'Underwater macro photograph of two luminous golden jellyfish drifting in deep midnight-blue ocean water, delicate glowing tentacles, subtle caustic light rays from above.'
   },
   {
-    en: 'Selective color', uk: 'Вибірковий колір', seed: 820716, preset: 1024,
-    image: 'portrait-noframe', source: 'portrait-after',
-    prompt: "Convert the entire photograph to pure black and white, including all the flowing cloth. Deep black silk blowing in the wind, silver sky, luminous skin, rich contrast, fine grain of a classic monochrome fashion photograph. Keep the exact facial features, expression, pose, hair and composition."
+    en: 'Emerald coupe edit', uk: 'Смарагдове купе',
+    model: 'Qwen Image 2.1 Uncensored', modelShort: 'Qwen 2.1',
+    size: '1184×896', aspect: '4:3', steps: 25, cfg: 1.0, denoise: 1.0, seed: 410205,
+    image: 'showcase/hero-coupe-edit', source: 'showcase/hero-coupe-orig',
+    prompt: 'Repaint the entire orange car body—roof, doors, fenders, quarter panels, rear panel, hood, and pillars—in deep satin emerald green metallic paint. Remove all orange paint from the vehicle. Keep the exact car shape, chrome bumpers, taillights, glass, reflections, silver alloy wheels, asphalt road, coastal cliffs, sea, and late afternoon lighting unchanged.'
   },
   {
-    en: 'Summer at the lake', uk: 'Літо біля озера', seed: 820714, preset: 1024,
-    image: 'cabin-noframe', source: 'cabin-after',
-    prompt: "Change this winter evening into a clear midsummer day. Replace snow on the shore and roof with lush green grass and bare roof tiles, turn the snowy trees into green pines. Clear blue sky, sunlit mountains, turquoise water. Turn off the cabin lights. Keep the exact A-frame cabin, window frames, reflections, mountains and camera position."
+    en: 'Ceramic espresso', uk: 'Керамічний еспресо',
+    model: 'Qwen Image 2.1 Uncensored', modelShort: 'Qwen 2.1',
+    size: '1024×1024', aspect: '1:1', steps: 25, cfg: 1.0, denoise: 1.0, seed: 410501,
+    image: 'showcase/gal-qwen-ceramic',
+    prompt: 'Minimalist studio macro photograph of a handcrafted matte ceramic espresso cup with gentle rising steam on a dark travertine stone block, single warm directional side light, soft shadows, rich tactile glaze texture.'
   },
   {
-    en: 'Matte graphite', uk: 'Матовий графіт', seed: 820715, preset: 1024,
-    image: 'car-noframe', source: 'car-after',
-    prompt: "Change only the yellow paint of the sports car to matte graphite gray. Preserve the car shape, chrome trim, lights, wheels, desert landscape, colors of the sky, sunlight and framing."
+    en: 'Dewdrop orchid', uk: 'Орхідея в росі',
+    model: 'FLUX.2 Klein 4B NVFP4', modelShort: 'FLUX.2 Klein',
+    size: '1024×1024', aspect: '1:1', steps: 4, cfg: 1.0, denoise: 1.0, seed: 520401,
+    image: 'showcase/gal-flux-orchid',
+    prompt: 'Fine art botanical macro photograph of translucent amber and white orchid petals covered in tiny morning dew droplets against a deep charcoal studio backdrop, delicate rim lighting.'
   }
 ];
 
+const grid = document.querySelector('#artworks');
+const artDialog = document.querySelector('#art');
+const artImage = artDialog.querySelector('img');
+const promptText = document.querySelector('#prompt');
+const copyStatus = document.querySelector('#copy-status');
+const filters = document.querySelector('.filters');
+const versions = document.querySelector('.versions');
+let visibleArt = [];
+let current = 0;
+
+function selectOption(group, index) {
+  [...group.children].forEach((button, i) => button.setAttribute('aria-pressed', String(i === index)));
+}
+
+function renderGallery() {
+  const activeFilter = filters.querySelector('[aria-pressed="true"]').dataset.kind;
+  visibleArt = artworks.filter(item => {
+    if (activeFilter === 'edit') return Boolean(item.source);
+    if (activeFilter === 'generate') return !item.source;
+    return true;
+  });
+  grid.replaceChildren(...visibleArt.map((item, index) => {
+    const button = document.createElement('button');
+    button.setAttribute('aria-haspopup', 'dialog');
+    const image = new Image();
+    image.loading = 'lazy';
+    image.src = assetBase + 'assets/' + item.image + '.webp';
+    image.alt = item[currentLang];
+    const badge = document.createElement('span');
+    badge.className = 'card-model';
+    badge.textContent = item.modelShort + (item.source ? ' · Edit' : '');
+    const title = document.createElement('span');
+    title.className = 'card-label';
+    title.textContent = item[currentLang];
+    button.append(image, badge, title);
+    button.addEventListener('click', () => {
+      showArt(index);
+      artDialog.showModal();
+    });
+    return button;
+  }));
+}
+
+function setVersion(index) {
+  const item = visibleArt[current];
+  selectOption(versions, index);
+  const srcKey = (index || !item.source) ? item.image : item.source;
+  artImage.src = assetBase + 'assets/' + srcKey + '.webp';
+  artImage.alt = item[currentLang] + (item.source ? ' · ' + versions.children[index].textContent : '');
+}
+
+function showArt(index) {
+  current = (index + visibleArt.length) % visibleArt.length;
+  const item = visibleArt[current];
+  document.querySelector('#art-title').textContent = item[currentLang];
+  document.querySelector('#position').textContent = (current + 1) + ' / ' + visibleArt.length;
+  versions.hidden = !item.source;
+  setVersion(1);
+  const origin = artDialog.querySelector('.origin');
+  origin.hidden = false;
+  origin.textContent = item.source
+    ? local('Original and edit both generated locally in NoFrame Studio.', 'І оригінал, і редагування створені локально в NoFrame Studio.')
+    : local('Generated locally in NoFrame Studio with zero external edits.', 'Згенеровано локально в NoFrame Studio без зовнішньої обробки.');
+  promptText.textContent = item.prompt;
+  copyStatus.textContent = '';
+  document.querySelector('#params').textContent =
+    item.model + ' · ' + item.size + ' (' + item.aspect + ') · '
+    + item.steps + local(' steps', ' кроків')
+    + ' · CFG ' + item.cfg
+    + ' · Denoise ' + item.denoise
+    + ' · Seed ' + item.seed;
+  artDialog.scrollTop = 0;
+}
+
+// ==================== GPU / VRAM PROFILE CALCULATOR ====================
 const profiles = [
   {
-    name: 'Max RAM Offload',
-    en: 'Start at 768 px or below. Model data moves to system RAM, so 32 GB of RAM is recommended. The optional Enhancer runs on CPU.',
-    uk: 'Почни з 768 пікселів або менше. Частина моделі завантажується в оперативну пам’ять, тому бажано мати 32 ГБ RAM. Enhancer працюватиме на процесорі.',
+    name: '4–6 GB · Max RAM Offload',
+    en: 'Start at 768 px or below. Model weights offload to system RAM, so 32 GB RAM is recommended. The optional Qwen3-VL Enhancer runs CPU-only.',
+    uk: 'Почни з 768 пікселів або менше. Частина моделі вивантажується в оперативну пам’ять, тому бажано 32 ГБ RAM. Qwen3-VL Enhancer працює на CPU.',
     res: { en: '≤768 px', uk: 'до 768 пікс.' },
     ram: { en: '32 GB recommended', uk: 'Бажано 32 ГБ' },
     llm: { en: 'CPU-only (auto-start off <6.5 GB)', uk: 'Лише CPU (автостарт вимк. <6.5 ГБ)' },
     sam: { en: 'CPU · 0 MB VRAM', uk: 'CPU · 0 МБ VRAM' }
   },
   {
-    name: 'Balanced Offload',
-    en: 'Try 768–1024 px. This profile splits the workload between VRAM and system RAM to leave space on your GPU.',
-    uk: 'Спробуй 768–1024 пікселі. Цей профіль використовує і відеопам’ять, і оперативну пам’ять, щоб залишити вільне місце на відеокарті.',
+    name: '8 GB · Balanced Offload',
+    en: 'Great for 768–1024 px. Balances VRAM and system RAM cleanly while keeping headroom for Windows and browser tabs.',
+    uk: 'Оптимально для 768–1024 пікс. Збалансовано ділить навантаження між відеопам’яттю та RAM, лишаючи запас для системи.',
     res: { en: '768–1024 px', uk: '768–1024 пікс.' },
     ram: { en: '16 GB+ (32 GB helpful)', uk: '16 ГБ+ (32 ГБ комфортно)' },
     llm: { en: 'Hybrid GPU + RAM', uk: 'Гібрид GPU + RAM' },
     sam: { en: 'CPU · 0 MB VRAM', uk: 'CPU · 0 МБ VRAM' }
   },
   {
-    name: 'VRAM Cached',
-    en: 'Try 1024–1280 px. Keeping models in VRAM can speed up repeat generations.',
-    uk: 'Спробуй 1024–1280 пікселів. Моделі залишаються у відеопам’яті, що може прискорити повторні генерації.',
+    name: '12 GB · VRAM Cached',
+    en: 'Comfortable at 1024–1280 px. Keeping model layers cached in VRAM significantly speeds up repeat generations.',
+    uk: 'Комфортно на 1024–1280 пікс. Кешування шарів у відеопам’яті помітно прискорює повторні генерації.',
     res: { en: '1024–1280 px', uk: '1024–1280 пікс.' },
     ram: { en: '16 GB+', uk: 'Від 16 ГБ' },
     llm: { en: 'Mostly GPU (fast)', uk: 'Переважно GPU (швидко)' },
     sam: { en: 'CPU · 0 MB VRAM', uk: 'CPU · 0 МБ VRAM' }
   },
   {
-    name: 'Full GPU Speed',
-    en: 'Try 1280–1536 px. This profile uses the GPU for both generation and the optional Enhancer.',
-    uk: 'Спробуй 1280–1536 пікселів. Цей профіль використовує відеокарту і для генерації, і для додаткового інструмента Enhancer.',
+    name: '16+ GB · Full GPU Speed',
+    en: 'Runs 1280–1536 px with no VRAM cap flags, keeping both the image model and Qwen3-VL Enhancer fully on GPU.',
+    uk: 'Працює на 1280–1536 пікс. без обмежень VRAM: і модель зображень, і Qwen3-VL Enhancer повністю на GPU.',
     res: { en: '1280–1536 px', uk: '1280–1536 пікс.' },
     ram: { en: '16 GB+', uk: 'Від 16 ГБ' },
     llm: { en: '100% GPU (fastest)', uk: '100% GPU (максимум)' },
@@ -250,24 +431,10 @@ const profiles = [
   }
 ];
 
-const grid = document.querySelector('#artworks');
-const art = document.querySelector('#art');
-const artImage = art.querySelector('img');
-const promptText = document.querySelector('#prompt');
-const copyStatus = document.querySelector('#copy-status');
-const filters = document.querySelector('.filters');
-const versions = document.querySelector('.versions');
 const gpu = document.querySelector('.profiles');
-let visibleArt = [];
-let current = 0;
-
-function local(en, uk) {
-  return currentLang === 'uk' ? uk : en;
-}
-
-function selectOption(group, index) {
-  [...group.children].forEach((button, i) => button.setAttribute('aria-pressed', String(i === index)));
-}
+const detectGpuBtn = document.querySelector('#detect-gpu');
+const gpuDetectMsg = document.querySelector('#gpu-detect-msg');
+let lastGpuDetectState = null;
 
 function showProfile() {
   const index = [...gpu.children].findIndex(button => button.getAttribute('aria-pressed') === 'true');
@@ -291,18 +458,11 @@ function showProfile() {
   const p = profiles[index];
   document.querySelector('#profile').textContent = p.name;
   document.querySelector('#advice').textContent = p[currentLang];
-  const specRes = document.querySelector('#spec-res');
-  if (specRes) {
-    specRes.textContent = p.res[currentLang];
-    document.querySelector('#spec-ram').textContent = p.ram[currentLang];
-    document.querySelector('#spec-llm').textContent = p.llm[currentLang];
-    document.querySelector('#spec-sam').textContent = p.sam[currentLang];
-  }
+  document.querySelector('#spec-res').textContent = p.res[currentLang];
+  document.querySelector('#spec-ram').textContent = p.ram[currentLang];
+  document.querySelector('#spec-llm').textContent = p.llm[currentLang];
+  document.querySelector('#spec-sam').textContent = p.sam[currentLang];
 }
-
-const detectGpuBtn = document.querySelector('#detect-gpu');
-const gpuDetectMsg = document.querySelector('#gpu-detect-msg');
-let lastGpuDetectState = null;
 
 function setGpuDetectMessage(text, tone) {
   if (!gpuDetectMsg) return;
@@ -326,8 +486,7 @@ function getWebGLRenderer() {
 function cleanGpuName(raw) {
   const angle = raw.match(/ANGLE\s*\((?:[^,]*,\s*)?([^,(]+)/i);
   let name = angle ? angle[1] : raw;
-  name = name.replace(/\s+Direct3D.*$/i, '').replace(/\s+vs_\d.*$/i, '').replace(/\s+OpenGL.*$/i, '').trim();
-  return name;
+  return name.replace(/\s+Direct3D.*$/i, '').replace(/\s+vs_\d.*$/i, '').replace(/\s+OpenGL.*$/i, '').trim();
 }
 
 function classifyGpu(raw) {
@@ -365,20 +524,20 @@ function renderGpuDetectMessage() {
   if (!lastGpuDetectState) return;
   const { status, name } = lastGpuDetectState;
   if (status === 'ok') {
-    setGpuDetectMessage(local(`Detected: ${name}`, `Знайдено: ${name}`), 'is-ok');
+    setGpuDetectMessage(local(`Detected: ${name}`, `Виявлено: ${name}`), 'is-ok');
   } else if (status === 'ambiguous') {
     setGpuDetectMessage(
-      local(`${name} comes in multiple VRAM variants — pick your exact GB above.`, `${name} має кілька версій VRAM — перевір точний обсяг вище.`),
+      local(`Detected: ${name} — multiple VRAM editions exist, please verify.`, `Виявлено: ${name} — є кілька версій VRAM, перевір у Диспетчері завдань.`),
       'is-warn'
     );
   } else if (status === 'non_nvidia') {
     setGpuDetectMessage(
-      local(`Detected ${name}. NoFrame Studio currently requires an NVIDIA CUDA GPU.`, `Знайдено: ${name}. Наразі потрібна відеокарта NVIDIA з CUDA.`),
+      local(`Detected: ${name}. NoFrame Studio currently requires NVIDIA CUDA.`, `Виявлено: ${name}. Наразі потрібна відеокарта NVIDIA CUDA.`),
       'is-warn'
     );
   } else {
     setGpuDetectMessage(
-      local('Browser hid the exact GPU model — check Task Manager → Performance → GPU.', 'Браузер не передав модель GPU — перевір у Диспетчері завдань → GPU.'),
+      local('Browser did not expose the GPU model — check Task Manager → GPU.', 'Браузер не передав модель GPU — перевір у Диспетчері завдань → GPU.'),
       ''
     );
   }
@@ -386,8 +545,7 @@ function renderGpuDetectMessage() {
 
 if (detectGpuBtn) {
   detectGpuBtn.addEventListener('click', () => {
-    const raw = getWebGLRenderer();
-    const res = classifyGpu(raw);
+    const res = classifyGpu(getWebGLRenderer());
     lastGpuDetectState = res;
     if (typeof res.index === 'number') {
       selectOption(gpu, res.index);
@@ -397,69 +555,20 @@ if (detectGpuBtn) {
   });
 }
 
-function renderGallery() {
-  const edits = filters.querySelector('[aria-pressed="true"]').dataset.kind === 'edit';
-  visibleArt = artworks.filter(item => Boolean(item.source) === edits);
-  grid.replaceChildren(...visibleArt.map((item, index) => {
-    const button = document.createElement('button');
-    button.setAttribute('aria-haspopup', 'dialog');
-    const image = new Image();
-    image.loading = 'lazy';
-    image.src = assetBase + 'assets/' + item.image + '.webp';
-    image.alt = '';
-    const title = document.createElement('span');
-    title.textContent = item[currentLang];
-    button.append(image, title);
-    button.addEventListener('click', () => {
-      showArt(index);
-      art.showModal();
-    });
-    return button;
-  }));
-}
-
-function setVersion(index) {
-  const item = visibleArt[current];
-  selectOption(versions, index);
-  artImage.src = assetBase + 'assets/' + (index ? item.image : item.source) + '.webp';
-  artImage.alt = item[currentLang] + (item.source ? ' · ' + versions.children[index].textContent : '');
-}
-
-function showArt(index) {
-  current = (index + visibleArt.length) % visibleArt.length;
-  const item = visibleArt[current];
-  document.querySelector('#art-title').textContent = item[currentLang];
-  document.querySelector('#position').textContent = (current + 1) + ' / ' + visibleArt.length;
-  versions.hidden = !item.source;
-  setVersion(1);
-  const origin = art.querySelector('.origin');
-  origin.hidden = !item.source;
-  origin.textContent = item.source === 'gallery/coast'
-    ? local('Original and edit made in NoFrame.', 'Оригінал і редагування створено в NoFrame.')
-    : local('Sample AI original edited in NoFrame.', 'Вихідне ШІ-зображення відредаговано в NoFrame.');
-  if (item.image === 'portrait-noframe') {
-    origin.textContent += ' ' + local('Some fabric stayed red despite the monochrome prompt.', 'Попри запит на чорно-біле фото, частина тканини залишилася червоною.');
-  }
-  if (item.image === 'cabin-noframe') {
-    origin.textContent += ' ' + local('The cabin lights stayed on.', 'Світло в будинку залишилося увімкненим.');
-  }
-  promptText.textContent = item.prompt;
-  copyStatus.textContent = '';
-  document.querySelector('#params').textContent = 'Qwen Image 2.1 UC · INT8 · ' + local('Preset ', 'Пресет ') + item.preset
-    + local(' · 25 steps', ' · 25 кроків') + ' · CFG 1 · Denoise ' + (item.source ? '0.9' : '1') + ' · Seed ' + item.seed;
-  art.scrollTop = 0;
-}
-
 for (const [group, action] of [[filters, renderGallery], [versions, setVersion], [gpu, showProfile]]) {
   [...group.children].forEach((button, i) => button.addEventListener('click', () => {
     selectOption(group, i);
     action(i);
   }));
 }
-document.querySelector('#start a[href="#gallery"]').addEventListener('click', () => filters.firstElementChild.click());
+
+const pickPromptLink = document.querySelector('#start a[href="#gallery"]');
+if (pickPromptLink) {
+  pickPromptLink.addEventListener('click', () => filters.firstElementChild.click());
+}
 document.querySelector('#prev').addEventListener('click', () => showArt(current - 1));
 document.querySelector('#next').addEventListener('click', () => showArt(current + 1));
-art.addEventListener('keydown', event => {
+artDialog.addEventListener('keydown', event => {
   if (event.key === 'ArrowLeft') showArt(current - 1);
   if (event.key === 'ArrowRight') showArt(current + 1);
 });
@@ -470,22 +579,11 @@ document.querySelector('#copy-prompt').addEventListener('click', async () => {
     if (value === promptText.textContent) copyStatus.textContent = local('Copied', 'Скопійовано');
   } catch {
     if (value !== promptText.textContent) return;
-    const selection = window.getSelection();
-    selection.selectAllChildren(promptText);
+    window.getSelection().selectAllChildren(promptText);
     copyStatus.textContent = local('Select Copy or press Ctrl+C', 'Вибери «Копіювати» або натисни Ctrl+C');
   }
 });
 
-const film = document.querySelector('#film');
-const player = film.querySelector('video');
-for (const trigger of document.querySelectorAll('[data-open-film]')) {
-  trigger.addEventListener('click', () => {
-    player.src = assetBase + 'assets/demo-' + currentLang + '.mp4?v=15';
-    film.showModal();
-    player.play().catch(() => { /* Native controls remain available. */ });
-  });
-}
-film.addEventListener('close', () => player.pause());
 for (const dialog of document.querySelectorAll('dialog')) {
   dialog.addEventListener('click', event => {
     if (event.target === dialog) dialog.close();
@@ -493,3 +591,4 @@ for (const dialog of document.querySelectorAll('dialog')) {
 }
 
 changeLanguage(currentLang);
+updateSplit();
