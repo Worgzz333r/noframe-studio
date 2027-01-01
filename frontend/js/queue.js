@@ -211,7 +211,7 @@ export function renderQueue(q) {
         errBanner.className = 'qv3-error-banner';
         listEl.parentElement?.insertBefore(errBanner, listEl);
       }
-      errBanner.innerHTML = `<span class="flex-1 min-w-0 break-words"><strong>Last job failed:</strong> ${esc(String(qErr.error))}</span><button type="button" data-action="queue-dismiss-error" class="q-act-btn shrink-0" aria-label="Dismiss error" title="Dismiss">✕</button>`;
+      errBanner.innerHTML = `<span class="flex-1 min-w-0"><strong>Last job failed:</strong> ${esc(String(qErr.error))}</span><button type="button" data-action="queue-dismiss-error" class="q-act-btn shrink-0" aria-label="Dismiss error" title="Dismiss">✕</button>`;
       errBanner.classList.remove('hidden');
     } else if (errBanner) {
       errBanner.classList.add('hidden');

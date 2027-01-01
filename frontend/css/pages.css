@@ -6382,4 +6382,5 @@ html[data-theme="light"] #hud-drawer:hover::-webkit-scrollbar-thumb {
   display: flex;
   align-items: flex-start;
   gap: 8px;
+  overflow-wrap: anywhere;
 }
