@@ -34,6 +34,11 @@ from fs import APP_VERSION
 from fs.api import routes_edit, routes_env, routes_library, routes_models, routes_studio, routes_system
 from fs.core import env_installer, history as history_core, models_manager, queue as queue_core, sam_wand
 
+def _dev_tools_enabled() -> bool:
+    return os.environ.get("FS_DEV_TOOLS", "").strip() == "1"
+
+
+_routes_dev_mod: Any = None
 _shutdown_event: asyncio.Event | None = None
 _event_loop: asyncio.AbstractEventLoop | None = None
 _uvicorn_server: Any = None
@@ -136,6 +141,8 @@ async def lifespan(_app: FastAPI):
         await asyncio.to_thread(ei.cancel_install, "llm")
         await asyncio.to_thread(dm.stop, 2.0)
         await asyncio.to_thread(jq.stop, 2.0)
+        if _routes_dev_mod is not None:
+            await asyncio.to_thread(_routes_dev_mod.shutdown_dev_tasks)
         for t in (_stats_task, _cleanup_task, hydrate_task):
             if t is not None:
                 t.cancel()
@@ -155,6 +162,14 @@ app.include_router(routes_env.router)
 app.include_router(routes_studio.router)
 app.include_router(routes_library.router)
 app.include_router(routes_edit.router)
+
+if _dev_tools_enabled():
+    try:
+        from fs.api import routes_dev as _routes_dev_mod  # type: ignore[no-redef]
+
+        app.include_router(_routes_dev_mod.router)
+    except ImportError:
+        _routes_dev_mod = None
 
 
 @app.middleware("http")
@@ -195,7 +210,15 @@ def serve_favicon():
 
 @app.get("/api/health")
 async def api_health():
-    return {"status": "ok", "app": "noframe_studio", "version": APP_VERSION, "build_id": BUILD_ID}
+    payload: dict[str, Any] = {
+        "status": "ok",
+        "app": "noframe_studio",
+        "version": APP_VERSION,
+        "build_id": BUILD_ID,
+    }
+    if _dev_tools_enabled() and _routes_dev_mod is not None:
+        payload["dev_tools"] = True
+    return payload
 
 
 @app.post("/api/internal/shutdown")

@@ -715,6 +715,11 @@ async function syncSessionAndRestore() {
   try {
     const health = await apiFetch('/api/health');
     if (health?.build_id) serverBuildId = String(health.build_id);
+    if (health?.dev_tools === true) {
+      import('./dev_panel.js')
+        .then((m) => m.initDevPanel?.())
+        .catch((err) => console.warn('[dev_panel]', err));
+    }
   } catch {
     /* backend unreachable — keep existing local session */
   }

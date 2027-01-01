@@ -47,6 +47,7 @@ class _CdpClient:
         self.ws = websocket.create_connection(ws_url, timeout=10.0, suppress_origin=True)
         self._seq = 0
         self.exceptions: list[str] = []
+        self.console_errors: list[str] = []
         self.http_errors: list[str] = []
         self.failed_loads: list[str] = []
 
@@ -64,6 +65,15 @@ class _CdpClient:
             text = details.get("text") or "JS exception"
             exc_desc = (details.get("exception") or {}).get("description") or ""
             self.exceptions.append(f"{text}: {exc_desc}".strip(": "))
+        elif method == "Runtime.consoleAPICalled":
+            if params.get("type") == "error":
+                args = params.get("args") or []
+                parts = []
+                for a in args:
+                    if isinstance(a, dict):
+                        parts.append(str(a.get("description") or a.get("value") or a.get("type") or ""))
+                joined = " ".join(p for p in parts if p).strip()
+                self.console_errors.append(joined or "console.error")
         elif method == "Network.responseReceived":
             resp = params.get("response") or {}
             status = int(resp.get("status") or 0)
@@ -2851,6 +2861,164 @@ class TestBrowserE2E(unittest.TestCase):
         self.assertEqual(res["cursorWhenZoomed"], "grab")
         self.assertEqual(res["gridCountAfterDelete"], 44)
         self.assertEqual(res["viewerLabelAfterDelete"], "GEN #2")
+
+    def test_ui_layout_and_resilience_matrix(self) -> None:
+        long_err_token = "ERR_UNBROKEN_" + ("X" * 180) + "_END"
+        self._q._last_error = {
+            "job_id": "job_long_err",
+            "error": long_err_token,
+            "finished_at": time.time(),
+        }
+        cdp = self._connect_cdp()
+        try:
+            cdp.call("Page.navigate", {"url": f"http://127.0.0.1:{self._app_port}/"})
+            cdp.eval_js(
+                """
+                (async () => {
+                  const dl = Date.now() + 4000;
+                  while (!document.getElementById('tab-btn-qwen') && Date.now() < dl) {
+                    await new Promise(r => setTimeout(r, 50));
+                  }
+                  const dlg = document.getElementById('setup-dialog');
+                  if (dlg && dlg.open) dlg.close();
+                })()
+                """
+            )
+            viewports = [
+                (
+                    1920,
+                    1080,
+                    [
+                        ("obsidian", "standard", True),
+                        ("graphite", "standard", False),
+                        ("daylight", "standard", True),
+                        ("paper", "standard", False),
+                        ("obsidian", "compact", False),
+                        ("daylight", "compact", False),
+                    ],
+                ),
+                (
+                    1366,
+                    768,
+                    [
+                        ("obsidian", "standard", False),
+                        ("obsidian", "compact", False),
+                        ("paper", "standard", False),
+                    ],
+                ),
+            ]
+            failures: list[str] = []
+            for vw, vh, combos in viewports:
+                cdp.call(
+                    "Emulation.setDeviceMetricsOverride",
+                    {"width": vw, "height": vh, "deviceScaleFactor": 1, "mobile": False},
+                )
+                res = cdp.eval_js(
+                    f"""
+                    (async () => {{
+                      const combos = {json.dumps(combos)};
+                      const tabs = ['qwen', 'library', 'studio', 'settings'];
+                      const sections = ['services', 'performance', 'models', 'storage', 'appearance', 'paths'];
+                      const waitFrames = () => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+                      const issues = [];
+
+                      const checkLayout = (label) => {{
+                        const sw = document.documentElement.scrollWidth;
+                        const iw = window.innerWidth;
+                        if (sw > iw + 1) {{
+                          issues.push(`${{label}}: horizontal overflow ${{sw}} > ${{iw}}`);
+                        }}
+                        const hdr = document.querySelector('.fs-header-stack, header, .fs-header');
+                        if (hdr) {{
+                          const hr = hdr.getBoundingClientRect();
+                          if (hr.height <= 0 || hr.right > iw + 1) {{
+                            issues.push(`${{label}}: header invalid rect h=${{hr.height}} right=${{hr.right}} iw=${{iw}}`);
+                          }}
+                        }}
+                      }};
+
+                      for (const [surface, header, deep] of combos) {{
+                        document.documentElement.dataset.surface = surface;
+                        document.documentElement.dataset.theme = (surface === 'daylight' || surface === 'paper') ? 'light' : 'dark';
+                        document.documentElement.dataset.header = header;
+                        await waitFrames();
+
+                        for (const tab of tabs) {{
+                          const btn = document.getElementById(`tab-btn-${{tab}}`);
+                          if (!btn) {{ issues.push(`missing tab btn ${{tab}}`); continue; }}
+                          btn.click();
+                          await waitFrames();
+                          const page = document.getElementById(`page-${{tab}}`);
+                          if (!page) {{ issues.push(`missing page ${{tab}}`); continue; }}
+                          const pr = page.getBoundingClientRect();
+                          if (pr.width <= 0 || pr.height <= 0) {{
+                            issues.push(`${{surface}}/${{header}}/${{tab}}: page not visible (${{pr.width}}x${{pr.height}})`);
+                          }}
+                          checkLayout(`${{surface}}/${{header}}/${{tab}}`);
+
+                          if (deep && tab === 'settings') {{
+                            for (const sec of sections) {{
+                              const sbtn = document.querySelector(`.settings-nav-btn[data-section="${{sec}}"]`);
+                              if (sbtn) {{
+                                sbtn.click();
+                                await waitFrames();
+                                checkLayout(`${{surface}}/${{header}}/settings/${{sec}}`);
+                              }}
+                            }}
+                          }}
+                        }}
+
+                        if (deep) {{
+                          const guideBtn = document.querySelector('[data-action="guide-open"]');
+                          const guideModal = document.getElementById('guide-modal');
+                          if (guideBtn && guideModal) {{
+                            guideBtn.click();
+                            await waitFrames();
+                            checkLayout(`${{surface}}/${{header}}/guide-modal`);
+                            const closeBtn = guideModal.querySelector('[data-action="guide-close"]');
+                            if (closeBtn) closeBtn.click();
+                            await waitFrames();
+                          }}
+                        }}
+                      }}
+
+                      // Queue drawer stress check with long unbroken error token
+                      const qToggle = document.querySelector('[data-action="queue-toggle"]');
+                      if (qToggle) {{
+                        qToggle.click();
+                        await waitFrames();
+                        checkLayout('queue-drawer-open');
+                        const errBanner = document.getElementById('qv3-last-error-banner');
+                        if (!errBanner || !errBanner.textContent.includes('ERR_UNBROKEN_')) {{
+                          issues.push('queue-drawer-open: #qv3-last-error-banner missing expected long error token');
+                        }} else {{
+                          const br = errBanner.getBoundingClientRect();
+                          if (br.right > window.innerWidth + 1) {{
+                            issues.push(`queue-drawer-open: #qv3-last-error-banner overflows viewport (right=${{br.right}} > iw=${{window.innerWidth}})`);
+                          }}
+                        }}
+                        qToggle.click();
+                        await waitFrames();
+                      }}
+
+                      return issues;
+                    }})()
+                    """
+                )
+                for item in res or []:
+                    failures.append(f"{vw}x{vh} {item}")
+
+            cdp.drain_events(0.25)
+            self.assertEqual(failures, [], f"UI layout matrix issues:\n" + "\n".join(failures))
+            self.assertEqual(cdp.exceptions, [], f"JS exceptions: {cdp.exceptions}")
+            self.assertEqual(cdp.console_errors, [], f"Console errors: {cdp.console_errors}")
+            self.assertEqual(cdp.http_errors, [], f"HTTP >=400 responses: {cdp.http_errors}")
+            self.assertEqual(cdp.failed_loads, [], f"Failed resource loads: {cdp.failed_loads}")
+        finally:
+            try:
+                cdp.call("Emulation.clearDeviceMetricsOverride")
+            except Exception:
+                pass
 
 
 if __name__ == "__main__":

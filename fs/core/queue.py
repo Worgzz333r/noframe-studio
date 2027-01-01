@@ -251,7 +251,8 @@ class JobQueue:
         ws_factory: WsFactoryFn | None = None,
         poll_interval: float = 1.0,
     ) -> None:
-        self._jobs_file = Path(jobs_file) if jobs_file else (config.ROOT_DIR / "fs_jobs.json")
+        env_jobs = os.environ.get("FS_JOBS_FILE", "").strip()
+        self._jobs_file = Path(jobs_file) if jobs_file else (Path(env_jobs) if env_jobs else (config.ROOT_DIR / "fs_jobs.json"))
         self._fixed_staging_root: Path | None = Path(staging_root) if staging_root else None
         self._emitter: EmitterFn | None = emitter
         self._uses_default_ws = ws_factory is None

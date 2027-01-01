@@ -72,8 +72,8 @@ Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\INSTALL.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\CHANGELOG.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
-Source: "..\fs\*"; DestDir: "{app}\fs"; Excludes: "__pycache__,*.pyc"; Flags: ignoreversion recursesubdirs createallsubdirs
-Source: "..\frontend\*"; DestDir: "{app}\frontend"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\fs\*"; DestDir: "{app}\fs"; Excludes: "__pycache__,*.pyc,routes_dev.py"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\frontend\*"; DestDir: "{app}\frontend"; Excludes: "dev_panel.js"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#UvExePath}"; DestDir: "{app}\tools"; DestName: "uv.exe"; Flags: ignoreversion
 
 [Icons]

@@ -49,7 +49,7 @@ class TestReleaseReadiness(unittest.TestCase):
         self.assertEqual(decode_errors, [], f"UTF-8 decode errors: {decode_errors}")
 
     def test_launchers_are_pure_ascii(self) -> None:
-        for rel in ("setup.bat", "update.bat", "start_studio.bat", "noframe_studio.vbs"):
+        for rel in ("setup.bat", "update.bat", "start_studio.bat", "start_dev.bat", "noframe_studio.vbs"):
             raw = (ROOT_DIR / rel).read_bytes()
             bad = [(idx, b) for idx, b in enumerate(raw) if b > 127]
             self.assertEqual(bad, [], f"Non-ASCII byte(s) in {rel}: {bad[:5]}")
@@ -398,6 +398,114 @@ console.log(JSON.stringify({ enCount: enKeys.size, missingUsedEn }));
             self.assertIn("C:\\Users\\<USER>\\AppData", masked)
             self.assertIn("C:\\\\Users\\\\<USER>\\\\ComfyUI", masked)
             self.assertIn("D:/Users/<USER>/docs/file.txt", masked)
+
+    def test_frontend_api_routes_and_local_assets_integrity(self) -> None:
+        def _flatten_paths(routes, prefix: str = "") -> list[str]:
+            out: list[str] = []
+            for r in routes:
+                orig = getattr(r, "original_router", None)
+                if orig is not None and hasattr(orig, "routes"):
+                    ctx = getattr(r, "include_context", None)
+                    sub_prefix = prefix + (getattr(ctx, "prefix", "") or "")
+                    out.extend(_flatten_paths(orig.routes, sub_prefix))
+                elif getattr(r, "path", None):
+                    out.append(prefix + r.path)
+            return out
+
+        def _compile_route(route_path: str) -> re.Pattern[str]:
+            parts = re.split(r"(\{[^}]+\})", route_path)
+            rx = "".join("[^/]+" if p.startswith("{") else re.escape(p) for p in parts)
+            return re.compile(rf"^{rx}$")
+
+        prod_regexes = [_compile_route(p) for p in _flatten_paths(app_mod.app.routes)]
+        dev_paths: list[str] = []
+        try:
+            from fs.api import routes_dev
+
+            dev_paths = _flatten_paths(routes_dev.router.routes)
+        except ImportError:
+            pass
+        dev_regexes = [_compile_route(p) for p in dev_paths]
+
+        call_rx = re.compile(
+            r"""\b(?:apiFetch|fetch|EventSource)\s*\(\s*(?P<q>['"`])(?P<url>/(?:api|media)/[^'"`]*)(?P=q)(?P<tail>\s*\+)?"""
+        )
+        fe_dir = ROOT_DIR / "frontend"
+        mismatches: list[str] = []
+        for js_p in sorted((fe_dir / "js").glob("*.js")):
+            txt = js_p.read_text(encoding="utf-8")
+            allowed_rxs = (prod_regexes + dev_regexes) if js_p.name == "dev_panel.js" else prod_regexes
+            for m in call_rx.finditer(txt):
+                raw_url = m.group("url")
+                if m.group("tail") and raw_url.endswith("/"):
+                    raw_url += "X"
+                clean = raw_url.split("?", 1)[0].split("#", 1)[0]
+                clean = re.sub(r"\$\{[^}]+\}", "X", clean)
+                if clean.endswith("/") and len(clean) > 1:
+                    clean = clean.rstrip("/")
+                candidates = [clean]
+                if clean == "/api/env/install/X":
+                    candidates = ["/api/env/install/comfy", "/api/env/install/llm"]
+                if not all(any(rx.match(c) for rx in allowed_rxs) for c in candidates):
+                    line_no = txt[: m.start()].count("\n") + 1
+                    mismatches.append(f"{js_p.name}:{line_no} -> {clean} (raw: {m.group('url')})")
+        self.assertEqual(mismatches, [], f"Frontend API calls missing matching FastAPI routes: {mismatches}")
+
+        # Verify local static asset references exist on disk
+        missing_assets: list[str] = []
+
+        def _check_asset(source_label: str, base_dir: Path, raw_ref: str) -> None:
+            ref = raw_ref.strip()
+            if not ref or "${" in ref or ref.startswith(("data:", "#", "http://", "https://", "blob:")):
+                return
+            ref = ref.split("?", 1)[0].split("#", 1)[0]
+            if ref == "/favicon.ico":
+                target = fe_dir / "assets" / "favicon.png"
+            elif ref.startswith(("/assets/", "/css/", "/js/")):
+                target = fe_dir / ref.lstrip("/")
+            elif ref.startswith(("assets/", "../assets/", "css/", "js/")):
+                target = (base_dir / ref).resolve()
+            else:
+                return
+            if not target.is_file():
+                missing_assets.append(f"{source_label}: {raw_ref} -> {target}")
+
+        index_html = (fe_dir / "index.html").read_text(encoding="utf-8")
+        for m in re.finditer(r'(?:src|href)=["\']([^"\']+)["\']', index_html, re.I):
+            _check_asset("index.html", fe_dir, m.group(1))
+        startup_html_p = ROOT_DIR / "startup.html"
+        if startup_html_p.is_file():
+            startup_html = startup_html_p.read_text(encoding="utf-8")
+            for m in re.finditer(r'(?:src|href)=["\']([^"\']+)["\']', startup_html, re.I):
+                _check_asset("startup.html", fe_dir, m.group(1))
+        for css_p in sorted((fe_dir / "css").glob("*.css")):
+            css_txt = css_p.read_text(encoding="utf-8")
+            for m in re.finditer(r'url\(\s*["\']?([^"\')]+)["\']?\s*\)', css_txt, re.I):
+                _check_asset(css_p.name, css_p.parent, m.group(1))
+        self.assertEqual(missing_assets, [], f"Missing local static assets: {missing_assets}")
+
+    def test_dev_tools_disabled_by_default_and_excluded_from_installer(self) -> None:
+        from fastapi.testclient import TestClient
+
+        dev_routes = [
+            getattr(r, "path", "")
+            for r in app_mod.app.routes
+            if str(getattr(r, "path", "")).startswith("/api/dev")
+        ]
+        self.assertEqual(dev_routes, [], f"Dev routes must not be mounted by default: {dev_routes}")
+
+        port = os.environ.get("FS_PORT", "7870").strip() or "7870"
+        client = TestClient(app_mod.app, base_url=f"http://127.0.0.1:{port}")
+        r_health = client.get("/api/health")
+        self.assertEqual(r_health.status_code, 200)
+        self.assertFalse(bool(r_health.json().get("dev_tools")))
+
+        r_dev = client.get("/api/dev/status")
+        self.assertEqual(r_dev.status_code, 404)
+
+        iss_txt = (ROOT_DIR / "installer" / "NoFrameStudio.iss").read_text(encoding="utf-8")
+        self.assertIsNotNone(re.search(r"Excludes:[^\r\n]*routes_dev\.py", iss_txt))
+        self.assertIsNotNone(re.search(r"Excludes:[^\r\n]*dev_panel\.js", iss_txt))
 
 
 if __name__ == "__main__":

@@ -139,3 +139,10 @@ jobs:
           FS_NO_POPUP: "1"
           PYTHONUTF8: "1"
         run: python -m unittest tests.test_launcher
+
+      - name: Run installer E2E smoke test
+        shell: pwsh
+        env:
+          FS_NO_POPUP: "1"
+          PYTHONUTF8: "1"
+        run: python tests/verify_installer_e2e.py

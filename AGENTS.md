@@ -28,10 +28,10 @@
 | `fs/core/sliders.py` | CRUD `sliders.json` (словникова адресація `{id: val}`, `RLock` + атомарний запис) |
 | `fs/prompts/*.txt` | Системні промпти Qwen3-VL 4B (`qwen_pill_complete_prompt.txt`, `qwen_slider_complete_prompt.txt`) |
 | `fs/api/app.py` | FastAPI app, Host/Origin CSRF middleware, `POST /api/internal/shutdown`, thread-safe `broadcast_event()` (`call_soon_threadsafe`), SSE `/api/events`, легкий `lifespan` (<50 мс) |
-| `fs/api/routes_*.py` | `routes_edit.py`, `routes_env.py`, `routes_library.py`, `routes_models.py`, `routes_studio.py`, `routes_system.py` |
+| `fs/api/routes_*.py` | `routes_edit.py`, `routes_env.py`, `routes_library.py`, `routes_models.py`, `routes_studio.py`, `routes_system.py` (+ dev-only `routes_dev.py`, монтується тільки при `FS_DEV_TOOLS=1`, виключено з інсталятора) |
 | `frontend/index.html` | Чиста розмітка 4 вкладок + модалки + Queue Pill/Drawer (0 inline `onclick`, 0 зовнішніх CDN) |
 | `frontend/css/*.css` | `tokens.css`, `components.css`, `canvas.css`, `pages.css`, `fonts.css`, `tailwind.min.css` |
-| `frontend/js/*.js` | Нативні ES-модулі: `main.js`, `state.js`, `api.js`, `dom.js`, `i18n.js`, `theme.js`, `aspect.js`, `prompt.js`, `setup.js`, `canvas.js`, `wand_algo.js`, `wand_worker.js`, `edit.js`, `queue.js`, `library.js`, `viewer.js`, `studio.js`, `settings.js` |
+| `frontend/js/*.js` | Нативні ES-модулі: `main.js`, `state.js`, `api.js`, `dom.js`, `i18n.js`, `theme.js`, `aspect.js`, `prompt.js`, `setup.js`, `canvas.js`, `wand_algo.js`, `wand_worker.js`, `edit.js`, `queue.js`, `library.js`, `viewer.js`, `studio.js`, `settings.js` (+ dev-only `dev_panel.js`, виключено з інсталятора; запуск через `start_dev.bat`) |
 
 ---
 
@@ -123,6 +123,15 @@ Get-ChildItem frontend/js/*.js, frontend/js/locales/*.js | ForEach-Object { node
 .venv\Scripts\python.exe -m pip_audit -r requirements.txt --ignore-vuln CVE-2026-137940
 ```
 > Примітка: зняти тимчасовий `--ignore-vuln CVE-2026-137940` тут, у `.github/workflows/ci.yml` та `.github/workflows/release.yml`, щойно на PyPI вийде `pillow>=13.1.0`.
+
+Перед релізом / тегом (вручну або через `start_dev.bat` → `DEV` → `Run GPU Smoke`):
+```powershell
+# Ізольований прогін реального ComfyUI + Qwen3-VL + SAM 2.1 (не чіпає history/ та fs_jobs.json)
+.venv\Scripts\python.exe -X utf8 tests/smoke_live_gpu.py
+
+# Автоматичний E2E тест інсталятора (запускається в CI; локально потребує dist/NoFrameStudio-Setup-*.exe)
+.venv\Scripts\python.exe tests/verify_installer_e2e.py
+```
 
 ---
 
