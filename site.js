@@ -57,20 +57,20 @@ if (surfaceSwitch) {
 applySurface(htmlEl.dataset.surface || 'graphite');
 
 const heroScenes = {
-  cabin: {
+  cliff: {
     model: 'Qwen Image 2.1',
-    task: { en: 'Season & Lighting Edit', uk: 'Зміна сезону та світла' },
+    task: { en: 'Sunset & Atmosphere Edit', uk: 'Захід сонця та атмосфера' },
     desc: {
-      en: 'A snowy blue-hour A-frame cabin transforms into a bright midsummer afternoon with slate roof tiles and emerald water.',
-      uk: 'Засніжений зимовий A-frame будинок стає яскравим літнім днем із темною шиферною покрівлею та смарагдовим озером.'
+      en: 'A misty overcast brutalist pavilion on basalt cliffs transforms into a fiery golden sunset with warm architectural interior lighting.',
+      uk: 'Похмурий бруталістичний павільйон на базальтовій скелі перетворюється на вогняний золотий захід сонця з теплим світлом усередині.'
     }
   },
-  portrait: {
+  bust: {
     model: 'Qwen Image 2.1 · SAM 2.1',
-    task: { en: 'Masked Clothing Edit', uk: 'Маскована заміна одягу' },
+    task: { en: 'Masked Material Swap', uk: 'Маскована заміна матеріалу' },
     desc: {
-      en: 'A masked Qwen 2.1 edit replaces the sand-beige trench coat with a forest emerald suede jacket while keeping the face, hair, t-shirt, and gallery background intact.',
-      uk: 'Масковане редагування Qwen 2.1 замінює бежеве пальто на смарагдову замшеву куртку зі збереженням обличчя, волосся, футболки та фону.'
+      en: 'A masked Qwen 2.1 edit turns the white marble bust into luminous translucent emerald-and-amber blown glass while keeping the concrete plinth and wall untouched.',
+      uk: 'Масковане редагування Qwen 2.1 перетворює білий мармуровий бюст на прозоре смарагдово-бурштинове скло зі збереженням постаменту та стіни.'
     }
   },
   room: {
@@ -162,8 +162,8 @@ examples.addEventListener('click', async event => {
   if (!button) return;
   const name = button.dataset.scene;
   requestedScene = name;
-  const origSrc = assetBase + 'assets/showcase/hero-' + name + '-orig.webp?v=7';
-  const editSrc = assetBase + 'assets/showcase/hero-' + name + '-edit.webp?v=7';
+  const origSrc = assetBase + 'assets/showcase/hero-' + name + '-orig.webp?v=8';
+  const editSrc = assetBase + 'assets/showcase/hero-' + name + '-edit.webp?v=8';
   const origImg = new Image();
   const editImg = new Image();
   origImg.src = origSrc;
@@ -179,7 +179,7 @@ examples.addEventListener('click', async event => {
   beforeImg.src = origSrc;
   afterImg.src = editSrc;
   for (const item of examples.children) item.setAttribute('aria-pressed', String(item === button));
-  rangeInput.value = name === 'cabin' ? rangeInput.defaultValue : 50;
+  rangeInput.value = name === 'cliff' ? rangeInput.defaultValue : 50;
   updateSplit();
   updateDemoCaption();
 });
@@ -218,7 +218,7 @@ choices.addEventListener('click', event => {
   const button = event.target.closest('button[data-screen]');
   if (!button) return;
   for (const item of choices.children) item.setAttribute('aria-pressed', String(item === button));
-  screenshot.src = assetBase + 'assets/' + button.dataset.screen + '.webp?v=7';
+  screenshot.src = assetBase + 'assets/' + button.dataset.screen + '.webp?v=8';
   screenshot.alt = 'NoFrame Studio — ' + button.querySelector('strong').textContent;
   updateWorkspaceCaption();
 });
@@ -240,11 +240,11 @@ const artworks = [
     prompt: "Atmospheric twilight street photograph of a quiet Kyoto-inspired coffee shop storefront with a clean illuminated wooden sign reading 'NOFRAME COFFEE', warm interior glow reflecting on rain-slicked cobblestones, moody cinematic color grading."
   },
   {
-    en: 'Coastal portrait', uk: 'Портрет на узбережжі',
+    en: 'Obsidian monolith', uk: 'Обсидіановий моноліт',
     model: 'Qwen Image 2.1 Uncensored', modelShort: 'Qwen 2.1',
-    size: '896×1184', aspect: '3:4', steps: 25, cfg: 1.0, denoise: 1.0, seed: 410301,
-    image: 'showcase/gal-qwen-portrait',
-    prompt: 'Close-up editorial portrait of an adult woman with freckles and windblown dark hair wearing a textured charcoal wool coat on a misty coastal cliff, soft overcast daylight, 85mm lens, shallow depth of field, natural skin texture, fine 35mm film grain.'
+    size: '896×1184', aspect: '3:4', steps: 25, cfg: 1.0, denoise: 1.0, seed: 410801,
+    image: 'showcase/gal-qwen-monolith',
+    prompt: 'Minimalist sci-fi editorial photograph of a towering matte-black obsidian monolith rising from a mirror-still shallow volcanic salt flat at blue hour twilight, a razor-thin vertical seam of warm amber light glowing along its edge, low mist drifting across the reflection, monumental scale, clean medium-format digital photography.'
   },
   {
     en: 'Desert observatory', uk: 'Обсерваторія в пустелі',
@@ -261,18 +261,18 @@ const artworks = [
     prompt: 'Studio product photograph of a sleek matte-black mechanical chronograph watch resting on dark volcanic rock with water droplets, sharp metallic reflections, dramatic low-key lighting.'
   },
   {
-    en: 'Summer cabin edit', uk: 'Літній будинок біля озера',
+    en: 'Cliffside sunset', uk: 'Павільйон на скелі',
     model: 'Qwen Image 2.1 Uncensored', modelShort: 'Qwen 2.1',
-    size: '1156×868', aspect: '4:3', steps: 25, cfg: 1.0, denoise: 1.0, seed: 410105,
-    image: 'showcase/hero-cabin-edit', source: 'showcase/hero-cabin-orig',
-    prompt: 'Change the season from winter to bright midsummer. Remove all snow from the cabin roof, mountains, trees, and shoreline completely. Replace the snow on the roof with bare dark slate tiles, turn the snowy trees into sunlit green pines, cover the rocky shore with lush green grass, and turn the frozen water into clear emerald lake water reflecting warm golden sunlight and a blue sky. Keep the exact A-frame cabin architecture, windows, glowing interior lights, mountains, and camera angle.'
+    size: '1176×888', aspect: '4:3', steps: 25, cfg: 1.0, denoise: 1.0, seed: 410702,
+    image: 'showcase/hero-cliff-edit', source: 'showcase/hero-cliff-orig',
+    prompt: 'Transform the cool overcast morning into a dramatic fiery golden sunset. Paint the sky with rich amber, deep orange, and violet clouds, cast warm golden sunset light across the basalt cliffs and shimmering ocean surface, and illuminate the pavilion interior with warm architectural amber lighting. Keep the exact brutalist concrete pavilion architecture, cliff silhouette, horizon, and camera angle unchanged.'
   },
   {
-    en: 'Autumn red fox', uk: 'Лисиця в осінньому лісі',
+    en: 'Molten basalt coast', uk: 'Лава в океані',
     model: 'FLUX.2 Klein 4B NVFP4', modelShort: 'FLUX.2 Klein',
-    size: '896×1184', aspect: '3:4', steps: 4, cfg: 1.0, denoise: 1.0, seed: 520301,
-    image: 'showcase/gal-flux-fox',
-    prompt: 'Intimate wildlife photograph of a red fox resting on a mossy autumn forest floor with fallen golden birch leaves, soft dappled morning light, sharp amber eyes and detailed fur, 200mm telephoto lens.'
+    size: '896×1184', aspect: '3:4', steps: 4, cfg: 1.0, denoise: 1.0, seed: 520801,
+    image: 'showcase/gal-flux-lava',
+    prompt: 'Dramatic twilight photograph of glowing molten orange lava cascading over fractured wet black basalt cliffs into dark ocean waves, towering clouds of luminous steam backlit by crimson embers under a deep indigo twilight sky, sharp editorial nature photography.'
   },
   {
     en: 'Basalt sea stacks', uk: 'Базальтові скелі',
@@ -296,11 +296,11 @@ const artworks = [
     prompt: 'Underwater macro photograph of two luminous golden jellyfish drifting in deep midnight-blue ocean water, delicate glowing tentacles, subtle caustic light rays from above.'
   },
   {
-    en: 'Emerald suede jacket', uk: 'Смарагдова замшева куртка',
+    en: 'Emerald glass bust', uk: 'Смарагдова скульптура',
     model: 'Qwen Image 2.1 Uncensored · SAM 2.1', modelShort: 'Qwen 2.1',
-    size: '1184×896', aspect: '4:3', steps: 25, cfg: 1.0, denoise: 1.0, seed: 410601,
-    image: 'showcase/hero-portrait-edit', source: 'showcase/hero-portrait-orig',
-    prompt: 'Replace the beige wool trench coat with a deep forest emerald suede moto jacket with subtle silver zippers and natural creases. Keep the exact face, skin, hair, white t-shirt, pose, lighting, and softly blurred gallery background completely unchanged.'
+    size: '1184×896', aspect: '4:3', steps: 25, cfg: 1.0, denoise: 1.0, seed: 410751,
+    image: 'showcase/hero-bust-edit', source: 'showcase/hero-bust-orig',
+    prompt: 'Transform the white marble bust sculpture into luminous translucent deep emerald-green and warm amber blown glass with internal light refraction, polished glassy highlights, and sculpted translucent depth. Keep the exact silhouette, facial proportions, dark concrete plinth, shadows, and matte charcoal gallery wall completely unchanged.'
   },
   {
     en: 'Ceramic espresso', uk: 'Керамічний еспресо',
