@@ -26,10 +26,40 @@ const assetBase = htmlEl.dataset.assetBase || '';
 const defaultLang = htmlEl.dataset.defaultLang || 'en';
 let currentLang = defaultLang === 'uk' ? 'uk' : 'en';
 
+const ASSET_VER = '10';
 const SURFACE_KEY = 'nf-site-surface';
+let currentSurface = htmlEl.dataset.surface === 'paper' ? 'paper' : 'graphite';
+let requestedScreenToken = 0;
+
+function screenUrl(screenKey, surface = currentSurface) {
+  const suffix = surface === 'paper' ? '-paper' : '';
+  return assetBase + 'assets/' + screenKey + suffix + '.webp?v=' + ASSET_VER;
+}
+
+async function swapScreenshot(screenKey, altText) {
+  const token = ++requestedScreenToken;
+  const nextSrc = screenUrl(screenKey);
+  if (screenshot.getAttribute('src') === nextSrc) {
+    if (altText) screenshot.alt = altText;
+    return;
+  }
+  const preloader = new Image();
+  preloader.src = nextSrc;
+  try {
+    await preloader.decode();
+  } catch { /* fallback to direct assignment */ }
+  if (token !== requestedScreenToken) return;
+  screenshot.classList.add('is-swapping');
+  await new Promise(resolve => setTimeout(resolve, 110));
+  if (token !== requestedScreenToken) return;
+  screenshot.src = nextSrc;
+  if (altText) screenshot.alt = altText;
+  screenshot.classList.remove('is-swapping');
+}
 
 function applySurface(surface) {
   const s = surface === 'paper' ? 'paper' : 'graphite';
+  currentSurface = s;
   htmlEl.dataset.surface = s;
   htmlEl.dataset.theme = s === 'paper' ? 'light' : 'dark';
   if (themeMeta) {
@@ -39,6 +69,10 @@ function applySurface(surface) {
     surfaceSwitch.querySelectorAll('button[data-surface]').forEach(btn => {
       btn.setAttribute('aria-pressed', String(btn.dataset.surface === s));
     });
+  }
+  const activeScreenBtn = document.querySelector('.choices [aria-pressed="true"]');
+  if (activeScreenBtn && activeScreenBtn.dataset.screen) {
+    swapScreenshot(activeScreenBtn.dataset.screen);
   }
   try {
     localStorage.setItem(SURFACE_KEY, s);
@@ -162,8 +196,8 @@ examples.addEventListener('click', async event => {
   if (!button) return;
   const name = button.dataset.scene;
   requestedScene = name;
-  const origSrc = assetBase + 'assets/showcase/hero-' + name + '-orig.webp?v=9';
-  const editSrc = assetBase + 'assets/showcase/hero-' + name + '-edit.webp?v=9';
+  const origSrc = assetBase + 'assets/showcase/hero-' + name + '-orig.webp?v=' + ASSET_VER;
+  const editSrc = assetBase + 'assets/showcase/hero-' + name + '-edit.webp?v=' + ASSET_VER;
   const origImg = new Image();
   const editImg = new Image();
   origImg.src = origSrc;
@@ -176,8 +210,12 @@ examples.addEventListener('click', async event => {
     return;
   }
   if (requestedScene !== name) return;
+  comparison.classList.add('is-swapping');
+  await new Promise(resolve => setTimeout(resolve, 90));
+  if (requestedScene !== name) return;
   beforeImg.src = origSrc;
   afterImg.src = editSrc;
+  comparison.classList.remove('is-swapping');
   for (const item of examples.children) item.setAttribute('aria-pressed', String(item === button));
   rangeInput.value = name === 'cliff' ? rangeInput.defaultValue : 50;
   updateSplit();
@@ -204,7 +242,7 @@ const workspaceMeta = {
   'screen-library': { en: 'Library tab · Zen 44/56 · 1920×1080', uk: 'Вкладка Library · Zen 44/56 · 1920×1080' },
   'screen-models': { en: 'Settings → Models & Downloads · 1920×1080', uk: 'Settings → Models & Downloads · 1920×1080' },
   'screen-studio': { en: 'Prompt Studio · Experimental · 1920×1080', uk: 'Prompt Studio · Експериментально · 1920×1080' },
-  'screen-settings': { en: 'Settings → Performance · 1920×1080', uk: 'Settings → Performance · 1920×1080' }
+  'screen-settings': { en: 'Settings → Appearance & Themes · 1920×1080', uk: 'Settings → Зовнішній вигляд і теми · 1920×1080' }
 };
 
 function updateWorkspaceCaption() {
@@ -218,8 +256,7 @@ choices.addEventListener('click', event => {
   const button = event.target.closest('button[data-screen]');
   if (!button) return;
   for (const item of choices.children) item.setAttribute('aria-pressed', String(item === button));
-  screenshot.src = assetBase + 'assets/' + button.dataset.screen + '.webp?v=9';
-  screenshot.alt = 'NoFrame Studio — ' + button.querySelector('strong').textContent;
+  swapScreenshot(button.dataset.screen, 'NoFrame Studio — ' + button.querySelector('strong').textContent);
   updateWorkspaceCaption();
 });
 
@@ -344,7 +381,7 @@ function renderGallery() {
     button.setAttribute('aria-haspopup', 'dialog');
     const image = new Image();
     image.loading = 'lazy';
-    image.src = assetBase + 'assets/' + item.image + '.webp?v=9';
+    image.src = assetBase + 'assets/' + item.image + '.webp?v=' + ASSET_VER;
     image.alt = item[currentLang];
     const badge = document.createElement('span');
     badge.className = 'card-model';
@@ -365,7 +402,7 @@ function setVersion(index) {
   const item = visibleArt[current];
   selectOption(versions, index);
   const srcKey = (index || !item.source) ? item.image : item.source;
-  artImage.src = assetBase + 'assets/' + srcKey + '.webp?v=9';
+  artImage.src = assetBase + 'assets/' + srcKey + '.webp?v=' + ASSET_VER;
   artImage.alt = item[currentLang] + (item.source ? ' · ' + versions.children[index].textContent : '');
 }
 
@@ -593,3 +630,22 @@ for (const dialog of document.querySelectorAll('dialog')) {
 
 changeLanguage(currentLang);
 updateSplit();
+
+// Subtle one-time scroll reveal for below-the-fold sections
+if (
+  'IntersectionObserver' in window &&
+  !window.matchMedia('(prefers-reduced-motion: reduce)').matches
+) {
+  const revealObserver = new IntersectionObserver((entries, obs) => {
+    for (const entry of entries) {
+      if (!entry.isIntersecting) continue;
+      entry.target.classList.add('is-visible');
+      obs.unobserve(entry.target);
+    }
+  }, { rootMargin: '0px 0px -8% 0px', threshold: 0.08 });
+
+  document.querySelectorAll('main > section:not(.hero)').forEach(sec => {
+    sec.classList.add('reveal');
+    revealObserver.observe(sec);
+  });
+}

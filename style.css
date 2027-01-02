@@ -608,6 +608,10 @@ p {
   height: 100%;
   object-fit: cover;
   object-position: center;
+  transition: opacity 0.2s ease;
+}
+.comparison.is-swapping img {
+  opacity: 0.22;
 }
 #before {
   clip-path: inset(0 calc(100% - var(--split)) 0 0);
@@ -752,6 +756,7 @@ p {
   border: 1px solid var(--fs-line);
   background: var(--fs-card-2);
   color: var(--fs-mid);
+  transition: border-color 0.2s ease, background-color 0.2s ease, transform 0.2s ease;
 }
 .choices button:hover {
   background: var(--fs-hover);
@@ -823,6 +828,10 @@ p {
   aspect-ratio: 16 / 9;
   object-fit: cover;
   object-position: top center;
+  transition: opacity 0.2s ease;
+}
+.screen img.is-swapping {
+  opacity: 0.14;
 }
 .screen-zoom {
   position: absolute;
@@ -997,6 +1006,12 @@ p {
   position: relative;
   overflow: hidden;
   border-radius: var(--fs-r-inner);
+  transition: transform 0.22s ease, border-color 0.2s ease, box-shadow 0.22s ease;
+}
+.grid button:hover {
+  transform: translateY(-2px);
+  box-shadow: var(--fs-shadow-card);
+}
   background: var(--fs-well);
   border: 1px solid var(--fs-line);
   aspect-ratio: 1;
@@ -1374,8 +1389,18 @@ dialog img { max-height: 92dvh; }
   .choices [aria-pressed="true"] p, details[open] p, dialog[open], nav.open {
     animation: reveal 0.2s ease-out;
   }
+  .reveal {
+    opacity: 0;
+    transform: translateY(12px);
+    transition: opacity 0.42s cubic-bezier(0.22, 1, 0.36, 1), transform 0.42s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .reveal.is-visible {
+    opacity: 1;
+    transform: none;
+  }
 }
 @media (prefers-reduced-motion: reduce) {
   :root { scroll-behavior: auto; }
+  .reveal { opacity: 1 !important; transform: none !important; }
   *, *::before, *::after { transition: none !important; animation: none !important; }
 }
