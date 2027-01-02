@@ -26,7 +26,7 @@ const assetBase = htmlEl.dataset.assetBase || '';
 const defaultLang = htmlEl.dataset.defaultLang || 'en';
 let currentLang = defaultLang === 'uk' ? 'uk' : 'en';
 
-const ASSET_VER = '14';
+const ASSET_VER = '15';
 const SURFACE_KEY = 'nf-site-surface';
 let currentSurface = htmlEl.dataset.surface === 'paper' ? 'paper' : 'graphite';
 let requestedScreenToken = 0;
@@ -293,9 +293,9 @@ const artworks = [
   {
     en: 'NOFRAME 02 poster', uk: 'Постер NOFRAME 02',
     model: 'Z-Image-Turbo INT8', modelShort: 'Z-Image-Turbo',
-    size: '768×1376', aspect: '9:16', steps: 8, cfg: 1.0, denoise: 1.0, seed: 630401,
+    size: '768×1376', aspect: '9:16', steps: 8, cfg: 1.0, denoise: 1.0, seed: 630501,
     image: 'showcase/gal-zimg-poster',
-    prompt: "Minimalist Swiss-Japanese graphic design exhibition poster on textured warm ivory paper, bold architectural charcoal and olive geometric arches framing a luminous amber sun, clean crisp Swiss sans-serif typography at the top reading 'NOFRAME' and '02' in the corner, gallery print aesthetic, sharp vector-like edges, flat editorial lighting."
+    prompt: "Cinematic modern exhibition poster design in deep midnight indigo and warm molten amber. Centerpiece is a luminous glowing amber light portal framing a translucent frosted glass monolith in soft atmospheric mist. Bold clean Swiss sans-serif typography at the top reading 'NOFRAME' and crisp '02' in the top right corner, subtle fine print grain, dramatic volumetric light, gallery graphic design aesthetic."
   },
   {
     en: 'Cliffside sunset', uk: 'Павільйон на скелі',
@@ -312,11 +312,11 @@ const artworks = [
     prompt: 'Transform the white marble bust sculpture into luminous translucent deep emerald-green and warm amber blown glass with internal light refraction, polished glassy highlights, and sculpted translucent depth. Keep the exact silhouette, facial proportions, dark concrete plinth, shadows, and matte charcoal gallery wall completely unchanged.'
   },
   {
-    en: 'Dewdrop orchid', uk: 'Орхідея в росі',
+    en: 'Luminous glass lotus', uk: 'Сяючий лотос',
     model: 'FLUX.2 Klein 4B NVFP4', modelShort: 'FLUX.2 Klein',
-    size: '1024×1024', aspect: '1:1', steps: 4, cfg: 1.0, denoise: 1.0, seed: 520401,
-    image: 'showcase/gal-flux-orchid',
-    prompt: 'Fine art botanical macro photograph of translucent amber and white orchid petals covered in tiny morning dew droplets against a deep charcoal studio backdrop, delicate rim lighting.'
+    size: '1024×1024', aspect: '1:1', steps: 4, cfg: 1.0, denoise: 1.0, seed: 520981,
+    image: 'showcase/gal-flux-lotus',
+    prompt: 'Fine art editorial photograph of a single complete blooming translucent lotus flower floating on mirror-still black water, viewed from a clear three-quarter overhead angle showing every delicate glass-like petal, glowing softly from within with warm golden amber bioluminescence, crisp water ripples and dark reflections, dramatic moody studio lighting.'
   },
   {
     en: 'Golden jellyfish', uk: 'Золоті медузи',
@@ -340,11 +340,11 @@ const artworks = [
     prompt: 'Wide cinematic landscape photograph of basalt sea stacks rising from misty North Atlantic waves at sunrise, pale peach and slate-blue sky, wet black volcanic sand foreground, dramatic natural light, medium format film.'
   },
   {
-    en: 'Ceramic espresso', uk: 'Керамічний еспресо',
+    en: 'Amber crystal glass', uk: 'Кришталь і бурштин',
     model: 'Qwen Image 2.1 Uncensored', modelShort: 'Qwen 2.1',
-    size: '1024×1024', aspect: '1:1', steps: 25, cfg: 1.0, denoise: 1.0, seed: 410501,
-    image: 'showcase/gal-qwen-ceramic',
-    prompt: 'Minimalist studio macro photograph of a handcrafted matte ceramic espresso cup with gentle rising steam on a dark travertine stone block, single warm directional side light, soft shadows, rich tactile glaze texture.'
+    size: '1024×1024', aspect: '1:1', steps: 25, cfg: 1.0, denoise: 1.0, seed: 410951,
+    image: 'showcase/gal-qwen-crystal',
+    prompt: 'Ultra-sharp luxury studio product macro photograph of a heavy faceted crystal rocks glass holding glowing amber whiskey and a single clear hand-carved ice cube on wet matte black volcanic slate, intense prismatic golden caustic light rays refracting across the dark stone surface, crisp condensation droplets, clean medium-format digital optics.'
   },
   {
     en: 'Japandi room redesign', uk: 'Редизайн у стилі Japandi',
