@@ -119,7 +119,7 @@ def assemble_prompt(
     has_pills = any(str(t or "").strip() for t in (pill_texts or []))
     has_sliders = bool(sl_mod.active_sliders(slider_defs, slider_vals))
     if not clean_base and (has_pills or has_sliders) and has_image:
-        clean_base = "Keep the person's facial identity, pose, lighting, and background unchanged"
+        clean_base = "Keep all other unmentioned details of the original image unchanged"
     out = apply_pills(clean_base, pill_texts)
     out = apply_sliders(out, slider_defs, slider_vals)
     return out
@@ -212,6 +212,18 @@ def ensure_sidecar(auto_start: bool = False) -> None:
             except Exception:
                 pass
         raise RuntimeError("llama-server did not start within 2 minutes")
+
+
+def _extract_choice_finish_reason(out: Any) -> str:
+    if not isinstance(out, dict):
+        return ""
+    choices = out.get("choices")
+    if not isinstance(choices, list) or not choices:
+        return ""
+    first = choices[0]
+    if not isinstance(first, dict):
+        return ""
+    return str(first.get("finish_reason") or "").strip().lower()
 
 
 def _extract_choice_content(out: Any) -> str:
@@ -547,11 +559,11 @@ _TEXT_INTENT_RE = re.compile(
     re.IGNORECASE,
 )
 _LIGHTING_INTENT_RE = re.compile(
-    r'\b(?:relight\w*|lighting|light\s+source|backlight\w*|rim\s+light|sunlight|sunset|sunrise|golden\s+hour|moonlight|neon|nighttime|night\s+time|daylight|cast\s+shadow\w*|освітл\w*|світл\w*|неон\w*|захід\s+сонц\w*|тінь|тіней|тіні)\b',
+    r'\b(?:relight\w*|lighting|light\s+source|backlight\w*|rim\s+light|sunlight|sunset|sunrise|golden\s+hour|moonlight|neon|nighttime|night\s+time|daylight|cast\s+shadow\w*|освітл\w*|(?!світлофор\w*)світл(?:о|а|у|ом|і|ов\w*)|неон\w*|захід\s+сонц\w*|тінь|тіней|тіні)\b',
     re.IGNORECASE,
 )
 _BG_INTENT_RE = re.compile(
-    r'\b(?:background|backdrop|scenery|location|environment|bokeh|blur\s+(?:the\s+)?(?:bg|background)|задн[іь]\w*\s+план\w*|фон\w*|локаці\w*|розмий\w*\s+фон\w*)\b',
+    r'\b(?:background|backdrop|scenery|location|environment|bokeh|blur\s+(?:the\s+)?(?:bg|background)|задн[іь]\w*\s+план\w*|фон(?:у|ом|і|ах|ами|ів)?|локаці\w*|розмий\w*\s+фон\w*)\b',
     re.IGNORECASE,
 )
 _CLOTHING_WORDS_RE = re.compile(
@@ -837,10 +849,15 @@ def _parse_enhancer_json(raw_text: str) -> tuple[str, str]:
         try:
             parsed = json.loads(text)
             if isinstance(parsed, dict):
-                val = str(parsed.get("prompt") or parsed.get("rewritten_prompt") or "").strip()
-                obs = str(parsed.get("observed") or "").strip()
+                raw_val = parsed.get("prompt")
+                if not isinstance(raw_val, str) or not raw_val.strip():
+                    raw_val = parsed.get("rewritten_prompt")
+                raw_obs = parsed.get("observed")
+                val = raw_val.strip() if isinstance(raw_val, str) else ""
+                obs = raw_obs.strip() if isinstance(raw_obs, str) else ""
                 if val:
                     return val, obs
+                return "", obs
         except ValueError:
             obs = _extract_json_str_field(text, r'"observed"\s*:\s*"((?:\\.|[^"\\])*)"')
             val = _extract_json_str_field(
@@ -942,7 +959,8 @@ def _post_llm_json(
 _QUOTED = re.compile(r"""«([^»]+)»|„([^“”]+)[“”]|“([^”]+)”|"([^"]+)"|(?<!\w)'(.+?)'(?!\w)|‘(.+?)’(?!\w)""")
 _INSCRIPTION = re.compile(
     r"\b(?:text|inscription|caption|label|lettering|signs?|signage|reads?|say[s]?|write|print|spell|"
-    r"напис\w*|текст\w*|надпис\w*|напиш\w*|вивіск\w*|друкуй\w*|"
+    r"logo|poster|banner|headline|watermark|subtitle|"
+    r"напис\w*|текст\w*|надпис\w*|напиш\w*|вивіск\w*|друкуй\w*|логотип\w*|постер\w*|банер\w*|заголов\w*|водян\w*\s+знак\w*|субтитр\w*|"
     r"napis\w*|tekst\w*|szyld\w*|etykiet\w*|wydrukuj\w*|"
     r"aufschrift\w*|inschrift\w*|beschrift\w*|schreib\w*|druck\w*|schild\w*|"
     r"escrib\w*|inscripci[oó]n\w*|texto\w*|letrero\w*|r[oó]tulo\w*|imprim\w*)\b",
@@ -998,22 +1016,75 @@ _TRANSFER = re.compile(
 )
 
 
-def _attribute_sources(text: str) -> dict[str, set[str]]:
-    pairs = {}
+_CLAUSE_SPLIT_RE = re.compile(
+    r"[.!?\n;,]|\b(?:but|however|except|instead|rather|але|проте|крім|однак|натомість)\b"
+    r"|\b(?:and|і|й|та)\s+(?=(?:use|apply|take|transfer|copy|add|keep|preserve|make|give|bring|borrow|"
+    r"використ\w*|застосу\w*|візьм\w*|перенес\w*|скопію\w*|дода\w*|залиш\w*|збереж\w*)\b)",
+    re.I,
+)
+_NEGATION_RE = re.compile(
+    r"\b(?:do\s+not|don['’]t|never|avoid|without|no|not|не|без|уникай\w*|ні)\b",
+    re.I,
+)
+_ATTR_KEYWORDS: dict[str, tuple[str, ...]] = {
+    "color": ("color", "colour", "palette", "hue", "tone", "колір", "кольор", "kolor", "farbe"),
+    "shape": ("shape", "silhouette", "form", "geometry", "форм", "kształt"),
+    "texture": ("texture", "surface", "grain", "pattern", "текстур", "tekstur", "textur"),
+    "fabric": ("fabric", "material", "cloth", "textile", "тканин", "tkanin", "stoff", "tela", "tejido"),
+}
+
+
+def _norm_attr_name(attribute: str) -> str:
+    if attribute.startswith(("форм", "shape", "kształt", "form")):
+        return "shape"
+    if attribute.startswith(("fabric", "тканин", "tkanin", "stoff", "tela", "tejido")):
+        return "fabric"
+    if attribute.startswith(("текстур", "texture", "tekstur", "textur")):
+        return "texture"
+    return "color"
+
+
+def _split_attribute_sources(text: str) -> tuple[dict[str, set[str]], dict[str, set[str]]]:
+    positive: dict[str, set[str]] = {}
+    negated: dict[str, set[str]] = {}
     lower = text.lower()
-    matches = _TRANSFER.findall(lower)
-    matches.extend((attr, number) for number, attr in _SOURCE_FIRST.findall(lower))
-    for attribute, number in matches:
-        if attribute.startswith(("форм", "shape", "kształt", "form")):
-            name = "shape"
-        elif attribute.startswith(("fabric", "тканин", "tkanin", "stoff", "tela", "tejido")):
-            name = "fabric"
-        elif attribute.startswith(("текстур", "texture", "tekstur", "textur")):
-            name = "texture"
+    raw_matches: list[tuple[int, str, str]] = []
+    for m in _TRANSFER.finditer(lower):
+        raw_matches.append((m.start(), m.group(1), m.group(2)))
+    for m in _SOURCE_FIRST.finditer(lower):
+        raw_matches.append((m.start(), m.group(2), m.group(1)))
+    for start_pos, attribute, number in raw_matches:
+        prefix = lower[:start_pos]
+        split_pos = 0
+        for sm in _CLAUSE_SPLIT_RE.finditer(prefix):
+            split_pos = sm.end()
+        clause = prefix[split_pos:]
+        name = _norm_attr_name(attribute)
+        if _NEGATION_RE.search(clause):
+            negated.setdefault(name, set()).add(number)
         else:
-            name = "color"
-        pairs.setdefault(name, set()).add(number)
-    return pairs
+            positive.setdefault(name, set()).add(number)
+    return positive, negated
+
+
+def _attribute_sources(text: str) -> dict[str, set[str]]:
+    positive, _negated = _split_attribute_sources(text)
+    return positive
+
+
+def _positive_sources(text: str) -> set[str]:
+    """Return Image N references that appear in non-negated clauses."""
+    out: set[str] = set()
+    lower = text.lower()
+    for m in _SOURCE.finditer(text):
+        prefix = lower[:m.start()]
+        split_pos = 0
+        for sm in _CLAUSE_SPLIT_RE.finditer(prefix):
+            split_pos = sm.end()
+        clause = prefix[split_pos:]
+        if not _NEGATION_RE.search(clause):
+            out.add(m.group(1))
+    return out
 
 
 _UNITS = {"мм": "mm", "см": "cm", "км": "km", "м": "m", "кг": "kg"}
@@ -1071,8 +1142,9 @@ def enhance_prompt(
     mode: str = "balanced",
     infer_breast_size: bool = True,
     cancel_event: threading.Event | None = None,
-    meta_out: dict[str, str] | None = None,
+    meta_out: dict[str, Any] | None = None,
     family: str | None = None,
+    is_local_crop: bool = False,
 ) -> str:
     """Expand short user edit instruction into a detailed photographic prompt using Qwen3-VL 4B."""
     instr = (prompt or "").strip()
@@ -1194,6 +1266,11 @@ def enhance_prompt(
     )
     if keep_style:
         hint += "\nPreserve the source photo's lighting, colors, and photographic look."
+    if is_local_crop:
+        hint += (
+            "\nNote: generation runs on a tight crop around the masked region — "
+            "describe the target change locally rather than by full-frame edge positions."
+        )
 
     # Translate units only in prose. A printed "3 см" must keep its alphabet.
     details = []
@@ -1207,8 +1284,8 @@ def enhance_prompt(
     instruction_prose = " ".join(prose_parts)
     measures = list(dict.fromkeys(_parse_measure(m) for m in _MEASURE.finditer(instruction_prose)))
     details = list(dict.fromkeys(details))
-    sources = set(_SOURCE.findall(instruction_prose))
-    transfers = _attribute_sources(instruction_prose)
+    sources = _positive_sources(instruction_prose)
+    transfers, neg_transfers = _split_attribute_sources(instruction_prose)
     if transfers:
         hint += "\nUse these exact phrases once each in a single concise transfer instruction: " + ", ".join(
             f"{name} from Image {n}" for name, numbers in transfers.items() for n in sorted(numbers)
@@ -1224,6 +1301,10 @@ def enhance_prompt(
             "\nName only the requested attributes as the edit targets, not the whole object. "
             "Keep all unrequested attributes of Image 1 unchanged, and do not mention "
             "unrequested colors or accessories from the reference."
+        )
+    if neg_transfers:
+        hint += "\nDo NOT transfer these forbidden attributes: " + ", ".join(
+            f"{name} from Image {n}" for name, numbers in neg_transfers.items() for n in sorted(numbers)
         )
     if sources:
         req_refs = ", ".join(f"Image {n}" for n in sorted(sources))
@@ -1251,6 +1332,7 @@ def enhance_prompt(
     text = ""
     refused = False
     saw_cjk = False
+    saw_truncated = False
     missing = []
     did_mtmd_shrink = False
     for attempt in range(2):
@@ -1269,6 +1351,9 @@ def enhance_prompt(
             err_low = str(exc).lower()
             if image_paths and not did_mtmd_shrink and any(tok in err_low for tok in ("mtmd", "memory slot", "decode image", "context")):
                 did_mtmd_shrink = True
+                print("[ENHANCER] MTMD/context error — retrying with downscaled 448px VL image (no mask crop)", flush=True)
+                if meta_out is not None:
+                    meta_out["degraded_vision"] = True
                 smaller_content = _build_image_content(max_side=448, quality=80, include_mask_crop=False)
                 hint_block = body["messages"][-1]["content"][-1]
                 body["messages"][-1]["content"] = smaller_content + [hint_block]
@@ -1280,6 +1365,15 @@ def enhance_prompt(
                 )
             else:
                 raise
+        finish_reason = _extract_choice_finish_reason(out)
+        if finish_reason == "length":
+            saw_truncated = True
+            body["messages"][-1]["content"][-1]["text"] = (
+                hint
+                + "\nYour previous response was cut off by the token limit. "
+                "Return a shorter, complete JSON object in 1-2 concise sentences."
+            )
+            continue
         candidate, observed = _parse_enhancer_json(_extract_choice_content(out))
         if is_llm_refusal(candidate):
             refused = True
@@ -1287,12 +1381,39 @@ def enhance_prompt(
         if not candidate:
             continue
         missing = _missing_details(candidate, details, sources, measures)
-        if transfers:
-            actual = _attribute_sources(candidate)
+        if transfers or neg_transfers:
+            actual_pos, _actual_neg = _split_attribute_sources(candidate)
+            cand_low = candidate.lower()
+            all_transfer_srcs = {n for nums in transfers.values() for n in nums}
+            multi_bound = len(transfers) >= 2 and len(all_transfer_srcs) >= 2
+            cand_clauses = (
+                re.split(r"[.!?\n;,]|\b(?:and|but|while|whereas|with|та|і|але)\b", cand_low, flags=re.I)
+                if multi_bound
+                else []
+            )
             for attribute, expected in transfers.items():
-                # Only reject explicit contradictions. Free prose can express the same link.
-                if actual.get(attribute, set()) - expected:
+                # Reject explicit source contradictions and responses that drop the attribute entirely
+                actual_for_attr = actual_pos.get(attribute, set())
+                wrong_src = actual_for_attr - expected
+                kws = _ATTR_KEYWORDS.get(attribute, (attribute,))
+                attr_mentioned = any(kw in cand_low for kw in kws)
+                binding_ok = True
+                if multi_bound and not (actual_for_attr and actual_for_attr <= expected):
+                    conflicting_srcs = all_transfer_srcs - expected
+                    binding_ok = False
+                    for cl in cand_clauses:
+                        if not any(kw in cl for kw in kws):
+                            continue
+                        cl_srcs = set(_SOURCE.findall(cl))
+                        if (cl_srcs & expected) and not (cl_srcs & conflicting_srcs):
+                            binding_ok = True
+                            break
+                if wrong_src or not attr_mentioned or not binding_ok:
                     missing.extend(f"{attribute} from Image {n}" for n in sorted(expected))
+            for attribute, forbidden in neg_transfers.items():
+                leaked = actual_pos.get(attribute, set()) & forbidden
+                if leaked:
+                    missing.extend(f"do not use {attribute} from Image {n}" for n in sorted(leaked))
         if missing:
             body["messages"][-1]["content"][-1]["text"] = (
                 hint
@@ -1313,6 +1434,10 @@ def enhance_prompt(
             if meta_out is not None and observed:
                 meta_out["observed"] = observed
             break
+    if not text and saw_truncated and not missing:
+        raise RuntimeError(
+            "LLM enhancer output was truncated by the token limit — simplify the instruction or enter Final Prompt manually."
+        )
     if not text and missing:
         raise RuntimeError(
             "Enhance lost required details: " + ", ".join(missing)

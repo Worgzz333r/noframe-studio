@@ -564,6 +564,8 @@ function bindDelegatedActions() {
       case 'mc-wand-mode':
       case 'mc-wand-op':
       case 'mc-wand-level':
+      case 'mc-wand-edge':
+      case 'mc-wand-edge-reset':
       case 'mc-wand-apply':
       case 'mc-wand-cancel':
       case 'mc-grow':

@@ -19,7 +19,7 @@ from typing import Any, Literal
 from fastapi import APIRouter, File, Form, Request, UploadFile
 from fastapi.responses import JSONResponse, Response
 from PIL import Image, ImageOps, UnidentifiedImageError
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from fs.core import comfy, config, enhancer, models_manager, pipeline, queue as queue_core, sam_wand
 
@@ -232,6 +232,33 @@ async def _read_upload_bytes(up: UploadFile | None, slot: str) -> bytes | None:
     return await asyncio.to_thread(_validate_and_normalize_image_bytes, data, slot)
 
 
+def _validate_upload_mask_and_model(
+    p: dict[str, Any],
+    file_bytes: dict[str, bytes | None],
+    *,
+    check_model_gguf: bool = False,
+) -> None:
+    req_model_m = str(p.get("model") or "").strip()
+    eff_unet_m = config.comfy_unet() if (not req_model_m or req_model_m.lower() == "uc_int8") else req_model_m
+    if check_model_gguf and eff_unet_m.lower().endswith(".gguf"):
+        raise ValueError(
+            f"Unsupported GGUF diffusion model '{eff_unet_m}': "
+            "NoFrame Studio currently loads .safetensors/.ckpt checkpoints via UNETLoader."
+        )
+    if file_bytes.get("image") and file_bytes.get("mask"):
+        fam_m = models_manager.resolve_model_family(eff_unet_m)
+        if "edit" in (fam_m.get("roles") or []):
+            try:
+                active_px = pipeline.count_active_mask_pixels(file_bytes["mask"])
+            except (ValueError, OSError, UnidentifiedImageError, _PILImage.DecompressionBombError) as exc:
+                raise ValueError(f"Invalid mask image: {exc}") from exc
+            if 0 < active_px < pipeline.MASK_MIN_PIXELS:
+                raise ValueError(
+                    f"Mask is too small ({active_px} px; minimum is {pipeline.MASK_MIN_PIXELS} px). "
+                    "Paint a slightly larger area or clear the mask for full-frame edit."
+                )
+
+
 def _run_enhance_sync(
     p: dict[str, Any],
     file_bytes: dict[str, bytes | None],
@@ -391,6 +418,8 @@ async def post_enhance(
             "ref2": await _read_upload_bytes(ref2, "ref2"),
             "ref3": await _read_upload_bytes(ref3, "ref3"),
         }
+
+        await asyncio.to_thread(_validate_upload_mask_and_model, p, file_bytes, check_model_gguf=False)
         task = asyncio.create_task(asyncio.to_thread(_run_enhance_sync, p, file_bytes, cancel_event))
         try:
             while not task.done():
@@ -476,6 +505,8 @@ async def post_generate(
             "ref2": await _read_upload_bytes(ref2, "ref2"),
             "ref3": await _read_upload_bytes(ref3, "ref3"),
         }
+
+        await asyncio.to_thread(_validate_upload_mask_and_model, p, file_bytes, check_model_gguf=True)
 
         batch_id = f"b_{uuid.uuid4().hex[:8]}" if batch_count > 1 else ""
         batch: list[dict[str, Any]] = []
@@ -619,6 +650,8 @@ class WandSegmentBody(BaseModel):
     level: Literal["auto", "s", "m", "l"] = "auto"
     x: float | None = None
     y: float | None = None
+    clean: bool = True
+    expand_px: int = Field(default=0, ge=-12, le=12)
 
 
 @router.get("/api/wand/status")
@@ -689,6 +722,8 @@ async def post_wand_segment(body: WandSegmentBody):
             pts,
             box_tuple,
             body.level,
+            body.clean,
+            body.expand_px,
         )
     except KeyError:
         return JSONResponse({"error": "not_encoded"}, status_code=404)

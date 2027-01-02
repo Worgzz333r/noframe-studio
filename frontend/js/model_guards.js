@@ -5,7 +5,7 @@
  * Extracted out of edit.js to respect modular boundaries and allow direct Node unit tests.
  */
 
-const TURBO_LORA_RE = /(?:^|[\s._/-])(turbo|lightning|lcm|hyper|4step|8step|step8|step4)(?:$|[\s._/-])/i;
+const TURBO_LORA_RE = /(?:^|[\s._/-])(turbo|lightning|8step|step8)(?:$|[\s._/-])/i;
 
 export function isTurboLoraName(loraName) {
   const s = String(loraName || '').trim();
@@ -54,6 +54,9 @@ export function evaluateGenerationAdvisories({
   width = 1024,
   height = 1024,
   lora = '',
+  loraStrength = 0.7,
+  denoise = 1.0,
+  hasImage = false,
   hasActiveUcSliders = false,
 } = {}) {
   const items = [];
@@ -115,7 +118,21 @@ export function evaluateGenerationAdvisories({
     }
   } else if (fam === 'qwen21') {
     if (turboLora) {
-      if (st !== 8) {
+      if (Number(loraStrength) <= 0) {
+        items.push({
+          code: 'qwen_turbo_zero_strength',
+          severity: 'warn',
+          text: 'Turbo LoRA strength is 0 — official 8-step ManualSigmas is bypassed (using standard KSampler).',
+          action: { label: 'Set strength 1.0', patch: { lora_strength: 1.0 } },
+        });
+      } else if (hasImage && Number(denoise) < 1.0 - 1e-6) {
+        items.push({
+          code: 'qwen_turbo_denoise',
+          severity: 'warn',
+          text: 'Turbo LoRA 8-step ManualSigmas only activates at denoise 1.0 — partial denoise falls back to KSampler/simple.',
+          action: { label: 'Set denoise 1.0', patch: { denoise: 1.0 } },
+        });
+      } else if (st !== 8) {
         items.push({
           code: 'qwen_turbo_steps',
           severity: 'warn',
@@ -129,6 +146,14 @@ export function evaluateGenerationAdvisories({
           text: 'Turbo LoRA active: using official 8-step ManualSigmas schedule.',
         });
       }
+    }
+    if (!turboLora && hasImage && Number(denoise) < 0.95 - 1e-6) {
+      items.push({
+        code: 'qwen_edit_partial_denoise',
+        severity: 'warn',
+        text: `Denoise ${Number(denoise).toFixed(2)} on Qwen Edit can leave partial/blotchy edits — recommended denoise 1.0.`,
+        action: { label: 'Set denoise 1.0', patch: { denoise: 1.0 } },
+      });
     }
     if (mp > 1.55) {
       items.push({

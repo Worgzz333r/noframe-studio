@@ -307,6 +307,8 @@ def _validate_comfy_model_file(raw: str, field: str) -> str:
         stem = seg.split(".", 1)[0].upper()
         if stem in _WIN_RESERVED_NAMES:
             raise ValueError(f"{field} uses a reserved Windows device name: {stem}")
+    if field == "comfy_unet" and cleaned.lower().endswith(".gguf"):
+        raise ValueError("comfy_unet does not support .gguf files yet (use .safetensors or .ckpt)")
     return cleaned
 
 

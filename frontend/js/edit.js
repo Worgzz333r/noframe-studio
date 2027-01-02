@@ -1349,6 +1349,9 @@ function syncModelGuardrailsUI() {
     width: lastPreviewRenderDims.w,
     height: lastPreviewRenderDims.h,
     lora: currentSettings.lora,
+    loraStrength: currentSettings.lora_strength,
+    denoise: currentSettings.denoise,
+    hasImage: Boolean(getCanvasState().hasImage || refs.ref2.blob || refs.ref3.blob),
     hasActiveUcSliders: hasActiveUcSliders(),
   });
   if (!advisories.length) {
@@ -1362,7 +1365,7 @@ function syncModelGuardrailsUI() {
       let btnHtml = '';
       if (item.action?.patch) {
         const attrs = Object.entries(item.action.patch)
-          .map(([k, v]) => `data-patch-${esc(k)}="${esc(String(v))}"`)
+          .map(([k, v]) => `data-patch-${esc(k.replace(/_/g, '-'))}="${esc(String(v))}"`)
           .join(' ');
         btnHtml = `<button type="button" class="fs-guardrail-fix" data-action="edit-apply-guardrail" ${attrs}>${esc(item.action.label)}</button>`;
       }
@@ -2393,6 +2396,10 @@ export async function triggerEnhance() {
     syncEnhanceButtonState();
     return;
   }
+  if (activeModelSupportsEdit() && getCanvasState().maskTooSmall) {
+    showToast('Mask is too small (<100 px) — paint a larger area or clear the mask before enhancing.', 'err', 3800);
+    return;
+  }
 
   enhancePreparing = true;
   const enhBtn = document.getElementById('btn-enhance');
@@ -2577,6 +2584,10 @@ export async function triggerGenerate() {
     scheduleSettingsSave();
   }
   const isT2iOnly = !activeModelSupportsEdit();
+  if (!isT2iOnly && getCanvasState().maskTooSmall) {
+    showToast('Mask is too small (<100 px) — paint a larger area or clear the mask before generating.', 'err', 3800);
+    return;
+  }
   const snapshotParams = {
     prompt: promptText,
     final_prompt: finalText,
@@ -3144,6 +3155,20 @@ export async function handleEditAction(action, el, ev) {
           changed = true;
         }
       }
+      if (el?.dataset?.patchDenoise !== undefined) {
+        const v = Number(el.dataset.patchDenoise);
+        if (Number.isFinite(v)) {
+          currentSettings.denoise = v;
+          changed = true;
+        }
+      }
+      if (el?.dataset?.patchLoraStrength !== undefined) {
+        const v = Number(el.dataset.patchLoraStrength);
+        if (Number.isFinite(v)) {
+          currentSettings.lora_strength = v;
+          changed = true;
+        }
+      }
       if (changed) {
         syncSettingsToDOM();
         scheduleSettingsSave();
@@ -3534,7 +3559,7 @@ function bindStaticInputs() {
       const vEl = document.getElementById(valId);
       if (vEl) vEl.textContent = fmt(currentSettings[key]);
       if (key === 'cfg') syncCfgHint(currentSettings[key]);
-      if (key === 'cfg' || key === 'steps') syncModelGuardrailsUI();
+      if (key === 'cfg' || key === 'steps' || key === 'denoise' || key === 'lora_strength') syncModelGuardrailsUI();
       updateAccordionSummaries();
       scheduleSettingsSave();
     });

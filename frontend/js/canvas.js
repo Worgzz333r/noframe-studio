@@ -1340,9 +1340,27 @@ let wandIdleResolvers = [];
 let wandBusyTimer = 0;
 const wandInFlightMeta = new Map();
 
+const SAM_EDGE_STORAGE_KEY = 'fs_sam_edge_px';
+const SAM_EDGE_DEFAULT = 2;
+const SAM_EDGE_MIN = -4;
+const SAM_EDGE_MAX = 8;
+
+function loadSamEdgePx() {
+  try {
+    const raw = localStorage.getItem(SAM_EDGE_STORAGE_KEY);
+    if (raw === null || raw === '') return SAM_EDGE_DEFAULT;
+    const n = Number.parseInt(raw, 10);
+    if (!Number.isFinite(n)) return SAM_EDGE_DEFAULT;
+    return Math.max(SAM_EDGE_MIN, Math.min(SAM_EDGE_MAX, n));
+  } catch {
+    return SAM_EDGE_DEFAULT;
+  }
+}
+
 let samAvailable = null; // null = unknown, true = ready on backend, false = fallback to local worker
 let wandMode = 'sam'; // 'sam' | 'color'
 let wandSubtractPref = false;
+let samEdgePx = loadSamEdgePx();
 let samEncoding = false;
 let samEncodedKey = '';
 let samEncodePromise = null;
@@ -1376,12 +1394,18 @@ function isSamActiveMode() {
 function updateWandToolbar() {
   if (!els) return;
   const isWand = S.tool === 'wand';
+  const isLasso = S.tool === 'lasso';
   const samActive = isSamActiveMode();
-  els.toolVsep?.classList.toggle('hidden', isWand && samActive);
-  els.sizeWrap?.classList.toggle('hidden', isWand);
-  els.samWrap?.classList.toggle('hidden', !(isWand && samActive && S.hasImg));
-  els.tolWrap?.classList.toggle('hidden', !isWand || samActive);
-  els.wandModeGroupTop?.classList.toggle('hidden', !(isWand && !samActive && samAvailable === true));
+  const showSam = isWand && samActive && S.hasImg;
+  const showTol = isWand && !samActive;
+  const showSize = !isWand && !isLasso;
+  const showLasso = isLasso;
+  els.toolVsep?.classList.toggle('hidden', !(showSize || showTol || showSam || showLasso));
+  els.sizeWrap?.classList.toggle('hidden', !showSize);
+  els.lassoHint?.classList.toggle('hidden', !showLasso);
+  els.samWrap?.classList.toggle('hidden', !showSam);
+  els.tolWrap?.classList.toggle('hidden', !showTol);
+  els.wandModeGroupTop?.classList.toggle('hidden', !(showTol && samAvailable === true));
 
   const activeMode = samActive ? 'sam' : 'color';
   if (Array.isArray(els.wandModeBtns)) {
@@ -1406,6 +1430,17 @@ function updateWandToolbar() {
       );
     });
   }
+  if (els.wandEdgeVal) {
+    els.wandEdgeVal.textContent = samEdgePx > 0 ? `+${samEdgePx}px` : `${samEdgePx}px`;
+    els.wandEdgeVal.classList.toggle('on', samEdgePx > 0);
+    els.wandEdgeVal.classList.toggle('op-sub', samEdgePx < 0);
+  }
+  if (els.wandEdgeDec) {
+    els.wandEdgeDec.disabled = samEdgePx <= SAM_EDGE_MIN;
+  }
+  if (els.wandEdgeInc) {
+    els.wandEdgeInc.disabled = samEdgePx >= SAM_EDGE_MAX;
+  }
   if (els.wandApplyBtn) {
     const ready = Boolean(samSession.active && samSession.preview);
     els.wandApplyBtn.disabled = !ready;
@@ -1413,6 +1448,22 @@ function updateWandToolbar() {
   }
   if (els.wandCancelBtn) {
     els.wandCancelBtn.disabled = !samSession.active;
+  }
+}
+
+function setSamEdgePx(nextPx) {
+  const n = Number(nextPx);
+  const clamped = Number.isFinite(n) ? Math.max(SAM_EDGE_MIN, Math.min(SAM_EDGE_MAX, Math.round(n))) : SAM_EDGE_DEFAULT;
+  if (clamped === samEdgePx) return;
+  samEdgePx = clamped;
+  try {
+    localStorage.setItem(SAM_EDGE_STORAGE_KEY, String(samEdgePx));
+  } catch {
+    /* ignore storage errors */
+  }
+  updateWandToolbar();
+  if (samSession.active && (samSession.points.length || samSession.box)) {
+    runSamSegment();
   }
 }
 
@@ -1904,6 +1955,7 @@ function runSamSegment() {
         points: samSession.points.map((pt) => ({ x: pt.x, y: pt.y, label: pt.label })),
         box: samSession.box,
         level: samSession.level,
+        expand_px: samEdgePx,
       };
 
       let res = await fetch('/api/wand/segment', {
@@ -2802,6 +2854,8 @@ export function getCanvasState() {
   return {
     hasImage: S.hasImg,
     hasMask: S.hasMask,
+    maskPixels: S.maskPixels,
+    maskTooSmall: Boolean(S.hasImg && !S.hasMask && S.maskPixels > 0),
     w: S.w,
     h: S.h,
     tool: S.tool,
@@ -2924,6 +2978,14 @@ export async function handleCanvasAction(action, el) {
       }
       return;
     }
+    case 'mc-wand-edge': {
+      const delta = Number(el?.dataset?.delta || 0);
+      if (delta) setSamEdgePx(samEdgePx + delta);
+      return;
+    }
+    case 'mc-wand-edge-reset':
+      setSamEdgePx(samEdgePx === 0 ? SAM_EDGE_DEFAULT : 0);
+      return;
     case 'mc-wand-apply':
       if (samSegmentPromise) await waitForPendingMaskWork();
       commitSamSession();
@@ -3744,6 +3806,7 @@ export function initCanvas({ autoRestore = true } = {}) {
     sizeWrap: document.getElementById('mc-size-wrap'),
     sizeSlider: document.getElementById('mc-size-slider'),
     sizeVal: document.getElementById('brush-size-val'),
+    lassoHint: document.getElementById('mc-lasso-hint'),
     tolWrap: document.getElementById('mc-tol-wrap'),
     tolSlider: document.getElementById('mc-tol-slider'),
     tolVal: document.getElementById('wand-tol-val'),
@@ -3754,6 +3817,9 @@ export function initCanvas({ autoRestore = true } = {}) {
     wandApplyBtn: document.getElementById('mc-wand-apply'),
     wandCancelBtn: document.getElementById('mc-wand-cancel'),
     wandLevelBtns: Array.from(root.querySelectorAll('[data-action="mc-wand-level"]')),
+    wandEdgeDec: document.getElementById('mc-wand-edge-dec'),
+    wandEdgeVal: document.getElementById('mc-wand-edge-val'),
+    wandEdgeInc: document.getElementById('mc-wand-edge-inc'),
     zoomVal: document.getElementById('canvas-zoom-val'),
     dimsBadge: document.getElementById('mc-dims-badge'),
     statusDot: document.getElementById('mask-status-dot'),
@@ -3770,7 +3836,7 @@ export function initCanvas({ autoRestore = true } = {}) {
   mctx = mask.getContext('2d');
   lctx = lasso.getContext('2d');
 
-  setSize(64);
+  setSize(24);
   setTolerance(32);
   setTool('brush');
   probeSamAvailability();

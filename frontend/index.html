@@ -295,7 +295,7 @@
         </div>
 
         <div class="mc" id="mc-root">
-          <!-- Unified Top Toolbar Strip -->
+          <!-- Unified Single-Row Top Options Bar -->
           <div class="mc-topbar">
             <div class="mc-group">
               <button type="button" class="mc-t" id="tool-open" data-action="mc-open" title="Open image" aria-label="Open image">
@@ -304,7 +304,66 @@
               <button type="button" class="mc-t" id="tool-paste" data-action="mc-paste" title="Paste image from clipboard (Ctrl+V)" aria-label="Paste image">
                 <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24"><rect width="8" height="4" x="8" y="2" rx="1" ry="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/></svg>
               </button>
+              <span class="mc-vsep" id="mc-tool-vsep"></span>
+            </div>
+
+            <div class="mc-ctx" id="mc-ctx">
+              <div class="mc-size-inline" id="mc-size-wrap" title="Brush size ([ / ])">
+                <span class="text-[10px] font-mono text-[var(--fs-mut)] uppercase">Size</span>
+                <input id="mc-size-slider" class="mc-size" type="range" min="4" max="256" step="1" value="24" aria-label="Brush size">
+                <span class="font-mono text-[11px] text-[var(--fs-acc)] w-6 text-right" id="brush-size-val">24</span>
+              </div>
+              <span class="mc-lasso-hint hidden font-mono text-[11px] text-[var(--fs-mut)] truncate" id="mc-lasso-hint">Freehand contour · Alt+drag erases</span>
+              <div class="mc-size-inline hidden" id="mc-tol-wrap" title="Magic Wand color tolerance ([ / ])">
+                <div class="mc-seg-group hidden" id="mc-wand-mode-group-top" role="group" aria-label="Magic Wand mode" title="Magic Wand mode: AI (SAM 2.1) or Color flood-fill">
+                  <button type="button" class="mc-seg-btn" data-action="mc-wand-mode" data-mode="sam" aria-pressed="false" title="Switch to AI Smart Wand (SAM 2.1)">AI</button>
+                  <button type="button" class="mc-seg-btn on" data-action="mc-wand-mode" data-mode="color" aria-pressed="true" title="Color Magic Wand (flood-fill by color tolerance)">Color</button>
+                </div>
+                <span class="text-[10px] font-mono text-[var(--fs-mut)] uppercase">Tol</span>
+                <input id="mc-tol-slider" class="mc-size" type="range" min="1" max="128" step="1" value="32" aria-label="Magic Wand tolerance">
+                <span class="font-mono text-[11px] text-[var(--fs-acc)] w-6 text-right" id="wand-tol-val">32</span>
+              </div>
+              <div class="mc-sam-wrap hidden" id="mc-sam-wrap" aria-label="Smart Wand options">
+                <div class="mc-seg-group" id="mc-wand-mode-group" role="group" aria-label="Magic Wand mode" title="Magic Wand mode: AI (SAM 2.1) or Color flood-fill">
+                  <button type="button" class="mc-seg-btn on" data-action="mc-wand-mode" data-mode="sam" aria-pressed="true" title="AI Smart Wand (SAM 2.1 object segmentation)">AI</button>
+                  <button type="button" class="mc-seg-btn" data-action="mc-wand-mode" data-mode="color" aria-pressed="false" title="Color Magic Wand (flood-fill by color tolerance)">Color</button>
+                </div>
+                <span class="mc-vsep"></span>
+                <button type="button" class="mc-seg-btn mc-sam-op" id="mc-wand-op-btn" data-action="mc-wand-op" title="Mask action: Add to red mask / Subtract from red mask">Add</button>
+                <span class="mc-vsep"></span>
+                <div class="mc-seg-group mc-sam-scale" title="SAM mask scale ([ / ])">
+                  <button type="button" class="mc-seg-btn on" data-action="mc-wand-level" data-level="auto">Auto</button>
+                  <button type="button" class="mc-seg-btn" data-action="mc-wand-level" data-level="s">S</button>
+                  <button type="button" class="mc-seg-btn" data-action="mc-wand-level" data-level="m">M</button>
+                  <button type="button" class="mc-seg-btn" data-action="mc-wand-level" data-level="l">L</button>
+                </div>
+                <span class="mc-vsep"></span>
+                <div class="mc-seg-group" id="mc-wand-edge-group" role="group" aria-label="SAM mask edge expand or shrink" title="SAM mask edge (−4 to +8 px). Click value to toggle 0 / +2 px">
+                  <button type="button" class="mc-seg-btn" id="mc-wand-edge-dec" data-action="mc-wand-edge" data-delta="-1" aria-label="Shrink SAM edge by 1 pixel" title="Shrink SAM edge (−1 px)">−</button>
+                  <button type="button" class="mc-seg-btn mc-edge-val on" id="mc-wand-edge-val" data-action="mc-wand-edge-reset" title="SAM edge offset (click to toggle 0 / +2 px)">+2px</button>
+                  <button type="button" class="mc-seg-btn" id="mc-wand-edge-inc" data-action="mc-wand-edge" data-delta="1" aria-label="Expand SAM edge by 1 pixel" title="Expand SAM edge (+1 px)">+</button>
+                </div>
+                <div class="mc-sam-actions">
+                  <button type="button" class="mc-seg-btn" id="mc-wand-apply" data-action="mc-wand-apply" title="Apply preview to mask (Enter)" disabled><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12l5 5l10 -10"/></svg><span>Apply</span></button>
+                  <button type="button" class="mc-seg-btn" id="mc-wand-cancel" data-action="mc-wand-cancel" title="Discard preview (Esc)" aria-label="Discard preview" disabled><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6l-12 12"/><path d="M6 6l12 12"/></svg></button>
+                </div>
+              </div>
+            </div>
+
+            <div class="mc-group">
               <span class="mc-vsep"></span>
+              <button type="button" class="mc-t" id="mc-btn-undo" data-action="mc-undo" title="Undo (Ctrl+Z)" aria-label="Undo" disabled>
+                <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5a5.5 5.5 0 0 1-5.5 5.5H11"/></svg>
+              </button>
+              <button type="button" class="mc-t" id="mc-btn-redo" data-action="mc-redo" title="Redo (Ctrl+Y)" aria-label="Redo" disabled>
+                <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path d="m15 14 5-5-5-5"/><path d="M20 9H9.5A5.5 5.5 0 0 0 4 14.5A5.5 5.5 0 0 0 9.5 20H13"/></svg>
+              </button>
+            </div>
+          </div>
+
+          <!-- Canvas Body: Slim Left Icon Rail + Unobstructed Stage -->
+          <div class="mc-body" id="mc-body">
+            <div class="mc-rail" id="mc-rail" aria-label="Mask tools">
               <button type="button" class="mc-t on" id="tool-brush" data-action="mc-tool" data-tool="brush" title="Brush (B)" aria-label="Brush tool">
                 <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path d="m9.06 11.9 8.07-8.06a2.85 2.85 0 1 1 4.03 4.03l-8.06 8.08"/><path d="M7.07 14.94c-1.66 0-3 1.35-3 3.02 0 1.33-2.5 1.52-2 2.02 1.08 1.1 2.49 2.02 4 2.02 2.2 0 4-1.8 4-4.04a3.01 3.01 0 0 0-3-3.02z"/></svg>
               </button>
@@ -317,24 +376,7 @@
               <button type="button" class="mc-t" id="tool-wand" data-action="mc-tool" data-tool="wand" title="Smart Wand (W) · Click: +pt · Alt/Right-click: −pt · Drag: box · Enter: apply" aria-label="Smart Wand tool">
                 <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24"><path d="M19 7L6 20a2.121 2.121 0 0 1-3-3L16 4a2.121 2.121 0 0 1 3 3z"/><path d="m14 6 3 3"/><path d="M9 2.5v3M7.5 4h3"/><path d="M19 12.5v3M17.5 14h3"/></svg>
               </button>
-              <span class="mc-vsep" id="mc-tool-vsep"></span>
-              <div class="mc-size-inline" id="mc-size-wrap" title="Brush size ([ / ])">
-                <span class="text-[10px] font-mono text-[var(--fs-mut)] uppercase">Size</span>
-                <input id="mc-size-slider" class="mc-size" type="range" min="4" max="256" step="1" value="64" aria-label="Brush size">
-                <span class="font-mono text-[11px] text-[var(--fs-acc)] w-6 text-right" id="brush-size-val">64</span>
-              </div>
-              <div class="mc-size-inline hidden" id="mc-tol-wrap" title="Magic Wand color tolerance ([ / ])">
-                <div class="mc-seg-group hidden" id="mc-wand-mode-group-top" role="group" aria-label="Magic Wand mode" title="Magic Wand mode: AI (SAM 2.1) or Color flood-fill">
-                  <button type="button" class="mc-seg-btn" data-action="mc-wand-mode" data-mode="sam" aria-pressed="false" title="Switch to AI Smart Wand (SAM 2.1)">AI</button>
-                  <button type="button" class="mc-seg-btn on" data-action="mc-wand-mode" data-mode="color" aria-pressed="true" title="Color Magic Wand (flood-fill by color tolerance)">Color</button>
-                </div>
-                <span class="text-[10px] font-mono text-[var(--fs-mut)] uppercase">Tol</span>
-                <input id="mc-tol-slider" class="mc-size" type="range" min="1" max="128" step="1" value="32" aria-label="Magic Wand tolerance">
-                <span class="font-mono text-[11px] text-[var(--fs-acc)] w-6 text-right" id="wand-tol-val">32</span>
-              </div>
-            </div>
-
-            <div class="mc-group">
+              <span class="mc-hsep" aria-hidden="true"></span>
               <button type="button" class="mc-t" id="tool-grow" data-action="mc-grow" title="Grow mask (+2px)" aria-label="Grow mask" disabled>
                 <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="2"/><path d="M12 9v6M9 12h6"/></svg>
               </button>
@@ -347,45 +389,21 @@
               <button type="button" class="mc-t hover:!text-rose-400" id="mc-btn-clear" data-action="mc-clear" title="Clear mask" aria-label="Clear mask" disabled>
                 <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg>
               </button>
-              <span class="mc-vsep"></span>
-              <button type="button" class="mc-t" id="mc-btn-undo" data-action="mc-undo" title="Undo (Ctrl+Z)" aria-label="Undo" disabled>
-                <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5a5.5 5.5 0 0 1-5.5 5.5H11"/></svg>
-              </button>
-              <button type="button" class="mc-t" id="mc-btn-redo" data-action="mc-redo" title="Redo (Ctrl+Y)" aria-label="Redo" disabled>
-                <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><path d="m15 14 5-5-5-5"/><path d="M20 9H9.5A5.5 5.5 0 0 0 4 14.5A5.5 5.5 0 0 0 9.5 20H13"/></svg>
-              </button>
             </div>
-          </div>
-
-          <!-- Pure Full-Width Unobstructed Canvas Stage -->
-          <div class="mc-stage" id="mc-stage" tabindex="0">
-            <div class="mc-view" id="mc-view">
-              <canvas class="mc-base" id="mc-base"></canvas>
-              <canvas class="mc-mask" id="mc-mask"></canvas>
-              <canvas class="mc-lasso" id="mc-lasso"></canvas>
-            </div>
-            <div class="mc-empty" id="mc-empty">
-              <svg class="w-8 h-8 text-[var(--fs-line-3)] opacity-80 mb-1" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M15 8h.01"/><path d="M12.5 21H6a3 3 0 0 1-3-3V6a3 3 0 0 1 3-3h12a3 3 0 0 1 3 3v6.5"/><path d="M3 16l5-5c.928-.893 2.072-.893 3 0l3.5 3.5"/><path d="M14 14l1-1c.679-.653 1.473-.829 2.214-.526"/><path d="M19 22v-6"/><path d="m16 19 3-3 3 3"/></svg>
-              <span class="text-xs font-medium text-[var(--fs-text)]">Drop image here or click to upload</span>
-              <span class="text-[10.5px] text-[var(--fs-mut)]">Ctrl+V to paste from clipboard</span>
-            </div>
-            <div class="mc-cursor" id="mc-cursor"></div>
-            <div class="mc-sam-wrap hidden" id="mc-sam-wrap">
-              <div class="mc-seg-group" id="mc-wand-mode-group" role="group" aria-label="Magic Wand mode" title="Magic Wand mode: AI (SAM 2.1) or Color flood-fill">
-                <button type="button" class="mc-seg-btn on" data-action="mc-wand-mode" data-mode="sam" aria-pressed="true" title="AI Smart Wand (SAM 2.1 object segmentation)">AI</button>
-                <button type="button" class="mc-seg-btn" data-action="mc-wand-mode" data-mode="color" aria-pressed="false" title="Color Magic Wand (flood-fill by color tolerance)">Color</button>
+            <div class="mc-stage" id="mc-stage" tabindex="0">
+              <div class="mc-view" id="mc-view">
+                <canvas class="mc-base" id="mc-base"></canvas>
+                <canvas class="mc-mask" id="mc-mask"></canvas>
+                <canvas class="mc-lasso" id="mc-lasso"></canvas>
               </div>
-              <button type="button" class="mc-seg-btn" id="mc-wand-op-btn" data-action="mc-wand-op" title="Mask action: Add to red mask / Subtract from red mask">Add</button>
-              <div class="mc-seg-group" title="SAM mask scale ([ / ])">
-                <button type="button" class="mc-seg-btn on" data-action="mc-wand-level" data-level="auto">Auto</button>
-                <button type="button" class="mc-seg-btn" data-action="mc-wand-level" data-level="s">S</button>
-                <button type="button" class="mc-seg-btn" data-action="mc-wand-level" data-level="m">M</button>
-                <button type="button" class="mc-seg-btn" data-action="mc-wand-level" data-level="l">L</button>
+              <div class="mc-empty" id="mc-empty">
+                <svg class="w-8 h-8 text-[var(--fs-line-3)] opacity-80 mb-1" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M15 8h.01"/><path d="M12.5 21H6a3 3 0 0 1-3-3V6a3 3 0 0 1 3-3h12a3 3 0 0 1 3 3v6.5"/><path d="M3 16l5-5c.928-.893 2.072-.893 3 0l3.5 3.5"/><path d="M14 14l1-1c.679-.653 1.473-.829 2.214-.526"/><path d="M19 22v-6"/><path d="m16 19 3-3 3 3"/></svg>
+                <span class="text-xs font-medium text-[var(--fs-text)]">Drop image here or click to upload</span>
+                <span class="text-[10.5px] text-[var(--fs-mut)]">Ctrl+V to paste from clipboard</span>
               </div>
-              <button type="button" class="mc-seg-btn" id="mc-wand-apply" data-action="mc-wand-apply" title="Apply preview to mask (Enter)" disabled><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12l5 5l10 -10"/></svg><span>Apply</span></button>
-              <button type="button" class="mc-seg-btn" id="mc-wand-cancel" data-action="mc-wand-cancel" title="Discard preview (Esc)" aria-label="Discard preview" disabled><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6l-12 12"/><path d="M6 6l12 12"/></svg></button>
+              <div class="mc-cursor" id="mc-cursor"></div>
+              <input type="file" id="mc-file-input" accept="image/*" class="hidden">
             </div>
-            <input type="file" id="mc-file-input" accept="image/*" class="hidden">
           </div>
 
           <!-- Slim Bottom Status & Zoom Bar -->

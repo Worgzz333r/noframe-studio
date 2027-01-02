@@ -150,10 +150,10 @@ def _oob_fraction(composed_dst_to_src: np.ndarray, w: int, h: int, src_w: int, s
     mapped = corners @ composed_dst_to_src.T
     min_x, max_x = float(mapped[:, 0].min()), float(mapped[:, 0].max())
     min_y, max_y = float(mapped[:, 1].min()), float(mapped[:, 1].max())
-    oob_l = max(0.0, -min_x) / max(1.0, float(src_w))
-    oob_r = max(0.0, max_x - (src_w - 1.0)) / max(1.0, float(src_w))
-    oob_t = max(0.0, -min_y) / max(1.0, float(src_h))
-    oob_b = max(0.0, max_y - (src_h - 1.0)) / max(1.0, float(src_h))
+    oob_l = max(0.0, -0.5 - min_x) / max(1.0, float(src_w))
+    oob_r = max(0.0, max_x - (src_w - 0.5)) / max(1.0, float(src_w))
+    oob_t = max(0.0, -0.5 - min_y) / max(1.0, float(src_h))
+    oob_b = max(0.0, max_y - (src_h - 0.5)) / max(1.0, float(src_h))
     return min(1.0, max(oob_l, oob_r) + max(oob_t, oob_b))
 
 
@@ -376,6 +376,43 @@ def estimate_gradient_warp(
     return full_warp, best_score, ga, gb, inlier_mask, sx_ratio, sy_ratio
 
 
+def _quadrant_agreement(
+    ga: np.ndarray,
+    gb: np.ndarray,
+    gb_warped: np.ndarray,
+    mask: np.ndarray | None,
+) -> tuple[int, int, int]:
+    """Return (active_quadrants, improved_quadrants, degraded_quadrants) on a 2x2 grid."""
+    gh, gw = ga.shape[:2]
+    my, mx = gh // 2, gw // 2
+    if my < 16 or mx < 16:
+        return 0, 0, 0
+    active_q = 0
+    improved_q = 0
+    degraded_q = 0
+    for y0, y1 in ((0, my), (my, gh)):
+        for x0, x1 in ((0, mx), (mx, gw)):
+            qa = ga[y0:y1, x0:x1]
+            qb = gb[y0:y1, x0:x1]
+            qw = gb_warped[y0:y1, x0:x1]
+            qm = mask[y0:y1, x0:x1] if mask is not None else None
+            if qm is not None:
+                sel = qm > 0
+                if int(sel.sum()) < 64 or float(qa[sel].std()) <= 0.015:
+                    continue
+            else:
+                if float(qa.std()) <= 0.015:
+                    continue
+            active_q += 1
+            q_id = pearson_corr_masked(qa, qb, qm)
+            q_cand = pearson_corr_masked(qa, qw, qm)
+            if q_cand > q_id + 0.001:
+                improved_q += 1
+            elif q_cand < q_id - 0.005:
+                degraded_q += 1
+    return active_q, improved_q, degraded_q
+
+
 def _estimate_hybrid_warp(
     orig_rgb: np.ndarray,
     rend_cmp: np.ndarray,
@@ -383,14 +420,14 @@ def _estimate_hybrid_warp(
     input_mask: np.ndarray | None = None,
     max_scale_delta: float = MAX_SCALE_DELTA,
     max_shift_frac: float = MAX_SHIFT_FRAC,
-) -> tuple[np.ndarray | None, str]:
+) -> tuple[np.ndarray | None, str, np.ndarray | None]:
     """Unified warp estimator shared by full-frame and masked alignment.
 
-    Returns (best_warp_2x3_inv, method_name) or (None, 'identity').
+    Returns (best_warp_2x3_inv, method_name, fallback_trans_2x3_inv).
     """
     oh, ow = orig_rgb.shape[:2]
     if oh < 16 or ow < 16:
-        return None, "identity"
+        return None, "identity", None
 
     scale = min(1.0, 1408.0 / max(1, oh, ow))
     sw = max(16, int(round(ow * scale)))
@@ -412,16 +449,16 @@ def _estimate_hybrid_warp(
     if mask_s is not None:
         mb = mask_s > 0
         if int(mb.sum()) < 256 or float(og_f[mb].std()) < 2.0:
-            return None, "identity"
+            return None, "identity", None
     else:
         mb = None
         if float(og_f.std()) < 2.0 or float(rg_f.std()) < 2.0:
-            return None, "identity"
+            return None, "identity", None
 
     max_shift_full = max(24.0, max(oh, ow) * max_shift_frac)
     max_shift_s = max_shift_full * max(sx_r, sy_r)
 
-    candidates: list[tuple[str, np.ndarray]] = []
+    candidates: list[tuple[str, np.ndarray, np.ndarray | None]] = []
     gray_cc = -1.0
 
     # 1. Grayscale ECC (highest subpixel precision when lighting is preserved)
@@ -438,10 +475,12 @@ def _estimate_hybrid_warp(
         cc_t, warp_t = cv2.findTransformECC(og_f, rg_f, warp_t, cv2.MOTION_TRANSLATION, criteria, inputMask=mask_s)
         if math.isfinite(float(cc_t)) and float(cc_t) >= 0.45:
             gray_cc = float(cc_t)
-            gray_w = np.array(
+            gray_trans_w = np.array(
                 [[1.0, 0.0, float(warp_t[0, 2]) / sx_r], [0.0, 1.0, float(warp_t[1, 2]) / sy_r]],
                 dtype=np.float32,
             )
+            gray_w = gray_trans_w
+            gray_trans_ok = gray_trans_w if max_corner_displacement(gray_trans_w, ow, oh) <= max_shift_full else None
             if gray_cc >= 0.55:
                 try:
                     cc_a, warp_a = cv2.findTransformECC(
@@ -457,7 +496,7 @@ def _estimate_hybrid_warp(
                     if (
                         math.isfinite(float(cc_a))
                         and float(cc_a) >= 0.65
-                        and float(cc_a) >= gray_cc - 0.01
+                        and float(cc_a) >= gray_cc - 0.005
                         and np.all(np.isfinite(fa))
                         and abs(float(fa[0, 0]) - 1.0) <= max_scale_delta
                         and abs(float(fa[1, 1]) - 1.0) <= max_scale_delta
@@ -469,26 +508,64 @@ def _estimate_hybrid_warp(
                 except cv2.error:
                     pass
             if max_corner_displacement(gray_w, ow, oh) <= max_shift_full:
-                candidates.append(("gray_ecc", gray_w))
+                candidates.append(("gray_ecc", gray_w, gray_trans_ok))
     except cv2.error:
         if resp >= 0.30 and 0.0 < math.hypot(dx_s, dy_s) <= max_shift_s:
             pc_w = np.array([[1.0, 0.0, float(dx_s) / sx_r], [0.0, 1.0, float(dy_s) / sy_r]], dtype=np.float32)
-            candidates.append(("phase_corr", pc_w))
+            candidates.append(("phase_corr", pc_w, pc_w))
 
-    # If grayscale ECC is already high-confidence, keep it directly without extra Sobel/SIFT cost
+    # High-confidence grayscale ECC fast-path:
+    # - sub-deadzone shift -> return identity immediately (skip Sobel/SIFT cost)
+    # - otherwise verify identity gain + 2x2 quadrant agreement so a single moving object
+    #   on a static background cannot drag the whole frame.
+    ga: np.ndarray | None = None
+    gb: np.ndarray | None = None
+    gsx, gsy = sx_r, sy_r
     if gray_cc >= 0.88 and candidates:
-        return candidates[0][1], candidates[0][0]
+        cand_name, cand_w, cand_trans = candidates[0]
+        if max_corner_displacement(cand_w, ow, oh) < DEADZONE_PX:
+            return None, "identity", None
+        ga = gradient_magnitude_f32(orig_g)
+        gb = gradient_magnitude_f32(rend_g)
+        ws_fp = np.array(
+            [
+                [float(cand_w[0, 0]), float(cand_w[0, 1]) * (sx_r / sy_r), float(cand_w[0, 2]) * sx_r],
+                [float(cand_w[1, 0]) * (sy_r / sx_r), float(cand_w[1, 1]), float(cand_w[1, 2]) * sy_r],
+            ],
+            dtype=np.float32,
+        )
+        gb_fp = cv2.warpAffine(
+            gb, ws_fp, (sw, sh), flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP, borderMode=cv2.BORDER_REFLECT_101
+        )
+        id_r_fp = pearson_corr_masked(ga, gb, mask_s)
+        cand_r_fp = pearson_corr_masked(ga, gb_fp, mask_s)
+        active_q, improved_q, degraded_q = _quadrant_agreement(ga, gb, gb_fp, mask_s)
+        spatial_ok = (
+            active_q == 0
+            or (active_q == 1 and improved_q == 1 and degraded_q == 0)
+            or (active_q >= 2 and improved_q >= 2 and (degraded_q == 0 or improved_q >= 2 * degraded_q))
+        )
+        if cand_r_fp > id_r_fp + 0.002 and spatial_ok:
+            return cand_w, cand_name, cand_trans
 
     # 2. Structural-inlier Sobel ECC (handles relighting, sky replacement, luminance inversion)
-    grad_warp, _gscore, ga, gb, inlier_mask, gsx, gsy = estimate_gradient_warp(
+    grad_warp, _gscore, ga_s, gb_s, inlier_mask, gsx_s, gsy_s = estimate_gradient_warp(
         orig_rgb,
         rend_cmp,
         base_mask=input_mask,
         max_scale_delta=max_scale_delta,
         max_shift_frac=max_shift_frac,
     )
+    if ga_s is not None and gb_s is not None:
+        ga, gb, gsx, gsy = ga_s, gb_s, gsx_s, gsy_s
     if grad_warp is not None and max_corner_displacement(grad_warp, ow, oh) <= max_shift_full:
-        candidates.append(("sobel_ecc", grad_warp))
+        is_pure_trans = (
+            abs(float(grad_warp[0, 0]) - 1.0) < 1e-4
+            and abs(float(grad_warp[1, 1]) - 1.0) < 1e-4
+            and abs(float(grad_warp[0, 1])) < 1e-4
+            and abs(float(grad_warp[1, 0])) < 1e-4
+        )
+        candidates.append(("sobel_ecc", grad_warp, grad_warp if is_pure_trans else None))
 
     # 3. CLAHE + SIFT + RANSAC fallback (recovers heavy relights + 2-4.5% scale shifts like #59)
     if gray_cc < 0.78:
@@ -500,10 +577,10 @@ def _estimate_hybrid_warp(
             max_shift_frac=max_shift_frac,
         )
         if sift_w is not None:
-            candidates.append(("sift_ransac", sift_w))
+            candidates.append(("sift_ransac", sift_w, None))
 
     if not candidates:
-        return None, "identity"
+        return None, "identity", None
 
     if ga is None or gb is None:
         ga = gradient_magnitude_f32(orig_g)
@@ -529,7 +606,7 @@ def _estimate_hybrid_warp(
     if eval_mask is None:
         best_full_r = pearson_corr_masked(ga, gb, eval_base)
         best_gbw = None
-        for _name, wmat in candidates:
+        for _name, wmat, _tw in candidates:
             gbw = _warp_gb(wmat)
             fr = pearson_corr_masked(ga, gbw, eval_base)
             if fr > best_full_r:
@@ -541,14 +618,25 @@ def _estimate_hybrid_warp(
         eval_mask = eval_base
 
     id_score = pearson_corr_masked(ga, gb, eval_mask)
-    best_name, best_warp, best_score = "identity", None, id_score
-    for name, wmat in candidates:
-        sc = pearson_corr_masked(ga, _warp_gb(wmat), eval_mask)
+    best_name, best_warp, best_trans, best_score = "identity", None, None, id_score
+    for name, wmat, tw in candidates:
+        gbw = _warp_gb(wmat)
+        sc = pearson_corr_masked(ga, gbw, eval_mask)
         min_gain = 0.005 if name == "sift_ransac" else 0.002
         if sc > best_score + min_gain:
-            best_name, best_warp, best_score = name, wmat, sc
+            active_q, improved_q, degraded_q = _quadrant_agreement(ga, gb, gbw, eval_mask)
+            if active_q >= 2 and improved_q <= 1 and degraded_q >= 2:
+                continue
+            best_name, best_warp, best_trans, best_score = name, wmat, tw, sc
 
-    return best_warp, best_name
+    return best_warp, best_name, best_trans
+
+
+def _resize_clean(img: np.ndarray, target_w: int, target_h: int) -> np.ndarray:
+    """Use INTER_AREA for >1.5x downscale (anti-aliased) and INTER_LANCZOS4 otherwise."""
+    ih, iw = img.shape[:2]
+    interp = cv2.INTER_AREA if (iw > target_w * 1.5 and ih > target_h * 1.5) else cv2.INTER_LANCZOS4
+    return cv2.resize(img, (target_w, target_h), interpolation=interp)
 
 
 def _apply_single_pass_warp(
@@ -560,44 +648,68 @@ def _apply_single_pass_warp(
     border_mode: int = cv2.BORDER_REFLECT_101,
     deadzone_px: float = DEADZONE_PX,
     max_oob_frac: float = MAX_OOB_FRAC,
+    fallback_trans: np.ndarray | None = None,
 ) -> tuple[np.ndarray, bool]:
-    """Compose optional resize + affine warp in one INTER_LANCZOS4 pass with deadzone and OOB guard."""
+    """Compose optional resize + affine warp in one INTER_LANCZOS4 pass with half-pixel alignment, AA downscale, deadzone, and OOB guard."""
     rh, rw = rend_rgb.shape[:2]
     need_resize = (rw, rh) != (target_w, target_h)
     if best_warp is None:
         if not need_resize:
             return rend_rgb, False
-        return cv2.resize(rend_rgb, (target_w, target_h), interpolation=cv2.INTER_LANCZOS4), False
+        return _resize_clean(rend_rgb, target_w, target_h), False
 
     shift_px = max_corner_displacement(best_warp, target_w, target_h)
     if shift_px < deadzone_px:
         if not need_resize:
             return rend_rgb, False
-        return cv2.resize(rend_rgb, (target_w, target_h), interpolation=cv2.INTER_LANCZOS4), False
+        return _resize_clean(rend_rgb, target_w, target_h), False
 
     sx_out = rw / float(target_w)
     sy_out = rh / float(target_h)
+    hx = 0.5 * (sx_out - 1.0)
+    hy = 0.5 * (sy_out - 1.0)
     composed = np.array(
         [
-            [float(best_warp[0, 0]) * sx_out, float(best_warp[0, 1]) * sx_out, float(best_warp[0, 2]) * sx_out],
-            [float(best_warp[1, 0]) * sy_out, float(best_warp[1, 1]) * sy_out, float(best_warp[1, 2]) * sy_out],
+            [float(best_warp[0, 0]) * sx_out, float(best_warp[0, 1]) * sx_out, float(best_warp[0, 2]) * sx_out + hx],
+            [float(best_warp[1, 0]) * sy_out, float(best_warp[1, 1]) * sy_out, float(best_warp[1, 2]) * sy_out + hy],
         ],
         dtype=np.float32,
     )
     oob = _oob_fraction(composed, target_w, target_h, rw, rh)
     if oob > max_oob_frac:
-        # Try translation-only fallback before rejecting warp
-        tx, ty = float(best_warp[0, 2]), float(best_warp[1, 2])
-        trans_composed = np.array([[sx_out, 0.0, tx * sx_out], [0.0, sy_out, ty * sy_out]], dtype=np.float32)
+        # Use independent translation candidate if available, else evaluate affine displacement at frame center
+        if fallback_trans is not None:
+            tx = float(fallback_trans[0, 2])
+            ty = float(fallback_trans[1, 2])
+        else:
+            cx = (target_w - 1.0) * 0.5
+            cy = (target_h - 1.0) * 0.5
+            tx = (float(best_warp[0, 0]) - 1.0) * cx + float(best_warp[0, 1]) * cy + float(best_warp[0, 2])
+            ty = float(best_warp[1, 0]) * cx + (float(best_warp[1, 1]) - 1.0) * cy + float(best_warp[1, 2])
+        trans_composed = np.array(
+            [[sx_out, 0.0, tx * sx_out + hx], [0.0, sy_out, ty * sy_out + hy]],
+            dtype=np.float32,
+        )
         if math.hypot(tx, ty) >= deadzone_px and _oob_fraction(trans_composed, target_w, target_h, rw, rh) <= max_oob_frac:
             composed = trans_composed
         else:
             if not need_resize:
                 return rend_rgb, False
-            return cv2.resize(rend_rgb, (target_w, target_h), interpolation=cv2.INTER_LANCZOS4), False
+            return _resize_clean(rend_rgb, target_w, target_h), False
+
+    src_for_warp = rend_rgb
+    if sx_out > 1.5 or sy_out > 1.5:
+        sig_x = 0.45 * math.sqrt(max(0.0, sx_out * sx_out - 1.0)) if sx_out > 1.5 else 0.0
+        sig_y = 0.45 * math.sqrt(max(0.0, sy_out * sy_out - 1.0)) if sy_out > 1.5 else 0.0
+        if sig_x > 0.0 and sig_y > 0.0:
+            src_for_warp = cv2.GaussianBlur(rend_rgb, (0, 0), sigmaX=sig_x, sigmaY=sig_y)
+        elif sig_x > 0.0:
+            src_for_warp = cv2.GaussianBlur(rend_rgb, (0, 1), sigmaX=sig_x, sigmaY=0.0)
+        elif sig_y > 0.0:
+            src_for_warp = cv2.GaussianBlur(rend_rgb, (1, 0), sigmaX=0.0, sigmaY=sig_y)
 
     warped = cv2.warpAffine(
-        rend_rgb,
+        src_for_warp,
         composed,
         (target_w, target_h),
         flags=cv2.INTER_LANCZOS4 | cv2.WARP_INVERSE_MAP,
@@ -613,8 +725,10 @@ def align_fullframe_to_original(orig_rgb: np.ndarray, rend_rgb: np.ndarray) -> t
     if oh < 16 or ow < 16 or rh < 16 or rw < 16:
         return rend_rgb, False
     rend_cmp = cv2.resize(rend_rgb, (ow, oh), interpolation=cv2.INTER_AREA) if (rw, rh) != (ow, oh) else rend_rgb
-    best_warp, _method = _estimate_hybrid_warp(orig_rgb, rend_cmp)
-    return _apply_single_pass_warp(rend_rgb, ow, oh, best_warp, border_mode=cv2.BORDER_REFLECT_101)
+    best_warp, _method, trans_warp = _estimate_hybrid_warp(orig_rgb, rend_cmp)
+    return _apply_single_pass_warp(
+        rend_rgb, ow, oh, best_warp, border_mode=cv2.BORDER_REFLECT_101, fallback_trans=trans_warp
+    )
 
 
 def align_rendered_to_original_masked(
@@ -624,15 +738,19 @@ def align_rendered_to_original_masked(
 ) -> np.ndarray:
     """Recover diffusion drift on masked edits using unmasked background pixels (hybrid ECC + Sobel + SIFT)."""
     oh, ow = orig_rgb.shape[:2]
+    rh, rw = rend_rgb.shape[:2]
     k_excl = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (17, 17))
     unmasked = cv2.dilate(bin_mask_u8, k_excl) <= 127
     if float(unmasked.mean()) < 0.15:
+        if (rw, rh) != (ow, oh):
+            return _resize_clean(rend_rgb, ow, oh)
         return rend_rgb
     unmasked_u8 = (unmasked.astype(np.uint8)) * 255
-    rh, rw = rend_rgb.shape[:2]
     rend_cmp = cv2.resize(rend_rgb, (ow, oh), interpolation=cv2.INTER_AREA) if (rw, rh) != (ow, oh) else rend_rgb
-    best_warp, _method = _estimate_hybrid_warp(orig_rgb, rend_cmp, input_mask=unmasked_u8)
-    aligned, _warped = _apply_single_pass_warp(rend_rgb, ow, oh, best_warp, border_mode=cv2.BORDER_REPLICATE)
+    best_warp, _method, trans_warp = _estimate_hybrid_warp(orig_rgb, rend_cmp, input_mask=unmasked_u8)
+    aligned, _warped = _apply_single_pass_warp(
+        rend_rgb, ow, oh, best_warp, border_mode=cv2.BORDER_REPLICATE, fallback_trans=trans_warp
+    )
     return aligned
 
 

@@ -519,7 +519,7 @@ class TestEditAndQueueAPI(unittest.TestCase):
             self.assertEqual(r2.status_code, 200)
             m_enh.assert_not_called()
             fp2 = r2.json()["final_prompt"]
-            self.assertIn("Keep the person's facial identity", fp2)
+            self.assertIn("Keep all other unmentioned details of the original image unchanged", fp2)
             self.assertTrue(fp2.endswith(", glossy skin with visible oil sheen"))
             self.assertEqual(fp2.count("glossy skin with visible oil sheen"), 1)
 
@@ -532,6 +532,42 @@ class TestEditAndQueueAPI(unittest.TestCase):
             self.assertEqual(r3.status_code, 200)
             m_enh.assert_not_called()
             self.assertEqual(r3.json()["final_prompt"], "glossy skin with visible oil sheen")
+
+    def test_generate_rejects_corrupt_mask_small_mask_and_gguf_sync(self) -> None:
+        img = _png_bytes((128, 128), (50, 60, 70))
+
+        # 1) Corrupt mask bytes -> 400 (not 500)
+        r_bad = self.client.post(
+            "/api/generate",
+            headers=HEADERS,
+            data={"params": json.dumps({"prompt": "edit"})},
+            files={"image": ("image.png", img, "image/png"), "mask": ("mask.png", b"not-a-png", "image/png")},
+        )
+        self.assertEqual(r_bad.status_code, 400)
+        self.assertIn("invalid image", r_bad.json()["error"].lower())
+
+        # 2) Tiny 49px mask -> 400 (not silently converted to full-frame)
+        buf = io.BytesIO()
+        tiny = Image.new("RGBA", (128, 128), (0, 0, 0, 0))
+        tiny.paste((255, 45, 45, 255), (10, 10, 17, 17))  # 49 px
+        tiny.save(buf, format="PNG")
+        r_tiny = self.client.post(
+            "/api/generate",
+            headers=HEADERS,
+            data={"params": json.dumps({"prompt": "edit"})},
+            files={"image": ("image.png", img, "image/png"), "mask": ("mask.png", buf.getvalue(), "image/png")},
+        )
+        self.assertEqual(r_tiny.status_code, 400)
+        self.assertIn("too small", r_tiny.json()["error"].lower())
+
+        # 3) Unsupported .gguf UNET -> 400 synchronously before queueing
+        r_gguf = self.client.post(
+            "/api/generate",
+            headers=HEADERS,
+            data={"params": json.dumps({"prompt": "cat", "model": "Qwen-Image-2.1-Q6_K.gguf"})},
+        )
+        self.assertEqual(r_gguf.status_code, 400)
+        self.assertIn("gguf", r_gguf.json()["error"].lower())
 
 
 if __name__ == "__main__":

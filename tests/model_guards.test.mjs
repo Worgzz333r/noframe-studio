@@ -10,6 +10,7 @@ import {
 test('isTurboLoraName detects turbo/lightning/step LoRAs cleanly', () => {
   assert.equal(isTurboLoraName('qwen_image_2.1_turbo_lora_fro_153mb_bf16.safetensors'), true);
   assert.equal(isTurboLoraName('my-lightning-8step.safetensors'), true);
+  assert.equal(isTurboLoraName('sd_4step_lcm_lora.safetensors'), false);
   assert.equal(isTurboLoraName('style_watercolor_v2.safetensors'), false);
   assert.equal(isTurboLoraName(''), false);
 });
@@ -66,4 +67,54 @@ test('evaluateGenerationAdvisories flags distilled CFG/steps, high-MP, Turbo LoR
   assert.ok(qwenCodes.includes('qwen_turbo_steps'));
   assert.ok(qwenCodes.includes('qwen_res'));
   assert.ok(qwenCodes.includes('uc_inactive_cfg1'));
+
+  const zeroStrengthWarns = evaluateGenerationAdvisories({
+    family: 'qwen21',
+    steps: 8,
+    cfg: 1.0,
+    width: 1024,
+    height: 1024,
+    lora: 'qwen_image_2.1_turbo_lora_fro_153mb_bf16.safetensors',
+    loraStrength: 0,
+  });
+  assert.ok(zeroStrengthWarns.map((x) => x.code).includes('qwen_turbo_zero_strength'));
+
+  const partialDenoiseWarns = evaluateGenerationAdvisories({
+    family: 'qwen21',
+    steps: 8,
+    cfg: 1.0,
+    width: 1024,
+    height: 1024,
+    lora: 'qwen_image_2.1_turbo_lora_fro_153mb_bf16.safetensors',
+    loraStrength: 1.0,
+    denoise: 0.85,
+    hasImage: true,
+  });
+  assert.ok(partialDenoiseWarns.map((x) => x.code).includes('qwen_turbo_denoise'));
+
+  const qwenEditPartial = evaluateGenerationAdvisories({
+    family: 'qwen21',
+    steps: 25,
+    cfg: 1.0,
+    width: 1024,
+    height: 1024,
+    lora: '',
+    denoise: 0.85,
+    hasImage: true,
+  });
+  const qep = qwenEditPartial.find((x) => x.code === 'qwen_edit_partial_denoise');
+  assert.ok(qep);
+  assert.equal(qep.action?.patch?.denoise, 1.0);
+
+  const qwenT2iPartial = evaluateGenerationAdvisories({
+    family: 'qwen21',
+    steps: 25,
+    cfg: 1.0,
+    width: 1024,
+    height: 1024,
+    lora: '',
+    denoise: 0.85,
+    hasImage: false,
+  });
+  assert.ok(!qwenT2iPartial.map((x) => x.code).includes('qwen_edit_partial_denoise'));
 });

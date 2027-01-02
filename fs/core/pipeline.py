@@ -16,7 +16,7 @@ from typing import Any, Callable
 
 import cv2
 import numpy as np
-from PIL import Image, ImageFile, ImageOps
+from PIL import Image, ImageFile, ImageFilter, ImageOps
 
 from fs.core import (
     alignment,
@@ -208,15 +208,42 @@ def validate_mask_dimensions(image_path: str, mask_path: str) -> None:
         mk.close()
 
 
-def mask_to_binary(mask_source: str | Path | Image.Image, out_path: str | Path) -> str | None:
+def count_active_mask_pixels(mask_source: str | Path | Image.Image | bytes) -> int:
+    """Count active mask pixels using alpha > MASK_ALPHA_THRESHOLD and max(RGB) > MASK_ALPHA_THRESHOLD."""
+    import io
+
+    if isinstance(mask_source, Image.Image):
+        rgba = np.array(mask_source.convert("RGBA"))
+    elif isinstance(mask_source, (bytes, bytearray)):
+        with Image.open(io.BytesIO(mask_source)) as m:
+            m.load()
+            rgba = np.array(ImageOps.exif_transpose(m).convert("RGBA"))
+    else:
+        m = _open_oriented(mask_source)
+        try:
+            rgba = np.array(m.convert("RGBA"))
+        finally:
+            m.close()
+
+    rgb_max = rgba[..., :3].max(axis=-1)
+    active = (rgba[..., 3] > MASK_ALPHA_THRESHOLD) & (rgb_max > MASK_ALPHA_THRESHOLD)
+    return int(active.sum())
+
+
+def mask_to_binary(
+    mask_source: str | Path | Image.Image,
+    out_path: str | Path,
+    *,
+    reject_too_small: bool = False,
+) -> str | None:
     """Convert an RGBA overlay or B&W PNG mask into a binary 'L' PNG (0/255).
 
     Active pixel rule: alpha > 8 AND max(R, G, B) > 8 (works identically for both
     opaque B&W masks and red-on-transparent canvas overlays).
-    Returns out_path as string, or None if active pixels < MASK_MIN_PIXELS (100).
+    Returns out_path as string, or None if active pixels == 0 (or < MASK_MIN_PIXELS
+    when reject_too_small is False). Raises ValueError when reject_too_small=True
+    and 0 < active < MASK_MIN_PIXELS.
     """
-    import numpy as np
-
     if isinstance(mask_source, Image.Image):
         rgba = np.array(mask_source.convert("RGBA"))
     else:
@@ -228,7 +255,15 @@ def mask_to_binary(mask_source: str | Path | Image.Image, out_path: str | Path) 
 
     rgb_max = rgba[..., :3].max(axis=-1)
     active = (rgba[..., 3] > MASK_ALPHA_THRESHOLD) & (rgb_max > MASK_ALPHA_THRESHOLD)
-    if int(active.sum()) < MASK_MIN_PIXELS:
+    active_count = int(active.sum())
+    if active_count == 0:
+        return None
+    if active_count < MASK_MIN_PIXELS:
+        if reject_too_small:
+            raise ValueError(
+                f"Mask is too small ({active_count} px; minimum is {MASK_MIN_PIXELS} px). "
+                "Paint a slightly larger area or clear the mask for full-frame edit."
+            )
         return None
 
     binary = (active * 255).astype("uint8")
@@ -236,6 +271,23 @@ def mask_to_binary(mask_source: str | Path | Image.Image, out_path: str | Path) 
     Path(out_str).parent.mkdir(parents=True, exist_ok=True)
     Image.fromarray(binary, mode="L").save(out_str, format="PNG")
     return out_str
+
+
+def _resize_binary_mask(mask_l: Image.Image, target_size: tuple[int, int]) -> np.ndarray:
+    """Resize a mask to target_size (W, H) preserving thin strokes during downscale."""
+    src_u8 = np.asarray(mask_l.convert("L"), dtype=np.uint8)
+    sh, sw = src_u8.shape[:2]
+    tw, th = int(target_size[0]), int(target_size[1])
+    if (sw, sh) == (tw, th):
+        return (src_u8 > 127).astype(np.uint8) * 255
+    if tw < sw or th < sh:
+        resized = cv2.resize(src_u8, (tw, th), interpolation=cv2.INTER_AREA)
+        out = (resized > 24).astype(np.uint8) * 255
+        if int(src_u8.max()) > 127 and not np.any(out):
+            out = (resized > 0).astype(np.uint8) * 255
+        return out
+    resized = cv2.resize(src_u8, (tw, th), interpolation=cv2.INTER_LINEAR)
+    return (resized > 127).astype(np.uint8) * 255
 
 
 def resolve_inputs(
@@ -382,7 +434,10 @@ def prepare_masked_qwen_crop(
         work_size = _preserve_orig_aspect_size(src_full.size, fit_sz)
 
     work_img = src_full.resize(work_size, Image.Resampling.LANCZOS) if src_full.size != work_size else src_full
-    work_mask = src_mask_full.resize(work_size, Image.Resampling.NEAREST) if src_mask_full.size != work_size else src_mask_full
+    if src_mask_full.size != work_size:
+        work_mask = Image.fromarray(_resize_binary_mask(src_mask_full, work_size), mode="L")
+    else:
+        work_mask = src_mask_full
 
     bbox = work_mask.getbbox()
     if not bbox:
@@ -536,20 +591,16 @@ def _composite_masked_seamless(
     *,
     ref_max_side: int | None = None,
 ) -> Image.Image:
-    """Align rendered image to original, match boundary skin/lighting tone, and blend seamlessly."""
+    """Align rendered image to original (single-pass), match boundary tone, and blend seamlessly."""
     orig_rgb_im = orig_img.convert("RGB")
     w, h = orig_rgb_im.size
     rend_rgb_im = rend_img.convert("RGB")
-    if rend_rgb_im.size != (w, h):
-        rend_rgb_im = rend_rgb_im.resize((w, h), Image.Resampling.LANCZOS)
-    mask_l_im = mask_l.convert("L")
-    if mask_l_im.size != (w, h):
-        mask_l_im = mask_l_im.resize((w, h), Image.Resampling.BILINEAR)
 
     orig_rgb = np.asarray(orig_rgb_im, dtype=np.uint8)
     rend_rgb = np.asarray(rend_rgb_im, dtype=np.uint8)
-    bin_mask_u8 = (np.asarray(mask_l_im, dtype=np.uint8) > 127).astype(np.uint8) * 255
+    bin_mask_u8 = _resize_binary_mask(mask_l, (w, h))
 
+    # Pass native render directly so alignment + resize occur in one INTER_LANCZOS4 pass
     rend_rgb = _align_rendered_to_original(orig_rgb, rend_rgb, bin_mask_u8)
     rend_rgb = _match_boundary_tone_lab(orig_rgb, rend_rgb, bin_mask_u8)
 
@@ -569,7 +620,33 @@ def _composite_masked_seamless(
         k_exp = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (expand_px * 2 + 1, expand_px * 2 + 1))
         expanded = cv2.dilate(bin_mask_u8, k_exp)
         sigma = max(1.5, blur_r * 0.6)
-    soft_u8 = cv2.GaussianBlur(expanded, (0, 0), sigmaX=sigma, sigmaY=sigma)
+
+    # Cap feather sigma by local mask thickness (per connected component so a tiny spot
+    # alongside a large object still keeps an opaque center)
+    dist_mask = cv2.distanceTransform((expanded > 127).astype(np.uint8), cv2.DIST_L2, 5)
+    num_c, labels_c = cv2.connectedComponents((expanded > 127).astype(np.uint8), connectivity=8)
+    if num_c > 2:
+        comp_hws: list[float] = []
+        for c_idx in range(1, num_c):
+            comp_sel = labels_c == c_idx
+            comp_hws.append(float(dist_mask[comp_sel].max()) if np.any(comp_sel) else 0.0)
+        if all(hw * 0.35 >= sigma for hw in comp_hws):
+            max_half_w = max(comp_hws)
+            eff_sigma = sigma
+            soft_u8 = cv2.GaussianBlur(expanded, (0, 0), sigmaX=eff_sigma, sigmaY=eff_sigma)
+        else:
+            soft_u8 = np.zeros_like(expanded)
+            for c_idx, hw in enumerate(comp_hws, start=1):
+                comp_sigma = min(sigma, max(0.8, hw * 0.35)) if hw > 0.0 else sigma
+                comp_bin = ((labels_c == c_idx).astype(np.uint8)) * 255
+                comp_blur = cv2.GaussianBlur(comp_bin, (0, 0), sigmaX=comp_sigma, sigmaY=comp_sigma)
+                np.maximum(soft_u8, comp_blur, out=soft_u8)
+            max_half_w = min(comp_hws)
+            eff_sigma = min(sigma, max(0.8, max_half_w * 0.35)) if max_half_w > 0.0 else sigma
+    else:
+        max_half_w = float(dist_mask.max()) if dist_mask.size else 0.0
+        eff_sigma = min(sigma, max(0.8, max_half_w * 0.35)) if max_half_w > 0.0 else sigma
+        soft_u8 = cv2.GaussianBlur(expanded, (0, 0), sigmaX=eff_sigma, sigmaY=eff_sigma)
 
     if (w * h) > _MAX_LAPLACIAN_PIXELS:
         return Image.composite(
@@ -579,14 +656,30 @@ def _composite_masked_seamless(
         )
 
     alpha_f = soft_u8.astype(np.float32) / 255.0
+    if min(w, h) >= 64 and eff_sigma >= 2.5 and max_half_w >= 16.0:
+        levels = 3
+    elif min(w, h) >= 32 and eff_sigma >= 1.5 and max_half_w >= 8.0:
+        levels = 2
+    elif min(w, h) >= 16 and eff_sigma >= 1.2 and max_half_w >= 5.0:
+        levels = 1
+    else:
+        levels = 0
 
-    if min(w, h) >= 64 and blur_r >= 3:
-        out_u8 = _laplacian_pyramid_blend(
-            orig_rgb.astype(np.float32),
+    if levels > 0:
+        orig_f = orig_rgb.astype(np.float32)
+        lap_u8 = _laplacian_pyramid_blend(
+            orig_f,
             rend_rgb.astype(np.float32),
             alpha_f,
-            levels=3,
+            levels=levels,
         )
+        # Smooth C1 outer transition envelope removes hard pyramid cutoff cliff
+        band_px = float(max(4, 1 << (levels + 1)))
+        dist_out = cv2.distanceTransform((alpha_f <= 0.02).astype(np.uint8), cv2.DIST_L2, 5)
+        t_out = np.clip(1.0 - dist_out / band_px, 0.0, 1.0)
+        outer_w = (t_out * t_out * (3.0 - 2.0 * t_out)).astype(np.float32)
+        out_f = lap_u8.astype(np.float32) * outer_w[..., None] + orig_f * (1.0 - outer_w[..., None])
+        out_u8 = np.clip(out_f, 0.0, 255.0).round().astype(np.uint8)
     else:
         a3 = alpha_f[..., None]
         out_u8 = np.clip(
@@ -595,8 +688,6 @@ def _composite_masked_seamless(
             255.0,
         ).astype(np.uint8)
 
-    out_u8[alpha_f <= 1e-4] = orig_rgb[alpha_f <= 1e-4]
-    out_u8[alpha_f >= 0.999] = rend_rgb[alpha_f >= 0.999]
     return Image.fromarray(out_u8, mode="RGB")
 
 
@@ -605,12 +696,14 @@ def apply_crop_stitch(
     crop_ctx: dict[str, Any],
     out_dir: str | Path | None = None,
 ) -> str:
-    """Composite the rendered masked crop back into work_image using alignment, LAB tone match, and soft blend."""
+    """Composite the rendered masked crop back into work_image using single-pass alignment, LAB tone match, and soft blend."""
     crop_box = tuple(int(v) for v in crop_ctx["crop_box"])
     wip = crop_ctx.get("work_image_path")
     if not wip or not os.path.isfile(wip):
-        print("[STITCH] work_image missing — returning rendered crop unstitched", flush=True)
-        return rendered_path
+        raise RuntimeError("Crop stitch failed: staged work_image is missing")
+    cmp_mask_path = crop_ctx.get("crop_mask_path")
+    if not cmp_mask_path or not os.path.isfile(cmp_mask_path):
+        raise RuntimeError("Crop stitch failed: staged crop_mask is missing")
 
     base_im = _open_oriented(wip)
     try:
@@ -619,29 +712,22 @@ def apply_crop_stitch(
         base_im.close()
 
     x0, y0, x1, y1 = crop_box
-    target_size = (x1 - x0, y1 - y0)
     rendered_src = _open_oriented(rendered_path)
     try:
         rendered = rendered_src.convert("RGB")
-        if rendered.size != target_size:
-            rendered = rendered.resize(target_size, Image.Resampling.LANCZOS)
-
-        cmp_mask_path = crop_ctx.get("crop_mask_path")
-        if cmp_mask_path and os.path.isfile(cmp_mask_path):
-            cm = _open_oriented(cmp_mask_path)
-            try:
-                orig_crop = work_image.crop((x0, y0, x1, y1))
-                blended = _composite_masked_seamless(
-                    orig_crop,
-                    rendered,
-                    cm,
-                    feathering=crop_ctx.get("feathering", 4.0),
-                )
-            finally:
-                cm.close()
-            work_image.paste(blended, (x0, y0))
-        else:
-            work_image.paste(rendered, (x0, y0))
+        cm = _open_oriented(cmp_mask_path)
+        try:
+            orig_crop = work_image.crop((x0, y0, x1, y1))
+            blended = _composite_masked_seamless(
+                orig_crop,
+                rendered,
+                cm,
+                feathering=crop_ctx.get("feathering", 4.0),
+                ref_max_side=max(work_image.size),
+            )
+        finally:
+            cm.close()
+        work_image.paste(blended, (x0, y0))
     finally:
         rendered_src.close()
 
@@ -657,11 +743,15 @@ def _fallback_crop_paste(
     crop_ctx: dict[str, Any],
     out_dir: str | Path | None = None,
 ) -> str:
-    """Lightweight fallback: paste rendered crop onto work_image without alignment/LAB/Laplacian."""
+    """Lightweight fallback: paste rendered crop onto work_image preserving mask and full geometry."""
     crop_box = tuple(int(v) for v in crop_ctx["crop_box"])
     wip = crop_ctx.get("work_image_path")
     if not wip or not os.path.isfile(wip):
-        return rendered_path
+        raise RuntimeError("Fallback crop paste failed: staged work_image is missing")
+    crop_mask_path = crop_ctx.get("crop_mask_path")
+    if not crop_mask_path or not os.path.isfile(crop_mask_path):
+        raise RuntimeError("Fallback crop paste failed: staged crop_mask is missing")
+
     x0, y0, x1, y1 = crop_box
     target_size = (x1 - x0, y1 - y0)
     base_im = _open_oriented(wip)
@@ -674,18 +764,13 @@ def _fallback_crop_paste(
         rendered = rendered_src.convert("RGB")
         if rendered.size != target_size:
             rendered = rendered.resize(target_size, Image.Resampling.LANCZOS)
-        crop_mask_path = crop_ctx.get("crop_mask_path")
-        if crop_mask_path and os.path.isfile(crop_mask_path):
-            mask_src = _open_oriented(crop_mask_path)
-            try:
-                mask_im = mask_src.convert("L")
-                if mask_im.size != target_size:
-                    mask_im = mask_im.resize(target_size, Image.Resampling.NEAREST)
-                work_image.paste(rendered, (x0, y0), mask_im)
-            finally:
-                mask_src.close()
-        else:
-            work_image.paste(rendered, (x0, y0))
+        mask_src = _open_oriented(crop_mask_path)
+        try:
+            mask_u8 = _resize_binary_mask(mask_src, target_size)
+            mask_im = Image.fromarray(mask_u8, mode="L").filter(ImageFilter.GaussianBlur(radius=2))
+            work_image.paste(rendered, (x0, y0), mask_im)
+        finally:
+            mask_src.close()
     finally:
         rendered_src.close()
     target_dir = Path(out_dir) if out_dir else Path(tempfile.gettempdir())
@@ -747,16 +832,55 @@ def apply_fullframe_align(
     )
 
 
+def _fallback_masked_composite(
+    rendered_path: str,
+    composite_ctx: dict[str, Any],
+    out_dir: str | Path | None = None,
+) -> str:
+    """Lightweight PIL-only masked composite fallback (low RAM, preserves mask and geometry)."""
+    orig_path = composite_ctx.get("orig_path")
+    mask_path = composite_ctx.get("mask_path")
+    if not orig_path or not mask_path or not os.path.isfile(orig_path) or not os.path.isfile(mask_path):
+        raise RuntimeError("Fallback masked composite failed: original image or mask is missing")
+
+    orig_im = _open_oriented(orig_path)
+    rend_im = _open_oriented(rendered_path)
+    mask_im = _open_oriented(mask_path)
+    try:
+        orig_rgb = orig_im.convert("RGB")
+        rend_rgb = rend_im.convert("RGB")
+        if not composite_ctx.get("up_size") and orig_rgb.size != rend_rgb.size:
+            target_size = _preserve_orig_aspect_size(orig_rgb.size, rend_rgb.size)
+            if orig_rgb.size != target_size:
+                orig_rgb = orig_rgb.resize(target_size, Image.Resampling.LANCZOS)
+        w, h = orig_rgb.size
+        if rend_rgb.size != (w, h):
+            rend_rgb = rend_rgb.resize((w, h), Image.Resampling.LANCZOS)
+        mask_u8 = _resize_binary_mask(mask_im, (w, h))
+        soft_mask = Image.fromarray(mask_u8, mode="L").filter(ImageFilter.GaussianBlur(radius=2))
+        blended = Image.composite(rend_rgb, orig_rgb, soft_mask)
+    finally:
+        orig_im.close()
+        rend_im.close()
+        mask_im.close()
+
+    target_dir = Path(out_dir) if out_dir else Path(tempfile.gettempdir())
+    target_dir.mkdir(parents=True, exist_ok=True)
+    out_p = str(target_dir / f"qwen_masked_fb_{uuid.uuid4().hex[:10]}.png")
+    blended.save(out_p, "PNG")
+    return out_p
+
+
 def apply_masked_composite(
     rendered_path: str,
     composite_ctx: dict[str, Any],
     out_dir: str | Path | None = None,
 ) -> str:
-    """Composite a full-frame masked render onto the original image with alignment and tone matching."""
+    """Composite a full-frame masked render onto the original image with single-pass alignment and tone matching."""
     orig_path = composite_ctx.get("orig_path")
     mask_path = composite_ctx.get("mask_path")
     if not orig_path or not mask_path or not os.path.isfile(orig_path) or not os.path.isfile(mask_path):
-        return rendered_path
+        raise RuntimeError("Masked composite failed: original image or mask is missing")
 
     orig_im = _open_oriented(orig_path)
     rend_im = _open_oriented(rendered_path)
@@ -769,11 +893,9 @@ def apply_masked_composite(
             target_size = _preserve_orig_aspect_size(orig_rgb.size, rend_rgb.size)
             if orig_rgb.size != target_size:
                 orig_rgb = orig_rgb.resize(target_size, Image.Resampling.LANCZOS)
-            if rend_rgb.size != target_size:
-                rend_rgb = rend_rgb.resize(target_size, Image.Resampling.LANCZOS)
         w, h = orig_rgb.size
         if mask_l.size != (w, h):
-            mask_l = mask_l.resize((w, h), Image.Resampling.BILINEAR)
+            mask_l = Image.fromarray(_resize_binary_mask(mask_l, (w, h)), mode="L")
         feathering = composite_ctx.get("feathering", 4.0)
         blended: Image.Image | None = None
         if w * h > 4_000_000:
@@ -917,6 +1039,46 @@ def enhance_edit_prompt(
     )
 
 
+def _run_deferred_ultrasharp_stage(
+    cleaned_native_path: str,
+    target_size: tuple[int, int],
+    upscaler_name: str,
+    *,
+    timeout_s: float = 120.0,
+) -> str:
+    """Run UltraSharp in a minimal Stage-2 ComfyUI graph on a post-Nyquist cleaned image."""
+    if config.vram_profile() == "4gb":
+        comfy.free_vram_if_low_headroom(min_free_gb=1.2)
+    up_name = comfy.upload_image(cleaned_native_path, timeout=20.0)
+    wf = comfy.build_ultrasharp_workflow(
+        up_name,
+        int(target_size[0]),
+        int(target_size[1]),
+        upscaler_name=upscaler_name,
+    )
+    res = comfy.submit_prompt(wf, timeout=20.0)
+    pid = str(res.get("prompt_id") or "")
+    if not pid:
+        raise RuntimeError(f"ComfyUI did not return prompt_id for UltraSharp stage: {res}")
+    deadline = time.monotonic() + float(timeout_s)
+    while time.monotonic() < deadline:
+        hist = comfy.get_history(pid, timeout=15.0)
+        entry = hist.get(pid) if isinstance(hist, dict) else None
+        if isinstance(entry, dict):
+            st = entry.get("status") or {}
+            if st.get("status_str") == "error":
+                raise RuntimeError(f"UltraSharp stage failed: {format_comfy_error(st)}")
+            if (entry.get("outputs") or {}).get("23"):
+                out_p = comfy.grab_image(entry, "23", timeout=30.0)
+                if out_p:
+                    return out_p
+                raise RuntimeError("UltraSharp stage returned no image for node 23")
+            if st.get("completed") is True or st.get("status_str") == "success":
+                raise RuntimeError("UltraSharp stage completed without output image")
+        time.sleep(0.4)
+    raise TimeoutError(f"UltraSharp stage timed out after {timeout_s:.0f}s")
+
+
 def prepare_and_submit(
     job_spec: dict[str, Any],
     client_id: str | None = None,
@@ -957,6 +1119,11 @@ def prepare_and_submit(
             if qwen_unet:
                 effective_unet = str(qwen_unet)
     model = effective_unet
+    if str(effective_unet).strip().lower().endswith(".gguf"):
+        raise ValueError(
+            f"Unsupported GGUF diffusion model '{effective_unet}': "
+            "NoFrame Studio currently loads .safetensors/.ckpt checkpoints via UNETLoader."
+        )
 
     comp = models_manager.resolve_family_components(effective_unet)
     fam = comp["family"]
@@ -1020,7 +1187,7 @@ def prepare_and_submit(
                 if staging_dir
                 else os.path.join(tempfile.gettempdir(), f"qwen_mask_{uuid.uuid4().hex[:8]}.png")
             )
-            mask_path = mask_to_binary(raw_mask_path, bin_target)
+            mask_path = mask_to_binary(raw_mask_path, bin_target, reject_too_small=True)
 
         orig_mask_path = mask_path
 
@@ -1091,11 +1258,13 @@ def prepare_and_submit(
     tmp_padded_path: str | None = None
     if work_paths:
         width, height = comfy.fit_size(work_paths[0], resolution=res_preset)
+        crop_boosted = False
         if crop_ctx and width * height < 512 * 512:
             boost = min(2.0, math.sqrt((512.0 * 512.0) / max(1, width * height)), 768.0 / max(1, width, height))
             if boost > 1.0:
                 width = max(256, min(768, round(width * boost / 32) * 32))
                 height = max(256, min(768, round(height * boost / 32) * 32))
+                crop_boosted = True
 
         src_w = src_h = 0
         if os.path.isfile(work_paths[0]):
@@ -1104,8 +1273,10 @@ def prepare_and_submit(
                 src_w, src_h = ref_im.size
             finally:
                 ref_im.close()
-        if not crop_ctx and src_w > 0 and src_h > 0:
-            pad_plan = image_postproc.compute_isotropic_pad_plan(src_w, src_h, width, height)
+        if src_w > 0 and src_h > 0:
+            pad_plan = image_postproc.compute_isotropic_pad_plan(
+                src_w, src_h, width, height, allow_upscale=crop_boosted
+            )
             if pad_plan is not None:
                 width, height = int(pad_plan["pad_w"]), int(pad_plan["pad_h"])
                 padded_path = image_postproc.prepare_padded_image(
@@ -1179,6 +1350,7 @@ def prepare_and_submit(
                 infer_breast_size=not _has_active_breast_slider(s_defs, slider_vals),
                 cancel_event=cancel_event,
                 family=family_id,
+                is_local_crop=bool(crop_ctx),
             )
         except enhancer.EnhanceCancelledError as exc:
             raise JobInterruptedError("Generation stopped") from exc
@@ -1225,6 +1397,14 @@ def prepare_and_submit(
         # Mask compositing is handled in Python (alignment + LAB guard + Laplacian blend)
         wf_mask_name = None
 
+        # For Qwen 2.1 + UltraSharp + Nyquist, defer UltraSharp to Stage 2 so ESRGAN runs on the cleaned VAE grid
+        deferred_ultrasharp = bool(
+            family_id == "qwen21"
+            and upscale_method == "ultrasharp"
+            and up_size
+            and image_postproc.is_qwen_nyquist_filter_enabled()
+        )
+        eff_wf_upscale = None if deferred_ultrasharp else (up_size_wf if up_size_wf is not None else up_size)
         _check_abort()
         wf = comfy.build_workflow(
             family=family_id,
@@ -1239,7 +1419,7 @@ def prepare_and_submit(
             lora_strength=lora_strength,
             denoise=denoise,
             mask_name=wf_mask_name,
-            upscale=up_size_wf if up_size_wf is not None else up_size,
+            upscale=eff_wf_upscale,
             mask_feather_pct=feathering,
             upscale_method=upscale_method,
             model=effective_unet,
@@ -1288,6 +1468,9 @@ def prepare_and_submit(
         "family": family_id,
         "upscale_method": upscale_method,
         "up_size": list(up_size) if up_size else None,
+        "up_size_wf": list(up_size_wf) if up_size_wf is not None else (list(up_size) if up_size else None),
+        "deferred_ultrasharp": deferred_ultrasharp,
+        "upscaler_name": config.comfy_upscaler(),
         "original_ref_path": original_ref_path,
         "orig_mask_path": orig_mask_path,
         "orig_ref_files": orig_ref_files,
@@ -1387,7 +1570,7 @@ def check_and_finish(
         return None
 
     raw_dl = None
-    if ctx.get("up_size"):
+    if ctx.get("up_size") and not ctx.get("deferred_ultrasharp"):
         try:
             raw_dl = comfy.grab_image(entry, "24")
         except Exception as exc:
@@ -1405,7 +1588,31 @@ def check_and_finish(
     up_method = str(ctx.get("upscale_method") or (ctx.get("log") or {}).get("upscale_method") or "lanczos").strip().lower()
     try:
         # Step 1: Post-decode anti-Nyquist filter on native Qwen 2.1 pixel grid (before upscale/align)
-        if family_id == "qwen21" and image_postproc.is_qwen_nyquist_filter_enabled():
+        if ctx.get("deferred_ultrasharp"):
+            try:
+                nyq_out = image_postproc.apply_qwen_nyquist_filter_file(out_work)
+                if nyq_out != out_work:
+                    temp_intermediates.append(nyq_out)
+                    out_work = nyq_out
+            except Exception as exc:
+                print(f"[PIPELINE] qwen nyquist filter warning: {exc}", flush=True)
+            raw_work = out_work
+            us_target = ctx.get("up_size_wf") or ctx.get("up_size")
+            if us_target and len(us_target) == 2:
+                try:
+                    us_dl = _run_deferred_ultrasharp_stage(
+                        raw_work,
+                        (int(us_target[0]), int(us_target[1])),
+                        str(ctx.get("upscaler_name") or config.comfy_upscaler() or "4x-UltraSharp.pth"),
+                    )
+                    temp_intermediates.append(us_dl)
+                    blended_us = image_postproc.blend_ultrasharp_with_lanczos(raw_work, us_dl, alpha=0.50)
+                    temp_intermediates.append(blended_us)
+                    out_work = blended_us
+                except Exception as exc:
+                    print(f"[PIPELINE] deferred UltraSharp stage warning (falling back to Lanczos): {exc}", flush=True)
+                    out_work = raw_work
+        elif family_id == "qwen21" and image_postproc.is_qwen_nyquist_filter_enabled():
             if raw_work:
                 try:
                     nyq_raw = image_postproc.apply_qwen_nyquist_filter_file(raw_work)
@@ -1417,6 +1624,13 @@ def check_and_finish(
             if ctx.get("up_size") and up_method == "lanczos" and raw_work:
                 # Use cleaned native VAEDecode output for single-pass unpad + INTER_LANCZOS4 upscale/align
                 out_work = raw_work
+            elif ctx.get("up_size") and up_method == "ultrasharp" and raw_work:
+                try:
+                    blended_us = image_postproc.blend_ultrasharp_with_lanczos(raw_work, out_work, alpha=0.50)
+                    temp_intermediates.append(blended_us)
+                    out_work = blended_us
+                except Exception as exc:
+                    print(f"[PIPELINE] ultrasharp blend warning: {exc}", flush=True)
             elif not ctx.get("up_size"):
                 try:
                     nyq_out = image_postproc.apply_qwen_nyquist_filter_file(out_work)
@@ -1425,6 +1639,13 @@ def check_and_finish(
                         out_work = nyq_out
                 except Exception as exc:
                     print(f"[PIPELINE] qwen nyquist filter warning: {exc}", flush=True)
+        elif ctx.get("up_size") and up_method == "ultrasharp" and raw_work:
+            try:
+                blended_us = image_postproc.blend_ultrasharp_with_lanczos(raw_work, out_work, alpha=0.50)
+                temp_intermediates.append(blended_us)
+                out_work = blended_us
+            except Exception as exc:
+                print(f"[PIPELINE] ultrasharp blend warning: {exc}", flush=True)
 
         # Step 2: Unpad symmetric /32 border padding before alignment / compositing
         if pad_plan:
@@ -1434,7 +1655,7 @@ def check_and_finish(
                     temp_intermediates.append(unpad_out)
                     out_work = unpad_out
             except Exception as exc:
-                print(f"[PIPELINE] unpad warning: {exc}", flush=True)
+                raise RuntimeError(f"Failed to remove /32 padding: {exc}") from exc
             if raw_work:
                 try:
                     unpad_raw = image_postproc.unpad_rendered_image(raw_work, pad_plan)
@@ -1452,15 +1673,13 @@ def check_and_finish(
                 stitched_path = apply_crop_stitch(out_work, crop_ctx)
                 final_out_path = stitched_path
             except Exception as exc:
-                print(f"[PIPELINE] crop stitch warning (falling back to simple paste): {exc}", flush=True)
+                print(f"[PIPELINE] crop stitch warning (falling back to safe masked paste): {exc}", flush=True)
                 try:
                     fallback_path = _fallback_crop_paste(out_work, crop_ctx)
-                    if fallback_path != out_work:
-                        stitched_path = fallback_path
-                        final_out_path = stitched_path
+                    stitched_path = fallback_path
+                    final_out_path = stitched_path
                 except Exception as fb_exc:
-                    print(f"[PIPELINE] fallback crop paste warning: {fb_exc}", flush=True)
-                    final_out_path = out_work
+                    raise RuntimeError(f"Masked crop stitch failed: {fb_exc}") from fb_exc
             if raw_work:
                 try:
                     stitched_raw_path = apply_crop_stitch(raw_work, crop_ctx)
@@ -1472,8 +1691,13 @@ def check_and_finish(
                 stitched_path = apply_masked_composite(out_work, composite_ctx)
                 final_out_path = stitched_path
             except Exception as exc:
-                print(f"[PIPELINE] masked composite warning (falling back to raw render): {exc}", flush=True)
-                final_out_path = out_work
+                print(f"[PIPELINE] masked composite warning (falling back to safe masked composite): {exc}", flush=True)
+                try:
+                    fallback_path = _fallback_masked_composite(out_work, composite_ctx)
+                    stitched_path = fallback_path
+                    final_out_path = stitched_path
+                except Exception as fb_exc:
+                    raise RuntimeError(f"Masked composite failed: {fb_exc}") from fb_exc
             if raw_work:
                 try:
                     raw_ctx = dict(composite_ctx)
@@ -1535,8 +1759,8 @@ def check_and_finish(
             finalization_key=(str(ctx["job_id"]), prompt_id) if ctx.get("job_id") else None,
         )
     finally:
-        for tmp_p in (out_dl, raw_dl, stitched_path, stitched_raw_path, *temp_intermediates):
-            if tmp_p and os.path.isfile(tmp_p):
+        for tmp_p in {p for p in (out_dl, raw_dl, stitched_path, stitched_raw_path, *temp_intermediates) if p}:
+            if os.path.isfile(tmp_p):
                 try:
                     os.remove(tmp_p)
                 except OSError:

@@ -120,16 +120,24 @@ class TestModule1AuditFixes(unittest.TestCase):
                 self.q._monitor_until_done(ctx, None, was_recovered=False)
         self.assertEqual(queue_calls["n"], 4)
 
-    # #2: check_and_finish fallbacks preserve rendered output in history
+    # #2: check_and_finish fallbacks preserve mask + geometry (or fail explicitly if assets are missing)
     def test_check_and_finish_postprocess_fallbacks_log_render(self) -> None:
         out_dl = _write_png(self.tmp / "out.png", (64, 64), (200, 100, 50))
         work_im = _write_png(self.tmp / "work.png", (128, 128), (10, 20, 30))
+        crop_mask_im = Image.new("L", (64, 64), 0)
+        crop_mask_im.paste(255, (16, 16, 48, 48))
+        crop_mask_p = self.tmp / "crop_mask.png"
+        crop_mask_im.save(crop_mask_p, format="PNG")
         entry = {"status": {"status_str": "success", "completed": True}, "outputs": {"23": {"images": [{"filename": "a.png"}]}}}
         ctx_crop = {
             "prompt_id": "pid_crop",
             "job_id": "j_crop",
             "prompt": "p",
-            "crop_ctx": {"work_image_path": str(work_im), "crop_box": [0, 0, 64, 64]},
+            "crop_ctx": {
+                "work_image_path": str(work_im),
+                "crop_mask_path": str(crop_mask_p),
+                "crop_box": [0, 0, 64, 64],
+            },
             "log": {},
         }
         captured: dict[str, str] = {}
@@ -138,6 +146,7 @@ class TestModule1AuditFixes(unittest.TestCase):
             captured["out_path"] = kw["out_path"]
             with Image.open(kw["out_path"]) as im:
                 captured["size"] = im.size
+                captured["corner"] = im.getpixel((120, 120))
             return {"id": "gen_crop"}
 
         with (
@@ -149,21 +158,29 @@ class TestModule1AuditFixes(unittest.TestCase):
             res = pipeline.check_and_finish(ctx_crop, history_entry=entry)
         self.assertEqual(res["gen_id"], "gen_crop")
         self.assertEqual(captured["size"], (128, 128))
+        self.assertEqual(captured["corner"], (10, 20, 30))
         self.assertNotEqual(captured["out_path"], str(out_dl))
 
-        # composite fallback keeps raw render
+        # composite OOM fallback preserves mask + full (128, 128) geometry via lightweight PIL composite
         out_dl2 = _write_png(self.tmp / "out2.png", (64, 64), (10, 200, 30))
+        full_mask_im = Image.new("L", (128, 128), 0)
+        full_mask_im.paste(255, (40, 40, 88, 88))
+        full_mask_p = self.tmp / "full_mask.png"
+        full_mask_im.save(full_mask_p, format="PNG")
         ctx_comp = {
             "prompt_id": "pid_comp",
             "job_id": "j_comp",
             "prompt": "p",
-            "composite_ctx": {"orig_path": str(work_im), "mask_path": str(work_im)},
+            "composite_ctx": {"orig_path": str(work_im), "mask_path": str(full_mask_p)},
             "log": {},
         }
-        captured2: dict[str, str] = {}
+        captured2: dict[str, object] = {}
 
         def _fake_log2(**kw):
             captured2["out_path"] = kw["out_path"]
+            with Image.open(kw["out_path"]) as im:
+                captured2["size"] = im.size
+                captured2["corner"] = im.getpixel((4, 4))
             return {"id": "gen_comp"}
 
         with (
@@ -174,7 +191,26 @@ class TestModule1AuditFixes(unittest.TestCase):
         ):
             res2 = pipeline.check_and_finish(ctx_comp, history_entry=entry)
         self.assertEqual(res2["gen_id"], "gen_comp")
-        self.assertEqual(captured2["out_path"], str(out_dl2))
+        # Without up_size, _fallback_masked_composite keeps the render's downscaled aspect size (64x64)
+        self.assertEqual(captured2["size"], (64, 64))
+        self.assertEqual(captured2["corner"], (10, 20, 30))
+        self.assertNotEqual(captured2["out_path"], str(out_dl2))
+
+        # Missing staged mask must raise RuntimeError instead of logging raw render
+        out_dl3 = _write_png(self.tmp / "out3.png", (64, 64), (10, 200, 30))
+        ctx_bad = {
+            "prompt_id": "pid_bad",
+            "job_id": "j_bad",
+            "prompt": "p",
+            "crop_ctx": {"work_image_path": str(work_im), "crop_box": [0, 0, 64, 64]},
+            "log": {},
+        }
+        with (
+            mock.patch.object(comfy, "grab_image", return_value=str(out_dl3)),
+            mock.patch.object(pipeline.history_core, "get_finalized_generation", return_value=None),
+            self.assertRaises(RuntimeError),
+        ):
+            pipeline.check_and_finish(ctx_bad, history_entry=entry)
 
     # #2: bbox path in apply_masked_composite (>4 MP) and threshold branch in _composite_masked_seamless
     def test_apply_masked_composite_bbox_and_large_threshold(self) -> None:

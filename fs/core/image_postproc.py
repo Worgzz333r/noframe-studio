@@ -122,6 +122,8 @@ def compute_isotropic_pad_plan(
     orig_h: int,
     target_w: int,
     target_h: int,
+    *,
+    allow_upscale: bool = False,
 ) -> dict[str, int] | None:
     """Compute an isotropic resize + minimal symmetric /32 pad plan to avoid anisotropic stretch.
 
@@ -140,8 +142,9 @@ def compute_isotropic_pad_plan(
     if abs(orig_ar - target_ar) / orig_ar <= 0.0025:
         return None
 
-    # Isotropic target dimensions keeping area close to tw*th without exceeding original resolution
-    area_scale = min(1.0, math.sqrt((tw * th) / float(ow * oh)))
+    # Isotropic target dimensions keeping area close to tw*th (optionally allowing small-crop upscale boost)
+    raw_area_scale = math.sqrt((tw * th) / float(ow * oh))
+    area_scale = raw_area_scale if allow_upscale else min(1.0, raw_area_scale)
     max_side_scale = 2048.0 / float(max(ow, oh))
     sc = min(area_scale, max_side_scale)
     fit_w = max(64, int(round(ow * sc)))
@@ -248,6 +251,33 @@ def unpad_rendered_image(
     return out_path
 
 
+def blend_ultrasharp_with_lanczos(
+    native_path: str,
+    ultrasharp_path: str,
+    *,
+    alpha: float = 0.50,
+    out_dir: str | Path | None = None,
+) -> str:
+    """Blend ESRGAN UltraSharp output with Lanczos-upscaled native render to avoid oversharpening."""
+    w_us = float(np.clip(alpha, 0.0, 1.0))
+    nat_im = _open_oriented(native_path)
+    us_im = _open_oriented(ultrasharp_path)
+    try:
+        us_rgb = us_im.convert("RGB")
+        nat_rgb = nat_im.convert("RGB")
+        if nat_rgb.size != us_rgb.size:
+            nat_rgb = nat_rgb.resize(us_rgb.size, Image.Resampling.LANCZOS)
+        blended = Image.blend(nat_rgb, us_rgb, w_us)
+    finally:
+        nat_im.close()
+        us_im.close()
+    target_dir = Path(out_dir) if out_dir else Path(tempfile.gettempdir())
+    target_dir.mkdir(parents=True, exist_ok=True)
+    out_path = str(target_dir / f"us_blend_{uuid.uuid4().hex[:10]}.png")
+    blended.save(out_path, "PNG")
+    return out_path
+
+
 def match_boundary_tone_lab(
     orig_rgb: np.ndarray,
     rend_rgb: np.ndarray,
@@ -303,10 +333,14 @@ def match_boundary_tone_lab(
         return rend_rgb
 
     if h * w <= max_laplacian_pixels:
+        dist_in = cv2.distanceTransform((bin_mask_u8 > 127).astype(np.uint8), cv2.DIST_L2, 5)
+        falloff_px = max(24.0, float(round(max(h, w) * 0.06)))
+        t = np.clip(dist_in / falloff_px, 0.0, 1.0)
+        w_map = (1.0 - 0.75 * (t * t * (3.0 - 2.0 * t))).astype(np.float32)
         rend_lab = cv2.cvtColor(rend_rgb, cv2.COLOR_RGB2LAB).astype(np.float32)
-        rend_lab[..., 0] += dL
-        rend_lab[..., 1] += da
-        rend_lab[..., 2] += db
+        rend_lab[..., 0] += dL * w_map
+        rend_lab[..., 1] += da * w_map
+        rend_lab[..., 2] += db * w_map
         np.clip(rend_lab, 0.0, 255.0, out=rend_lab)
         return cv2.cvtColor(rend_lab.astype(np.uint8), cv2.COLOR_LAB2RGB)
 

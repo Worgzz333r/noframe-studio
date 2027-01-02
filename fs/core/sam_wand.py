@@ -46,6 +46,7 @@ _last_used_at: float = 0.0
 
 _cache_lock = threading.Lock()
 _emb_cache: OrderedDict[str, tuple[int, int, int, tuple[np.ndarray, np.ndarray, np.ndarray]]] = OrderedDict()
+_last_seg_cache: tuple[tuple[Any, ...], str, np.ndarray] | None = None
 
 
 def _has_model_files(model_dir: Path) -> bool:
@@ -121,7 +122,7 @@ def _schedule_idle_unload_locked(delay: float | None = None) -> None:
 
 
 def _reset_sessions_locked() -> None:
-    global _encoder_sess, _decoder_sess, _active_model_name, _session_gen, _pending_unload, _last_used_at
+    global _encoder_sess, _decoder_sess, _active_model_name, _session_gen, _pending_unload, _last_used_at, _last_seg_cache
     _cancel_idle_timer_locked()
     _encoder_sess = None
     _decoder_sess = None
@@ -131,6 +132,7 @@ def _reset_sessions_locked() -> None:
     _session_gen += 1
     with _cache_lock:
         _emb_cache.clear()
+        _last_seg_cache = None
 
 
 def reset_sessions() -> None:
@@ -255,7 +257,7 @@ def encode_image(image_bytes: bytes, image_key: str, orig_w: int = 0, orig_h: in
     if orig_w < 0 or orig_h < 0 or orig_w > 8192 or orig_h > 8192:
         raise ValueError("orig_w and orig_h must be within 0..8192")
 
-    global _active_ops, _pending_unload, _last_used_at
+    global _active_ops, _pending_unload, _last_used_at, _last_seg_cache
     with _session_lock:
         cur_gen = _session_gen
     cached_dims: tuple[int, int] | None = None
@@ -267,6 +269,8 @@ def encode_image(image_bytes: bytes, image_key: str, orig_w: int = 0, orig_h: in
                 cached_dims = (w, h)
             else:
                 _emb_cache.pop(image_key, None)
+                if _last_seg_cache is not None and _last_seg_cache[0][0] == image_key:
+                    _last_seg_cache = None
     if cached_dims is not None:
         with _session_lock:
             _last_used_at = time.monotonic()
@@ -309,8 +313,12 @@ def encode_image(image_bytes: bytes, image_key: str, orig_w: int = 0, orig_h: in
             with _cache_lock:
                 _emb_cache[image_key] = (target_w, target_h, gen, emb_tuple)
                 _emb_cache.move_to_end(image_key)
+                if _last_seg_cache is not None and _last_seg_cache[0][0] == image_key:
+                    _last_seg_cache = None
                 while len(_emb_cache) > _MAX_CACHED_IMAGES:
-                    _emb_cache.popitem(last=False)
+                    evicted_key, _ = _emb_cache.popitem(last=False)
+                    if _last_seg_cache is not None and _last_seg_cache[0][0] == evicted_key:
+                        _last_seg_cache = None
         encode_ok = True
     finally:
         did_unload = False
@@ -375,7 +383,7 @@ def _clean_logits_256(
         bg_mask = (1 - bin_mask).astype(np.uint8)
         bg_num, bg_labels, bg_stats, _ = cv2.connectedComponentsWithStats(bg_mask, connectivity=8)
         if bg_num > 1:
-            max_hole = max(64, int(fg_area * 0.03))
+            max_hole = min(max(32, int(fg_area * 0.015)), 160)
             neg_labels = {int(bg_labels[py, px]) for px, py in neg_pts if bg_labels[py, px] > 0}
             for c in range(1, bg_num):
                 if c in neg_labels:
@@ -389,6 +397,9 @@ def _clean_logits_256(
                 area = int(bg_stats[c, cv2.CC_STAT_AREA])
                 if area <= max_hole:
                     hole_c = bg_labels == c
+                    # Preserve confident negative holes (e.g. mug handle, gap between fingers)
+                    if float(np.median(logits[hole_c])) <= -2.5:
+                        continue
                     logits[hole_c] = np.maximum(logits[hole_c], 2.0)
                     bin_mask[hole_c] = 1
 
@@ -399,12 +410,145 @@ def _clean_logits_256(
     return logits
 
 
+def _clean_fullres_mask(
+    alpha_full: np.ndarray,
+    logits_full: np.ndarray,
+    points: list[tuple[float, float, int]],
+    orig_w: int,
+    orig_h: int,
+) -> np.ndarray:
+    """Fill tiny spurious full-res interior holes while preserving negative-point and confident holes."""
+    out = alpha_full.copy()
+    bin_full = (out > 127).astype(np.uint8)
+    fg_area = int(bin_full.sum())
+    if fg_area == 0:
+        return out
+
+    bg_num, bg_labels, bg_stats, _ = cv2.connectedComponentsWithStats((1 - bin_full).astype(np.uint8), connectivity=4)
+    if bg_num <= 1:
+        return out
+
+    scale_area = (max(1, orig_w) * max(1, orig_h)) / (256.0 * 256.0)
+    max_hole = min(max(64, int(fg_area * 0.01)), max(256, int(round(120 * scale_area))))
+
+    neg_labels: set[int] = set()
+    for x, y, lbl in points:
+        if int(lbl) > 0:
+            continue
+        px = int(np.clip(round(x), 0, max(0, orig_w - 1)))
+        py = int(np.clip(round(y), 0, max(0, orig_h - 1)))
+        y0, y1 = max(0, py - 1), min(orig_h, py + 2)
+        x0, x1 = max(0, px - 1), min(orig_w, px + 2)
+        patch = bg_labels[y0:y1, x0:x1]
+        for val in np.unique(patch):
+            if val > 0:
+                neg_labels.add(int(val))
+
+    for c in range(1, bg_num):
+        if c in neg_labels:
+            continue
+        left = int(bg_stats[c, cv2.CC_STAT_LEFT])
+        top = int(bg_stats[c, cv2.CC_STAT_TOP])
+        width = int(bg_stats[c, cv2.CC_STAT_WIDTH])
+        height = int(bg_stats[c, cv2.CC_STAT_HEIGHT])
+        if left == 0 or top == 0 or left + width >= orig_w or top + height >= orig_h:
+            continue
+        area = int(bg_stats[c, cv2.CC_STAT_AREA])
+        if area > max_hole:
+            continue
+        hole_c = bg_labels == c
+        if float(np.median(logits_full[hole_c])) <= -2.5:
+            continue
+        out[hole_c] = 255
+
+    return out
+
+
+def _apply_edge_offset(alpha_full: np.ndarray, expand_px: int) -> np.ndarray:
+    """Apply circular elliptical dilation (positive) or erosion (negative) to a full-res alpha mask."""
+    r = max(-12, min(12, int(expand_px)))
+    if r == 0:
+        return alpha_full
+    rad = abs(r)
+    k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (rad * 2 + 1, rad * 2 + 1))
+    if r > 0:
+        return cv2.dilate(alpha_full, k)
+    return cv2.erode(alpha_full, k)
+
+
+def _fill_dilation_pinches(
+    alpha_full: np.ndarray,
+    base_alpha: np.ndarray,
+    points: list[tuple[float, float, int]],
+    expand_px: int,
+) -> np.ndarray:
+    """Fill tiny interior holes formed purely when positive dilation pinches an exterior notch shut."""
+    if expand_px <= 0:
+        return alpha_full
+    orig_h, orig_w = alpha_full.shape[:2]
+    bin_full = (alpha_full > 127).astype(np.uint8)
+    bg_num, bg_labels, bg_stats, _ = cv2.connectedComponentsWithStats((1 - bin_full).astype(np.uint8), connectivity=4)
+    if bg_num <= 1:
+        return alpha_full
+
+    neg_labels: set[int] = set()
+    for x, y, lbl in points:
+        if int(lbl) > 0:
+            continue
+        px = int(np.clip(round(x), 0, max(0, orig_w - 1)))
+        py = int(np.clip(round(y), 0, max(0, orig_h - 1)))
+        y0, y1 = max(0, py - 1), min(orig_h, py + 2)
+        x0, x1 = max(0, px - 1), min(orig_w, px + 2)
+        patch = bg_labels[y0:y1, x0:x1]
+        for val in np.unique(patch):
+            if val > 0:
+                neg_labels.add(int(val))
+
+    max_pinch = max(64, int(round(12 * (expand_px + 1) ** 2)))
+    candidates: list[int] = []
+    for c in range(1, bg_num):
+        if c in neg_labels:
+            continue
+        left = int(bg_stats[c, cv2.CC_STAT_LEFT])
+        top = int(bg_stats[c, cv2.CC_STAT_TOP])
+        width = int(bg_stats[c, cv2.CC_STAT_WIDTH])
+        height = int(bg_stats[c, cv2.CC_STAT_HEIGHT])
+        if left == 0 or top == 0 or left + width >= orig_w or top + height >= orig_h:
+            continue
+        if int(bg_stats[c, cv2.CC_STAT_AREA]) <= max_pinch:
+            candidates.append(c)
+
+    if not candidates:
+        return alpha_full
+
+    # Identify exterior background pixels in the pre-dilation mask; preserved real holes stay False.
+    base_bg = (1 - (base_alpha > 127).astype(np.uint8)).astype(np.uint8)
+    b_num, b_labels, b_stats, _ = cv2.connectedComponentsWithStats(base_bg, connectivity=4)
+    ext_labels = np.zeros(b_num, dtype=bool)
+    for c in range(1, b_num):
+        left = int(b_stats[c, cv2.CC_STAT_LEFT])
+        top = int(b_stats[c, cv2.CC_STAT_TOP])
+        width = int(b_stats[c, cv2.CC_STAT_WIDTH])
+        height = int(b_stats[c, cv2.CC_STAT_HEIGHT])
+        if left == 0 or top == 0 or left + width >= orig_w or top + height >= orig_h:
+            ext_labels[c] = True
+    base_ext = ext_labels[b_labels]
+
+    out = alpha_full.copy()
+    for c in candidates:
+        hole_c = bg_labels == c
+        if bool(np.all(base_ext[hole_c])):
+            out[hole_c] = 255
+    return out
+
+
 def segment_prompt(
     image_key: str,
     points: list[tuple[float, float, int]] | None = None,
     box: tuple[float, float, float, float] | None = None,
     level: str = "auto",
     clean: bool = True,
+    expand_px: int = 0,
 ) -> dict[str, Any] | None:
     """Run SAM 2.1 mask decoder for multi-point and/or box prompts; return tight PNG patch or None."""
     pts_list = list(points) if points else []
@@ -423,121 +567,157 @@ def segment_prompt(
     if not pts_list and norm_box is None:
         raise ValueError("At least one point or a valid box is required")
 
+    clamped_expand = max(-12, min(12, int(expand_px)))
+    lvl = (level or "auto").lower()
+
+    global _active_ops, _pending_unload, _last_used_at, _last_seg_cache
     with _cache_lock:
         entry = _emb_cache.get(image_key)
         if entry is None:
             raise KeyError(image_key)
         _emb_cache.move_to_end(image_key)
         orig_w, orig_h, emb_gen, embs = entry
-
-    sx = _INPUT_SIZE / max(1, orig_w)
-    sy = _INPUT_SIZE / max(1, orig_h)
-
-    if pts_list:
-        scaled_pts = [
-            [
-                float(np.clip(x * sx, 0.0, _INPUT_SIZE - 1.0)),
-                float(np.clip(y * sy, 0.0, _INPUT_SIZE - 1.0)),
-            ]
-            for x, y, _ in pts_list
-        ]
-        scaled_lbls = [1 if int(lbl) > 0 else 0 for _, _, lbl in pts_list]
-        pts = np.array([[scaled_pts]], dtype=np.float32)
-        lbls = np.array([[scaled_lbls]], dtype=np.int64)
-    else:
-        pts = np.zeros((1, 1, 0, 2), dtype=np.float32)
-        lbls = np.zeros((1, 1, 0), dtype=np.int64)
-
-    if norm_box is not None:
-        bx1 = float(np.clip(norm_box[0] * sx, 0.0, _INPUT_SIZE - 1.0))
-        by1 = float(np.clip(norm_box[1] * sy, 0.0, _INPUT_SIZE - 1.0))
-        bx2 = float(np.clip(norm_box[2] * sx, 0.0, _INPUT_SIZE - 1.0))
-        by2 = float(np.clip(norm_box[3] * sy, 0.0, _INPUT_SIZE - 1.0))
-        boxes = np.array([[[bx1, by1, bx2, by2]]], dtype=np.float32)
-    else:
-        boxes = np.zeros((1, 0, 4), dtype=np.float32)
-
-    global _active_ops, _pending_unload, _last_used_at
-    with _session_lock:
-        _cancel_idle_timer_locked()
-        _active_ops += 1
-        _last_used_at = time.monotonic()
-    try:
-        _, dec, cur_gen = _ensure_sessions()
-        if emb_gen != cur_gen:
-            with _cache_lock:
-                cur_entry = _emb_cache.get(image_key)
-                if cur_entry is not None and cur_entry[2] == emb_gen:
-                    _emb_cache.pop(image_key, None)
-            raise KeyError(image_key)
-        iou_scores, pred_masks, _ = dec.run(
-            None,
-            {
-                "input_points": pts,
-                "input_labels": lbls,
-                "input_boxes": boxes,
-                "image_embeddings.0": embs[0],
-                "image_embeddings.1": embs[1],
-                "image_embeddings.2": embs[2],
-            },
+        seg_key = (
+            image_key,
+            emb_gen,
+            tuple((round(float(x), 2), round(float(y), 2), 1 if int(lbl) > 0 else 0) for x, y, lbl in pts_list),
+            tuple(round(v, 2) for v in norm_box) if norm_box is not None else None,
+            lvl,
+            bool(clean),
         )
-    finally:
-        did_unload = False
+        cached_seg = _last_seg_cache if (_last_seg_cache is not None and _last_seg_cache[0] == seg_key) else None
+
+    resolved_level: str | None = None
+    base_alpha: np.ndarray | None = None
+    if cached_seg is not None:
         with _session_lock:
-            _last_used_at = time.monotonic()
-            _active_ops = max(0, _active_ops - 1)
-            if _active_ops == 0:
-                was_pending = _pending_unload
-                _pending_unload = False
-                if was_pending and config.sam_auto_unload():
-                    _reset_sessions_locked()
-                    did_unload = True
-                elif _encoder_sess is not None or _decoder_sess is not None:
-                    _schedule_idle_unload_locked()
-        if did_unload:
-            gc.collect()
+            if _session_gen == emb_gen and _decoder_sess is not None:
+                _last_used_at = time.monotonic()
+                _schedule_idle_unload_locked()
+                resolved_level = cached_seg[1]
+                base_alpha = cached_seg[2].copy()
 
-    masks_3 = pred_masks[0, 0]
-    areas = [int((masks_3[i] > 0.0).sum()) for i in range(3)]
-    order = sorted(range(3), key=lambda i: (areas[i], -float(iou_scores[0, 0, i])))
-    level_names = ("s", "m", "l")
-    lvl = (level or "auto").lower()
+    if base_alpha is None:
+        sx = _INPUT_SIZE / max(1, orig_w)
+        sy = _INPUT_SIZE / max(1, orig_h)
 
-    if lvl in level_names:
-        pos = level_names.index(lvl)
-        best_idx = order[pos]
-        resolved_level = lvl
-    else:
         if pts_list:
-            sx256 = 256.0 / max(1, orig_w)
-            sy256 = 256.0 / max(1, orig_h)
-            pts_256 = [
-                (
-                    int(np.clip(x * sx256, 0, 255)),
-                    int(np.clip(y * sy256, 0, 255)),
-                    1 if int(lbl) > 0 else 0,
-                )
-                for x, y, lbl in pts_list
+            scaled_pts = [
+                [
+                    float(np.clip(x * sx, 0.0, _INPUT_SIZE - 1.0)),
+                    float(np.clip(y * sy, 0.0, _INPUT_SIZE - 1.0)),
+                ]
+                for x, y, _ in pts_list
             ]
-            sat_counts = [
-                sum(1 for px, py, lbl in pts_256 if (masks_3[i, py, px] > 0.0) == (lbl > 0))
-                for i in range(3)
-            ]
-            best_idx = max(range(3), key=lambda i: (sat_counts[i], float(iou_scores[0, 0, i])))
+            scaled_lbls = [1 if int(lbl) > 0 else 0 for _, _, lbl in pts_list]
+            pts = np.array([[scaled_pts]], dtype=np.float32)
+            lbls = np.array([[scaled_lbls]], dtype=np.int64)
         else:
-            best_idx = int(np.argmax(iou_scores[0, 0]))
-        resolved_level = level_names[order.index(best_idx)]
+            pts = np.zeros((1, 1, 0, 2), dtype=np.float32)
+            lbls = np.zeros((1, 1, 0), dtype=np.int64)
 
-    logits_256 = masks_3[best_idx]
-    if clean:
-        logits_256 = _clean_logits_256(logits_256, pts_list, orig_w, orig_h)
+        if norm_box is not None:
+            bx1 = float(np.clip(norm_box[0] * sx, 0.0, _INPUT_SIZE - 1.0))
+            by1 = float(np.clip(norm_box[1] * sy, 0.0, _INPUT_SIZE - 1.0))
+            bx2 = float(np.clip(norm_box[2] * sx, 0.0, _INPUT_SIZE - 1.0))
+            by2 = float(np.clip(norm_box[3] * sy, 0.0, _INPUT_SIZE - 1.0))
+            boxes = np.array([[[bx1, by1, bx2, by2]]], dtype=np.float32)
+        else:
+            boxes = np.zeros((1, 0, 4), dtype=np.float32)
 
-    logits_full = cv2.resize(logits_256, (orig_w, orig_h), interpolation=cv2.INTER_CUBIC)
+        with _session_lock:
+            _cancel_idle_timer_locked()
+            _active_ops += 1
+            _last_used_at = time.monotonic()
+        try:
+            _, dec, cur_gen = _ensure_sessions()
+            if emb_gen != cur_gen:
+                with _cache_lock:
+                    cur_entry = _emb_cache.get(image_key)
+                    if cur_entry is not None and cur_entry[2] == emb_gen:
+                        _emb_cache.pop(image_key, None)
+                    if _last_seg_cache is not None and _last_seg_cache[0][0] == image_key:
+                        _last_seg_cache = None
+                raise KeyError(image_key)
+            iou_scores, pred_masks, _ = dec.run(
+                None,
+                {
+                    "input_points": pts,
+                    "input_labels": lbls,
+                    "input_boxes": boxes,
+                    "image_embeddings.0": embs[0],
+                    "image_embeddings.1": embs[1],
+                    "image_embeddings.2": embs[2],
+                },
+            )
+        finally:
+            did_unload = False
+            with _session_lock:
+                _last_used_at = time.monotonic()
+                _active_ops = max(0, _active_ops - 1)
+                if _active_ops == 0:
+                    was_pending = _pending_unload
+                    _pending_unload = False
+                    if was_pending and config.sam_auto_unload():
+                        _reset_sessions_locked()
+                        did_unload = True
+                    elif _encoder_sess is not None or _decoder_sess is not None:
+                        _schedule_idle_unload_locked()
+            if did_unload:
+                gc.collect()
 
-    # Crisp anti-aliased boundary centered at logit=0 (alpha=128 at logit=0);
-    # drop faint outer halo (<64, logit < -0.15) so downstream mask export stays tight to the object.
-    alpha_full = np.clip((logits_full + 0.30) * (255.0 / 0.60), 0.0, 255.0).astype(np.uint8)
-    alpha_full[alpha_full < 64] = 0
+        masks_3 = pred_masks[0, 0]
+        areas = [int((masks_3[i] > 0.0).sum()) for i in range(3)]
+        order = sorted(range(3), key=lambda i: (areas[i], -float(iou_scores[0, 0, i])))
+        level_names = ("s", "m", "l")
+
+        if lvl in level_names:
+            pos = level_names.index(lvl)
+            best_idx = order[pos]
+            resolved_level = lvl
+        else:
+            if pts_list:
+                sx256 = 256.0 / max(1, orig_w)
+                sy256 = 256.0 / max(1, orig_h)
+                pts_256 = [
+                    (
+                        int(np.clip(x * sx256, 0, 255)),
+                        int(np.clip(y * sy256, 0, 255)),
+                        1 if int(lbl) > 0 else 0,
+                    )
+                    for x, y, lbl in pts_list
+                ]
+                sat_counts = [
+                    sum(1 for px, py, lbl in pts_256 if (masks_3[i, py, px] > 0.0) == (lbl > 0))
+                    for i in range(3)
+                ]
+                best_idx = max(range(3), key=lambda i: (sat_counts[i], float(iou_scores[0, 0, i])))
+            else:
+                best_idx = int(np.argmax(iou_scores[0, 0]))
+            resolved_level = level_names[order.index(best_idx)]
+
+        logits_256 = masks_3[best_idx]
+        if clean:
+            logits_256 = _clean_logits_256(logits_256, pts_list, orig_w, orig_h)
+
+        # Bilinear upscale avoids bicubic negative Gibbs ringing next to the -2.0 background clamp
+        logits_full = cv2.resize(logits_256, (orig_w, orig_h), interpolation=cv2.INTER_LINEAR)
+
+        # Crisp anti-aliased boundary centered at logit=0 (alpha=128 at logit=0);
+        # drop faint outer halo (<64, logit < -0.15) so downstream mask export stays tight to the object.
+        base_alpha = np.clip((logits_full + 0.30) * (255.0 / 0.60), 0.0, 255.0).astype(np.uint8)
+        base_alpha[base_alpha < 64] = 0
+        if clean:
+            base_alpha = _clean_fullres_mask(base_alpha, logits_full, pts_list, orig_w, orig_h)
+
+        with _cache_lock:
+            cur_entry = _emb_cache.get(image_key)
+            if cur_entry is not None and cur_entry[2] == emb_gen:
+                _last_seg_cache = (seg_key, resolved_level, base_alpha.copy())
+
+    alpha_full = _apply_edge_offset(base_alpha, clamped_expand)
+    if clean and clamped_expand > 0:
+        alpha_full = _fill_dilation_pinches(alpha_full, base_alpha, pts_list, clamped_expand)
     ys, xs = np.nonzero(alpha_full > 0)
     if len(xs) == 0:
         return None

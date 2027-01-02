@@ -921,8 +921,11 @@ class TestBrowserE2E(unittest.TestCase):
               const switchedBackToSamHidden = el('mc-wand-mode-group-top')?.classList.contains('hidden');
               el('prompt-input').value = 'initial snapshot prompt';
               el('final-prompt').value = '';
-              stage.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, clientX: cx, clientY: cy, pointerId: 2 }));
-              stage.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, cancelable: true, button: 0, clientX: cx, clientY: cy, pointerId: 2 }));
+              const brSam = base.getBoundingClientRect();
+              const cxSam = brSam.left + brSam.width * 0.5;
+              const cySam = brSam.top + brSam.height * 0.5;
+              stage.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, clientX: cxSam, clientY: cySam, pointerId: 2 }));
+              stage.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, cancelable: true, button: 0, clientX: cxSam, clientY: cySam, pointerId: 2 }));
               const genPromise = edit.triggerGenerate();
               await new Promise(r => setTimeout(r, 30));
               el('prompt-input').value = 'mutated while preparing';
