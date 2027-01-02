@@ -534,9 +534,10 @@ def segment_prompt(
 
     logits_full = cv2.resize(logits_256, (orig_w, orig_h), interpolation=cv2.INTER_CUBIC)
 
-    # Crisp anti-aliased boundary around logit=0 for inpainting; drop faint ghost alpha (<32)
-    alpha_full = np.clip((logits_full + 0.35) * (255.0 / 0.70), 0.0, 255.0).astype(np.uint8)
-    alpha_full[alpha_full < 32] = 0
+    # Crisp anti-aliased boundary centered at logit=0 (alpha=128 at logit=0);
+    # drop faint outer halo (<64, logit < -0.15) so downstream mask export stays tight to the object.
+    alpha_full = np.clip((logits_full + 0.30) * (255.0 / 0.60), 0.0, 255.0).astype(np.uint8)
+    alpha_full[alpha_full < 64] = 0
     ys, xs = np.nonzero(alpha_full > 0)
     if len(xs) == 0:
         return None

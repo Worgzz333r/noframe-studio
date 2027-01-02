@@ -22,6 +22,7 @@ const MAX_FRAME_HISTORY = 8;
 const MAX_PERSIST_HISTORY = 20;
 const MAX_PERSIST_RLE_WORDS = 500000;
 const ALPHA_THRESHOLD = 8;
+const EXPORT_ALPHA_THRESHOLD = 127;
 const MASK_MIN_PIXELS = 100;
 const MASK_RGB = [255, 45, 45];
 const IDB_NAME = 'noframe_studio_db';
@@ -2752,8 +2753,13 @@ export async function exportMaskBlob({ commitSam = true, waitPending = true } = 
   const img = octx.createImageData(S.w, S.h);
   const p = img.data;
   let active = 0;
+  for (let i = 0; i < total; i++) {
+    if (alpha[i] > EXPORT_ALPHA_THRESHOLD) active++;
+  }
+  const threshold = active >= MASK_MIN_PIXELS ? EXPORT_ALPHA_THRESHOLD : ALPHA_THRESHOLD;
+  active = 0;
   for (let i = 0, off4 = 0; i < total; i++, off4 += 4) {
-    const on = alpha[i] > ALPHA_THRESHOLD;
+    const on = alpha[i] > threshold;
     if (on) active++;
     const v = on ? 255 : 0;
     p[off4] = v;

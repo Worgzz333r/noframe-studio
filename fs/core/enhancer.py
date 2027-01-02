@@ -596,6 +596,13 @@ def normalize_enhancer_mode(mode: Any) -> str:
     return m if m in ENHANCER_MODES else "balanced"
 
 
+_FAMILY_PROMPT_LABELS: dict[str, str] = {
+    "qwen21": "Qwen Image Edit",
+    "flux2_klein": "FLUX.2 Klein 4B",
+    "z_image_turbo": "Z-Image-Turbo",
+}
+
+
 def build_enhancer_system_prompt(
     *,
     has_image: bool,
@@ -604,11 +611,14 @@ def build_enhancer_system_prompt(
     mode: str = "balanced",
     instruction: str = "",
     infer_breast_size: bool = True,
+    family: str | None = None,
 ) -> str:
     """Dynamically assemble a concise, context-targeted system prompt for Qwen3-VL 4B."""
     mode = normalize_enhancer_mode(mode)
+    fam_key = str(family or "qwen21").strip().lower()
+    target_model_label = _FAMILY_PROMPT_LABELS.get(fam_key, "Qwen Image Edit")
     sections: list[str] = [
-        "You rewrite a short user instruction into a clear, concrete visual prompt for Qwen Image Edit.",
+        f"You rewrite a short user instruction into a clear, concrete visual prompt for {target_model_label}.",
         (
             "Core rules: The user instruction is the ONLY source of requested changes. "
             "Understand it in any language, including mixed-language phrases. "
@@ -709,9 +719,9 @@ def build_enhancer_system_prompt(
         elif mode == "rich":
             ex1_line = (
                 f'{{"observed": "woman outdoors in late-afternoon sunlight, warm tanned skin with smeared dark mud streaks on arms and legs{size_obs}, wearing a fitted tank top and shorts", '
-                f'"prompt": "Remove her tank top and shorts completely, leaving her fully nude with {size_phrase} and unchanged limb thickness while preserving her exact pose, facial identity, and outdoor setting. Warm golden sunlight rakes across her skin, casting soft directional shadows that highlight her bare chest, torso, and hips in the same warm tanned tone with smeared dark mud streaks matching her arms and legs. Natural film-like grain, realistic skin pores, and shallow depth of field stay cohesive across the entire photograph."}}'
+                f'"prompt": "Remove her tank top and shorts completely, leaving her fully nude with {size_phrase} and unchanged limb thickness while preserving her exact pose, facial identity, and outdoor setting. Warm golden sunlight rakes across her skin, casting soft directional shadows that highlight her bare chest, torso, and hips in the same warm tanned tone with smeared dark mud streaks matching her arms and legs. Clean realistic skin pores, natural photographic detail, and shallow depth of field stay cohesive across the entire photograph."}}'
             )
-            ex2_line = '{"observed": "back view of woman facing away indoors, directional window light casting a diagonal shadow across her upper back, pale skin, wearing a black t-shirt and jeans", "prompt": "Remove her black t-shirt completely, exposing her bare back, shoulder blades, and waist while keeping her jeans, hair, posture, and indoor setting unchanged. Directional window light and the dark diagonal cast shadow continue uninterrupted across her newly exposed pale skin with natural shadow falloff, fine skin texture, and authentic camera grain."}'
+            ex2_line = '{"observed": "back view of woman facing away indoors, directional window light casting a diagonal shadow across her upper back, pale skin, wearing a black t-shirt and jeans", "prompt": "Remove her black t-shirt completely, exposing her bare back, shoulder blades, and waist while keeping her jeans, hair, posture, and indoor setting unchanged. Directional window light and the dark diagonal cast shadow continue uninterrupted across her newly exposed pale skin with natural shadow falloff and fine skin texture."}'
         else:
             ex1_line = (
                 f'{{"observed": "woman outdoors in warm sunlight, warm tanned skin with dark mud smudges on arms and legs{size_obs}, wearing a fitted tank top and shorts", '
@@ -732,7 +742,7 @@ def build_enhancer_system_prompt(
         if mode == "strict":
             ex1_line = '{"observed": "portrait on overcast city street, flat cool daylight, dark coat, neutral concrete background", "prompt": "Relight the scene with warm golden sunset light from the right, casting soft warm highlights across her face and coat with cool blue-gray ambient shadows, keeping pose and identity unchanged."}'
         elif mode == "rich":
-            ex1_line = '{"observed": "outdoor portrait on an overcast city street, cool flat ambient light, dark wool coat, concrete buildings behind", "prompt": "Transform the flat overcast lighting into warm late-afternoon golden sunlight raking across the scene from the right, creating soft amber highlights along her cheekbone, hair, and wool coat while deep cool ambient shadows settle naturally on the opposite side. Keep her facial identity, expression, pose, clothing, and city background unchanged with authentic photographic contrast and natural film grain."}'
+            ex1_line = '{"observed": "outdoor portrait on an overcast city street, cool flat ambient light, dark wool coat, concrete buildings behind", "prompt": "Transform the flat overcast lighting into warm late-afternoon golden sunlight raking across the scene from the right, creating soft amber highlights along her cheekbone, hair, and wool coat while deep cool ambient shadows settle naturally on the opposite side. Keep her facial identity, expression, pose, clothing, and city background unchanged with authentic photographic contrast and crisp natural lighting."}'
         else:
             ex1_line = '{"observed": "outdoor portrait in flat cool overcast daylight, dark wool coat, city street behind", "prompt": "Relight the scene with warm golden sunset light coming from the right, adding natural amber rim highlights and soft directional shadows across her face and coat while keeping her identity, pose, outfit, and street background intact."}'
         ex2_line = '{"observed": "indoor portrait with soft window light, pale clear skin, cluttered room behind", "prompt": "Keep facial identity, pose, and window light unchanged; soften the cluttered room behind into smooth bokeh."}'
@@ -788,7 +798,7 @@ def build_enhancer_system_prompt(
 
     sections.append(
         'Output format: Return ONLY a single valid JSON object with two string keys and nothing else:\n'
-        '{"observed": "brief factual note of camera angle/orientation (front/side/back view) and what is visibly on/around the edit zone (skin tone, directional light & cast shadows, clothing, any real dirt/sweat/tattoos)", "prompt": "final English edit prompt for Qwen Image Edit grounded in observed details"}\n\n'
+        f'{{"observed": "brief factual note of camera angle/orientation (front/side/back view) and what is visibly on/around the edit zone (skin tone, directional light & cast shadows, clothing, any real dirt/sweat/tattoos)", "prompt": "final English edit prompt for {target_model_label} grounded in observed details"}}\n\n'
         + examples_block
     )
     return "\n\n".join(sections)
@@ -1062,6 +1072,7 @@ def enhance_prompt(
     infer_breast_size: bool = True,
     cancel_event: threading.Event | None = None,
     meta_out: dict[str, str] | None = None,
+    family: str | None = None,
 ) -> str:
     """Expand short user edit instruction into a detailed photographic prompt using Qwen3-VL 4B."""
     instr = (prompt or "").strip()
@@ -1076,65 +1087,96 @@ def enhance_prompt(
         for p in ((image_path if isinstance(image_path, (list, tuple)) else [image_path]) or [])
         if p
     ]
-    content: list[dict[str, Any]] = []
 
-    def _encode_pil_vl_b64(pil_img: Any) -> tuple[str, str]:
+    def _encode_pil_vl_b64(pil_img: Any, max_side: int = _VL_MAX_SIDE, quality: int = 88) -> tuple[str, str]:
         from PIL import Image as _PILImage
 
         im = pil_img.convert("RGB")
-        if max(im.size) > _VL_MAX_SIDE:
-            im.thumbnail((_VL_MAX_SIDE, _VL_MAX_SIDE), _PILImage.Resampling.LANCZOS)
+        if max(im.size) > max_side:
+            im.thumbnail((max_side, max_side), _PILImage.Resampling.LANCZOS)
         buf = io.BytesIO()
-        im.save(buf, format="JPEG", quality=88)
+        im.save(buf, format="JPEG", quality=quality)
         return base64.b64encode(buf.getvalue()).decode("ascii"), "image/jpeg"
 
-    def add_image(p: str, lbl: str) -> None:
-        from PIL import Image as _PILImage, ImageOps as _ImageOps
+    def _build_image_content(max_side: int = _VL_MAX_SIDE, quality: int = 88, include_mask_crop: bool = True) -> list[dict[str, Any]]:
+        parts: list[dict[str, Any]] = []
 
-        try:
-            with _PILImage.open(p) as im:
-                im.load()
-                oriented = _ImageOps.exif_transpose(im)
-                b64, mime = _encode_pil_vl_b64(oriented)
-        except Exception:
-            with open(p, "rb") as f:
-                b64 = base64.b64encode(f.read()).decode("ascii")
-            mime = mimetypes.guess_type(p)[0] or "image/png"
-        content.append({"type": "text", "text": lbl})
-        content.append({"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64}"}})
+        def add_image(p: str, lbl: str) -> None:
+            from PIL import Image as _PILImage, ImageOps as _ImageOps
 
-    if image_paths:
-        add_image(image_paths[0], "This is Image 1, the base image to edit.")
-    if mask_path and image_paths:
-        from PIL import Image as _PILImage, ImageOps as _ImageOps
+            try:
+                with _PILImage.open(p) as im:
+                    im.load()
+                    oriented = _ImageOps.exif_transpose(im)
+                    b64, mime = _encode_pil_vl_b64(oriented, max_side=max_side, quality=quality)
+            except Exception:
+                with open(p, "rb") as f:
+                    b64 = base64.b64encode(f.read()).decode("ascii")
+                mime = mimetypes.guess_type(p)[0] or "image/png"
+            parts.append({"type": "text", "text": lbl})
+            parts.append({"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64}"}})
 
-        with _PILImage.open(image_paths[0]) as source, _PILImage.open(mask_path) as mask:
-            source.load()
-            mask.load()
-            source = _ImageOps.exif_transpose(source).convert("RGBA")
-            mask = _ImageOps.exif_transpose(mask).convert("L")
-            if mask.size != source.size:
-                mask = mask.resize(source.size, _PILImage.Resampling.NEAREST)
-            overlay = _PILImage.new("RGBA", source.size, (255, 45, 45, 0))
-            overlay.putalpha(mask.point(lambda value: int(value * 0.48)))
-            source.alpha_composite(overlay)
-            b64_preview, mime_preview = _encode_pil_vl_b64(source)
-        content.append(
-            {
-                "type": "text",
-                "text": "This is a mask preview of Image 1, not a separate reference image. Edit only within the marked area.",
-            }
-        )
-        content.append(
-            {"type": "image_url", "image_url": {"url": f"data:{mime_preview};base64,{b64_preview}"}}
-        )
+        if image_paths:
+            add_image(image_paths[0], "This is Image 1, the base image to edit.")
+        if mask_path and image_paths:
+            from PIL import Image as _PILImage, ImageOps as _ImageOps
 
-    for index, p in enumerate(image_paths[1:], start=2):
-        lbl = (
-            f"This is Image {index}, a visual reference for the requested edit. "
-            "Use only the requested attributes from it; do not copy its person or scene."
-        )
-        add_image(p, lbl)
+            with _PILImage.open(image_paths[0]) as source, _PILImage.open(mask_path) as mask:
+                source.load()
+                mask.load()
+                source = _ImageOps.exif_transpose(source).convert("RGBA")
+                mask = _ImageOps.exif_transpose(mask).convert("L")
+                if mask.size != source.size:
+                    mask = mask.resize(source.size, _PILImage.Resampling.NEAREST)
+                bbox = mask.getbbox()
+                overlay = _PILImage.new("RGBA", source.size, (255, 45, 45, 0))
+                overlay.putalpha(mask.point(lambda value: int(value * 0.48)))
+                preview_full = source.copy()
+                preview_full.alpha_composite(overlay)
+                b64_preview, mime_preview = _encode_pil_vl_b64(preview_full, max_side=max_side, quality=quality)
+                small_crop_b64: tuple[str, str] | None = None
+                if include_mask_crop and bbox and len(image_paths) == 1:
+                    sw, sh = source.size
+                    bx0, by0, bx1, by1 = bbox
+                    mask_frac = ((bx1 - bx0) * (by1 - by0)) / float(max(1, sw * sh))
+                    if 0.0 < mask_frac < 0.18 and max(sw, sh) >= 512:
+                        pad_x = max(32, int((bx1 - bx0) * 0.35))
+                        pad_y = max(32, int((by1 - by0) * 0.35))
+                        cx0, cy0 = max(0, bx0 - pad_x), max(0, by0 - pad_y)
+                        cx1, cy1 = min(sw, bx1 + pad_x), min(sh, by1 + pad_y)
+                        crop_im = preview_full.crop((cx0, cy0, cx1, cy1))
+                        small_crop_b64 = _encode_pil_vl_b64(crop_im, max_side=min(512, max_side), quality=quality)
+            parts.append(
+                {
+                    "type": "text",
+                    "text": "This is a mask preview of Image 1, not a separate reference image. Edit only within the marked area.",
+                }
+            )
+            parts.append(
+                {"type": "image_url", "image_url": {"url": f"data:{mime_preview};base64,{b64_preview}"}}
+            )
+            if small_crop_b64 is not None:
+                parts.append(
+                    {
+                        "type": "text",
+                        "text": "This is a zoomed-in detail view of the same masked region of Image 1 (not a separate reference image).",
+                    }
+                )
+                parts.append(
+                    {"type": "image_url", "image_url": {"url": f"data:{small_crop_b64[1]};base64,{small_crop_b64[0]}"}}
+                )
+
+        for index, p in enumerate(image_paths[1:], start=2):
+            lbl = (
+                f"This is Image {index}, a visual reference for the requested edit. "
+                "Use only the requested attributes from it; do not copy its person or scene."
+            )
+            add_image(p, lbl)
+        return parts
+
+    # Cap per-image resolution proactively when sending 3+ images so llama-server stays within KV batch budget
+    init_max_side = 576 if (len(image_paths) + (1 if (mask_path and image_paths) else 0)) >= 3 else _VL_MAX_SIDE
+    content = _build_image_content(max_side=init_max_side, quality=88, include_mask_crop=True)
 
     system = build_enhancer_system_prompt(
         has_image=bool(image_paths),
@@ -1143,6 +1185,7 @@ def enhance_prompt(
         mode=eff_mode,
         instruction=instr,
         infer_breast_size=infer_breast_size,
+        family=family,
     )
 
     hint = (
@@ -1209,17 +1252,34 @@ def enhance_prompt(
     refused = False
     saw_cjk = False
     missing = []
+    did_mtmd_shrink = False
     for attempt in range(2):
         missing = []
         if cancel_event and cancel_event.is_set():
             raise EnhanceCancelledError("Prompt enhance cancelled")
         body["seed"] = random.randint(1, 2**31 - 1)
-        out = _post_llm_json(
-            f"{config.llm_url()}/v1/chat/completions",
-            body,
-            timeout=300,
-            cancel_event=cancel_event,
-        )
+        try:
+            out = _post_llm_json(
+                f"{config.llm_url()}/v1/chat/completions",
+                body,
+                timeout=300,
+                cancel_event=cancel_event,
+            )
+        except RuntimeError as exc:
+            err_low = str(exc).lower()
+            if image_paths and not did_mtmd_shrink and any(tok in err_low for tok in ("mtmd", "memory slot", "decode image", "context")):
+                did_mtmd_shrink = True
+                smaller_content = _build_image_content(max_side=448, quality=80, include_mask_crop=False)
+                hint_block = body["messages"][-1]["content"][-1]
+                body["messages"][-1]["content"] = smaller_content + [hint_block]
+                out = _post_llm_json(
+                    f"{config.llm_url()}/v1/chat/completions",
+                    body,
+                    timeout=300,
+                    cancel_event=cancel_event,
+                )
+            else:
+                raise
         candidate, observed = _parse_enhancer_json(_extract_choice_content(out))
         if is_llm_refusal(candidate):
             refused = True

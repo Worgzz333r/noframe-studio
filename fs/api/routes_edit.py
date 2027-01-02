@@ -334,14 +334,16 @@ def get_models():
         low_rel = norm_name.lower()
         low_base = os.path.basename(low_rel)
         if low_rel in compat_by_key:
-            lora_meta[raw_name] = compat_by_key[low_rel]
+            base_meta = dict(compat_by_key[low_rel])
         elif low_base in compat_by_key:
-            lora_meta[raw_name] = compat_by_key[low_base]
+            base_meta = dict(compat_by_key[low_base])
         elif c_dir:
             cand = os.path.join(c_dir, "models", "loras", *norm_name.split("/"))
-            lora_meta[raw_name] = models_manager.detect_lora_compatibility(cand)
+            base_meta = dict(models_manager.detect_lora_compatibility(cand))
         else:
-            lora_meta[raw_name] = dict(models_manager._LORA_UNKNOWN_COMPAT)
+            base_meta = dict(models_manager._LORA_UNKNOWN_COMPAT)
+        base_meta["is_turbo"] = comfy.is_turbo_lora(raw_name)
+        lora_meta[raw_name] = base_meta
     return {
         "models": models,
         "active_model": active_unet,
@@ -364,6 +366,25 @@ async def post_enhance(
     cancel_event = threading.Event()
     try:
         p = _parse_params_json(params)
+        raw_lora = str(p.get("lora") or "").strip()
+        if raw_lora and not raw_lora.startswith("("):
+            c_dir = config.comfy_dir()
+            if c_dir:
+                norm_rel = raw_lora.replace("\\", "/")
+                lora_disk = os.path.join(c_dir, "models", "loras", *norm_rel.split("/"))
+                if os.path.isfile(lora_disk):
+                    req_model = str(p.get("model") or "").strip()
+                    eff_unet = config.comfy_unet() if (not req_model or req_model.lower() == "uc_int8") else req_model
+                    fam = models_manager.resolve_model_family(eff_unet)
+                    fam_id = str(fam.get("id") or "qwen21")
+                    l_compat = models_manager.detect_lora_compatibility(lora_disk)
+                    l_fam = str(l_compat.get("family") or "")
+                    if l_compat.get("compatible") is False or (l_fam and l_fam != "unknown" and l_fam != fam_id):
+                        raise ValueError(
+                            f"Incompatible LoRA '{raw_lora}' ({l_compat.get('family_name') or l_fam}) "
+                            f"for {fam.get('name', fam_id)}. Clear or change the LoRA to generate."
+                        )
+
         file_bytes = {
             "image": await _read_upload_bytes(image, "image"),
             "mask": await _read_upload_bytes(mask, "mask"),
@@ -429,6 +450,25 @@ async def post_generate(
                 raise ValueError("seed must be an integer") from exc
             if parsed_seed >= 0:
                 base_seed = parsed_seed
+
+        raw_lora = str(p.get("lora") or "").strip()
+        if raw_lora and not raw_lora.startswith("("):
+            c_dir = config.comfy_dir()
+            if c_dir:
+                norm_rel = raw_lora.replace("\\", "/")
+                lora_disk = os.path.join(c_dir, "models", "loras", *norm_rel.split("/"))
+                if os.path.isfile(lora_disk):
+                    req_model = str(p.get("model") or "").strip()
+                    eff_unet = config.comfy_unet() if (not req_model or req_model.lower() == "uc_int8") else req_model
+                    fam = models_manager.resolve_model_family(eff_unet)
+                    fam_id = str(fam.get("id") or "qwen21")
+                    l_compat = models_manager.detect_lora_compatibility(lora_disk)
+                    l_fam = str(l_compat.get("family") or "")
+                    if l_compat.get("compatible") is False or (l_fam and l_fam != "unknown" and l_fam != fam_id):
+                        raise ValueError(
+                            f"Incompatible LoRA '{raw_lora}' ({l_compat.get('family_name') or l_fam}) "
+                            f"for {fam.get('name', fam_id)}. Clear or change the LoRA to generate."
+                        )
 
         file_bytes = {
             "image": await _read_upload_bytes(image, "image"),

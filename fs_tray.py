@@ -911,7 +911,14 @@ def _build_comfy_cmd(cdir: str) -> tuple[list[str] | None, str | None]:
         try:
             _maybe_reload_cfg()
             py_exe = _cfg.resolve_comfy_python(cdir)
-            profile_flags, _ = _cfg.vram_profile_args()
+            llm_on = bool(_cfg.auto_start_llm())
+            if not llm_on:
+                try:
+                    from fs.core import comfy as _comfy_mod
+                    llm_on = bool(_comfy_mod.check_llm_online(timeout=0.5))
+                except Exception:
+                    llm_on = False
+            profile_flags, _ = _cfg.vram_profile_args(adaptive=True, llm_active=llm_on)
             extra_raw = _cfg.comfy_extra_args()
         except Exception:
             py_exe = VENV_PYC

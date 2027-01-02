@@ -373,6 +373,7 @@ function bindDelegatedActions() {
       case 'edit-goto-sliders':
       case 'edit-load-demo-pack':
       case 'edit-select-opt':
+      case 'edit-apply-guardrail':
       case 'ref-upload':
       case 'ref-clear':
       case 'ref-paste':

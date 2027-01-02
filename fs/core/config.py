@@ -74,8 +74,8 @@ DEFAULT_UI_SETTINGS: dict[str, Any] = {
     "seed": -1,
     "steps": 25,
     "cfg": 1.0,
-    "denoise": 0.90,
-    "feathering": 4.0,
+    "denoise": 1.0,
+    "feathering": 2.0,
     "mask_crop": False,
     "pills": [],
     "sliders": {},
@@ -639,10 +639,78 @@ def comfy_extra_args() -> str:
     return str(cfg("comfy_extra_args", DEFAULT_APP_CONFIG["comfy_extra_args"]) or "").strip()
 
 
-def vram_profile_args(profile: str | None = None) -> tuple[list[str], int]:
+def system_ram_gb() -> float:
+    """Return total physical system RAM in GiB (0.0 if unavailable)."""
+    if sys.platform == "win32":
+        try:
+            import ctypes
+
+            class _MemoryStatusEx(ctypes.Structure):
+                _fields_ = [
+                    ("dwLength", ctypes.c_ulong),
+                    ("dwMemoryLoad", ctypes.c_ulong),
+                    ("ullTotalPhys", ctypes.c_ulonglong),
+                    ("ullAvailPhys", ctypes.c_ulonglong),
+                    ("ullTotalPageFile", ctypes.c_ulonglong),
+                    ("ullAvailPageFile", ctypes.c_ulonglong),
+                    ("ullTotalVirtual", ctypes.c_ulonglong),
+                    ("ullAvailVirtual", ctypes.c_ulonglong),
+                    ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+                ]
+
+            stat = _MemoryStatusEx()
+            stat.dwLength = ctypes.sizeof(_MemoryStatusEx)
+            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(stat)):
+                return round(stat.ullTotalPhys / float(1024**3), 2)
+        except Exception:
+            pass
+    try:
+        pages = os.sysconf("SC_PHYS_PAGES")
+        page_size = os.sysconf("SC_PAGE_SIZE")
+        if pages > 0 and page_size > 0:
+            return round((pages * page_size) / float(1024**3), 2)
+    except Exception:
+        pass
+    return 0.0
+
+
+def vram_profile_args(
+    profile: str | None = None,
+    *,
+    adaptive: bool = False,
+    total_ram_gb: float | None = None,
+    llm_active: bool | None = None,
+) -> tuple[list[str], int]:
+    """Return (comfy_flags, llm_ngl) for the VRAM profile.
+
+    When adaptive=True on the '8gb' profile:
+      - Keeps full conservative flags on <= 16-24 GB RAM systems to prevent OOM.
+      - On >= 28 GB RAM systems, drops --cache-none/--disable-cuda-malloc/--disable-async-offload/
+        --disable-pinned-memory so ComfyUI 0.47 DynamicVRAM caches weights in RAM (~20% faster).
+      - Uses dynamic --reserve-vram: 1.0 GB when LLM sidecar is disabled/offline, 2.5 GB when active.
+    """
     key = (profile if profile is not None else vram_profile()).strip().lower()
     flags, ngl = VRAM_PROFILES.get(key, VRAM_PROFILES["8gb"])
-    return list(flags), ngl
+    out_flags = list(flags)
+    if adaptive and key == "8gb":
+        ram = system_ram_gb() if total_ram_gb is None else float(total_ram_gb)
+        llm_on = auto_start_llm() if llm_active is None else bool(llm_active)
+        if ram >= 28.0:
+            drop = {
+                "--cache-none",
+                "--disable-cuda-malloc",
+                "--disable-async-offload",
+                "--disable-pinned-memory",
+            }
+            out_flags = [f for f in out_flags if f not in drop]
+        reserve_val = "2.5" if llm_on else "1.0"
+        if "--reserve-vram" in out_flags:
+            idx = out_flags.index("--reserve-vram")
+            if idx + 1 < len(out_flags):
+                out_flags[idx + 1] = reserve_val
+        else:
+            out_flags.extend(["--reserve-vram", reserve_val])
+    return out_flags, ngl
 
 
 def resolve_llm_file(ldir: str, filename_or_path: str) -> str:

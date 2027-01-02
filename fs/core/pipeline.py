@@ -18,7 +18,18 @@ import cv2
 import numpy as np
 from PIL import Image, ImageFile, ImageOps
 
-from fs.core import aspect as aspect_mod, comfy, config, enhancer, history as history_core, models_manager, pills as pills_mod, sliders as sliders_mod
+from fs.core import (
+    alignment,
+    aspect as aspect_mod,
+    comfy,
+    config,
+    enhancer,
+    history as history_core,
+    image_postproc,
+    models_manager,
+    pills as pills_mod,
+    sliders as sliders_mod,
+)
 
 ImageFile.LOAD_TRUNCATED_IMAGES = True
 
@@ -340,7 +351,7 @@ def prepare_masked_qwen_crop(
     resolution: Any = "1024",
     upscale: bool = False,
     work_dir: str | Path | None = None,
-    feathering: float = 4.0,
+    feathering: float = 2.0,
     *,
     max_side: int | None = None,
 ) -> dict[str, Any] | None:
@@ -430,6 +441,12 @@ def prepare_masked_qwen_crop(
             else:
                 y0, y1 = lo, hi
 
+    # Auto-bypass local crop when the crop box already covers >70% of the frame:
+    # avoids slicing thin 16px border strips for negligible detail gain.
+    crop_area_frac = ((x1 - x0) * (y1 - y0)) / float(max(1, width * height))
+    if crop_area_frac > 0.70:
+        return None
+
     out_dir = Path(work_dir) if work_dir else Path(tempfile.gettempdir())
     out_dir.mkdir(parents=True, exist_ok=True)
     token = uuid.uuid4().hex[:10]
@@ -461,149 +478,18 @@ def prepare_masked_qwen_crop(
 
 
 def _align_rendered_to_original(orig_rgb: np.ndarray, rend_rgb: np.ndarray, bin_mask_u8: np.ndarray) -> np.ndarray:
-    """Recover small global (dx, dy) and micro-scale diffusion drift using unmasked background pixels."""
-    h, w = orig_rgb.shape[:2]
-    k_excl = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (17, 17))
-    unmasked = cv2.dilate(bin_mask_u8, k_excl) <= 127
-    if float(unmasked.mean()) < 0.15:
-        return rend_rgb
-
-    scale = min(1.0, 768.0 / max(1, h, w))
-    sw = max(16, int(round(w * scale)))
-    sh = max(16, int(round(h * scale)))
-    sx_ratio = sw / float(w)
-    sy_ratio = sh / float(h)
-
-    orig_g = cv2.cvtColor(orig_rgb, cv2.COLOR_RGB2GRAY)
-    rend_g = cv2.cvtColor(rend_rgb, cv2.COLOR_RGB2GRAY)
-    if sw != w or sh != h:
-        orig_g = cv2.resize(orig_g, (sw, sh), interpolation=cv2.INTER_AREA)
-        rend_g = cv2.resize(rend_g, (sw, sh), interpolation=cv2.INTER_AREA)
-        unmasked_s = cv2.resize((unmasked.astype(np.uint8) * 255), (sw, sh), interpolation=cv2.INTER_NEAREST)
-    else:
-        unmasked_s = unmasked.astype(np.uint8) * 255
-
-    unmasked_b = unmasked_s > 0
-    if int(unmasked_b.sum()) < 256:
-        return rend_rgb
-
-    og_f = orig_g.astype(np.float32)
-    rg_f = rend_g.astype(np.float32)
-    if float(og_f[unmasked_b].std()) < 2.0:
-        return rend_rgb
-
-    og_z = np.where(unmasked_b, og_f - float(og_f[unmasked_b].mean()), 0.0).astype(np.float32)
-    rg_z = np.where(unmasked_b, rg_f - float(rg_f[unmasked_b].mean()), 0.0).astype(np.float32)
-    hann = cv2.createHanningWindow((sw, sh), cv2.CV_32F)
-    (dx_s, dy_s), resp = cv2.phaseCorrelate(og_z * hann, rg_z * hann)
-
-    max_shift_full = min(16.0, max(8.0, max(h, w) * 0.02))
-    max_shift_s = max_shift_full * max(sx_ratio, sy_ratio)
-    if resp < 0.15 or math.hypot(dx_s, dy_s) > max_shift_s:
-        dx_s, dy_s = 0.0, 0.0
-
-    warp_t = np.array([[1.0, 0.0, float(dx_s)], [0.0, 1.0, float(dy_s)]], dtype=np.float32)
-    criteria = (cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 60, 1e-5)
-    ecc_ok = False
-    cc_t = 0.0
-    try:
-        cc_t, warp_t = cv2.findTransformECC(og_f, rg_f, warp_t, cv2.MOTION_TRANSLATION, criteria, inputMask=unmasked_s)
-        if not math.isfinite(float(cc_t)) or float(cc_t) < 0.45:
-            return rend_rgb
-        ecc_ok = True
-        full_warp = np.array(
-            [[1.0, 0.0, float(warp_t[0, 2]) / sx_ratio], [0.0, 1.0, float(warp_t[1, 2]) / sy_ratio]],
-            dtype=np.float32,
-        )
-    except cv2.error:
-        if resp >= 0.30 and 0.0 < math.hypot(dx_s, dy_s) <= max_shift_s:
-            full_warp = np.array(
-                [[1.0, 0.0, float(dx_s) / sx_ratio], [0.0, 1.0, float(dy_s) / sy_ratio]],
-                dtype=np.float32,
-            )
-        else:
-            return rend_rgb
-
-    if ecc_ok and float(cc_t) >= 0.55:
-        try:
-            cc_a, warp_a = cv2.findTransformECC(og_f, rg_f, warp_t.copy(), cv2.MOTION_AFFINE, criteria, inputMask=unmasked_s)
-            full_a = np.array(
-                [
-                    [float(warp_a[0, 0]), float(warp_a[0, 1]) * (sy_ratio / sx_ratio), float(warp_a[0, 2]) / sx_ratio],
-                    [float(warp_a[1, 0]) * (sx_ratio / sy_ratio), float(warp_a[1, 1]), float(warp_a[1, 2]) / sy_ratio],
-                ],
-                dtype=np.float32,
-            )
-            if (
-                math.isfinite(float(cc_a))
-                and float(cc_a) >= 0.65
-                and float(cc_a) > float(cc_t)
-                and np.all(np.isfinite(full_a))
-                and abs(float(full_a[0, 0]) - 1.0) <= 0.015
-                and abs(float(full_a[1, 1]) - 1.0) <= 0.015
-                and abs(float(full_a[0, 1])) <= 0.005
-                and abs(float(full_a[1, 0])) <= 0.005
-                and _max_corner_displacement(full_a, w, h) <= max_shift_full
-            ):
-                full_warp = full_a
-        except cv2.error:
-            pass
-
-    max_corner_shift = _max_corner_displacement(full_warp, w, h)
-    if max_corner_shift < 0.15 or max_corner_shift > max_shift_full:
-        return rend_rgb
-
-    return cv2.warpAffine(
-        rend_rgb,
-        full_warp,
-        (w, h),
-        flags=cv2.INTER_CUBIC | cv2.WARP_INVERSE_MAP,
-        borderMode=cv2.BORDER_REPLICATE,
-    )
+    """Recover global (dx, dy) and micro-scale diffusion drift using unmasked background pixels."""
+    return alignment.align_rendered_to_original_masked(orig_rgb, rend_rgb, bin_mask_u8)
 
 
 def _match_boundary_tone_lab(orig_rgb: np.ndarray, rend_rgb: np.ndarray, bin_mask_u8: np.ndarray) -> np.ndarray:
-    """Match exposure and skin/background color drift using a ring just outside the mask."""
-    h, w = orig_rgb.shape[:2]
-    r_in = 4
-    r_out = max(12, min(32, round(max(h, w) * 0.025)))
-    k_in = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (r_in * 2 + 1, r_in * 2 + 1))
-    k_out = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (r_out * 2 + 1, r_out * 2 + 1))
-    ring = (cv2.dilate(bin_mask_u8, k_out) > 127) & (cv2.dilate(bin_mask_u8, k_in) <= 127)
-    if int(ring.sum()) < 120:
-        return rend_rgb
-
-    orig_ring_lab = cv2.cvtColor(orig_rgb[ring][None, :, :], cv2.COLOR_RGB2LAB)[0].astype(np.float32)
-    rend_ring_lab = cv2.cvtColor(rend_rgb[ring][None, :, :], cv2.COLOR_RGB2LAB)[0].astype(np.float32)
-    raw_dL = float(np.median(orig_ring_lab[:, 0] - rend_ring_lab[:, 0]))
-    raw_da = float(np.median(orig_ring_lab[:, 1] - rend_ring_lab[:, 1]))
-    raw_db = float(np.median(orig_ring_lab[:, 2] - rend_ring_lab[:, 2]))
-
-    if math.sqrt(raw_dL * raw_dL + raw_da * raw_da + raw_db * raw_db) > 35.0:
-        return rend_rgb
-
-    dL = float(np.clip(raw_dL, -16.0, 16.0))
-    da = float(np.clip(raw_da, -10.0, 10.0))
-    db = float(np.clip(raw_db, -10.0, 10.0))
-    if abs(dL) < 0.4 and abs(da) < 0.3 and abs(db) < 0.3:
-        return rend_rgb
-
-    if h * w <= _MAX_LAPLACIAN_PIXELS:
-        rend_lab = cv2.cvtColor(rend_rgb, cv2.COLOR_RGB2LAB).astype(np.float32)
-        rend_lab[..., 0] += dL
-        rend_lab[..., 1] += da
-        rend_lab[..., 2] += db
-        np.clip(rend_lab, 0.0, 255.0, out=rend_lab)
-        return cv2.cvtColor(rend_lab.astype(np.uint8), cv2.COLOR_LAB2RGB)
-
-    rend_lab_u8 = cv2.cvtColor(rend_rgb, cv2.COLOR_RGB2LAB)
-    base_lut = np.arange(256, dtype=np.int16)
-    for ch, delta in ((0, dL), (1, da), (2, db)):
-        shift = int(round(delta))
-        if shift != 0:
-            lut = np.clip(base_lut + shift, 0, 255).astype(np.uint8)
-            rend_lab_u8[..., ch] = cv2.LUT(rend_lab_u8[..., ch], lut)
-    return cv2.cvtColor(rend_lab_u8, cv2.COLOR_LAB2RGB)
+    """Match exposure and skin/background color drift with IQR and inside-deltaE guards."""
+    return image_postproc.match_boundary_tone_lab(
+        orig_rgb,
+        rend_rgb,
+        bin_mask_u8,
+        max_laplacian_pixels=_MAX_LAPLACIAN_PIXELS,
+    )
 
 
 def _laplacian_pyramid_blend(
@@ -646,7 +532,7 @@ def _composite_masked_seamless(
     orig_img: Image.Image,
     rend_img: Image.Image,
     mask_l: Image.Image,
-    feathering: float = 4.0,
+    feathering: float = 2.0,
     *,
     ref_max_side: int | None = None,
 ) -> Image.Image:
@@ -670,13 +556,19 @@ def _composite_masked_seamless(
     try:
         pct = max(1.0, min(6.0, float(feathering)))
     except (TypeError, ValueError):
-        pct = 4.0
+        pct = 2.0
     eff_max_side = max(int(ref_max_side or max(w, h)), 1)
     blur_r = max(2, min(28, round(eff_max_side * pct / 300)))
-    expand_px = max(1, min(10, round(blur_r * 0.35)))
-    k_exp = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (expand_px * 2 + 1, expand_px * 2 + 1))
-    expanded = cv2.dilate(bin_mask_u8, k_exp)
-    sigma = max(1.5, blur_r * 0.6)
+    # Tight masks (<= 2.0%, e.g. SAM 2.1): skip outward dilation to prevent background halo.
+    # Wider soft feathering (> 2.0%, e.g. freehand brush): apply gentle progressive expansion.
+    if pct <= 2.0 + 1e-6:
+        expanded = bin_mask_u8
+        sigma = max(1.0, blur_r * 0.5)
+    else:
+        expand_px = max(1, min(8, round((pct - 2.0) * blur_r * 0.15)))
+        k_exp = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (expand_px * 2 + 1, expand_px * 2 + 1))
+        expanded = cv2.dilate(bin_mask_u8, k_exp)
+        sigma = max(1.5, blur_r * 0.6)
     soft_u8 = cv2.GaussianBlur(expanded, (0, 0), sigmaX=sigma, sigmaY=sigma)
 
     if (w * h) > _MAX_LAPLACIAN_PIXELS:
@@ -804,434 +696,38 @@ def _fallback_crop_paste(
 
 
 def _preserve_orig_aspect_size(orig_size: tuple[int, int], rend_size: tuple[int, int]) -> tuple[int, int]:
-    """Return rendered size adjusted to orig_size aspect ratio without upscaling past orig_size."""
-    orig_w, orig_h = int(orig_size[0]), int(orig_size[1])
-    rend_w, rend_h = int(rend_size[0]), int(rend_size[1])
-    if orig_w <= 0 or orig_h <= 0 or rend_w <= 0 or rend_h <= 0:
-        return (rend_w, rend_h)
-    orig_ar = orig_w / orig_h
-    rend_ar = rend_w / rend_h
-    if abs(orig_ar - rend_ar) / orig_ar <= 0.0005:
-        return (rend_w, rend_h)
-    scale = math.sqrt((rend_w * rend_h) / (orig_w * orig_h))
-    base_w = min(orig_w, max(1, int(round(orig_w * scale))))
-    best_pair = (base_w, min(orig_h, max(1, int(round(base_w / orig_ar)))))
-    best_key = (abs((best_pair[0] / best_pair[1]) - orig_ar) / orig_ar, 0)
-    for tw in range(max(1, base_w - 24), min(orig_w, base_w + 24) + 1):
-        th = min(orig_h, max(1, int(round(tw / orig_ar))))
-        key = (abs((tw / th) - orig_ar) / orig_ar, abs(tw - base_w))
-        if key < best_key:
-            best_key = key
-            best_pair = (tw, th)
-    return best_pair
+    return alignment.preserve_orig_aspect_size(orig_size, rend_size)
 
 
 def _max_corner_displacement(warp: np.ndarray, w: int, h: int) -> float:
-    """Compute max Euclidean displacement of the four frame corners under a 2x3 inverse warp."""
-    max_d = 0.0
-    for x, y in ((0.0, 0.0), (float(w), 0.0), (0.0, float(h)), (float(w), float(h))):
-        nx = float(warp[0, 0]) * x + float(warp[0, 1]) * y + float(warp[0, 2])
-        ny = float(warp[1, 0]) * x + float(warp[1, 1]) * y + float(warp[1, 2])
-        d = math.hypot(nx - x, ny - y)
-        if d > max_d:
-            max_d = d
-    return max_d
+    return alignment.max_corner_displacement(warp, w, h)
 
 
 def _align_fullframe_sift_fallback(orig_rgb: np.ndarray, rend_rgb: np.ndarray) -> tuple[np.ndarray, bool]:
-    """Recover full-frame micro-drift (shift + ~2–4% scale) across dramatic relighting via CLAHE+SIFT+RANSAC."""
-    if not hasattr(cv2, "SIFT_create"):
-        return rend_rgb, False
-    h, w = orig_rgb.shape[:2]
-    if h < 64 or w < 64:
-        return rend_rgb, False
-    try:
-        sc = min(1.0, 640.0 / max(1, h, w))
-        sw = max(32, int(round(w * sc)))
-        sh = max(32, int(round(h * sc)))
-        g1 = cv2.resize(cv2.cvtColor(orig_rgb, cv2.COLOR_RGB2GRAY), (sw, sh), interpolation=cv2.INTER_AREA)
-        g2 = cv2.resize(cv2.cvtColor(rend_rgb, cv2.COLOR_RGB2GRAY), (sw, sh), interpolation=cv2.INTER_AREA)
-        clahe = cv2.createCLAHE(clipLimit=2.5, tileGridSize=(8, 8))
-        g1c = clahe.apply(g1)
-        g2c = clahe.apply(g2)
-
-        sift = cv2.SIFT_create(nfeatures=1200)
-        kp1, d1 = sift.detectAndCompute(g1c, None)
-        kp2, d2 = sift.detectAndCompute(g2c, None)
-        if d1 is None or d2 is None or len(kp1) < 16 or len(kp2) < 16:
-            return rend_rgb, False
-
-        bf = cv2.BFMatcher(cv2.NORM_L2)
-        raw_matches = bf.knnMatch(d1, d2, k=2)
-        good = [m for pair in raw_matches if len(pair) == 2 for m, n in [pair] if m.distance < 0.72 * n.distance]
-        if len(good) < 16:
-            return rend_rgb, False
-
-        pts1 = np.float32([kp1[m.queryIdx].pt for m in good]) / sc
-        pts2 = np.float32([kp2[m.trainIdx].pt for m in good]) / sc
-        reproj_thresh = max(3.0, max(h, w) * 0.0035)
-        M, inliers = cv2.estimateAffinePartial2D(pts2, pts1, method=cv2.RANSAC, ransacReprojThreshold=reproj_thresh)
-        if M is None or inliers is None or not np.all(np.isfinite(M)):
-            return rend_rgb, False
-
-        inl = inliers.ravel().astype(bool)
-        n_inl = int(inl.sum())
-        if n_inl < 16 or (n_inl / float(len(good))) < 0.35:
-            return rend_rgb, False
-
-        pred = (M[:, :2] @ pts2[inl].T).T + M[:, 2]
-        med_err = float(np.median(np.hypot(pred[:, 0] - pts1[inl, 0], pred[:, 1] - pts1[inl, 1])))
-        if med_err > max(2.5, max(h, w) * 0.0025):
-            return rend_rgb, False
-
-        scale = math.hypot(float(M[0, 0]), float(M[0, 1]))
-        angle = abs(math.degrees(math.atan2(float(M[1, 0]), float(M[0, 0]))))
-        if not (0.955 <= scale <= 1.045) or angle > 1.5:
-            return rend_rgb, False
-
-        max_corner_shift = _max_corner_displacement(M, w, h)
-        if max_corner_shift < 0.5 or max_corner_shift > max(16.0, max(h, w) * 0.045):
-            return rend_rgb, False
-
-        M_inv = cv2.invertAffineTransform(M)
-        corners = np.array([[0.0, 0.0, 1.0], [w - 1.0, 0.0, 1.0], [0.0, h - 1.0, 1.0], [w - 1.0, h - 1.0, 1.0]], dtype=np.float32)
-        src_pts = (M_inv @ corners.T).T
-        oob = float(max(0.0, -src_pts[:, 0].min(), -src_pts[:, 1].min(), src_pts[:, 0].max() - (w - 1.0), src_pts[:, 1].max() - (h - 1.0)))
-        if oob > max(6.0, max(h, w) * 0.008):
-            return rend_rgb, False
-
-        warped = cv2.warpAffine(
-            rend_rgb,
-            M,
-            (w, h),
-            flags=cv2.INTER_CUBIC,
-            borderMode=cv2.BORDER_REPLICATE,
-        )
-        return warped, True
-    except Exception:
-        return rend_rgb, False
+    return alignment.align_fullframe_sift_fallback(orig_rgb, rend_rgb)
 
 
 def _gradient_magnitude_f32(gray_u8: np.ndarray) -> np.ndarray:
-    """Normalized Sobel gradient magnitude invariant to lighting/season inversion."""
-    blur = cv2.GaussianBlur(gray_u8.astype(np.float32), (3, 3), 0.8)
-    gx = cv2.Sobel(blur, cv2.CV_32F, 1, 0, ksize=3)
-    gy = cv2.Sobel(blur, cv2.CV_32F, 0, 1, ksize=3)
-    mag = np.sqrt(gx * gx + gy * gy)
-    p99 = float(np.percentile(mag, 99.0))
-    if p99 <= 1e-6:
-        return np.zeros_like(mag, dtype=np.float32)
-    return np.clip(mag / p99, 0.0, 1.0).astype(np.float32)
+    return alignment.gradient_magnitude_f32(gray_u8)
 
 
 def _structural_inlier_mask(ga: np.ndarray, gb_shifted: np.ndarray) -> np.ndarray | None:
-    """Build a binary uint8 mask of regions whose local gradient structure agrees."""
-    h, w = ga.shape[:2]
-    k = max(31, (min(h, w) // 10) | 1)
-    mu_a = cv2.boxFilter(ga, cv2.CV_32F, (k, k))
-    mu_b = cv2.boxFilter(gb_shifted, cv2.CV_32F, (k, k))
-    da = ga - mu_a
-    db = gb_shifted - mu_b
-    cov = cv2.boxFilter(da * db, cv2.CV_32F, (k, k))
-    va = cv2.boxFilter(da * da, cv2.CV_32F, (k, k))
-    vb = cv2.boxFilter(db * db, cv2.CV_32F, (k, k))
-    denom = np.sqrt(np.maximum(va * vb, 0.0)) + 1e-6
-    ncc = cov / denom
-    energy = np.minimum(va, vb)
-    e_thr = max(1e-5, float(np.percentile(energy, 30.0)))
-    valid = (ncc >= 0.25) & (energy >= e_thr)
-    if float(valid.mean()) < 0.15:
-        ncc_thr = max(0.10, float(np.percentile(ncc, 60.0)))
-        valid = ncc >= ncc_thr
-    mask = (valid.astype(np.uint8)) * 255
-    mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9)))
-    if float((mask > 0).mean()) < 0.08:
-        return None
-    return mask
+    return alignment.structural_inlier_mask(ga, gb_shifted)
 
 
 def _pearson_corr_masked(ga: np.ndarray, gb_warped: np.ndarray, mask: np.ndarray | None) -> float:
-    """Compute Pearson correlation between two float32 gradient maps inside an optional uint8 mask."""
-    if mask is not None:
-        sel = mask > 0
-        if int(sel.sum()) < 64:
-            return -1.0
-        a = ga[sel]
-        b = gb_warped[sel]
-    else:
-        a = ga.ravel()
-        b = gb_warped.ravel()
-    a = a - float(a.mean())
-    b = b - float(b.mean())
-    denom = float(np.linalg.norm(a) * np.linalg.norm(b))
-    if denom <= 1e-8:
-        return -1.0
-    return float(np.dot(a, b) / denom)
+    return alignment.pearson_corr_masked(ga, gb_warped, mask)
 
 
 def _estimate_gradient_warp(
     orig_rgb: np.ndarray,
     rend_rgb: np.ndarray,
 ) -> tuple[np.ndarray | None, float, np.ndarray | None, np.ndarray | None, np.ndarray | None, float, float]:
-    """Estimate full-frame warp using Sobel-edge ECC with automatic structural-inlier masking.
-
-    Returns (full_warp, score, ga, gb, inlier_mask, sx_ratio, sy_ratio).
-    """
-    h, w = orig_rgb.shape[:2]
-    if h < 32 or w < 32:
-        return None, -1.0, None, None, None, 1.0, 1.0
-
-    scale = min(1.0, 1408.0 / max(1, h, w))
-    sw = max(32, int(round(w * scale)))
-    sh = max(32, int(round(h * scale)))
-    sx_ratio = sw / float(w)
-    sy_ratio = sh / float(h)
-
-    orig_g = cv2.cvtColor(orig_rgb, cv2.COLOR_RGB2GRAY)
-    rend_g = cv2.cvtColor(rend_rgb, cv2.COLOR_RGB2GRAY)
-    if sw != w or sh != h:
-        orig_g = cv2.resize(orig_g, (sw, sh), interpolation=cv2.INTER_AREA)
-        rend_g = cv2.resize(rend_g, (sw, sh), interpolation=cv2.INTER_AREA)
-
-    ga = _gradient_magnitude_f32(orig_g)
-    gb = _gradient_magnitude_f32(rend_g)
-    if float(ga.std()) < 0.01 or float(gb.std()) < 0.01:
-        return None, -1.0, ga, gb, None, sx_ratio, sy_ratio
-
-    max_affine_shift = min(28.0, max(12.0, max(h, w) * 0.028))
-    max_shift_s = max_affine_shift * max(sx_ratio, sy_ratio)
-    hann = cv2.createHanningWindow((sw, sh), cv2.CV_32F)
-    (dx_s, dy_s), resp = cv2.phaseCorrelate((ga - float(ga.mean())) * hann, (gb - float(gb.mean())) * hann)
-    if resp < 0.12 or math.hypot(dx_s, dy_s) > max_shift_s:
-        dx_s, dy_s = 0.0, 0.0
-
-    # Pass 1: coarse global Sobel translation
-    warp_t = np.array([[1.0, 0.0, float(dx_s)], [0.0, 1.0, float(dy_s)]], dtype=np.float32)
-    criteria_p1 = (cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 60, 1e-5)
-    try:
-        cc_t, warp_t = cv2.findTransformECC(ga, gb, warp_t, cv2.MOTION_TRANSLATION, criteria_p1, None, 5)
-    except cv2.error:
-        return None, -1.0, ga, gb, None, sx_ratio, sy_ratio
-    if not math.isfinite(float(cc_t)) or float(cc_t) < 0.45:
-        return None, -1.0, ga, gb, None, sx_ratio, sy_ratio
-
-    # Build structural-inlier mask excluding replaced sky / heavily altered regions
-    gb_shifted = cv2.warpAffine(
-        gb,
-        warp_t,
-        (sw, sh),
-        flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP,
-        borderMode=cv2.BORDER_REFLECT_101,
-    )
-    inlier_mask = _structural_inlier_mask(ga, gb_shifted)
-
-    # Pass 2: refine translation + affine strictly inside inlier_mask when available
-    criteria_p2 = (cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 80, 1e-5)
-    if inlier_mask is not None:
-        try:
-            cc_t2, warp_t2 = cv2.findTransformECC(
-                ga, gb, warp_t.copy(), cv2.MOTION_TRANSLATION, criteria_p2, inlier_mask, 5
-            )
-            if math.isfinite(float(cc_t2)) and float(cc_t2) >= 0.45:
-                cc_t, warp_t = cc_t2, warp_t2
-        except cv2.error:
-            pass
-
-    best_score = float(cc_t)
-    full_warp = np.array(
-        [[1.0, 0.0, float(warp_t[0, 2]) / sx_ratio], [0.0, 1.0, float(warp_t[1, 2]) / sy_ratio]],
-        dtype=np.float32,
-    )
-
-    try:
-        cc_a, warp_a = cv2.findTransformECC(
-            ga, gb, warp_t.copy(), cv2.MOTION_AFFINE, criteria_p2, inlier_mask, 5
-        )
-        full_a = np.array(
-            [
-                [float(warp_a[0, 0]), float(warp_a[0, 1]) * (sy_ratio / sx_ratio), float(warp_a[0, 2]) / sx_ratio],
-                [float(warp_a[1, 0]) * (sx_ratio / sy_ratio), float(warp_a[1, 1]), float(warp_a[1, 2]) / sy_ratio],
-            ],
-            dtype=np.float32,
-        )
-        if (
-            math.isfinite(float(cc_a))
-            and float(cc_a) >= 0.50
-            and float(cc_a) >= float(cc_t) + 0.002
-            and np.all(np.isfinite(full_a))
-            and abs(float(full_a[0, 0]) - 1.0) <= 0.03
-            and abs(float(full_a[1, 1]) - 1.0) <= 0.03
-            and abs(float(full_a[0, 1])) <= 0.01
-            and abs(float(full_a[1, 0])) <= 0.01
-            and _max_corner_displacement(full_a, w, h) <= max_affine_shift
-        ):
-            full_warp = full_a
-            best_score = float(cc_a)
-    except cv2.error:
-        pass
-
-    return full_warp, best_score, ga, gb, inlier_mask, sx_ratio, sy_ratio
-
-
-def _align_fullframe_gradient_fallback(orig_rgb: np.ndarray, rend_rgb: np.ndarray) -> tuple[np.ndarray, bool]:
-    """Recover full-frame drift across severe relighting/season inversions via Sobel-edge ECC."""
-    h, w = orig_rgb.shape[:2]
-    max_affine_shift = min(28.0, max(12.0, max(h, w) * 0.028))
-    full_warp, _score, _ga, _gb, _mask, _sx, _sy = _estimate_gradient_warp(orig_rgb, rend_rgb)
-    if full_warp is None:
-        return rend_rgb, False
-
-    max_corner_shift = _max_corner_displacement(full_warp, w, h)
-    if max_corner_shift < 0.25 or max_corner_shift > max_affine_shift:
-        return rend_rgb, False
-
-    warped = cv2.warpAffine(
-        rend_rgb,
-        full_warp,
-        (w, h),
-        flags=cv2.INTER_CUBIC | cv2.WARP_INVERSE_MAP,
-        borderMode=cv2.BORDER_REFLECT_101,
-    )
-    return warped, True
-
-
-def _align_fullframe_fallbacks(orig_rgb: np.ndarray, rend_rgb: np.ndarray) -> tuple[np.ndarray, bool]:
-    warped, ok = _align_fullframe_gradient_fallback(orig_rgb, rend_rgb)
-    if ok:
-        return warped, True
-    return _align_fullframe_sift_fallback(orig_rgb, rend_rgb)
+    return alignment.estimate_gradient_warp(orig_rgb, rend_rgb)
 
 
 def _align_fullframe_to_original(orig_rgb: np.ndarray, rend_rgb: np.ndarray) -> tuple[np.ndarray, bool]:
-    """Recover small global (dx, dy) and micro-scale diffusion drift on unmasked full-frame edits."""
-    h, w = orig_rgb.shape[:2]
-    if h < 16 or w < 16:
-        return rend_rgb, False
-
-    scale = min(1.0, 1408.0 / max(1, h, w))
-    sw = max(16, int(round(w * scale)))
-    sh = max(16, int(round(h * scale)))
-    sx_ratio = sw / float(w)
-    sy_ratio = sh / float(h)
-
-    orig_g = cv2.cvtColor(orig_rgb, cv2.COLOR_RGB2GRAY)
-    rend_g = cv2.cvtColor(rend_rgb, cv2.COLOR_RGB2GRAY)
-    if sw != w or sh != h:
-        orig_g = cv2.resize(orig_g, (sw, sh), interpolation=cv2.INTER_AREA)
-        rend_g = cv2.resize(rend_g, (sw, sh), interpolation=cv2.INTER_AREA)
-
-    og_f = orig_g.astype(np.float32)
-    rg_f = rend_g.astype(np.float32)
-    if float(og_f.std()) < 2.0 or float(rg_f.std()) < 2.0:
-        return rend_rgb, False
-
-    og_z = (og_f - float(og_f.mean())).astype(np.float32)
-    rg_z = (rg_f - float(rg_f.mean())).astype(np.float32)
-    hann = cv2.createHanningWindow((sw, sh), cv2.CV_32F)
-    (dx_s, dy_s), resp = cv2.phaseCorrelate(og_z * hann, rg_z * hann)
-
-    max_shift_full = min(24.0, max(8.0, max(h, w) * 0.024))
-    max_shift_s = max_shift_full * max(sx_ratio, sy_ratio)
-    if resp < 0.15 or math.hypot(dx_s, dy_s) > max_shift_s:
-        dx_s, dy_s = 0.0, 0.0
-
-    warp_t = np.array([[1.0, 0.0, float(dx_s)], [0.0, 1.0, float(dy_s)]], dtype=np.float32)
-    criteria = (cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 60, 1e-5)
-    ecc_ok = False
-    cc_t = 0.0
-    try:
-        cc_t, warp_t = cv2.findTransformECC(og_f, rg_f, warp_t, cv2.MOTION_TRANSLATION, criteria)
-        if not math.isfinite(float(cc_t)) or float(cc_t) < 0.45:
-            return _align_fullframe_fallbacks(orig_rgb, rend_rgb)
-        ecc_ok = True
-        full_warp = np.array(
-            [[1.0, 0.0, float(warp_t[0, 2]) / sx_ratio], [0.0, 1.0, float(warp_t[1, 2]) / sy_ratio]],
-            dtype=np.float32,
-        )
-    except cv2.error:
-        if resp >= 0.30 and 0.0 < math.hypot(dx_s, dy_s) <= max_shift_s:
-            full_warp = np.array(
-                [[1.0, 0.0, float(dx_s) / sx_ratio], [0.0, 1.0, float(dy_s) / sy_ratio]],
-                dtype=np.float32,
-            )
-        else:
-            return _align_fullframe_fallbacks(orig_rgb, rend_rgb)
-
-    if ecc_ok and float(cc_t) >= 0.55:
-        warp_a = warp_t.copy()
-        try:
-            cc_a, warp_a = cv2.findTransformECC(og_f, rg_f, warp_a, cv2.MOTION_AFFINE, criteria)
-            full_a = np.array(
-                [
-                    [float(warp_a[0, 0]), float(warp_a[0, 1]) * (sy_ratio / sx_ratio), float(warp_a[0, 2]) / sx_ratio],
-                    [float(warp_a[1, 0]) * (sx_ratio / sy_ratio), float(warp_a[1, 1]), float(warp_a[1, 2]) / sy_ratio],
-                ],
-                dtype=np.float32,
-            )
-            if (
-                math.isfinite(float(cc_a))
-                and float(cc_a) >= 0.65
-                and float(cc_a) >= float(cc_t) - 0.01
-                and np.all(np.isfinite(full_a))
-                and abs(float(full_a[0, 0]) - 1.0) <= 0.025
-                and abs(float(full_a[1, 1]) - 1.0) <= 0.025
-                and abs(float(full_a[0, 1])) <= 0.008
-                and abs(float(full_a[1, 0])) <= 0.008
-                and _max_corner_displacement(full_a, w, h) <= max_shift_full
-            ):
-                full_warp = full_a
-        except cv2.error:
-            pass
-
-    # Under relighting, sky replacement, or season shifts, compare grayscale warp against
-    # structural-inlier Sobel ECC and pick whichever aligns stable gradients better.
-    max_allowed_shift = max_shift_full
-    if float(cc_t) < 0.88:
-        grad_warp, _grad_score, ga, gb, inlier_mask, gsx, gsy = _estimate_gradient_warp(orig_rgb, rend_rgb)
-        if grad_warp is not None and ga is not None and gb is not None:
-            gh, gw = ga.shape[:2]
-            max_affine_shift = min(28.0, max(12.0, max(h, w) * 0.028))
-            if _max_corner_displacement(grad_warp, w, h) <= max_affine_shift:
-                gray_s = np.array(
-                    [
-                        [float(full_warp[0, 0]), float(full_warp[0, 1]) * (gsx / gsy), float(full_warp[0, 2]) * gsx],
-                        [float(full_warp[1, 0]) * (gsy / gsx), float(full_warp[1, 1]), float(full_warp[1, 2]) * gsy],
-                    ],
-                    dtype=np.float32,
-                )
-                grad_s = np.array(
-                    [
-                        [float(grad_warp[0, 0]), float(grad_warp[0, 1]) * (gsx / gsy), float(grad_warp[0, 2]) * gsx],
-                        [float(grad_warp[1, 0]) * (gsy / gsx), float(grad_warp[1, 1]), float(grad_warp[1, 2]) * gsy],
-                    ],
-                    dtype=np.float32,
-                )
-                gb_gray = cv2.warpAffine(
-                    gb, gray_s, (gw, gh), flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP, borderMode=cv2.BORDER_REFLECT_101
-                )
-                gb_grad = cv2.warpAffine(
-                    gb, grad_s, (gw, gh), flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP, borderMode=cv2.BORDER_REFLECT_101
-                )
-                r_gray = _pearson_corr_masked(ga, gb_gray, inlier_mask)
-                r_grad = _pearson_corr_masked(ga, gb_grad, inlier_mask)
-                if r_grad > r_gray:
-                    full_warp = grad_warp
-                    max_allowed_shift = max_affine_shift
-
-    max_corner_shift = _max_corner_displacement(full_warp, w, h)
-    if max_corner_shift < 0.15:
-        return rend_rgb, False
-    if max_corner_shift > max_allowed_shift:
-        return _align_fullframe_fallbacks(orig_rgb, rend_rgb)
-
-    warped = cv2.warpAffine(
-        rend_rgb,
-        full_warp,
-        (w, h),
-        flags=cv2.INTER_CUBIC | cv2.WARP_INVERSE_MAP,
-        borderMode=cv2.BORDER_REFLECT_101,
-    )
-    return warped, True
+    return alignment.align_fullframe_to_original(orig_rgb, rend_rgb)
 
 
 def apply_fullframe_align(
@@ -1239,38 +735,16 @@ def apply_fullframe_align(
     orig_path: str,
     *,
     preserve_aspect: bool = True,
+    target_size: tuple[int, int] | None = None,
     out_dir: str | Path | None = None,
 ) -> str:
-    """Restore original aspect ratio (if rounded to /32) and remove small (dx, dy) drift."""
-    if not orig_path or not os.path.isfile(orig_path) or not rendered_path or not os.path.isfile(rendered_path):
-        return rendered_path
-
-    orig_im = _open_oriented(orig_path)
-    rend_im = _open_oriented(rendered_path)
-    try:
-        orig_rgb = orig_im.convert("RGB")
-        rend_rgb = rend_im.convert("RGB")
-        target_size = _preserve_orig_aspect_size(orig_rgb.size, rend_rgb.size) if preserve_aspect else rend_rgb.size
-        did_resize = rend_rgb.size != target_size
-        if did_resize:
-            rend_rgb = rend_rgb.resize(target_size, Image.Resampling.LANCZOS)
-        orig_cmp = orig_rgb.resize(target_size, Image.Resampling.LANCZOS) if orig_rgb.size != target_size else orig_rgb
-        aligned_arr, did_warp = _align_fullframe_to_original(
-            np.asarray(orig_cmp, dtype=np.uint8),
-            np.asarray(rend_rgb, dtype=np.uint8),
-        )
-    finally:
-        orig_im.close()
-        rend_im.close()
-
-    if not did_warp and not did_resize:
-        return rendered_path
-
-    target_dir = Path(out_dir) if out_dir else Path(tempfile.gettempdir())
-    target_dir.mkdir(parents=True, exist_ok=True)
-    out_path = str(target_dir / f"qwen_aligned_{uuid.uuid4().hex[:10]}.png")
-    Image.fromarray(aligned_arr, mode="RGB").save(out_path, "PNG")
-    return out_path
+    return alignment.apply_fullframe_align(
+        rendered_path,
+        orig_path,
+        preserve_aspect=preserve_aspect,
+        target_size=target_size,
+        out_dir=out_dir,
+    )
 
 
 def apply_masked_composite(
@@ -1416,6 +890,7 @@ def enhance_edit_prompt(
                 "mask_path": bin_mask,
                 "mode": enhancer_mode,
                 "infer_breast_size": not _has_active_breast_slider(s_defs, slider_vals or {}),
+                "family": str(fam.get("id") or "qwen21"),
             }
             if cancel_event is not None:
                 enh_kwargs["cancel_event"] = cancel_event
@@ -1560,7 +1035,7 @@ def prepare_and_submit(
     steps = _safe_int(params.get("steps", def_steps), def_steps, 1, 100)
     denoise = _safe_float(params.get("denoise", def_denoise), def_denoise, 0.05, 1.0)
     lora_strength = _safe_float(params.get("lora_strength", 1.0), 1.0, 0.0, 2.0)
-    feathering = _safe_float(params.get("feathering", 4.0), 4.0, 1.0, 6.0)
+    feathering = _safe_float(params.get("feathering", 2.0), 2.0, 1.0, 6.0)
     cfg_scale = round(_safe_float(params.get("cfg", 1.0), 1.0, 1.0, 5.0), 2)
 
     upscale_flag = False if is_t2i_only else _safe_bool(params.get("upscale"), False)
@@ -1569,6 +1044,19 @@ def prepare_and_submit(
         upscale_method = "lanczos"
 
     lora_name = _norm_lora(params.get("lora"))
+    if lora_name:
+        c_dir = config.comfy_dir()
+        if c_dir:
+            norm_rel = str(lora_name).replace("\\", "/")
+            lora_disk_path = os.path.join(c_dir, "models", "loras", *norm_rel.split("/"))
+            if os.path.isfile(lora_disk_path):
+                l_compat = models_manager.detect_lora_compatibility(lora_disk_path)
+                l_fam = str(l_compat.get("family") or "")
+                if l_compat.get("compatible") is False or (l_fam and l_fam != "unknown" and l_fam != family_id):
+                    raise ValueError(
+                        f"Incompatible LoRA '{lora_name}' ({l_compat.get('family_name') or l_fam}) "
+                        f"for {fam.get('name', family_id)}. Clear or change the LoRA before generating."
+                    )
     auto_enhance = _safe_bool(params.get("auto_enhance"), True)
     enhancer_mode = enhancer.normalize_enhancer_mode(params.get("enhancer_mode", "balanced"))
     use_mask_crop = False if is_t2i_only else _safe_bool(params.get("mask_crop"), False)
@@ -1594,9 +1082,13 @@ def prepare_and_submit(
             work_mask_path = crop_ctx["crop_mask_path"]
             work_paths = [crop_ctx["crop_path"]] + image_paths[1:]
 
-    # Target render size + per-ref sizes + upscale size
+    # Target render size + per-ref sizes + optional isotropic /32 pad plan + upscale size
     up_size: tuple[int, int] | None = None
+    up_size_wf: tuple[int, int] | None = None
     ref_sizes: list[tuple[int, int]] | None = None
+    pad_plan: dict[str, int] | None = None
+    upload_paths = list(work_paths)
+    tmp_padded_path: str | None = None
     if work_paths:
         width, height = comfy.fit_size(work_paths[0], resolution=res_preset)
         if crop_ctx and width * height < 512 * 512:
@@ -1604,17 +1096,42 @@ def prepare_and_submit(
             if boost > 1.0:
                 width = max(256, min(768, round(width * boost / 32) * 32))
                 height = max(256, min(768, round(height * boost / 32) * 32))
+
+        src_w = src_h = 0
+        if os.path.isfile(work_paths[0]):
+            ref_im = _open_oriented(work_paths[0])
+            try:
+                src_w, src_h = ref_im.size
+            finally:
+                ref_im.close()
+        if not crop_ctx and src_w > 0 and src_h > 0:
+            pad_plan = image_postproc.compute_isotropic_pad_plan(src_w, src_h, width, height)
+            if pad_plan is not None:
+                width, height = int(pad_plan["pad_w"]), int(pad_plan["pad_h"])
+                padded_path = image_postproc.prepare_padded_image(
+                    work_paths[0],
+                    pad_plan,
+                    out_dir=staging_dir,
+                    border_mode=cv2.BORDER_REPLICATE,
+                )
+                upload_paths[0] = padded_path
+                if not staging_dir:
+                    tmp_padded_path = padded_path
+
         ref_sizes = [(width, height)] + [
             comfy.fit_size(p, resolution=res_preset) for p in work_paths[1:]
         ]
-        if upscale_flag:
-            ref_im = _open_oriented(work_paths[0])
-            try:
-                up_size = ref_im.size
-            finally:
-                ref_im.close()
+        if upscale_flag and src_w > 0 and src_h > 0:
+            up_size = (src_w, src_h)
             if crop_ctx and up_size[0] <= width and up_size[1] <= height:
                 up_size = None
+            elif pad_plan is not None:
+                up_size_wf = (
+                    max(256, int(round(src_w * pad_plan["pad_w"] / float(pad_plan["fit_w"])))),
+                    max(256, int(round(src_h * pad_plan["pad_h"] / float(pad_plan["fit_h"])))),
+                )
+            else:
+                up_size_wf = up_size
     else:
         width, height = aspect_mod.compute_t2i_dimensions(
             res_preset, aspect_ratio, custom_width, custom_height
@@ -1661,6 +1178,7 @@ def prepare_and_submit(
                 mode=enhancer_mode,
                 infer_breast_size=not _has_active_breast_slider(s_defs, slider_vals),
                 cancel_event=cancel_event,
+                family=family_id,
             )
         except enhancer.EnhanceCancelledError as exc:
             raise JobInterruptedError("Generation stopped") from exc
@@ -1692,7 +1210,7 @@ def prepare_and_submit(
 
     try:
         uploaded_names = []
-        for p in work_paths:
+        for p in upload_paths:
             _check_abort()
             uploaded_names.append(comfy.upload_image(p, timeout=20.0))
         _check_abort()
@@ -1704,6 +1222,7 @@ def prepare_and_submit(
                 "feathering": float(feathering),
                 "up_size": list(up_size) if up_size else None,
             }
+        # Mask compositing is handled in Python (alignment + LAB guard + Laplacian blend)
         wf_mask_name = None
 
         _check_abort()
@@ -1720,7 +1239,7 @@ def prepare_and_submit(
             lora_strength=lora_strength,
             denoise=denoise,
             mask_name=wf_mask_name,
-            upscale=up_size,
+            upscale=up_size_wf if up_size_wf is not None else up_size,
             mask_feather_pct=feathering,
             upscale_method=upscale_method,
             model=effective_unet,
@@ -1744,6 +1263,12 @@ def prepare_and_submit(
         raise RuntimeError(format_comfy_error(body or exc)) from exc
     except (urllib.error.URLError, ConnectionError, OSError) as exc:
         raise RuntimeError(format_comfy_error(exc)) from exc
+    finally:
+        if tmp_padded_path and os.path.isfile(tmp_padded_path):
+            try:
+                os.remove(tmp_padded_path)
+            except OSError:
+                pass
     prompt_id = str(res.get("prompt_id") or "")
     if not prompt_id:
         raise RuntimeError(f"ComfyUI did not return prompt_id: {res}")
@@ -1759,6 +1284,9 @@ def prepare_and_submit(
         "steps": steps,
         "crop_ctx": crop_ctx,
         "composite_ctx": composite_ctx,
+        "pad_plan": pad_plan,
+        "family": family_id,
+        "upscale_method": upscale_method,
         "up_size": list(up_size) if up_size else None,
         "original_ref_path": original_ref_path,
         "orig_mask_path": orig_mask_path,
@@ -1867,67 +1395,116 @@ def check_and_finish(
 
     stitched_path: str | None = None
     stitched_raw_path: str | None = None
-    final_out_path = out_dl
-    final_raw_path = raw_dl
+    temp_intermediates: list[str] = []
+    out_work = out_dl
+    raw_work = raw_dl
     crop_ctx = ctx.get("crop_ctx")
     composite_ctx = ctx.get("composite_ctx")
+    pad_plan = ctx.get("pad_plan")
+    family_id = str(ctx.get("family") or (ctx.get("log") or {}).get("family") or "").strip().lower()
+    up_method = str(ctx.get("upscale_method") or (ctx.get("log") or {}).get("upscale_method") or "lanczos").strip().lower()
     try:
+        # Step 1: Post-decode anti-Nyquist filter on native Qwen 2.1 pixel grid (before upscale/align)
+        if family_id == "qwen21" and image_postproc.is_qwen_nyquist_filter_enabled():
+            if raw_work:
+                try:
+                    nyq_raw = image_postproc.apply_qwen_nyquist_filter_file(raw_work)
+                    if nyq_raw != raw_work:
+                        temp_intermediates.append(nyq_raw)
+                        raw_work = nyq_raw
+                except Exception as exc:
+                    print(f"[PIPELINE] qwen raw nyquist filter warning: {exc}", flush=True)
+            if ctx.get("up_size") and up_method == "lanczos" and raw_work:
+                # Use cleaned native VAEDecode output for single-pass unpad + INTER_LANCZOS4 upscale/align
+                out_work = raw_work
+            elif not ctx.get("up_size"):
+                try:
+                    nyq_out = image_postproc.apply_qwen_nyquist_filter_file(out_work)
+                    if nyq_out != out_work:
+                        temp_intermediates.append(nyq_out)
+                        out_work = nyq_out
+                except Exception as exc:
+                    print(f"[PIPELINE] qwen nyquist filter warning: {exc}", flush=True)
+
+        # Step 2: Unpad symmetric /32 border padding before alignment / compositing
+        if pad_plan:
+            try:
+                unpad_out = image_postproc.unpad_rendered_image(out_work, pad_plan)
+                if unpad_out != out_work:
+                    temp_intermediates.append(unpad_out)
+                    out_work = unpad_out
+            except Exception as exc:
+                print(f"[PIPELINE] unpad warning: {exc}", flush=True)
+            if raw_work:
+                try:
+                    unpad_raw = image_postproc.unpad_rendered_image(raw_work, pad_plan)
+                    if unpad_raw != raw_work:
+                        temp_intermediates.append(unpad_raw)
+                        raw_work = unpad_raw
+                except Exception as exc:
+                    print(f"[PIPELINE] raw unpad warning: {exc}", flush=True)
+
+        final_out_path = out_work
+        final_raw_path = raw_work
+
         if crop_ctx:
             try:
-                stitched_path = apply_crop_stitch(out_dl, crop_ctx)
+                stitched_path = apply_crop_stitch(out_work, crop_ctx)
                 final_out_path = stitched_path
             except Exception as exc:
                 print(f"[PIPELINE] crop stitch warning (falling back to simple paste): {exc}", flush=True)
                 try:
-                    fallback_path = _fallback_crop_paste(out_dl, crop_ctx)
-                    if fallback_path != out_dl:
+                    fallback_path = _fallback_crop_paste(out_work, crop_ctx)
+                    if fallback_path != out_work:
                         stitched_path = fallback_path
                         final_out_path = stitched_path
                 except Exception as fb_exc:
                     print(f"[PIPELINE] fallback crop paste warning: {fb_exc}", flush=True)
-                    final_out_path = out_dl
-            if raw_dl:
+                    final_out_path = out_work
+            if raw_work:
                 try:
-                    stitched_raw_path = apply_crop_stitch(raw_dl, crop_ctx)
+                    stitched_raw_path = apply_crop_stitch(raw_work, crop_ctx)
                     final_raw_path = stitched_raw_path
                 except Exception as exc:
                     print(f"[PIPELINE] raw crop stitch warning: {exc}", flush=True)
         elif composite_ctx:
             try:
-                stitched_path = apply_masked_composite(out_dl, composite_ctx)
+                stitched_path = apply_masked_composite(out_work, composite_ctx)
                 final_out_path = stitched_path
             except Exception as exc:
                 print(f"[PIPELINE] masked composite warning (falling back to raw render): {exc}", flush=True)
-                final_out_path = out_dl
-            if raw_dl:
+                final_out_path = out_work
+            if raw_work:
                 try:
                     raw_ctx = dict(composite_ctx)
                     raw_ctx["up_size"] = None
-                    stitched_raw_path = apply_masked_composite(raw_dl, raw_ctx)
+                    stitched_raw_path = apply_masked_composite(raw_work, raw_ctx)
                     final_raw_path = stitched_raw_path
                 except Exception as exc:
                     print(f"[PIPELINE] raw composite warning: {exc}", flush=True)
         elif ctx.get("original_ref_path"):
             orig_ref = str(ctx["original_ref_path"])
+            up_sz = tuple(int(v) for v in ctx["up_size"]) if ctx.get("up_size") else None
             try:
                 aligned_out = apply_fullframe_align(
-                    out_dl,
+                    out_work,
                     orig_ref,
-                    preserve_aspect=not bool(ctx.get("up_size")),
+                    preserve_aspect=not bool(up_sz),
+                    target_size=up_sz,
                 )
-                if aligned_out != out_dl:
+                if aligned_out != out_work:
                     stitched_path = aligned_out
                     final_out_path = stitched_path
             except Exception as exc:
                 print(f"[PIPELINE] fullframe align warning: {exc}", flush=True)
-            if raw_dl:
+            if raw_work:
                 try:
                     aligned_raw = apply_fullframe_align(
-                        raw_dl,
+                        raw_work,
                         orig_ref,
                         preserve_aspect=True,
                     )
-                    if aligned_raw != raw_dl:
+                    if aligned_raw != raw_work:
                         stitched_raw_path = aligned_raw
                         final_raw_path = stitched_raw_path
                 except Exception as exc:
@@ -1958,7 +1535,7 @@ def check_and_finish(
             finalization_key=(str(ctx["job_id"]), prompt_id) if ctx.get("job_id") else None,
         )
     finally:
-        for tmp_p in (out_dl, raw_dl, stitched_path, stitched_raw_path):
+        for tmp_p in (out_dl, raw_dl, stitched_path, stitched_raw_path, *temp_intermediates):
             if tmp_p and os.path.isfile(tmp_p):
                 try:
                     os.remove(tmp_p)
@@ -2050,7 +1627,7 @@ def build_regenerate_spec(gen_id: str) -> tuple[dict[str, Any], dict[str, str | 
         "steps": _safe_int(norm.get("steps", 25), 25, 1, 100),
         "cfg": _safe_float(norm.get("cfg", 1.0), 1.0, 1.0, 5.0),
         "denoise": _safe_float(norm.get("denoise", 1.0), 1.0, 0.05, 1.0),
-        "feathering": _safe_float(norm.get("feathering", 4.0), 4.0, 1.0, 6.0),
+        "feathering": _safe_float(norm.get("feathering", 2.0), 2.0, 1.0, 6.0),
         "source_gen_id": rec["id"],
     }
     if isinstance(norm.get("base_prompt"), str):

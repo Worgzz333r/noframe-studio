@@ -40,6 +40,11 @@ import {
   normalizeCustomSide,
   swapAspectRatio,
 } from './aspect.js';
+import {
+  evaluateGenerationAdvisories,
+  evaluateLoraCompatibility,
+  isTurboLoraName,
+} from './model_guards.js';
 
 const RES_LABELS = {
   '768': 'Fast (0.6 MP)',
@@ -104,10 +109,11 @@ let currentSettings = {
   seed: -1,
   steps: 25,
   cfg: 1.0,
-  denoise: 0.9,
-  feathering: 4.0,
+  denoise: 1.0,
+  feathering: 2.0,
   mask_crop: false,
 };
+let lastPreviewRenderDims = { w: 1024, h: 1024 };
 
 const refs = {
   ref2: { blob: null, url: null, w: 0, h: 0 },
@@ -598,7 +604,7 @@ function updateAccordionSummaries() {
     const cfgVal = Number(currentSettings.cfg ?? 1.0);
     if (cfgVal > 1.0 + 1e-6) parts.push(`CFG ${formatNum(cfgVal, 1)}`);
     if (!isT2iOnly && hasAnyImage && activeFamilyUsesDenoise()) {
-      parts.push(`${formatNum(currentSettings.denoise ?? 0.9, 2)} den`);
+      parts.push(`${formatNum(currentSettings.denoise ?? 1.0, 2)} den`);
     }
     advBadge.textContent = parts.join(' · ');
     advBadge.className = cfgVal > 1.0 + 1e-6 ? 'fs-acc-summary is-active' : 'fs-acc-summary';
@@ -825,11 +831,16 @@ function syncGenerateButtonState(q = state.queue) {
   if (queueIco) queueIco.classList.toggle('hidden', !busy);
 
   const comfyBlocked = isComfyBlocked();
+  const loraCheck = evaluateLoraCompatibility(currentSettings.lora, loraMeta, getActiveModelDef());
   const batchSeg = document.getElementById('edit-batch-seg');
   if (comfyBlocked || state.setupLabel) {
     btn.disabled = Boolean(state.setupState?.busy);
     if (lbl) lbl.textContent = state.setupLabel || 'Set up generation';
     btn.title = state.setupState?.title || getComfyReadinessMessage();
+    batchSeg?.classList.add('is-setup-muted');
+  } else if (loraCheck.blocked) {
+    btn.disabled = true;
+    btn.title = loraCheck.reason;
     batchSeg?.classList.add('is-setup-muted');
   } else {
     btn.disabled = false;
@@ -1034,6 +1045,8 @@ export function updateResolutionPreview() {
     ? computeT2iDims(resNorm, ar, currentSettings.custom_width, currentSettings.custom_height)
     : computeRenderDims(sw, sh, resNorm);
   const mp = ((rw * rh) / 1_000_000).toFixed(2);
+  lastPreviewRenderDims = { w: rw, h: rh };
+  syncModelGuardrailsUI();
 
   if (dockIco) {
     const { w: iw, h: ih } = computeMiniBoxSize(rw, rh, 13, 6);
@@ -1181,6 +1194,7 @@ function togglePill(pillId) {
   }
   renderPills();
   syncAddonsInFinalPrompt();
+  syncModelGuardrailsUI();
   scheduleSettingsSave();
 }
 
@@ -1301,7 +1315,61 @@ function updateModifierSliderValue(slId, rawVal) {
     resetBtn.classList.toggle('is-hidden', activeCount === 0);
   }
   syncAddonsInFinalPrompt();
+  syncModelGuardrailsUI();
   scheduleSettingsSave();
+}
+
+function hasActiveUcSliders() {
+  for (const s of sliderDefs) {
+    if (!s || s.hidden) continue;
+    const uc = String(s.uc || '').trim();
+    if (!uc) continue;
+    const dv = Number(s.default ?? 0);
+    const cv = sliderValues[s.id] !== undefined ? Number(sliderValues[s.id]) : dv;
+    if (Math.abs(cv - dv) > 1e-6) return true;
+  }
+  return false;
+}
+
+function syncModelGuardrailsUI() {
+  const box = document.getElementById('edit-guardrails-box');
+  if (!box) return;
+  const mObj = getActiveModelDef();
+  const fam = mObj?.family || 'qwen21';
+  const loraCheck = evaluateLoraCompatibility(currentSettings.lora, loraMeta, mObj);
+  if (loraCheck.blocked) {
+    box.innerHTML = '';
+    box.classList.add('hidden');
+    return;
+  }
+  const advisories = evaluateGenerationAdvisories({
+    family: fam,
+    steps: currentSettings.steps,
+    cfg: currentSettings.cfg,
+    width: lastPreviewRenderDims.w,
+    height: lastPreviewRenderDims.h,
+    lora: currentSettings.lora,
+    hasActiveUcSliders: hasActiveUcSliders(),
+  });
+  if (!advisories.length) {
+    box.innerHTML = '';
+    box.classList.add('hidden');
+    return;
+  }
+  box.innerHTML = advisories
+    .map((item) => {
+      const cls = item.severity === 'warn' ? 'is-warn' : 'is-info';
+      let btnHtml = '';
+      if (item.action?.patch) {
+        const attrs = Object.entries(item.action.patch)
+          .map(([k, v]) => `data-patch-${esc(k)}="${esc(String(v))}"`)
+          .join(' ');
+        btnHtml = `<button type="button" class="fs-guardrail-fix" data-action="edit-apply-guardrail" ${attrs}>${esc(item.action.label)}</button>`;
+      }
+      return `<div class="fs-guardrail-row ${cls}"><span>${esc(item.text)}</span>${btnHtml}</div>`;
+    })
+    .join('');
+  box.classList.remove('hidden');
 }
 
 /* ---------------- Advanced Settings & Models ---------------- */
@@ -1318,17 +1386,23 @@ function renderLoraMenu() {
         return `<div class="select-opt${sel}" data-action="edit-select-opt" data-field="lora" data-value="">${esc(o.label)}</div>`;
       }
       const meta = loraMeta[o.value] || null;
+      const isTurbo = Boolean(meta?.is_turbo) || isTurboLoraName(o.value);
       let tagHtml = '';
       if (meta?.compatible === false) {
         tagHtml = `<span class="fs-model-opt-tag is-miss" title="${esc(meta.family_name || 'Unsupported')}">${esc(meta.short_label || 'Unsupported')}</span>`;
       } else if (meta?.family && meta.family !== 'unknown') {
+        const lblText = isTurbo && meta.family === 'qwen21'
+          ? `${meta.short_label || meta.family_name} · Turbo 8st`
+          : (meta.short_label || meta.family_name);
         if (activeFamily && meta.family === activeFamily) {
-          tagHtml = `<span class="fs-model-opt-tag is-match">${esc(meta.short_label || meta.family_name)}</span>`;
+          tagHtml = `<span class="fs-model-opt-tag is-match">${esc(lblText)}</span>`;
         } else if (activeFamily) {
           tagHtml = `<span class="fs-model-opt-tag is-miss" title="Targets ${esc(meta.family_name)}">${esc(meta.short_label || meta.family_name)}</span>`;
         } else {
-          tagHtml = `<span class="fs-model-opt-tag">${esc(meta.short_label || meta.family_name)}</span>`;
+          tagHtml = `<span class="fs-model-opt-tag">${esc(lblText)}</span>`;
         }
+      } else if (isTurbo) {
+        tagHtml = `<span class="fs-model-opt-tag">Turbo 8st</span>`;
       }
       return `<div class="select-opt${sel}" data-action="edit-select-opt" data-field="lora" data-value="${esc(o.value)}"><div class="fs-model-opt-row"><span class="truncate">${esc(o.label)}</span>${tagHtml}</div></div>`;
     })
@@ -1420,15 +1494,14 @@ function syncSettingsToDOM() {
   }
   const loraWarn = document.getElementById('lora-compat-warn');
   if (loraWarn) {
-    const meta = loraVal ? loraMeta[loraVal] : null;
-    if (loraVal && meta && meta.compatible === false) {
-      loraWarn.textContent = `Warning: ${meta.family_name || 'Unsupported'} is not compatible with ${mObj?.family_name || 'this model'} and may be ignored or fail.`;
-      loraWarn.classList.remove('hidden');
-    } else if (loraVal && meta && meta.family && meta.family !== 'unknown' && mObj?.family && meta.family !== mObj.family) {
-      loraWarn.textContent = `Mismatch: this LoRA targets ${meta.family_name}, while ${mObj.family_name || mObj.label} is active.`;
+    const loraCheck = evaluateLoraCompatibility(loraVal, loraMeta, mObj);
+    if (loraCheck.blocked) {
+      loraWarn.textContent = loraCheck.reason;
+      loraWarn.classList.add('is-blocked');
       loraWarn.classList.remove('hidden');
     } else {
       loraWarn.textContent = '';
+      loraWarn.classList.remove('is-blocked');
       loraWarn.classList.add('hidden');
     }
   }
@@ -1542,6 +1615,8 @@ function syncSettingsToDOM() {
 
   updateAccordionSummaries();
   updateResolutionPreview();
+  syncModelGuardrailsUI();
+  syncGenerateButtonState();
   syncLlmControlsAvailability();
   syncEnhanceButtonState();
   syncPromptLanguageWarnings();
@@ -2482,6 +2557,11 @@ export async function triggerGenerate() {
     showToast(`Model "${activeDefCheck.label || activeDefCheck.id}" is missing required components — check Settings → Models`, 'warn', 3600);
     return;
   }
+  const loraCheck = evaluateLoraCompatibility(currentSettings.lora, loraMeta, activeDefCheck);
+  if (loraCheck.blocked) {
+    showToast(loraCheck.reason, 'err', 3800);
+    return;
+  }
   commitCustomDimInputs({ save: true });
 
   const promptText = document.getElementById('prompt-input')?.value || '';
@@ -2519,8 +2599,8 @@ export async function triggerGenerate() {
     seed: seedNum,
     steps: Math.round(Number(currentSettings.steps ?? 25)),
     cfg: Number(currentSettings.cfg ?? 1.0),
-    denoise: isT2iOnly ? 1.0 : Number(currentSettings.denoise ?? 0.9),
-    feathering: Number(currentSettings.feathering ?? 4.0),
+    denoise: isT2iOnly ? 1.0 : Number(currentSettings.denoise ?? 1.0),
+    feathering: Number(currentSettings.feathering ?? 2.0),
     source_gen_id: isT2iOnly ? null : getCanvasState().sourceGenId,
     batch_count: batchCount,
   };
@@ -2652,7 +2732,14 @@ export async function sendImageToCanvas(url, { sourceId = null, toastMsg = null,
   try {
     const loaded = await loadCanvasImage(url, { sourceGenId: sourceId, resultToCanvas: enableResultUndo });
     if (!loaded || editorLoadSeq !== myLoadSeq) return;
-    if (toastMsg) showToast(toastMsg, 'ok', 2000);
+    let seedUnlockedNote = '';
+    if (enableResultUndo && Number(currentSettings.seed ?? -1) >= 0) {
+      currentSettings.seed = -1;
+      syncSeedRowUI();
+      scheduleSettingsSave();
+      seedUnlockedNote = ' · Seed unlocked (Random)';
+    }
+    if (toastMsg) showToast(`${toastMsg}${seedUnlockedNote}`, 'ok', seedUnlockedNote ? 2800 : 2000);
   } catch (err) {
     showToast(`Failed to load image on canvas: ${err.message}`, 'err', 3200);
   }
@@ -2744,7 +2831,7 @@ export async function sendRef2ToEditor(url) {
   showToast('Loaded as Ref 2', 'ok', 2000);
 }
 
-function applyParamsToEditor(params, { promptRaw = '', finalPrompt = '', preserveFinal = false, hasRef = undefined } = {}) {
+function applyParamsToEditor(params, { promptRaw = '', finalPrompt = '', preserveFinal = false, hasRef = undefined, unlockSeed = false } = {}) {
   editorSettingsSeq += 1;
   const pIn = document.getElementById('prompt-input');
   const fIn = document.getElementById('final-prompt');
@@ -2794,7 +2881,11 @@ function applyParamsToEditor(params, { promptRaw = '', finalPrompt = '', preserv
   const chVal = finiteNum(p.custom_height);
   if (chVal !== null) currentSettings.custom_height = normalizeCustomSide(chVal, 1024);
   const seedVal = finiteNum(p.seed);
-  if (seedVal !== null) currentSettings.seed = Math.trunc(seedVal);
+  if (unlockSeed) {
+    currentSettings.seed = -1;
+  } else if (seedVal !== null) {
+    currentSettings.seed = Math.trunc(seedVal);
+  }
   const stepsVal = finiteNum(p.steps);
   if (stepsVal !== null) currentSettings.steps = Math.trunc(stepsVal);
   const cfgVal = finiteNum(p.cfg);
@@ -2841,6 +2932,7 @@ export async function loadRecordInEditor(detail) {
     finalPrompt: detail.prompt || '',
     preserveFinal: true,
     hasRef: Boolean(urls.ref),
+    unlockSeed: true,
   });
 
   if (activeModelSupportsEdit()) {
@@ -3036,11 +3128,35 @@ export async function handleEditAction(action, el, ev) {
       }
       return;
     }
+    case 'edit-apply-guardrail': {
+      let changed = false;
+      if (el?.dataset?.patchCfg !== undefined) {
+        const v = Number(el.dataset.patchCfg);
+        if (Number.isFinite(v)) {
+          currentSettings.cfg = v;
+          changed = true;
+        }
+      }
+      if (el?.dataset?.patchSteps !== undefined) {
+        const v = Number(el.dataset.patchSteps);
+        if (Number.isFinite(v)) {
+          currentSettings.steps = Math.round(v);
+          changed = true;
+        }
+      }
+      if (changed) {
+        syncSettingsToDOM();
+        scheduleSettingsSave();
+        showToast('Applied recommended parameter', 'ok', 1800);
+      }
+      return;
+    }
     case 'edit-select-opt': {
       const field = el.dataset.field;
       const val = el.dataset.value ?? '';
       if (field && field in currentSettings) {
         const prevModelDef = field === 'model' ? getActiveModelDef() : null;
+        const prevLora = field === 'lora' ? String(currentSettings.lora || '') : '';
         currentSettings[field] = val;
         if (field === 'model') {
           const nextModelDef = modelDefs.find((m) => m.id === val) || null;
@@ -3058,6 +3174,17 @@ export async function handleEditAction(action, el, ev) {
             showToast(`Switched to ${famLbl} (${currentSettings.steps} steps)${loraNote}`, 'info', 2800);
           }
           renderLoraMenu();
+        } else if (field === 'lora') {
+          const activeFam = getActiveModelDef()?.family || 'qwen21';
+          if (activeFam === 'qwen21') {
+            if (val && isTurboLoraName(val) && Math.round(Number(currentSettings.steps || 25)) !== 8) {
+              currentSettings.steps = 8;
+              showToast('Turbo LoRA selected — set 8 steps (official ManualSigmas)', 'info', 2600);
+            } else if (!val && isTurboLoraName(prevLora) && Math.round(Number(currentSettings.steps || 8)) === 8) {
+              currentSettings.steps = 25;
+              showToast('Turbo LoRA cleared — restored 25 steps', 'info', 2200);
+            }
+          }
         }
         syncSettingsToDOM();
         scheduleSettingsSave();
@@ -3407,6 +3534,7 @@ function bindStaticInputs() {
       const vEl = document.getElementById(valId);
       if (vEl) vEl.textContent = fmt(currentSettings[key]);
       if (key === 'cfg') syncCfgHint(currentSettings[key]);
+      if (key === 'cfg' || key === 'steps') syncModelGuardrailsUI();
       updateAccordionSummaries();
       scheduleSettingsSave();
     });

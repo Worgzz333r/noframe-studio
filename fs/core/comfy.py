@@ -22,6 +22,47 @@ from fs.core import config as cfg
 QWEN_UNET_UC_INT8 = "qwen-image-2.1-UC-int8_convrot.safetensors"
 QWEN_CLIP = "qwen3vl_8b_w4a8.safetensors"
 QWEN_VAE = "qwen_image_2.1_vae_bf16.safetensors"
+QWEN_TURBO_SIGMAS = "1.0, 0.978453, 0.95418, 0.926626, 0.89508, 0.845148, 0.704534, 0.414568, 0"
+_TURBO_LORA_RE = re.compile(
+    r"(?:^|[\s._/\-])(turbo|lightning|lcm|hyper|4step|8step|step8|step4)(?:$|[\s._/\-])",
+    re.IGNORECASE,
+)
+
+
+def is_turbo_lora(lora_name: str | None) -> bool:
+    """Return True if a LoRA filename indicates a distilled/turbo step-reduction LoRA."""
+    s = str(lora_name or "").strip()
+    return bool(s and _TURBO_LORA_RE.search(s))
+
+
+def compute_continuous_flux2_sigmas(steps: int, width: int, height: int) -> str:
+    """Compute Flux2Scheduler sigmas using continuous empirical mu above seq_len=4300.
+
+    ComfyUI's built-in Flux2Scheduler switches to a discontinuous mu branch when
+    image_seq_len > 4300 (~1.1 MP). Extending the continuous linear interpolation
+    of m_10 and m_200 preserves the intended step-count schedule at higher resolutions.
+    """
+    n = max(1, int(steps))
+    seq_len = round((int(width) * int(height)) / 256.0)
+    a1, b1 = 8.73809524e-05, 1.89833333
+    a2, b2 = 0.00016927, 0.45666666
+    m_200 = a2 * seq_len + b2
+    m_10 = a1 * seq_len + b1
+    a = (m_200 - m_10) / 190.0
+    b = m_200 - 200.0 * a
+    mu = float(a * n + b)
+    exp_mu = math.exp(mu)
+    vals: list[str] = []
+    for i in range(n + 1):
+        t = 1.0 - (i / float(n))
+        if t <= 0.0:
+            s = 0.0
+        elif t >= 1.0:
+            s = 1.0
+        else:
+            s = exp_mu / (exp_mu + (1.0 / t - 1.0))
+        vals.append(f"{s:.6f}".rstrip("0").rstrip(".") or "0")
+    return ", ".join(vals)
 
 # Explicit map of every node ID emitted by build_qwen_workflow() -> human phase for WS progress.
 # Covered by golden test in tests/test_workflow.py.
@@ -636,21 +677,55 @@ def build_qwen_workflow(
             latent = ["20", 2]
 
     eff_denoise = 1.0 if not imgs else float(denoise)
-    wf["21"] = {
-        "class_type": "KSampler",
-        "inputs": {
-            "seed": int(seed),
-            "steps": int(steps),
-            "cfg": float(cfg_scale),
-            "sampler_name": "euler",
-            "scheduler": "simple",
-            "denoise": eff_denoise,
-            "model": ["4", 0],
-            "positive": positive,
-            "negative": negative,
-            "latent_image": latent,
-        },
-    }
+    use_turbo_manual = bool(lora and is_turbo_lora(lora) and int(steps) == 8 and eff_denoise >= 1.0 - 1e-6)
+    if use_turbo_manual:
+        wf["61"] = {
+            "class_type": "ManualSigmas",
+            "inputs": {"sigmas": QWEN_TURBO_SIGMAS},
+        }
+        wf["62"] = {
+            "class_type": "KSamplerSelect",
+            "inputs": {"sampler_name": "euler"},
+        }
+        wf["63"] = {
+            "class_type": "RandomNoise",
+            "inputs": {"noise_seed": int(seed)},
+        }
+        wf["64"] = {
+            "class_type": "CFGGuider",
+            "inputs": {
+                "model": ["4", 0],
+                "positive": positive,
+                "negative": negative,
+                "cfg": float(cfg_scale),
+            },
+        }
+        wf["21"] = {
+            "class_type": "SamplerCustomAdvanced",
+            "inputs": {
+                "noise": ["63", 0],
+                "guider": ["64", 0],
+                "sampler": ["62", 0],
+                "sigmas": ["61", 0],
+                "latent_image": latent,
+            },
+        }
+    else:
+        wf["21"] = {
+            "class_type": "KSampler",
+            "inputs": {
+                "seed": int(seed),
+                "steps": int(steps),
+                "cfg": float(cfg_scale),
+                "sampler_name": "euler",
+                "scheduler": "simple",
+                "denoise": eff_denoise,
+                "model": ["4", 0],
+                "positive": positive,
+                "negative": negative,
+                "latent_image": latent,
+            },
+        }
     wf["22"] = {
         "class_type": "VAEDecode",
         "inputs": {"samples": ["21", 0], "vae": ["2", 0]},
@@ -895,10 +970,17 @@ def build_flux2_klein_workflow(
         "class_type": "EmptyFlux2LatentImage",
         "inputs": {"width": width, "height": height, "batch_size": 1},
     }
-    wf["61"] = {
-        "class_type": "Flux2Scheduler",
-        "inputs": {"steps": int(steps), "width": width, "height": height},
-    }
+    seq_len = round((width * height) / 256.0)
+    if seq_len > 4300:
+        wf["61"] = {
+            "class_type": "ManualSigmas",
+            "inputs": {"sigmas": compute_continuous_flux2_sigmas(int(steps), width, height)},
+        }
+    else:
+        wf["61"] = {
+            "class_type": "Flux2Scheduler",
+            "inputs": {"steps": int(steps), "width": width, "height": height},
+        }
     wf["62"] = {
         "class_type": "KSamplerSelect",
         "inputs": {"sampler_name": "euler"},

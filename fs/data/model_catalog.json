@@ -11,7 +11,7 @@
       "max_refs": 2,
       "workflow": "qwen21",
       "clip_type": "qwen_image",
-      "defaults": {"steps": 25, "cfg": 1.0, "denoise": 0.9},
+      "defaults": {"steps": 25, "cfg": 1.0, "denoise": 1.0},
       "enabled": true,
       "slots": ["unet", "clip", "vae"],
       "required_slots": ["unet", "clip", "vae"],
