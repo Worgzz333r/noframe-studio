@@ -26,7 +26,7 @@ const assetBase = htmlEl.dataset.assetBase || '';
 const defaultLang = htmlEl.dataset.defaultLang || 'en';
 let currentLang = defaultLang === 'uk' ? 'uk' : 'en';
 
-const ASSET_VER = '13';
+const ASSET_VER = '14';
 const SURFACE_KEY = 'nf-site-surface';
 let currentSurface = htmlEl.dataset.surface === 'paper' ? 'paper' : 'graphite';
 let requestedScreenToken = 0;
@@ -284,18 +284,18 @@ const artworks = [
     prompt: 'Minimalist sci-fi editorial photograph of a towering matte-black obsidian monolith rising from a mirror-still shallow volcanic salt flat at blue hour twilight, a razor-thin vertical seam of warm amber light glowing along its edge, low mist drifting across the reflection, monumental scale, clean medium-format digital photography.'
   },
   {
-    en: 'Desert observatory', uk: 'Обсерваторія в пустелі',
-    model: 'FLUX.2 Klein 4B NVFP4', modelShort: 'FLUX.2 Klein',
-    size: '1376×768', aspect: '16:9', steps: 4, cfg: 1.0, denoise: 1.0, seed: 520201,
-    image: 'showcase/gal-flux-observatory',
-    prompt: 'Wide architectural photograph of a serene brutalist concrete observatory built into red desert sandstone cliffs at twilight, warm amber light glowing from narrow slit windows, vast starry indigo sky above, crisp cinematic photography.'
+    en: 'Chrome sphere atrium', uk: 'Хромова сфера в атріумі',
+    model: 'Qwen Image 2.1 Uncensored', modelShort: 'Qwen 2.1',
+    size: '1568×672', aspect: '21:9', steps: 25, cfg: 1.0, denoise: 1.0, seed: 410922,
+    image: 'showcase/gal-qwen-atrium-edit', source: 'showcase/gal-qwen-atrium-orig',
+    prompt: 'Place a monumental hovering mirror-polished liquid chrome sphere suspended above the center of the reflecting pool, casting crisp realistic reflections of the concrete walls and skylight across its curved metallic surface and shimmering ripples on the water below. Keep the exact concrete atrium architecture, skylight beams, walls, and camera angle unchanged.'
   },
   {
-    en: 'Matte chronograph', uk: 'Матовий хронограф',
+    en: 'NOFRAME 02 poster', uk: 'Постер NOFRAME 02',
     model: 'Z-Image-Turbo INT8', modelShort: 'Z-Image-Turbo',
-    size: '896×1184', aspect: '3:4', steps: 8, cfg: 1.0, denoise: 1.0, seed: 630201,
-    image: 'showcase/gal-zimg-watch',
-    prompt: 'Studio product photograph of a sleek matte-black mechanical chronograph watch resting on dark volcanic rock with water droplets, sharp metallic reflections, dramatic low-key lighting.'
+    size: '768×1376', aspect: '9:16', steps: 8, cfg: 1.0, denoise: 1.0, seed: 630401,
+    image: 'showcase/gal-zimg-poster',
+    prompt: "Minimalist Swiss-Japanese graphic design exhibition poster on textured warm ivory paper, bold architectural charcoal and olive geometric arches framing a luminous amber sun, clean crisp Swiss sans-serif typography at the top reading 'NOFRAME' and '02' in the corner, gallery print aesthetic, sharp vector-like edges, flat editorial lighting."
   },
   {
     en: 'Cliffside sunset', uk: 'Павільйон на скелі',
@@ -305,25 +305,18 @@ const artworks = [
     prompt: 'Transform the cool overcast morning into a dramatic fiery golden sunset. Paint the sky with rich amber, deep orange, and violet clouds, cast warm golden sunset light across the basalt cliffs and shimmering ocean surface, and illuminate the pavilion interior with warm architectural amber lighting. Keep the exact brutalist concrete pavilion architecture, cliff silhouette, horizon, and camera angle unchanged.'
   },
   {
-    en: 'Molten basalt coast', uk: 'Лава в океані',
-    model: 'FLUX.2 Klein 4B NVFP4', modelShort: 'FLUX.2 Klein',
-    size: '896×1184', aspect: '3:4', steps: 4, cfg: 1.0, denoise: 1.0, seed: 520801,
-    image: 'showcase/gal-flux-lava',
-    prompt: 'Dramatic twilight photograph of glowing molten orange lava cascading over fractured wet black basalt cliffs into dark ocean waves, towering clouds of luminous steam backlit by crimson embers under a deep indigo twilight sky, sharp editorial nature photography.'
+    en: 'Emerald glass bust', uk: 'Смарагдова скульптура',
+    model: 'Qwen Image 2.1 Uncensored · SAM 2.1', modelShort: 'Qwen 2.1',
+    size: '1184×896', aspect: '4:3', steps: 25, cfg: 1.0, denoise: 1.0, seed: 410751,
+    image: 'showcase/hero-bust-edit', source: 'showcase/hero-bust-orig',
+    prompt: 'Transform the white marble bust sculpture into luminous translucent deep emerald-green and warm amber blown glass with internal light refraction, polished glassy highlights, and sculpted translucent depth. Keep the exact silhouette, facial proportions, dark concrete plinth, shadows, and matte charcoal gallery wall completely unchanged.'
   },
   {
-    en: 'Basalt sea stacks', uk: 'Базальтові скелі',
-    model: 'Qwen Image 2.1 Uncensored', modelShort: 'Qwen 2.1',
-    size: '1376×768', aspect: '16:9', steps: 25, cfg: 1.0, denoise: 1.0, seed: 410401,
-    image: 'showcase/gal-qwen-coast',
-    prompt: 'Wide cinematic landscape photograph of basalt sea stacks rising from misty North Atlantic waves at sunrise, pale peach and slate-blue sky, wet black volcanic sand foreground, dramatic natural light, medium format film.'
-  },
-  {
-    en: 'Japandi room redesign', uk: 'Редизайн у стилі Japandi',
+    en: 'Dewdrop orchid', uk: 'Орхідея в росі',
     model: 'FLUX.2 Klein 4B NVFP4', modelShort: 'FLUX.2 Klein',
-    size: '1184×896', aspect: '4:3', steps: 4, cfg: 1.0, denoise: 1.0, seed: 520901,
-    image: 'showcase/hero-room-edit', source: 'showcase/hero-room-orig',
-    prompt: 'Redesign this bright Scandinavian living room into a dark moody Japandi architectural lounge. Replace the white walls with smooth matte charcoal microcement and dark smoked-oak wall slats, transform the beige sofa into a low dark espresso bouclé sofa, turn the oak dining table into a matte black charred-wood table, and add a sculptural smoked-glass pendant lamp casting soft warm accent light. Keep the exact room geometry, floor-to-ceiling windows, rainy overcast cityscape outside, olive tree position, and camera angle unchanged.'
+    size: '1024×1024', aspect: '1:1', steps: 4, cfg: 1.0, denoise: 1.0, seed: 520401,
+    image: 'showcase/gal-flux-orchid',
+    prompt: 'Fine art botanical macro photograph of translucent amber and white orchid petals covered in tiny morning dew droplets against a deep charcoal studio backdrop, delicate rim lighting.'
   },
   {
     en: 'Golden jellyfish', uk: 'Золоті медузи',
@@ -333,11 +326,18 @@ const artworks = [
     prompt: 'Underwater macro photograph of two luminous golden jellyfish drifting in deep midnight-blue ocean water, delicate glowing tentacles, subtle caustic light rays from above.'
   },
   {
-    en: 'Emerald glass bust', uk: 'Смарагдова скульптура',
-    model: 'Qwen Image 2.1 Uncensored · SAM 2.1', modelShort: 'Qwen 2.1',
-    size: '1184×896', aspect: '4:3', steps: 25, cfg: 1.0, denoise: 1.0, seed: 410751,
-    image: 'showcase/hero-bust-edit', source: 'showcase/hero-bust-orig',
-    prompt: 'Transform the white marble bust sculpture into luminous translucent deep emerald-green and warm amber blown glass with internal light refraction, polished glassy highlights, and sculpted translucent depth. Keep the exact silhouette, facial proportions, dark concrete plinth, shadows, and matte charcoal gallery wall completely unchanged.'
+    en: 'Anime Kyoto café', uk: 'Кав’ярня в стилі аніме',
+    model: 'FLUX.2 Klein 4B NVFP4', modelShort: 'FLUX.2 Klein',
+    size: '1376×768', aspect: '16:9', steps: 4, cfg: 1.0, denoise: 1.0, seed: 520951,
+    image: 'showcase/gal-flux-cafe-anime', source: 'showcase/gal-zimg-cafe',
+    prompt: "Transform this photograph into a richly detailed hand-painted Japanese anime background illustration in the style of Makoto Shinkai. Keep the exact Kyoto coffee shop storefront, illuminated wooden sign reading 'NOFRAME COFFEE', warm golden interior glow, rain-slicked cobblestones, and street perspective, rendered with luminous painterly brushwork, crisp ink linework, and glowing twilight reflections."
+  },
+  {
+    en: 'Basalt sea stacks', uk: 'Базальтові скелі',
+    model: 'Qwen Image 2.1 Uncensored', modelShort: 'Qwen 2.1',
+    size: '1376×768', aspect: '16:9', steps: 25, cfg: 1.0, denoise: 1.0, seed: 410401,
+    image: 'showcase/gal-qwen-coast',
+    prompt: 'Wide cinematic landscape photograph of basalt sea stacks rising from misty North Atlantic waves at sunrise, pale peach and slate-blue sky, wet black volcanic sand foreground, dramatic natural light, medium format film.'
   },
   {
     en: 'Ceramic espresso', uk: 'Керамічний еспресо',
@@ -347,11 +347,39 @@ const artworks = [
     prompt: 'Minimalist studio macro photograph of a handcrafted matte ceramic espresso cup with gentle rising steam on a dark travertine stone block, single warm directional side light, soft shadows, rich tactile glaze texture.'
   },
   {
-    en: 'Dewdrop orchid', uk: 'Орхідея в росі',
+    en: 'Japandi room redesign', uk: 'Редизайн у стилі Japandi',
     model: 'FLUX.2 Klein 4B NVFP4', modelShort: 'FLUX.2 Klein',
-    size: '1024×1024', aspect: '1:1', steps: 4, cfg: 1.0, denoise: 1.0, seed: 520401,
-    image: 'showcase/gal-flux-orchid',
-    prompt: 'Fine art botanical macro photograph of translucent amber and white orchid petals covered in tiny morning dew droplets against a deep charcoal studio backdrop, delicate rim lighting.'
+    size: '1184×896', aspect: '4:3', steps: 4, cfg: 1.0, denoise: 1.0, seed: 520901,
+    image: 'showcase/hero-room-edit', source: 'showcase/hero-room-orig',
+    prompt: 'Redesign this bright Scandinavian living room into a dark moody Japandi architectural lounge. Replace the white walls with smooth matte charcoal microcement and dark smoked-oak wall slats, transform the beige sofa into a low dark espresso bouclé sofa, turn the oak dining table into a matte black charred-wood table, and add a sculptural smoked-glass pendant lamp casting soft warm accent light. Keep the exact room geometry, floor-to-ceiling windows, rainy overcast cityscape outside, olive tree position, and camera angle unchanged.'
+  },
+  {
+    en: 'Matte chronograph', uk: 'Матовий хронограф',
+    model: 'Z-Image-Turbo INT8', modelShort: 'Z-Image-Turbo',
+    size: '896×1184', aspect: '3:4', steps: 8, cfg: 1.0, denoise: 1.0, seed: 630201,
+    image: 'showcase/gal-zimg-watch',
+    prompt: 'Studio product photograph of a sleek matte-black mechanical chronograph watch resting on dark volcanic rock with water droplets, sharp metallic reflections, dramatic low-key lighting.'
+  },
+  {
+    en: 'Molten basalt coast', uk: 'Лава в океані',
+    model: 'FLUX.2 Klein 4B NVFP4', modelShort: 'FLUX.2 Klein',
+    size: '896×1184', aspect: '3:4', steps: 4, cfg: 1.0, denoise: 1.0, seed: 520801,
+    image: 'showcase/gal-flux-lava',
+    prompt: 'Dramatic twilight photograph of glowing molten orange lava cascading over fractured wet black basalt cliffs into dark ocean waves, towering clouds of luminous steam backlit by crimson embers under a deep indigo twilight sky, sharp editorial nature photography.'
+  },
+  {
+    en: 'Desert observatory', uk: 'Обсерваторія в пустелі',
+    model: 'FLUX.2 Klein 4B NVFP4', modelShort: 'FLUX.2 Klein',
+    size: '1376×768', aspect: '16:9', steps: 4, cfg: 1.0, denoise: 1.0, seed: 520201,
+    image: 'showcase/gal-flux-observatory',
+    prompt: 'Wide architectural photograph of a serene brutalist concrete observatory built into red desert sandstone cliffs at twilight, warm amber light glowing from narrow slit windows, vast starry indigo sky above, crisp cinematic photography.'
+  },
+  {
+    en: 'Arctic aurora observatory', uk: 'Арктична обсерваторія',
+    model: 'Qwen Image 2.1 Uncensored', modelShort: 'Qwen 2.1',
+    size: '1376×768', aspect: '16:9', steps: 25, cfg: 1.0, denoise: 1.0, seed: 410901,
+    image: 'showcase/gal-qwen-obs-winter', source: 'showcase/gal-flux-observatory',
+    prompt: 'Transform this red desert canyon into a frozen Arctic winter landscape at polar twilight. Cover the sandstone cliffs and observatory roof in thick windblown snow and glacial blue ice, add a glowing emerald aurora borealis sweeping across the starry night sky, and keep the exact brutalist concrete observatory architecture, warm glowing slit windows, cliff silhouette, and camera angle unchanged.'
   }
 ];
 
@@ -380,7 +408,7 @@ function renderGallery() {
   });
   const colCount = mobileMasonryQuery.matches
     ? Math.max(1, Math.min(2, visibleArt.length))
-    : (visibleArt.length <= 3 ? Math.max(1, visibleArt.length) : 4);
+    : (visibleArt.length <= 3 ? Math.max(1, visibleArt.length) : (visibleArt.length === 6 ? 3 : 4));
   const cols = Array.from({ length: colCount }, () => {
     const col = document.createElement('div');
     col.className = 'masonry-col';
@@ -412,7 +440,7 @@ function renderGallery() {
     });
     const bestCol = heights.indexOf(Math.min(...heights));
     cols[bestCol].append(button);
-    heights[bestCol] += h / w;
+    heights[bestCol] += h / w + 0.06;
   });
 
   grid.replaceChildren(...cols);
