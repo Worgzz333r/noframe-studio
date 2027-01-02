@@ -21,7 +21,9 @@
 | `fs/core/models_manager.py` | Сканер локальних моделей, каталог HF/ModelScope із докачкою (`.part`), перевіркою `X-Linked-Etag`/каталожного SHA256, `HF_TOKEN`, видаленням моделей та завантаженням SAM 2.1 |
 | `fs/data/model_catalog.json` | Каталог сімейств `qwen21` / `flux2_klein` / `z_image_turbo` / `qwen3vl_enhancer` / `tools` із перевіреними SHA256-хешами |
 | `fs/core/sam_wand.py` | CPU ONNX SAM 2.1 (`Base+` / `Tiny`) для Smart Magic Wand (`encode_image` + `segment_point`/`segment_prompt`, 0 МБ GPU VRAM) |
-| `fs/core/pipeline.py` | `validate_mask_dimensions`, `mask_to_binary`, `resolve_inputs`, `prepare_masked_qwen_crop`, `apply_crop_stitch` (OpenCV alignment + LAB + Laplacian blend), `enhance_edit_prompt`, `prepare_and_submit`, `check_and_finish`, `build_regenerate_spec` |
+| `fs/core/alignment.py` | Уніфікований однопрохідний `INTER_LANCZOS4` гібридний aligner (grayscale ECC → Sobel-inlier ECC @ `1408 px` → CLAHE+SIFT+RANSAC, deadzone `0.5 px`, OOB-захист) для full-frame та masked правок |
+| `fs/core/image_postproc.py` | Post-decode edge-protected Nyquist-фільтр для Qwen 2.1 (`Cb/Cr` + clamped Luma `2×2`), ізотропний `/32` `BORDER_REPLICATE` pad/unpad, консервативний `LAB` tone-match (`iqr_L` + `chroma_ΔE` guard) |
+| `fs/core/pipeline.py` | `validate_mask_dimensions`, `mask_to_binary`, `resolve_inputs`, `prepare_masked_qwen_crop` (авто-bypass `>70%`), `apply_crop_stitch`, `enhance_edit_prompt`, `prepare_and_submit`, `check_and_finish`, `build_regenerate_spec` |
 | `fs/core/queue.py` | Двошарова персистентна черга `JobQueue` (`fs_jobs.json`, depth=1 у ComfyUI, WS-прогрес + HTTP fallback, чесна пауза, `stop_all` скидає `paused`, crash recovery з requeue) |
 | `fs/core/history.py` | `history.jsonl` (міграція `id`/`bookmarked`/`source_gen_id`), `Keep last N` із захистом закладок і спільних файлів, ліниві WebP-мініатюри, `scan_orphans`/`import_orphans`, `cleanup_temp_and_logs` |
 | `fs/core/pills.py` | CRUD `pills.json` (без ліміту кількості, `RLock` + атомарний запис) |
@@ -31,7 +33,7 @@
 | `fs/api/routes_*.py` | `routes_edit.py`, `routes_env.py`, `routes_library.py`, `routes_models.py`, `routes_studio.py`, `routes_system.py` (+ dev-only `routes_dev.py`, монтується тільки при `FS_DEV_TOOLS=1`, виключено з інсталятора) |
 | `frontend/index.html` | Чиста розмітка 4 вкладок + модалки + Queue Pill/Drawer (0 inline `onclick`, 0 зовнішніх CDN) |
 | `frontend/css/*.css` | `tokens.css`, `components.css`, `canvas.css`, `pages.css`, `fonts.css`, `tailwind.min.css` |
-| `frontend/js/*.js` | Нативні ES-модулі: `main.js`, `state.js`, `api.js`, `dom.js`, `i18n.js`, `theme.js`, `aspect.js`, `prompt.js`, `setup.js`, `canvas.js`, `wand_algo.js`, `wand_worker.js`, `edit.js`, `queue.js`, `library.js`, `viewer.js`, `studio.js`, `settings.js` (+ dev-only `dev_panel.js`, виключено з інсталятора; запуск через `start_dev.bat`) |
+| `frontend/js/*.js` | Нативні ES-модулі: `main.js`, `state.js`, `api.js`, `dom.js`, `i18n.js`, `theme.js`, `aspect.js`, `model_guards.js`, `prompt.js`, `setup.js`, `canvas.js`, `wand_algo.js`, `wand_worker.js`, `edit.js`, `queue.js`, `library.js`, `viewer.js`, `studio.js`, `settings.js` (+ dev-only `dev_panel.js`, виключено з інсталятора; запуск через `start_dev.bat`) |
 
 ---
 
@@ -110,8 +112,8 @@ $pyFiles = @("app_comfy.py", "fs_tray.py", "fs/__init__.py") + (Get-ChildItem fs
 # 3. Матриця сніпетів (160 комбінацій)
 .venv\Scripts\python.exe -X utf8 tests/snippet_matrix.py
 
-# 4. JS юніт-тести (промпт і aspect ratio)
-node --test tests/prompt.test.mjs tests/aspect.test.mjs tests/library_helpers.test.mjs
+# 4. JS юніт-тести (промпт, aspect ratio, library helpers, model guards)
+node --test tests/prompt.test.mjs tests/aspect.test.mjs tests/library_helpers.test.mjs tests/model_guards.test.mjs
 
 # 5. Синтаксис та ES-модульний парсинг усіх JS-модулів
 Get-ChildItem frontend/js/*.js, frontend/js/locales/*.js | ForEach-Object { node --check $_.FullName; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE } }
@@ -120,9 +122,8 @@ Get-ChildItem frontend/js/*.js, frontend/js/locales/*.js | ForEach-Object { node
 Перед кожним пушем або релізом додатково проганяти аудит залежностей (так само як у `.github/workflows/ci.yml`):
 
 ```powershell
-.venv\Scripts\python.exe -m pip_audit -r requirements.txt --ignore-vuln CVE-2026-137940
+.venv\Scripts\python.exe -m pip_audit -r requirements.txt
 ```
-> Примітка: зняти тимчасовий `--ignore-vuln CVE-2026-137940` тут, у `.github/workflows/ci.yml` та `.github/workflows/release.yml`, щойно на PyPI вийде `pillow>=13.1.0`.
 
 Перед релізом / тегом (вручну або через `start_dev.bat` → `DEV` → `Run GPU Smoke`):
 ```powershell

@@ -138,7 +138,7 @@ Outputs `dist\NoFrameStudio-Setup-<version>.exe` and `dist\SHA256SUMS.txt`.
 $env:FS_NO_POPUP="1"
 .venv\Scripts\python.exe -m unittest discover -s tests -p "test_*.py"
 .venv\Scripts\python.exe -X utf8 tests/snippet_matrix.py
-node --test tests/prompt.test.mjs tests/aspect.test.mjs tests/library_helpers.test.mjs
+node --test tests/prompt.test.mjs tests/aspect.test.mjs tests/library_helpers.test.mjs tests/model_guards.test.mjs
 Get-ChildItem frontend/js/*.js, frontend/js/locales/*.js | ForEach-Object { node --check $_.FullName }
 ```
 

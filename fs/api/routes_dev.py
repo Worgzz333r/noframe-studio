@@ -198,6 +198,7 @@ def _build_test_commands(preset: str) -> list[tuple[str, list[str]]]:
         "tests/prompt.test.mjs",
         "tests/aspect.test.mjs",
         "tests/library_helpers.test.mjs",
+        "tests/model_guards.test.mjs",
     ]
     py_compile_cmd = [
         py,
