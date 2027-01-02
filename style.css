@@ -1324,8 +1324,6 @@ dialog img { max-height: 92dvh; }
   .version-pill { display: none; }
   nav { gap: 14px; font-size: 13px; }
   .steps { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .models-grid, .stack-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .models-grid .model-card:last-child { grid-column: 1 / -1; }
 }
 
 @media (max-width: 980px) {
@@ -1360,11 +1358,14 @@ dialog img { max-height: 92dvh; }
   .surface-label { display: none; }
 }
 
+@media (max-width: 900px) {
+  .models-grid, .stack-row { grid-template-columns: 1fr; }
+}
+
 @media (max-width: 680px) {
   .wrap { width: 92%; }
   .bar .dl-btn { display: none; }
-  .models-grid, .stack-row, .steps { grid-template-columns: 1fr; }
-  .models-grid .model-card:last-child { grid-column: auto; }
+  .steps { grid-template-columns: 1fr; }
   .hero-facts { grid-template-columns: 1fr; }
   .section-head { flex-direction: column; align-items: flex-start; }
   .end { flex-direction: column; align-items: flex-start; }

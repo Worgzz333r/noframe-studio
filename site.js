@@ -26,7 +26,7 @@ const assetBase = htmlEl.dataset.assetBase || '';
 const defaultLang = htmlEl.dataset.defaultLang || 'en';
 let currentLang = defaultLang === 'uk' ? 'uk' : 'en';
 
-const ASSET_VER = '11';
+const ASSET_VER = '12';
 const SURFACE_KEY = 'nf-site-surface';
 let currentSurface = htmlEl.dataset.surface === 'paper' ? 'paper' : 'graphite';
 let requestedScreenToken = 0;
