@@ -26,7 +26,7 @@ const assetBase = htmlEl.dataset.assetBase || '';
 const defaultLang = htmlEl.dataset.defaultLang || 'en';
 let currentLang = defaultLang === 'uk' ? 'uk' : 'en';
 
-const ASSET_VER = '12';
+const ASSET_VER = '13';
 const SURFACE_KEY = 'nf-site-surface';
 let currentSurface = htmlEl.dataset.surface === 'paper' ? 'paper' : 'graphite';
 let requestedScreenToken = 0;
@@ -109,10 +109,10 @@ const heroScenes = {
   },
   room: {
     model: 'FLUX.2 Klein 4B',
-    task: { en: 'Atmosphere & Sunset Edit', uk: 'Атмосфера та захід сонця' },
+    task: { en: 'Interior Style Redesign', uk: 'Редизайн інтер’єру' },
     desc: {
-      en: 'A rainy overcast Scandinavian living room turns into golden-hour sunset light with long olive-tree shadows and a glowing lamp.',
-      uk: 'Похмура скандинавська вітальня наповнюється теплим світлом заходу сонця з довгими тінями оливкового дерева.'
+      en: 'A bright Scandinavian living room transforms into a dark moody Japandi lounge with charcoal microcement, smoked oak, and espresso bouclé while preserving the exact room layout and windows.',
+      uk: 'Світла скандинавська вітальня перетворюється на темний Japandi-лаунж із графітовим мікроцементом, копченим дубом і темним диваном зі збереженням планування та вікон.'
     }
   }
 };
@@ -319,11 +319,11 @@ const artworks = [
     prompt: 'Wide cinematic landscape photograph of basalt sea stacks rising from misty North Atlantic waves at sunrise, pale peach and slate-blue sky, wet black volcanic sand foreground, dramatic natural light, medium format film.'
   },
   {
-    en: 'Golden-hour room', uk: 'Вітальня на заході сонця',
+    en: 'Japandi room redesign', uk: 'Редизайн у стилі Japandi',
     model: 'FLUX.2 Klein 4B NVFP4', modelShort: 'FLUX.2 Klein',
-    size: '1184×896', aspect: '4:3', steps: 4, cfg: 1.0, denoise: 1.0, seed: 520102,
+    size: '1184×896', aspect: '4:3', steps: 4, cfg: 1.0, denoise: 1.0, seed: 520901,
     image: 'showcase/hero-room-edit', source: 'showcase/hero-room-orig',
-    prompt: 'Change the lighting and atmosphere of this room to a warm late-afternoon golden sunset pouring long amber sunbeams across the oak table and linen sofa, warm sunset sky outside the windows, glowing floor lamp turned on. Keep the exact furniture, olive tree, and room layout.'
+    prompt: 'Redesign this bright Scandinavian living room into a dark moody Japandi architectural lounge. Replace the white walls with smooth matte charcoal microcement and dark smoked-oak wall slats, transform the beige sofa into a low dark espresso bouclé sofa, turn the oak dining table into a matte black charred-wood table, and add a sculptural smoked-glass pendant lamp casting soft warm accent light. Keep the exact room geometry, floor-to-ceiling windows, rainy overcast cityscape outside, olive tree position, and camera angle unchanged.'
   },
   {
     en: 'Golden jellyfish', uk: 'Золоті медузи',
