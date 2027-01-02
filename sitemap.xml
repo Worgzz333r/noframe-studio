@@ -1,18 +1,83 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"
-        xmlns:xhtml="http://www.w3.org/1999/xhtml">
+        xmlns:xhtml="http://www.w3.org/1999/xhtml"
+        xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">
   <url>
     <loc>https://worgzz333r.github.io/noframe-studio/</loc>
-    <lastmod>2027-01-01</lastmod>
+    <lastmod>2027-01-02</lastmod>
     <xhtml:link rel="alternate" hreflang="en" href="https://worgzz333r.github.io/noframe-studio/"/>
     <xhtml:link rel="alternate" hreflang="uk" href="https://worgzz333r.github.io/noframe-studio/uk/"/>
     <xhtml:link rel="alternate" hreflang="x-default" href="https://worgzz333r.github.io/noframe-studio/"/>
+    <image:image>
+      <image:loc>https://worgzz333r.github.io/noframe-studio/assets/og-preview-v2.jpg</image:loc>
+      <image:title>NoFrame Studio — Local AI image generation and editing for Windows</image:title>
+    </image:image>
+    <image:image>
+      <image:loc>https://worgzz333r.github.io/noframe-studio/assets/screen-edit.webp</image:loc>
+      <image:title>NoFrame Studio Edit tab with live CPU SAM 2.1 mask</image:title>
+    </image:image>
+    <image:image>
+      <image:loc>https://worgzz333r.github.io/noframe-studio/assets/screen-library.webp</image:loc>
+      <image:title>NoFrame Studio Zen 44/56 Library and Pair Compare</image:title>
+    </image:image>
+    <image:image>
+      <image:loc>https://worgzz333r.github.io/noframe-studio/assets/screen-models.webp</image:loc>
+      <image:title>NoFrame Studio Models and LoRA catalog</image:title>
+    </image:image>
+    <image:image>
+      <image:loc>https://worgzz333r.github.io/noframe-studio/assets/showcase/hero-cliff-edit.webp</image:loc>
+      <image:title>Cliffside sunset atmosphere edit generated locally with Qwen Image 2.1</image:title>
+    </image:image>
+    <image:image>
+      <image:loc>https://worgzz333r.github.io/noframe-studio/assets/showcase/hero-bust-edit.webp</image:loc>
+      <image:title>Emerald glass bust masked edit with Qwen Image 2.1 and SAM 2.1</image:title>
+    </image:image>
+    <image:image>
+      <image:loc>https://worgzz333r.github.io/noframe-studio/assets/showcase/hero-room-edit.webp</image:loc>
+      <image:title>Japandi interior redesign with FLUX.2 Klein 4B</image:title>
+    </image:image>
+    <image:image>
+      <image:loc>https://worgzz333r.github.io/noframe-studio/assets/showcase/gal-zimg-cafe.webp</image:loc>
+      <image:title>Kyoto coffee shop text-to-image generated with Z-Image-Turbo</image:title>
+    </image:image>
+    <image:image>
+      <image:loc>https://worgzz333r.github.io/noframe-studio/assets/showcase/gal-qwen-monolith.webp</image:loc>
+      <image:title>Obsidian monolith generated locally with Qwen Image 2.1</image:title>
+    </image:image>
+    <image:image>
+      <image:loc>https://worgzz333r.github.io/noframe-studio/assets/showcase/gal-qwen-atrium-edit.webp</image:loc>
+      <image:title>Chrome sphere atrium edit with Qwen Image 2.1</image:title>
+    </image:image>
+    <image:image>
+      <image:loc>https://worgzz333r.github.io/noframe-studio/assets/showcase/gal-zimg-poster.webp</image:loc>
+      <image:title>NOFRAME 02 exhibition poster generated with Z-Image-Turbo</image:title>
+    </image:image>
+    <image:image>
+      <image:loc>https://worgzz333r.github.io/noframe-studio/assets/showcase/gal-flux-lotus.webp</image:loc>
+      <image:title>Luminous glass lotus generated with FLUX.2 Klein 4B</image:title>
+    </image:image>
+    <image:image>
+      <image:loc>https://worgzz333r.github.io/noframe-studio/assets/showcase/gal-qwen-crystal.webp</image:loc>
+      <image:title>Amber crystal glass studio macro generated with Qwen Image 2.1</image:title>
+    </image:image>
+    <image:image>
+      <image:loc>https://worgzz333r.github.io/noframe-studio/assets/showcase/gal-flux-lava.webp</image:loc>
+      <image:title>Molten basalt coast generated with FLUX.2 Klein 4B</image:title>
+    </image:image>
+    <image:image>
+      <image:loc>https://worgzz333r.github.io/noframe-studio/assets/showcase/gal-qwen-obs-winter.webp</image:loc>
+      <image:title>Arctic aurora observatory edit with Qwen Image 2.1</image:title>
+    </image:image>
   </url>
   <url>
     <loc>https://worgzz333r.github.io/noframe-studio/uk/</loc>
-    <lastmod>2027-01-01</lastmod>
+    <lastmod>2027-01-02</lastmod>
     <xhtml:link rel="alternate" hreflang="en" href="https://worgzz333r.github.io/noframe-studio/"/>
     <xhtml:link rel="alternate" hreflang="uk" href="https://worgzz333r.github.io/noframe-studio/uk/"/>
     <xhtml:link rel="alternate" hreflang="x-default" href="https://worgzz333r.github.io/noframe-studio/"/>
+    <image:image>
+      <image:loc>https://worgzz333r.github.io/noframe-studio/assets/og-preview-v2.jpg</image:loc>
+      <image:title>NoFrame Studio — Локальна генерація та редагування зображень на Windows</image:title>
+    </image:image>
   </url>
 </urlset>

@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en" data-surface="graphite" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0f1014">
+  <meta name="robots" content="noindex, follow">
+  <title>404 — Page not found · NoFrame Studio</title>
+  <link rel="icon" href="/noframe-studio/favicon.ico" sizes="48x48">
+  <link rel="icon" type="image/png" sizes="48x48" href="/noframe-studio/assets/favicon-48.png">
+  <link rel="icon" type="image/png" sizes="96x96" href="/noframe-studio/assets/favicon-96.png">
+  <link rel="apple-touch-icon" sizes="180x180" href="/noframe-studio/assets/apple-touch-icon.png">
+  <link rel="stylesheet" href="/noframe-studio/style.css?v=16">
+  <script>
+    (function () {
+      try {
+        var s = localStorage.getItem('nf-site-surface') === 'paper' ? 'paper' : 'graphite';
+        var el = document.documentElement;
+        el.dataset.surface = s;
+        el.dataset.theme = s === 'paper' ? 'light' : 'dark';
+        if (s === 'paper') {
+          var m = document.querySelector('meta[name="theme-color"]');
+          if (m) m.setAttribute('content', '#f4f1ea');
+        }
+      } catch (e) {}
+    })();
+  </script>
+</head>
+<body class="page-404">
+  <main class="wrap not-found">
+    <a href="/noframe-studio/" class="brand"><img src="/noframe-studio/assets/logo_256.png" width="30" height="30" alt="">NoFrame Studio</a>
+    <div class="eyebrow nf-code"><i></i><span>HTTP 404</span></div>
+    <h1 id="nf-title">Page not found</h1>
+    <p id="nf-desc">This URL does not exist on the NoFrame Studio site. Choose a language below or head straight to GitHub Releases.</p>
+    <div class="actions">
+      <a class="btn primary" href="/noframe-studio/">English home</a>
+      <a class="btn" href="/noframe-studio/uk/">Українська версія</a>
+      <a class="btn" href="https://github.com/Worgzz333r/noframe-studio/releases" target="_blank" rel="noopener">GitHub Releases</a>
+    </div>
+  </main>
+  <script>
+    (function () {
+      var isUk = /^\/noframe-studio\/uk(\/|$)/i.test(location.pathname) ||
+        (!/^\/noframe-studio\/en(\/|$)/i.test(location.pathname) && /^uk/i.test(navigator.language || ''));
+      if (!isUk) return;
+      document.documentElement.lang = 'uk';
+      document.title = '404 — Сторінку не знайдено · NoFrame Studio';
+      document.getElementById('nf-title').textContent = 'Сторінку не знайдено';
+      document.getElementById('nf-desc').textContent = 'Цієї адреси немає на сайті NoFrame Studio. Обери мову нижче або перейди одразу до випусків на GitHub.';
+    })();
+  </script>
+</body>
+</html>

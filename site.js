@@ -26,7 +26,7 @@ const assetBase = htmlEl.dataset.assetBase || '';
 const defaultLang = htmlEl.dataset.defaultLang || 'en';
 let currentLang = defaultLang === 'uk' ? 'uk' : 'en';
 
-const ASSET_VER = '15';
+const ASSET_VER = '16';
 const SURFACE_KEY = 'nf-site-surface';
 let currentSurface = htmlEl.dataset.surface === 'paper' ? 'paper' : 'graphite';
 let requestedScreenToken = 0;
@@ -157,6 +157,7 @@ function changeLanguage(lang) {
     englishDescription,
     'Локальна ШІ-студія для генерації та редагування зображень на Windows. Qwen Image 2.1, FLUX.2 Klein 4B, Z-Image-Turbo, SAM 2.1 на CPU та Qwen3-VL.'
   );
+  if (shaStatus) shaStatus.textContent = '';
   showProfile();
   renderGpuDetectMessage();
   renderGallery();
@@ -587,10 +588,17 @@ function classifyGpu(raw) {
     return { status: 'non_nvidia', name };
   }
   const isLaptop = /laptop|max-q|\bmobile\b/.test(low);
-  if (/rtx\s*5090|rtx\s*5080|rtx\s*5070\s*ti|rtx\s*4090|rtx\s*4080|rtx\s*4070\s*ti\s*super|rtx\s*3090|rtx\s*a[456]000/.test(low)) {
+  if (
+    /rtx\s*5090|rtx\s*5080|rtx\s*4090|rtx\s*3090|rtx\s*a[456]000|rtx\s*[45]060\s*ti\s*16\s*gb/.test(low) ||
+    (!isLaptop && /rtx\s*5070\s*ti|rtx\s*4080|rtx\s*4070\s*ti\s*super/.test(low))
+  ) {
     return { status: 'ok', index: 3, name };
   }
-  if (/rtx\s*3060\s*12\s*gb|rtx\s*3080\s*ti/.test(low) || (!isLaptop && /rtx\s*5070(?!\s*ti)|rtx\s*4070(?!\s*ti)/.test(low))) {
+  if (
+    /rtx\s*3060\s*12\s*gb|rtx\s*3080\s*12\s*gb|rtx\s*3080\s*ti/.test(low) ||
+    (isLaptop && /rtx\s*5070\s*ti|rtx\s*4080/.test(low)) ||
+    (!isLaptop && /rtx\s*5070(?!\s*ti)|rtx\s*4070\s*ti(?!\s*super)|rtx\s*4070(?!\s*ti)/.test(low))
+  ) {
     return { status: 'ok', index: 2, name };
   }
   if (/rtx\s*5060\s*ti|rtx\s*4060\s*ti|rtx\s*3060(?!\s*ti)/.test(low)) {
@@ -599,10 +607,16 @@ function classifyGpu(raw) {
   if (/rtx\s*3080(?!\s*ti)/.test(low)) {
     return { status: 'ambiguous', index: 2, name };
   }
-  if (/rtx\s*5060(?!\s*ti)|rtx\s*5050|rtx\s*4060(?!\s*ti)|rtx\s*3070|rtx\s*3060\s*ti|rtx\s*2080|rtx\s*2070/.test(low) || (isLaptop && /rtx\s*(?:4070|5070)(?!\s*ti)/.test(low))) {
+  if (
+    /rtx\s*5060(?!\s*ti)|rtx\s*5050|rtx\s*4060(?!\s*ti)|rtx\s*3070|rtx\s*3060\s*ti|rtx\s*3050\s*8\s*gb|rtx\s*2080|rtx\s*2070|rtx\s*2060\s*super|gtx\s*1080|gtx\s*1070/.test(low) ||
+    (isLaptop && /rtx\s*(?:4070|5070)(?!\s*ti)/.test(low))
+  ) {
     return { status: 'ok', index: 1, name };
   }
-  if (/rtx\s*4050|rtx\s*3050|rtx\s*2050|rtx\s*2060|gtx\s*1650|gtx\s*1660/.test(low)) {
+  if (!isLaptop && /rtx\s*3050(?!\s*ti)/.test(low)) {
+    return { status: 'ambiguous', index: 0, name };
+  }
+  if (/rtx\s*4050|rtx\s*3050|rtx\s*2050|rtx\s*2060|gtx\s*1650|gtx\s*1660|gtx\s*1060/.test(low)) {
     return { status: 'ok', index: 0, name };
   }
   return { status: 'unknown', name };
@@ -660,6 +674,23 @@ artDialog.addEventListener('keydown', event => {
   if (event.key === 'ArrowLeft') showArt(current - 1);
   if (event.key === 'ArrowRight') showArt(current + 1);
 });
+const copyShaBtn = document.querySelector('#copy-sha');
+const shaCmd = document.querySelector('#sha-cmd');
+const shaStatus = document.querySelector('#sha-status');
+
+if (copyShaBtn && shaCmd) {
+  copyShaBtn.addEventListener('click', async () => {
+    const value = shaCmd.textContent;
+    try {
+      await navigator.clipboard.writeText(value);
+      if (shaStatus) shaStatus.textContent = local('Copied', 'Скопійовано');
+    } catch {
+      window.getSelection().selectAllChildren(shaCmd);
+      if (shaStatus) shaStatus.textContent = local('Press Ctrl+C', 'Натисни Ctrl+C');
+    }
+  });
+}
+
 document.querySelector('#copy-prompt').addEventListener('click', async () => {
   const value = promptText.textContent;
   try {
