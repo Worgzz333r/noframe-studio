@@ -912,13 +912,203 @@ def _align_fullframe_sift_fallback(orig_rgb: np.ndarray, rend_rgb: np.ndarray) -
         return rend_rgb, False
 
 
+def _gradient_magnitude_f32(gray_u8: np.ndarray) -> np.ndarray:
+    """Normalized Sobel gradient magnitude invariant to lighting/season inversion."""
+    blur = cv2.GaussianBlur(gray_u8.astype(np.float32), (3, 3), 0.8)
+    gx = cv2.Sobel(blur, cv2.CV_32F, 1, 0, ksize=3)
+    gy = cv2.Sobel(blur, cv2.CV_32F, 0, 1, ksize=3)
+    mag = np.sqrt(gx * gx + gy * gy)
+    p99 = float(np.percentile(mag, 99.0))
+    if p99 <= 1e-6:
+        return np.zeros_like(mag, dtype=np.float32)
+    return np.clip(mag / p99, 0.0, 1.0).astype(np.float32)
+
+
+def _structural_inlier_mask(ga: np.ndarray, gb_shifted: np.ndarray) -> np.ndarray | None:
+    """Build a binary uint8 mask of regions whose local gradient structure agrees."""
+    h, w = ga.shape[:2]
+    k = max(31, (min(h, w) // 10) | 1)
+    mu_a = cv2.boxFilter(ga, cv2.CV_32F, (k, k))
+    mu_b = cv2.boxFilter(gb_shifted, cv2.CV_32F, (k, k))
+    da = ga - mu_a
+    db = gb_shifted - mu_b
+    cov = cv2.boxFilter(da * db, cv2.CV_32F, (k, k))
+    va = cv2.boxFilter(da * da, cv2.CV_32F, (k, k))
+    vb = cv2.boxFilter(db * db, cv2.CV_32F, (k, k))
+    denom = np.sqrt(np.maximum(va * vb, 0.0)) + 1e-6
+    ncc = cov / denom
+    energy = np.minimum(va, vb)
+    e_thr = max(1e-5, float(np.percentile(energy, 30.0)))
+    valid = (ncc >= 0.25) & (energy >= e_thr)
+    if float(valid.mean()) < 0.15:
+        ncc_thr = max(0.10, float(np.percentile(ncc, 60.0)))
+        valid = ncc >= ncc_thr
+    mask = (valid.astype(np.uint8)) * 255
+    mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9)))
+    if float((mask > 0).mean()) < 0.08:
+        return None
+    return mask
+
+
+def _pearson_corr_masked(ga: np.ndarray, gb_warped: np.ndarray, mask: np.ndarray | None) -> float:
+    """Compute Pearson correlation between two float32 gradient maps inside an optional uint8 mask."""
+    if mask is not None:
+        sel = mask > 0
+        if int(sel.sum()) < 64:
+            return -1.0
+        a = ga[sel]
+        b = gb_warped[sel]
+    else:
+        a = ga.ravel()
+        b = gb_warped.ravel()
+    a = a - float(a.mean())
+    b = b - float(b.mean())
+    denom = float(np.linalg.norm(a) * np.linalg.norm(b))
+    if denom <= 1e-8:
+        return -1.0
+    return float(np.dot(a, b) / denom)
+
+
+def _estimate_gradient_warp(
+    orig_rgb: np.ndarray,
+    rend_rgb: np.ndarray,
+) -> tuple[np.ndarray | None, float, np.ndarray | None, np.ndarray | None, np.ndarray | None, float, float]:
+    """Estimate full-frame warp using Sobel-edge ECC with automatic structural-inlier masking.
+
+    Returns (full_warp, score, ga, gb, inlier_mask, sx_ratio, sy_ratio).
+    """
+    h, w = orig_rgb.shape[:2]
+    if h < 32 or w < 32:
+        return None, -1.0, None, None, None, 1.0, 1.0
+
+    scale = min(1.0, 1408.0 / max(1, h, w))
+    sw = max(32, int(round(w * scale)))
+    sh = max(32, int(round(h * scale)))
+    sx_ratio = sw / float(w)
+    sy_ratio = sh / float(h)
+
+    orig_g = cv2.cvtColor(orig_rgb, cv2.COLOR_RGB2GRAY)
+    rend_g = cv2.cvtColor(rend_rgb, cv2.COLOR_RGB2GRAY)
+    if sw != w or sh != h:
+        orig_g = cv2.resize(orig_g, (sw, sh), interpolation=cv2.INTER_AREA)
+        rend_g = cv2.resize(rend_g, (sw, sh), interpolation=cv2.INTER_AREA)
+
+    ga = _gradient_magnitude_f32(orig_g)
+    gb = _gradient_magnitude_f32(rend_g)
+    if float(ga.std()) < 0.01 or float(gb.std()) < 0.01:
+        return None, -1.0, ga, gb, None, sx_ratio, sy_ratio
+
+    max_affine_shift = min(28.0, max(12.0, max(h, w) * 0.028))
+    max_shift_s = max_affine_shift * max(sx_ratio, sy_ratio)
+    hann = cv2.createHanningWindow((sw, sh), cv2.CV_32F)
+    (dx_s, dy_s), resp = cv2.phaseCorrelate((ga - float(ga.mean())) * hann, (gb - float(gb.mean())) * hann)
+    if resp < 0.12 or math.hypot(dx_s, dy_s) > max_shift_s:
+        dx_s, dy_s = 0.0, 0.0
+
+    # Pass 1: coarse global Sobel translation
+    warp_t = np.array([[1.0, 0.0, float(dx_s)], [0.0, 1.0, float(dy_s)]], dtype=np.float32)
+    criteria_p1 = (cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 60, 1e-5)
+    try:
+        cc_t, warp_t = cv2.findTransformECC(ga, gb, warp_t, cv2.MOTION_TRANSLATION, criteria_p1, None, 5)
+    except cv2.error:
+        return None, -1.0, ga, gb, None, sx_ratio, sy_ratio
+    if not math.isfinite(float(cc_t)) or float(cc_t) < 0.45:
+        return None, -1.0, ga, gb, None, sx_ratio, sy_ratio
+
+    # Build structural-inlier mask excluding replaced sky / heavily altered regions
+    gb_shifted = cv2.warpAffine(
+        gb,
+        warp_t,
+        (sw, sh),
+        flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP,
+        borderMode=cv2.BORDER_REFLECT_101,
+    )
+    inlier_mask = _structural_inlier_mask(ga, gb_shifted)
+
+    # Pass 2: refine translation + affine strictly inside inlier_mask when available
+    criteria_p2 = (cv2.TERM_CRITERIA_EPS | cv2.TERM_CRITERIA_COUNT, 80, 1e-5)
+    if inlier_mask is not None:
+        try:
+            cc_t2, warp_t2 = cv2.findTransformECC(
+                ga, gb, warp_t.copy(), cv2.MOTION_TRANSLATION, criteria_p2, inlier_mask, 5
+            )
+            if math.isfinite(float(cc_t2)) and float(cc_t2) >= 0.45:
+                cc_t, warp_t = cc_t2, warp_t2
+        except cv2.error:
+            pass
+
+    best_score = float(cc_t)
+    full_warp = np.array(
+        [[1.0, 0.0, float(warp_t[0, 2]) / sx_ratio], [0.0, 1.0, float(warp_t[1, 2]) / sy_ratio]],
+        dtype=np.float32,
+    )
+
+    try:
+        cc_a, warp_a = cv2.findTransformECC(
+            ga, gb, warp_t.copy(), cv2.MOTION_AFFINE, criteria_p2, inlier_mask, 5
+        )
+        full_a = np.array(
+            [
+                [float(warp_a[0, 0]), float(warp_a[0, 1]) * (sy_ratio / sx_ratio), float(warp_a[0, 2]) / sx_ratio],
+                [float(warp_a[1, 0]) * (sx_ratio / sy_ratio), float(warp_a[1, 1]), float(warp_a[1, 2]) / sy_ratio],
+            ],
+            dtype=np.float32,
+        )
+        if (
+            math.isfinite(float(cc_a))
+            and float(cc_a) >= 0.50
+            and float(cc_a) >= float(cc_t) + 0.002
+            and np.all(np.isfinite(full_a))
+            and abs(float(full_a[0, 0]) - 1.0) <= 0.03
+            and abs(float(full_a[1, 1]) - 1.0) <= 0.03
+            and abs(float(full_a[0, 1])) <= 0.01
+            and abs(float(full_a[1, 0])) <= 0.01
+            and _max_corner_displacement(full_a, w, h) <= max_affine_shift
+        ):
+            full_warp = full_a
+            best_score = float(cc_a)
+    except cv2.error:
+        pass
+
+    return full_warp, best_score, ga, gb, inlier_mask, sx_ratio, sy_ratio
+
+
+def _align_fullframe_gradient_fallback(orig_rgb: np.ndarray, rend_rgb: np.ndarray) -> tuple[np.ndarray, bool]:
+    """Recover full-frame drift across severe relighting/season inversions via Sobel-edge ECC."""
+    h, w = orig_rgb.shape[:2]
+    max_affine_shift = min(28.0, max(12.0, max(h, w) * 0.028))
+    full_warp, _score, _ga, _gb, _mask, _sx, _sy = _estimate_gradient_warp(orig_rgb, rend_rgb)
+    if full_warp is None:
+        return rend_rgb, False
+
+    max_corner_shift = _max_corner_displacement(full_warp, w, h)
+    if max_corner_shift < 0.25 or max_corner_shift > max_affine_shift:
+        return rend_rgb, False
+
+    warped = cv2.warpAffine(
+        rend_rgb,
+        full_warp,
+        (w, h),
+        flags=cv2.INTER_CUBIC | cv2.WARP_INVERSE_MAP,
+        borderMode=cv2.BORDER_REFLECT_101,
+    )
+    return warped, True
+
+
+def _align_fullframe_fallbacks(orig_rgb: np.ndarray, rend_rgb: np.ndarray) -> tuple[np.ndarray, bool]:
+    warped, ok = _align_fullframe_gradient_fallback(orig_rgb, rend_rgb)
+    if ok:
+        return warped, True
+    return _align_fullframe_sift_fallback(orig_rgb, rend_rgb)
+
+
 def _align_fullframe_to_original(orig_rgb: np.ndarray, rend_rgb: np.ndarray) -> tuple[np.ndarray, bool]:
     """Recover small global (dx, dy) and micro-scale diffusion drift on unmasked full-frame edits."""
     h, w = orig_rgb.shape[:2]
     if h < 16 or w < 16:
         return rend_rgb, False
 
-    scale = min(1.0, 1024.0 / max(1, h, w))
+    scale = min(1.0, 1408.0 / max(1, h, w))
     sw = max(16, int(round(w * scale)))
     sh = max(16, int(round(h * scale)))
     sx_ratio = sw / float(w)
@@ -940,7 +1130,7 @@ def _align_fullframe_to_original(orig_rgb: np.ndarray, rend_rgb: np.ndarray) -> 
     hann = cv2.createHanningWindow((sw, sh), cv2.CV_32F)
     (dx_s, dy_s), resp = cv2.phaseCorrelate(og_z * hann, rg_z * hann)
 
-    max_shift_full = min(14.0, max(6.0, max(h, w) * 0.015))
+    max_shift_full = min(24.0, max(8.0, max(h, w) * 0.024))
     max_shift_s = max_shift_full * max(sx_ratio, sy_ratio)
     if resp < 0.15 or math.hypot(dx_s, dy_s) > max_shift_s:
         dx_s, dy_s = 0.0, 0.0
@@ -952,7 +1142,7 @@ def _align_fullframe_to_original(orig_rgb: np.ndarray, rend_rgb: np.ndarray) -> 
     try:
         cc_t, warp_t = cv2.findTransformECC(og_f, rg_f, warp_t, cv2.MOTION_TRANSLATION, criteria)
         if not math.isfinite(float(cc_t)) or float(cc_t) < 0.45:
-            return _align_fullframe_sift_fallback(orig_rgb, rend_rgb)
+            return _align_fullframe_fallbacks(orig_rgb, rend_rgb)
         ecc_ok = True
         full_warp = np.array(
             [[1.0, 0.0, float(warp_t[0, 2]) / sx_ratio], [0.0, 1.0, float(warp_t[1, 2]) / sy_ratio]],
@@ -965,7 +1155,7 @@ def _align_fullframe_to_original(orig_rgb: np.ndarray, rend_rgb: np.ndarray) -> 
                 dtype=np.float32,
             )
         else:
-            return _align_fullframe_sift_fallback(orig_rgb, rend_rgb)
+            return _align_fullframe_fallbacks(orig_rgb, rend_rgb)
 
     if ecc_ok and float(cc_t) >= 0.55:
         warp_a = warp_t.copy()
@@ -983,28 +1173,63 @@ def _align_fullframe_to_original(orig_rgb: np.ndarray, rend_rgb: np.ndarray) -> 
                 and float(cc_a) >= 0.65
                 and float(cc_a) >= float(cc_t) - 0.01
                 and np.all(np.isfinite(full_a))
-                and abs(float(full_a[0, 0]) - 1.0) <= 0.015
-                and abs(float(full_a[1, 1]) - 1.0) <= 0.015
-                and abs(float(full_a[0, 1])) <= 0.005
-                and abs(float(full_a[1, 0])) <= 0.005
+                and abs(float(full_a[0, 0]) - 1.0) <= 0.025
+                and abs(float(full_a[1, 1]) - 1.0) <= 0.025
+                and abs(float(full_a[0, 1])) <= 0.008
+                and abs(float(full_a[1, 0])) <= 0.008
                 and _max_corner_displacement(full_a, w, h) <= max_shift_full
             ):
                 full_warp = full_a
         except cv2.error:
             pass
 
+    # Under relighting, sky replacement, or season shifts, compare grayscale warp against
+    # structural-inlier Sobel ECC and pick whichever aligns stable gradients better.
+    max_allowed_shift = max_shift_full
+    if float(cc_t) < 0.88:
+        grad_warp, _grad_score, ga, gb, inlier_mask, gsx, gsy = _estimate_gradient_warp(orig_rgb, rend_rgb)
+        if grad_warp is not None and ga is not None and gb is not None:
+            gh, gw = ga.shape[:2]
+            max_affine_shift = min(28.0, max(12.0, max(h, w) * 0.028))
+            if _max_corner_displacement(grad_warp, w, h) <= max_affine_shift:
+                gray_s = np.array(
+                    [
+                        [float(full_warp[0, 0]), float(full_warp[0, 1]) * (gsx / gsy), float(full_warp[0, 2]) * gsx],
+                        [float(full_warp[1, 0]) * (gsy / gsx), float(full_warp[1, 1]), float(full_warp[1, 2]) * gsy],
+                    ],
+                    dtype=np.float32,
+                )
+                grad_s = np.array(
+                    [
+                        [float(grad_warp[0, 0]), float(grad_warp[0, 1]) * (gsx / gsy), float(grad_warp[0, 2]) * gsx],
+                        [float(grad_warp[1, 0]) * (gsy / gsx), float(grad_warp[1, 1]), float(grad_warp[1, 2]) * gsy],
+                    ],
+                    dtype=np.float32,
+                )
+                gb_gray = cv2.warpAffine(
+                    gb, gray_s, (gw, gh), flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP, borderMode=cv2.BORDER_REFLECT_101
+                )
+                gb_grad = cv2.warpAffine(
+                    gb, grad_s, (gw, gh), flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP, borderMode=cv2.BORDER_REFLECT_101
+                )
+                r_gray = _pearson_corr_masked(ga, gb_gray, inlier_mask)
+                r_grad = _pearson_corr_masked(ga, gb_grad, inlier_mask)
+                if r_grad > r_gray:
+                    full_warp = grad_warp
+                    max_allowed_shift = max_affine_shift
+
     max_corner_shift = _max_corner_displacement(full_warp, w, h)
     if max_corner_shift < 0.15:
         return rend_rgb, False
-    if max_corner_shift > max_shift_full:
-        return _align_fullframe_sift_fallback(orig_rgb, rend_rgb)
+    if max_corner_shift > max_allowed_shift:
+        return _align_fullframe_fallbacks(orig_rgb, rend_rgb)
 
     warped = cv2.warpAffine(
         rend_rgb,
         full_warp,
         (w, h),
         flags=cv2.INTER_CUBIC | cv2.WARP_INVERSE_MAP,
-        borderMode=cv2.BORDER_REPLICATE,
+        borderMode=cv2.BORDER_REFLECT_101,
     )
     return warped, True
 

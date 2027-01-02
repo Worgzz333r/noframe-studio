@@ -409,6 +409,30 @@ function activeFamilyUsesDenoise() {
   return m.family !== 'flux2_klein' && m.family !== 'z_image_turbo';
 }
 
+function setQuickToggleDisabled(wrapId, inputId, disabled, reason) {
+  const wrap = document.getElementById(wrapId);
+  const input = document.getElementById(inputId);
+  if (!wrap) return;
+  wrap.classList.remove('hidden');
+  wrap.classList.toggle('is-disabled', Boolean(disabled));
+  wrap.setAttribute('aria-disabled', disabled ? 'true' : 'false');
+  if (input) input.disabled = Boolean(disabled);
+  const label = wrap.querySelector('label');
+  if (label) label.title = disabled && reason ? reason : '';
+  const tip = wrap.querySelector('.fs-info-tip');
+  if (tip) {
+    if (tip.dataset.baseTip === undefined) {
+      tip.dataset.baseTip = tip.getAttribute('data-tip') || '';
+    }
+    const baseTip = tip.dataset.baseTip;
+    if (disabled && reason) {
+      tip.setAttribute('data-tip', `Currently disabled: ${reason}. ${baseTip}`);
+    } else {
+      tip.setAttribute('data-tip', baseTip);
+    }
+  }
+}
+
 function syncBaseImagePanelState() {
   const card = document.getElementById('mc-card');
   const collapsedBar = document.getElementById('mc-collapsed-bar');
@@ -485,9 +509,19 @@ function syncBaseImagePanelState() {
   }
   if (refsSummary && isT2iOnly) refsSummary.style.display = 'none';
 
-  // Hide/disable image-only controls cleanly (T2I-only models or T2I mode without loaded images)
-  document.getElementById('upscale-toggle-wrap')?.classList.toggle('hidden', hideEditOnly);
-  document.getElementById('mask-crop-toggle-wrap')?.classList.toggle('hidden', hideEditOnly);
+  // Keep quick toggles visible and disable them cleanly when inactive
+  const upscaleDisabled = isT2iOnly || !hasAnyImage;
+  const upscaleReason = isT2iOnly
+    ? `${famLabel} is Text-to-Image only`
+    : (!hasAnyImage ? 'Load a base image to enable Upscale' : '');
+  const maskCropDisabled = isT2iOnly || !cv.hasImage || !cv.hasMask;
+  const maskCropReason = isT2iOnly
+    ? `${famLabel} is Text-to-Image only`
+    : (!cv.hasImage
+      ? 'Load a base image and draw a mask to enable'
+      : (!cv.hasMask ? 'Draw a mask on the base image to enable' : ''));
+  setQuickToggleDisabled('upscale-toggle-wrap', 'q-upscale', upscaleDisabled, upscaleReason);
+  setQuickToggleDisabled('mask-crop-toggle-wrap', 'q-mask-crop', maskCropDisabled, maskCropReason);
   document.getElementById('feather-slider-wrap')?.classList.toggle('hidden', hideEditOnly);
   document.getElementById('denoise-slider-wrap')?.classList.toggle('hidden', hideEditOnly || !activeFamilyUsesDenoise());
 
@@ -3451,6 +3485,7 @@ function bindStaticInputs() {
       userCanvasExpanded = true;
     }
     prevCanvasHasImage = Boolean(cv.hasImage);
+    syncBaseImagePanelState();
     syncResultToCanvasBtn();
     updateAccordionSummaries();
     updateResolutionPreview();

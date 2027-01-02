@@ -1244,7 +1244,16 @@ class TestBrowserE2E(unittest.TestCase):
                     steps: document.getElementById('val-steps').textContent,
                     loraAfter: document.getElementById('selected-lora-text').textContent,
                     modePill: document.getElementById('edit-model-mode-pill').textContent,
-                    upscaleHidden: document.getElementById('upscale-toggle-wrap').classList.contains('hidden'),
+                    upscaleVisibleDisabled: (
+                      !document.getElementById('upscale-toggle-wrap').classList.contains('hidden')
+                      && document.getElementById('upscale-toggle-wrap').classList.contains('is-disabled')
+                      && document.getElementById('q-upscale').disabled === true
+                    ),
+                    maskCropVisibleDisabled: (
+                      !document.getElementById('mask-crop-toggle-wrap').classList.contains('hidden')
+                      && document.getElementById('mask-crop-toggle-wrap').classList.contains('is-disabled')
+                      && document.getElementById('q-mask-crop').disabled === true
+                    ),
                     hasImagePreserved: canvas.getCanvasState().hasImage,
                     cfgHintDefault,
                     cfgHintHigh,
@@ -1291,7 +1300,8 @@ class TestBrowserE2E(unittest.TestCase):
         self.assertEqual(res["lockedState"]["steps"], "8")
         self.assertEqual(res["lockedState"]["loraAfter"], "(No LoRA)")
         self.assertEqual(res["lockedState"]["modePill"], "T2I only")
-        self.assertTrue(res["lockedState"]["upscaleHidden"])
+        self.assertTrue(res["lockedState"]["upscaleVisibleDisabled"])
+        self.assertTrue(res["lockedState"]["maskCropVisibleDisabled"])
         self.assertTrue(res["lockedState"]["hasImagePreserved"])
         self.assertIn("Distilled", res["lockedState"]["cfgHintDefault"])
         self.assertIn("Keep 1.0", res["lockedState"]["cfgHintHigh"])
@@ -2299,8 +2309,14 @@ class TestBrowserE2E(unittest.TestCase):
               const cw = document.getElementById('input-custom-w');
               const ch = document.getElementById('input-custom-h');
               const advBadge = document.getElementById('badge-adv-summary');
-              const editOnlyIds = ['upscale-toggle-wrap', 'mask-crop-toggle-wrap', 'feather-slider-wrap', 'denoise-slider-wrap'];
+              const editOnlyIds = ['feather-slider-wrap', 'denoise-slider-wrap'];
               const t2iEditOnlyHidden = editOnlyIds.every(id => document.getElementById(id)?.classList.contains('hidden'));
+              const t2iQuickTogglesDisabled = (
+                !document.getElementById('upscale-toggle-wrap')?.classList.contains('hidden')
+                && !document.getElementById('mask-crop-toggle-wrap')?.classList.contains('hidden')
+                && document.getElementById('q-upscale')?.disabled === true
+                && document.getElementById('q-mask-crop')?.disabled === true
+              );
               const t2iAdvNoDen = !advBadge.textContent.includes('den');
 
               // Batch ×4 must not leak into Advanced Settings badge
@@ -2360,6 +2376,12 @@ class TestBrowserE2E(unittest.TestCase):
               const editSecVisible = !document.getElementById('output-pop-edit-section').classList.contains('hidden');
               const origMpVisible = !document.getElementById('output-pop-mp-original').classList.contains('hidden');
               const editOnlyVisibleInEdit = editOnlyIds.every(id => !document.getElementById(id)?.classList.contains('hidden'));
+              const editQuickTogglesState = (
+                !document.getElementById('upscale-toggle-wrap')?.classList.contains('hidden')
+                && !document.getElementById('mask-crop-toggle-wrap')?.classList.contains('hidden')
+                && document.getElementById('q-upscale')?.disabled === false
+                && document.getElementById('q-mask-crop')?.disabled === true
+              );
               const editAdvHasDen = advBadge.textContent.includes('den');
 
               // Restore clean T2I 1:1
@@ -2367,6 +2389,12 @@ class TestBrowserE2E(unittest.TestCase):
               document.querySelector('#output-pop-mp-grid [data-value="1024"]').click();
               document.querySelector('#output-pop-t2i-section [data-ratio="1:1"]').click();
               const editOnlyHiddenAfterClear = editOnlyIds.every(id => document.getElementById(id)?.classList.contains('hidden'));
+              const quickTogglesDisabledAfterClear = (
+                !document.getElementById('upscale-toggle-wrap')?.classList.contains('hidden')
+                && !document.getElementById('mask-crop-toggle-wrap')?.classList.contains('hidden')
+                && document.getElementById('q-upscale')?.disabled === true
+                && document.getElementById('q-mask-crop')?.disabled === true
+              );
               const t2iAdvNoDenAfterClear = !advBadge.textContent.includes('den');
 
               // Audit UI consistency checks
@@ -2375,18 +2403,21 @@ class TestBrowserE2E(unittest.TestCase):
               const resetUiDesc = document.querySelector('[data-action="reset-ui-defaults"]')?.parentElement?.textContent || '';
 
               return {
-                t2iEditOnlyHidden, t2iAdvNoDen, batch4AdvText, batch4AdvActive,
+                t2iEditOnlyHidden, t2iQuickTogglesDisabled, t2iAdvNoDen, batch4AdvText, batch4AdvActive,
                 opened, dims169, hero169, swapEnabled169, dims916, active916,
                 warnSmall, warnLarge, vramLarge, warnWide,
                 stillOpenAfterMp, dims43High, closedOnEsc,
                 editRatio, editSwapDisabled, editSecVisible, origMpVisible,
-                editOnlyVisibleInEdit, editAdvHasDen, editOnlyHiddenAfterClear, t2iAdvNoDenAfterClear,
+                editOnlyVisibleInEdit, editQuickTogglesState, editAdvHasDen, editOnlyHiddenAfterClear, quickTogglesDisabledAfterClear, t2iAdvNoDenAfterClear,
                 pillSaveSticky, manageModelsBtn, resetUiDesc,
               };
             })()
             """
         )
         self.assertTrue(res["t2iEditOnlyHidden"])
+        self.assertTrue(res["t2iQuickTogglesDisabled"])
+        self.assertTrue(res["editQuickTogglesState"])
+        self.assertTrue(res["quickTogglesDisabledAfterClear"])
         self.assertTrue(res["t2iAdvNoDen"])
         self.assertNotIn("×4", res["batch4AdvText"])
         self.assertFalse(res["batch4AdvActive"])

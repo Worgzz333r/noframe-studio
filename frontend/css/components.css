@@ -918,6 +918,20 @@
       align-items: center;
       gap: 6px;
     }
+    .fs-qtoggle-item.is-disabled label {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+    .fs-qtoggle-item.is-disabled label:hover {
+      color: inherit;
+    }
+    .fs-qtoggle-item.is-disabled input.fs-check {
+      cursor: not-allowed;
+      pointer-events: none;
+    }
+    .fs-qtoggle-item.is-disabled .fs-info-tip {
+      opacity: 0.8;
+    }
     #fs-tooltip {
       position: fixed;
       top: 0;

@@ -351,6 +351,34 @@ class TestOpenCVPipelineCompositing(unittest.TestCase):
             out_p = pipeline.apply_fullframe_align(rend_p, orig_p, preserve_aspect=True, out_dir=tmp)
             self.assertEqual(out_p, rend_p)
 
+    def test_fullframe_align_recovers_inverted_luminance_scale_and_shift(self) -> None:
+        orig_rgb = self._make_textured_rgb((384, 320))
+        inverted = (255 - orig_rgb).astype(np.float32)
+        inverted[:, :, 0] *= 0.92
+        inverted[:, :, 2] *= 0.82
+        inverted_u8 = np.clip(inverted, 0, 255).astype(np.uint8)
+        affine_m = np.array([[1.004, 0.0, -3.0], [0.0, 1.020, -6.0]], dtype=np.float32)
+        warped_in = cv2.warpAffine(
+            inverted_u8, affine_m, (384, 320), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE
+        )
+
+        ga = pipeline._gradient_magnitude_f32(cv2.cvtColor(orig_rgb, cv2.COLOR_RGB2GRAY))
+        gb_before = pipeline._gradient_magnitude_f32(cv2.cvtColor(warped_in, cv2.COLOR_RGB2GRAY))
+        before_mae = float(np.mean(np.abs(ga[16:-16, 16:-16] - gb_before[16:-16, 16:-16])))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            orig_p = os.path.join(tmp, "orig.png")
+            rend_p = os.path.join(tmp, "rend.png")
+            Image.fromarray(orig_rgb, "RGB").save(orig_p)
+            Image.fromarray(warped_in, "RGB").save(rend_p)
+
+            out_p = pipeline.apply_fullframe_align(rend_p, orig_p, preserve_aspect=True, out_dir=tmp)
+            self.assertNotEqual(out_p, rend_p)
+            aligned = np.asarray(Image.open(out_p).convert("RGB"), dtype=np.uint8)
+            gb_after = pipeline._gradient_magnitude_f32(cv2.cvtColor(aligned, cv2.COLOR_RGB2GRAY))
+            after_mae = float(np.mean(np.abs(ga[16:-16, 16:-16] - gb_after[16:-16, 16:-16])))
+            self.assertLess(after_mae, before_mae * 0.45)
+
 
 class TestRefTokenExpansionAndEnhancerIndexing(unittest.TestCase):
     def _write_png(self, path: str, color: tuple[int, int, int] = (100, 120, 140), mode: str = "RGB") -> str:
@@ -789,6 +817,50 @@ class TestRefTokenExpansionAndEnhancerIndexing(unittest.TestCase):
         self.assertEqual(m_res.call_count, 2)
         self.assertEqual(m_res.call_args_list[1].kwargs["online_clips"], ["remote/qwen_3_4b_fp8_mixed.safetensors"])
         self.assertEqual(m_res.call_args_list[1].kwargs["online_vaes"], ["remote/flux2-vae.safetensors"])
+
+    def test_fullframe_align_ignores_replaced_sky_and_recovers_lower_drift(self) -> None:
+        import cv2
+        from fs.core import pipeline
+
+        rng = np.random.default_rng(7)
+        h, w = 288, 384
+        orig = np.zeros((h, w, 3), dtype=np.uint8)
+        sky_end = int(h * 0.35)
+        # Original calm cool sky
+        orig[:sky_end, :] = (170, 185, 200)
+        # Structured lower 65%: textured blocks/rocks + sharp pavilion lines
+        base_tex = rng.integers(35, 110, size=(h - sky_end, w, 1), dtype=np.uint8)
+        orig[sky_end:, :] = base_tex
+        cv2.rectangle(orig, (190, 110), (360, 165), (210, 215, 220), -1)
+        cv2.rectangle(orig, (200, 120), (260, 155), (45, 55, 65), -1)
+        cv2.rectangle(orig, (275, 120), (345, 155), (60, 70, 80), -1)
+        cv2.line(orig, (0, 200), (190, 175), (230, 230, 235), 3)
+        cv2.line(orig, (120, 280), (320, 190), (25, 30, 35), 4)
+
+        # Build rendered edit: relit lower scene with micro-scale + drift
+        rend = orig.copy().astype(np.float32)
+        rend[sky_end:, :, 0] = np.clip(rend[sky_end:, :, 0] * 1.18 + 18.0, 0, 255)
+        rend[sky_end:, :, 1] = np.clip(rend[sky_end:, :, 1] * 0.92 + 5.0, 0, 255)
+        rend[sky_end:, :, 2] = np.clip(rend[sky_end:, :, 2] * 0.72, 0, 255)
+        rend_u8 = rend.astype(np.uint8)
+        M = np.array([[1.003, 0.0, 1.2], [0.0, 0.997, 1.6]], dtype=np.float32)
+        rend_u8 = cv2.warpAffine(rend_u8, M, (w, h), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REFLECT_101)
+        # Replace top 35% (sky) completely with unrelated strong sunset clouds
+        yy, xx = np.mgrid[0:sky_end, 0:w].astype(np.float32)
+        clouds = (np.sin(xx * 0.07 + yy * 0.09) * 0.5 + np.cos(xx * 0.04 - yy * 0.13) * 0.5)
+        rend_u8[:sky_end, :, 0] = np.clip(210 + clouds * 40, 0, 255).astype(np.uint8)
+        rend_u8[:sky_end, :, 1] = np.clip(115 + clouds * 55, 0, 255).astype(np.uint8)
+        rend_u8[:sky_end, :, 2] = np.clip(55 - clouds * 30, 0, 255).astype(np.uint8)
+
+        aligned, did_warp = pipeline._align_fullframe_to_original(orig, rend_u8)
+        self.assertTrue(did_warp)
+
+        ga = pipeline._gradient_magnitude_f32(cv2.cvtColor(orig[sky_end:], cv2.COLOR_RGB2GRAY))
+        gb = pipeline._gradient_magnitude_f32(cv2.cvtColor(aligned[sky_end:], cv2.COLOR_RGB2GRAY))
+        hw = cv2.createHanningWindow((w, h - sky_end), cv2.CV_32F)
+        (dx, dy), _r = cv2.phaseCorrelate((ga - float(ga.mean())) * hw, (gb - float(gb.mean())) * hw)
+        self.assertLessEqual(abs(dx), 0.45, f"residual dx={dx:.3f}")
+        self.assertLessEqual(abs(dy), 0.45, f"residual dy={dy:.3f}")
 
 
 if __name__ == "__main__":
