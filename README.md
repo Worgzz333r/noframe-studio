@@ -2,6 +2,8 @@
 
 Local Windows image generator & masked editor for **Qwen Image 2.1**, **FLUX.2 Klein 4B**, and **Z-Image-Turbo** — 100% offline UI, built-in **ComfyUI**, **SAM 2.1 Smart Magic Wand**, and optional **Qwen3-VL 4B** prompt enhancer.
 
+**Website & Showcase:** [worgzz333r.github.io/noframe-studio](https://worgzz333r.github.io/noframe-studio/) ([Українська](https://worgzz333r.github.io/noframe-studio/uk/)) · **[Releases](https://github.com/Worgzz333r/noframe-studio/releases)** · **[Install Guide](INSTALL.md)** · **[Changelog](CHANGELOG.md)**
+
 ## Download
 
 > **[Download NoFrameStudio-Setup-0.2.0-beta.1.exe (Windows 10/11 64-bit)](https://github.com/Worgzz333r/noframe-studio/releases)**
