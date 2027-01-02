@@ -26,7 +26,7 @@ const assetBase = htmlEl.dataset.assetBase || '';
 const defaultLang = htmlEl.dataset.defaultLang || 'en';
 let currentLang = defaultLang === 'uk' ? 'uk' : 'en';
 
-const ASSET_VER = '10';
+const ASSET_VER = '11';
 const SURFACE_KEY = 'nf-site-surface';
 let currentSurface = htmlEl.dataset.surface === 'paper' ? 'paper' : 'graphite';
 let requestedScreenToken = 0;
@@ -369,6 +369,8 @@ function selectOption(group, index) {
   [...group.children].forEach((button, i) => button.setAttribute('aria-pressed', String(i === index)));
 }
 
+const mobileMasonryQuery = window.matchMedia('(max-width: 980px)');
+
 function renderGallery() {
   const activeFilter = filters.querySelector('[aria-pressed="true"]').dataset.kind;
   visibleArt = artworks.filter(item => {
@@ -376,9 +378,23 @@ function renderGallery() {
     if (activeFilter === 'generate') return !item.source;
     return true;
   });
-  grid.replaceChildren(...visibleArt.map((item, index) => {
+  const colCount = mobileMasonryQuery.matches
+    ? Math.max(1, Math.min(2, visibleArt.length))
+    : (visibleArt.length <= 3 ? Math.max(1, visibleArt.length) : 4);
+  const cols = Array.from({ length: colCount }, () => {
+    const col = document.createElement('div');
+    col.className = 'masonry-col';
+    return col;
+  });
+  const heights = Array(colCount).fill(0);
+
+  visibleArt.forEach((item, index) => {
     const button = document.createElement('button');
     button.setAttribute('aria-haspopup', 'dialog');
+    const [rawW, rawH] = String(item.size || '').split(/[×x]/i).map(Number);
+    const w = rawW > 0 ? rawW : 4;
+    const h = rawH > 0 ? rawH : 3;
+    button.style.aspectRatio = w + ' / ' + h;
     const image = new Image();
     image.loading = 'lazy';
     image.src = assetBase + 'assets/' + item.image + '.webp?v=' + ASSET_VER;
@@ -394,9 +410,15 @@ function renderGallery() {
       showArt(index);
       artDialog.showModal();
     });
-    return button;
-  }));
+    const bestCol = heights.indexOf(Math.min(...heights));
+    cols[bestCol].append(button);
+    heights[bestCol] += h / w;
+  });
+
+  grid.replaceChildren(...cols);
 }
+
+mobileMasonryQuery.addEventListener('change', renderGallery);
 
 function setVersion(index) {
   const item = visibleArt[current];
